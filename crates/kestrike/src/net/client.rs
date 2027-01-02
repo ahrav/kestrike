@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
     pub unrouted: u32,
-    /// The transport took nothing of a send and failed nothing: the call returned `Ok(0)`, or the transport refused it as recovery due ([`DatagramError::RecoveryDue`]). A frame of that send that stays due is offered again by a later poll that sends; a close makes no later offer.
+    /// The transport refused a send, which stays due for the next poll.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
@@ -1324,7 +1324,6 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 &step.caps.body(),
             );
             sent.record(report);
-            // A frame of which the transport took nothing, by `Ok(0)` or by a refusal as recovery due, stays pending and spends no bootstrap send.
             if sent == Sent::Blocked {
                 *refused_retry_us = Some(now_us.saturating_add(config.bootstrap_retry_us));
                 return None;
@@ -1516,7 +1515,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             // out-of-line call that serves every other poll. `send_batch` and `send_staged` handle the result of a
             // one-datagram transport call the same way.
             match send_one(transport, &frames[..total], None) {
-                Ok(0) | Err(DatagramError::RecoveryDue) => {
+                Ok(0) => {
                     Sent::Blocked.record(report);
                     (0, total)
                 }
@@ -1570,7 +1569,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         spent
     }
 
-    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs, with each final ACK the client still keeps for a completed GET, in turns of at most `batch` until none is due or the transport refuses a send, then closes and returns the report of those sends with the transport, whose device the caller stops. In the report `blocked` means that the transport refused a send of the close, so that a frame the close held due stayed unsent: a CANCEL, a PUT CANCEL or the final ACK of a completed GET. `dropped` and `failed` tell of the frames that the close dropped unsent or that a failed call lost. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
+    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs in turns of at most `batch` until every one went out or the transport refuses a send, then closes and returns the report of those sends, where `blocked` means CANCELs stayed unsent, with the transport, whose device the caller stops. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
     #[must_use = "the report's `blocked` says whether every CANCEL went out"]
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);
@@ -1641,7 +1640,7 @@ impl<D> Client<'_, D> {
         self.refused
     }
 
-    /// The earliest time the client has timer work: 0 while a frame is due and the transport takes sends, one retry interval after a refused send while a frame is still due, or `None` when only arriving datagrams can give it work.
+    /// The earliest time the client has timer work: 0 while a frame is due and the transport takes sends, one retry interval after a refused send, or `None` when only arriving datagrams can give it work.
     /// Read it after releasing leases, since a release can make a grant due.
     pub fn next_deadline_us(&self) -> Option<u64> {
         let wake = self.fetch.wake(&self.requests);
@@ -1649,14 +1648,12 @@ impl<D> Client<'_, D> {
         let due = wake.due || uploads_due || self.bootstrap.is_some();
         let bootstrap = (self.state == SessionState::Opening && self.bootstrap.is_none())
             .then_some(self.bootstrap_due_us);
-        // A refused send's retry time is a wake for the frames that stay due. With none due it names a time for nothing, as behind an abandoned opening whose HELLO the transport refused.
-        let refused = self.refused_retry_us.filter(|_| due);
         let timers = wake
             .deadline_us
             .into_iter()
             .chain(uploads_at)
             .chain(bootstrap)
-            .chain(refused)
+            .chain(self.refused_retry_us)
             .min();
         if due && self.refused_retry_us.is_none() {
             Some(0)
@@ -2054,11 +2051,12 @@ enum Taken {
     Data(Admitted, Option<Wanted>),
 }
 
-/// The error number a transport failure carries, if any. `RecoveryDue` is a send's refusal and no failure: each send reads that answer as a call that took nothing, ahead of this function, and the contract gives it to no receive, so it carries no number here.
+/// The error number a transport failure carries, if any. A send that met a transport whose recovery is due reads as the input-output error the client's callers count for it.
 fn code_of(error: DatagramError) -> Option<i32> {
     match error {
         DatagramError::Failed { code } => code,
-        DatagramError::Closed | DatagramError::RecoveryDue => None,
+        DatagramError::Closed => None,
+        DatagramError::RecoveryDue => Some(libc::EIO),
     }
 }
 
@@ -2180,8 +2178,7 @@ fn seal_tagged<'b>(
 }
 
 /// Sends `frames` through `transport`, at most [`SEND_CHUNK`] datagrams per call, until every frame went out or a call
-/// takes nothing: it returns `Ok(0)`, or the transport refuses it as recovery due ([`DatagramError::RecoveryDue`]). A
-/// call that takes a prefix of its datagrams is followed by a call that starts at the first
+/// returns `Ok(0)`. A call that takes a prefix of its datagrams is followed by a call that starts at the first
 /// datagram it left. The GET frames at `block` leave in datagrams of up to [`MAX_PACKED_GETS`] frames cut from the
 /// block's start; every other frame leaves in a datagram of its own with its payload. `taken` receives the frame range
 /// of each datagram of the block that a call reports taken.
@@ -2190,8 +2187,7 @@ fn seal_tagged<'b>(
 ///
 /// Returns `(done, reached)` in frames, each at a datagram's end: `done` counts the frames the transport took or lost,
 /// and `reached` the frames that some call carried. A failed call loses its leading datagram whole: its frames count
-/// in `done` and add nothing to [`PollReport::sent`], and the next call starts at the datagram after it. A call refused
-/// as recovery due is no failed call: it loses no datagram and ends the calls, as `Ok(0)` does. The
+/// in `done` and add nothing to [`PollReport::sent`], and the next call starts at the datagram after it. The
 /// transport reported none of the frames from `done` on taken, and the caller keeps them due.
 ///
 /// A call fills an array of [`SEND_CHUNK`] datagrams, except a call whose first datagram carries every frame that
@@ -2254,7 +2250,7 @@ fn send_staged<'a, D: Datagrams<'a>>(
             )
         };
         match sent {
-            Ok(0) | Err(DatagramError::RecoveryDue) => {
+            Ok(0) => {
                 Sent::Blocked.record(report);
                 break;
             }
@@ -2313,7 +2309,7 @@ fn received_invalidated(invalidated: &mut VecDeque<Invalidated>, header: &Header
     Taken::Accepted
 }
 
-/// Encodes `header` with `body`, tags it under the owner's key for `endpoint`, and sends it through `transport`. A transport that refuses the frame as recovery due ([`DatagramError::RecoveryDue`]) took nothing of the call, as one that returns `Ok(0)`, so both answers read [`Sent::Blocked`]; a call the transport failed reads [`Sent::Failed`] with its error number.
+/// Encodes `header` with `body`, tags it under the owner's key for `endpoint`, and sends it through `transport`.
 fn transmit<'a, D: Datagrams<'a>>(
     crc: Crc32c,
     ring: &KeyRing,
@@ -2332,7 +2328,7 @@ fn transmit<'a, D: Datagrams<'a>>(
         payload: [Payload::Inline(body), Payload::EMPTY],
     };
     match transport.send(&[datagram]) {
-        Ok(0) | Err(DatagramError::RecoveryDue) => Sent::Blocked,
+        Ok(0) => Sent::Blocked,
         Ok(_) => Sent::Taken,
         Err(error) => Sent::Failed(code_of(error)),
     }
@@ -2345,7 +2341,7 @@ fn transmit<'a, D: Datagrams<'a>>(
 enum Sent {
     /// The transport took the frame.
     Taken,
-    /// The transport took nothing of the call and failed nothing: the call returned `Ok(0)`, or the transport refused it as recovery due.
+    /// The transport call returned `Ok(0)`.
     Blocked,
     /// A frame failed to encode or tag, or the transport failed a call, with the error number when it had one.
     Failed(Option<i32>),

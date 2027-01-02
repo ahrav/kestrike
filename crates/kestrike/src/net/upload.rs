@@ -1818,8 +1818,7 @@ impl<'a> UploadCore<'a> {
             self.cursor = from;
             self.marked.remove(slot);
             let mut taken = send(upload.epoch, upload.frame(now_us));
-            // A BEGIN that leads has its PREPARE staged behind it. A cancelled upload's one frame is its PUT CANCEL, which leads nothing.
-            if taken && std::mem::take(&mut upload.lead) && !upload.cancelled {
+            if taken && std::mem::take(&mut upload.lead) {
                 staged += 1;
                 if staged == budget {
                     self.marked.set(slot);
