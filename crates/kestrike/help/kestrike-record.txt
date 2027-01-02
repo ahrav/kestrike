@@ -317,13 +317,18 @@ reads. On standard error it prints one line for each entry, `build entry
 revision=<revision>`, or `build entry <key>: not read: ` and the cause for
 an item that is no entry of a form this build knows; then `entries=<n>`,
 the count of the entries it decoded; then the verdict. The verdict reads
-`whole: table "<name>", TableId <id>, pages read from <stamp> to <stamp>`
+`whole: the table was read whole, every entry decodes and the origin is
+this table's; a build that wrote to the table and put no entry is not
+named; table "<name>", TableId <id>, pages read from <stamp> to <stamp>`
 and the command exits 0 only where the capture is one reading of the table
 from its first page to its last, every entry decodes, and the item
 `build#origin` stands and names the capture's TableId. That item says that
 the table held no record of a shard, a volume or a standby when it was
 made, so every build that wrote a record the table holds started behind
 it; `kestrike-reconciler builds-origin` makes it, once, for an empty table.
+`whole` says that the table was read whole, and never that every writer
+is named: a build that wrote to the table and put no entry stands in no
+list, and no reading of the table shows it.
 Every other verdict exits 1 and names its first cause. Without the origin,
 or with the origin of another table, as a table restored from a backup
 holds it, the verdict opens `not whole from the start`: the list says

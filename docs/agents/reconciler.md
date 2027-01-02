@@ -2807,6 +2807,9 @@ table from its first page to its last, every entry decodes, and the
 origin stands and names the capture's TableId. Without the origin, or
 with the origin of another table, as a table restored from a backup holds
 it, the verdict opens `not whole from the start`.
+`whole` says that the table was read whole, and never that every writer is
+named: a build that wrote to the table and put no entry stands in no list,
+and the verdict's own line says so.
 
 What a whole list leaves unread:
 

@@ -36,7 +36,8 @@ with no store client and prints the list with a verdict. The verdict reads
 `whole` only where the capture is one reading of the table from its first
 page to its last, every entry decodes, and the origin stands and names the
 capture's TableId; without the origin, or with another table's, it reads
-`not whole from the start`.
+`not whole from the start`. `whole` says that the table was read whole, and
+never that every writer is named; the verdict's own line says so.
 
 The store client gains one call for this, `kestrike_aws::Table::keys`, one
 page of a strongly consistent `Scan` that projects the key alone. It is no

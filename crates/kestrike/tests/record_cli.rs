@@ -2765,7 +2765,10 @@ mod builds {
         assert_eq!(text(&whole.stdout), sets);
         assert_eq!(
             text(&whole.stderr),
-            lines("whole").replace("whole; ", "whole: ")
+            lines(
+                "whole: the table was read whole, every entry decodes and the origin is this table's; a build \
+                 that wrote to the table and put no entry is not named"
+            )
         );
         let dir = scratch("builds");
         fs::write(dir.join("sets"), &whole.stdout).unwrap();

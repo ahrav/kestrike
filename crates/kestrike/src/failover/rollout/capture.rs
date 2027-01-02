@@ -31,7 +31,9 @@
 //! [`list`] is the word's whole answer for a text: each entry's set for standard output, in the form
 //! [`entries`](super::print::entries) reads, and for standard error one line an entry, the count and the
 //! verdict. The verdict reads `whole` only where the capture is whole, every `build#` item decodes and the
-//! origin stands and names the capture's table (ORIGIN of [`super::builds`]).
+//! origin stands and names the capture's table (ORIGIN of [`super::builds`]). `whole` says that the table was
+//! read whole, and never that every writer is named: a build that wrote to the table and put no entry stands
+//! in no list, and the verdict's own line says so.
 
 use std::fmt;
 
@@ -39,6 +41,11 @@ use super::builds::{self, Entry, Origin};
 use crate::bind::canonical_number;
 
 const FORM: &str = "build-capture=1";
+
+/// The verdict of a whole list, which says in its own line what it leaves unsaid: the table was read whole,
+/// and a build that wrote to it and put no entry stands in no list.
+const WHOLE: &str = "whole: the table was read whole, every entry decodes and the origin is this table's; a \
+                     build that wrote to the table and put no entry is not named";
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -395,7 +402,7 @@ pub fn list(text: &str) -> Listed {
     let whole = cause.is_none();
     lines.push(match cause {
         Some(cause) => format!("{cause}; {place}"),
-        None => format!("whole: {place}"),
+        None => format!("{WHOLE}; {place}"),
     });
     Listed { sets, lines, whole }
 }

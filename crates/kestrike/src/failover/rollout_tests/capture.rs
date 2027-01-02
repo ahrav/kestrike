@@ -270,7 +270,8 @@ fn a_capture_of_two_readings_of_wrong_counts_or_with_a_line_of_another_form_is_r
 /// The list of a whole capture whose origin names the capture's table: standard output is the two entries'
 /// sets as their values hold them, a file of sets that `entries` reads as two entries, one for each build;
 /// standard error is one line an entry with its kind, zone, digest and revision, the count and the verdict
-/// `whole` with the table, its TableId and the stamps of the first and the last page.
+/// `whole` with the table, its TableId and the stamps of the first and the last page. The verdict's line says
+/// itself that a build which wrote to the table and put no entry is not named.
 #[test]
 fn a_whole_capture_with_its_table_s_origin_lists_each_entry_s_set_and_reads_whole() {
     let listed = list(&text(&lines()));
@@ -287,8 +288,9 @@ fn a_whole_capture_with_its_table_s_origin_lists_each_entry_s_set_and_reads_whol
             ),
             "entries=2".to_owned(),
             format!(
-                "whole: table \"kestrike-store\", TableId {TABLE_ID}, pages read from 20270102T131500Z to \
-                 20270102T131501Z"
+                "whole: the table was read whole, every entry decodes and the origin is this table's; a build \
+                 that wrote to the table and put no entry is not named; table \"kestrike-store\", TableId \
+                 {TABLE_ID}, pages read from 20270102T131500Z to 20270102T131501Z"
             ),
         ],
         whole: true,
