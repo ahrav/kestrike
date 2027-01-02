@@ -1013,9 +1013,14 @@ pub(crate) fn inherited(record: &ShardRecord, session: u64) -> bool {
         || (record.ancestry.as_slice().iter()).any(|suffix| suffix.session != session)
 }
 
+/// The certified end that the store acknowledged for the tenure of `session`, as `record` holds it: that of the
+/// tenure's own first suffix, and 0 where the record holds no suffix of the tenure, which raises no bound.
+/// EXCLUSION-BEFORE-REUSE returns a removed object's slot only behind this end, also where the record's cut stands
+/// above it. The cut is no part of the value: a checkpoint's cut says what a replay leaves out, and not what the store
+/// certified of the tenure's journal.
 pub(crate) fn certain_end(record: &ShardRecord, session: u64) -> u64 {
     let own = (record.ancestry.as_slice().iter()).find(|suffix| suffix.session == session);
-    own.map_or(record.cut, |own| own.certified.max(record.cut))
+    own.map_or(0, |own| own.certified)
 }
 
 fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {

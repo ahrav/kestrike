@@ -5528,6 +5528,102 @@ fn a_crash_behind_three_calls_that_evicted_five_members_revives_none_of_them() {
     }
 }
 
+/// A removal whose block lies between the own certified end and the cut of the tenure's record. Eight fills stand in
+/// blocks 0 to 7 and the removal of key 1 in block 8. The pass that starts behind it publishes at the cut 9 over an
+/// own suffix certified to 7, so the record gives the end 7 and slot service holds the slot, its bit and its units.
+/// Both come back at the record that certifies 9. Block 8 is then wiped on the media, so a load that read the suffix
+/// from its start would take the hole for damage. The load from the cut misses key 1 and serves the seven others.
+#[test]
+fn a_slot_removed_between_the_certified_end_and_the_cut_waits_for_the_certified_end_and_the_load_from_the_cut_misses_its_object()
+ {
+    use super::super::super::checkpoint::{certain_end, certify};
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let mut dev = cold(&storage, &buffers);
+    let media = dev.control.shared_media();
+    let session = predecessor_session().get();
+    record_changes(&storage, session, &layout());
+    let own = Suffix {
+        session,
+        start: 0,
+        certified: 7,
+        end: 16,
+    };
+    let records = shard_store_with(named(), false, 4, (0, &[own]));
+    for n in 1..=8 {
+        drop(publish(&storage, &mut dev, &key(n), &[n; 40]).unwrap());
+        settle(&storage, &mut dev.volume, &dev.control);
+    }
+    serve(&storage);
+    let slot = {
+        let mut reader = storage.register().unwrap();
+        lookup(&mut reader, &key(1), 4).unwrap().id().slot_index()
+    };
+    let full = units(&storage).0;
+    let removal = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert!(
+        removal.unwrap().removed.is_some()
+            && matches!(&block_records(&dev.control, 8)[..],
+                [Record::Remove { identity, .. }] if identity.key == key(1)),
+        "premise: block 8 holds the removal of key 1 alone"
+    );
+    let counter = storage.start_capture(1024, true, 1024).unwrap();
+    settle(&storage, &mut dev.volume, &dev.control);
+    let mut host = client(&records);
+    let read = host
+        .read::<ShardRecord>(super::super::super::store::Key::Shard(shard()))
+        .unwrap();
+    let target = Own::of(read.value());
+    let mut possible = PossiblyNamed::new((shard(), session), layout(), Some(named()));
+    let published = entry_cap::publish_pass(
+        &storage,
+        &mut dev,
+        (&mut host, &mut possible),
+        (&read, target, Some(named())),
+        (session, counter),
+    );
+    assert_eq!(
+        (published.value().cut, published.value().ancestry.as_slice()),
+        (9, &[own][..]),
+        "premise: the record's cut stands above the own certified end"
+    );
+    let mut behind = |record: &ShardRecord| {
+        dev.volume.certify_to(certain_end(record, session));
+        serve(&storage);
+        let state = storage.slot_state(crate::storage::SlotIndex(slot));
+        (units(&storage).0, state.map(|(state, _)| state))
+    };
+    let held = behind(published.value());
+    let certified = certify(&mut host, &mut possible, (&published, target), 9).unwrap();
+    let returned = behind(certified.value());
+    assert_eq!(
+        (held, returned),
+        (
+            (full, Some(SlotState::Retired)),
+            (full + 1, Some(SlotState::Free))
+        ),
+        "the slot and its unit wait under the certified end 7 and the cut 9, and return at the certified end 9"
+    );
+    media.borrow_mut()[(DELTA + 8) as usize * IO_UNIT..][..IO_UNIT].fill(0);
+    drop(dev);
+
+    let mut card = Card::new(c_pair(), &a_holds_c_registered());
+    let seen = takeover(
+        &records,
+        &media,
+        (c_host(), &mut card, &stored_c()),
+        |storage, volume, control| {
+            load(volume, control);
+            assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
+            live(storage, volume);
+            [1, 2, 3, 4, 5, 6, 7, 8].map(|n| served(storage, volume, control, &key(n)))
+        },
+    );
+    let expected = [1, 2, 3, 4, 5, 6, 7, 8].map(|n| (n != 1).then(|| bytes(&key(n), &[n; 40])));
+    assert_eq!(seen, expected, "what keys 1 to 8 serve behind the load");
+}
+
 #[test]
 fn a_crash_behind_an_object_that_left_for_two_failed_reads_revives_it_not() {
     a_crash_behind_an_object_that_left(crate::bind::DeviceKind::Nvme, false);
