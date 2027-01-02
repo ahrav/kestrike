@@ -294,9 +294,26 @@ const OPTIONS: [Opt; 5] = [
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the
 /// same time can take this credit from a whole run, and a
-/// receipt given every event of another run as its own is not told from that run's. An `end`
+/// receipt given every event of another run as its own is not told from that run's, but for a
+/// release among its cases. An `end`
 /// event of a lane that wrote no `last_exit` names no exit event, so the receipt of such a
 /// lane's whole run is refused.
+/// Behind the role's end, a case that is a release by its declaration is held to its own run,
+/// and each of these is a reason: transcripts of the case of which one prints the release's
+/// line ahead of the selection's; a directory of the receipt that holds no word of the run, the
+/// one line of its file `invocation`, which the lane writes there and, as the member
+/// `invocation`, into each event the run appends to the log; a start event the case records, an
+/// observation of the two in the log or an exit event the case records that does not hold that
+/// word; and an entry that does not hold each of the two names once among the events the order
+/// judge reads, its `observed`, its `killed` and its `ready`, under `observed` and equal in
+/// every member, the ordinal among them, to the log's event. Where a receipt
+/// records such a release, an event of one of the two names that an entry of the receipt
+/// holds among those events, whichever case the entry records, is a reason as well where the
+/// log does not hold it as an observation of that entry's case, equal in every member, or
+/// where it does not hold that word; that reason is reported last of all, and only where the
+/// judgment leaves no other. A release of a lane that
+/// wrote no such word earns no credit: the judge refuses it by the file its directory lacks
+/// where the receipt passes the earlier checks, and by one of those checks otherwise.
 /// Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text
@@ -328,7 +345,8 @@ const OPTIONS: [Opt; 5] = [
 /// role's lines, is refused, though its run was whole. The rule holds the exit events the
 /// receipts record to each log and does not show that a role's transcripts came from the run of
 /// those events, so a receipt of another run that is given this run's start and exit events as
-/// its own is not told apart. Two runs whose recorded exit events equal each other in every
+/// its own is not told apart by it; a release among that receipt's cases is refused ahead of
+/// it, by the word of its run. Two runs whose recorded exit events equal each other in every
 /// member, as the same readings behind two boots of one host would give them, are told apart
 /// only by start events that differ or, within one log, by `end` events that differ. A profile
 /// that the receipts' own values
@@ -361,7 +379,9 @@ const OPTIONS: [Opt; 5] = [
 /// trusts the receipt's directory and the directory `observer` beside it as well: a receipt copied
 /// beside another run's files is held to those files, and a pair of transcripts copied beside a
 /// receipt that stands alone in its directory is credited where it prints what the receipt
-/// records.
+/// records. A release is credited only where the events its receipt names in the log hold the
+/// word of the run that its own directory holds: a writer who changes the log, or that word, as
+/// well as the receipt is not refused.
 ///
 /// # Errors
 ///
@@ -519,6 +539,11 @@ fn judged<E: fmt::Display, R: fmt::Display>(
             ));
         }
         reasons.extend(judgment.apart());
+        // An event of a release's name that the run did not log is the last reason of a
+        // judgment: it stands only where every other check left none.
+        if reasons.is_empty() {
+            reasons.extend(judgment.unlogged());
+        }
     }
     if !reasons.is_empty() {
         let reasons = Text::join("; ", &reasons);

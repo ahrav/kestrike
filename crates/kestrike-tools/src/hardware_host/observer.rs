@@ -1,7 +1,10 @@
 //! The observer log of one episode. Under an exclusive lock, [`Observer::append`] counts the log's
 //! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
 //! the number, and writes the event and a line feed behind the log's last byte; a log that holds
-//! text and does not end at a line boundary refuses the append, which then writes nothing. Every
+//! text and does not end at a line boundary refuses the append, which then writes nothing. An
+//! observer that was given the word of a run, by [`Observer::invoked`], writes that word into each
+//! event it appends from then on, as the member `invocation`; a field of that key in an append
+//! takes the word's place. Every
 //! open of the log waits on no FIFO and takes a regular file alone, and every read of it stops at
 //! the host module's budget of a log: a longer log is refused whole.
 
@@ -38,6 +41,9 @@ pub struct Observer {
     episode: Text,
     profile: Text,
     role: Text,
+    /// The word of the run that appends through this observer, and none for an observer that
+    /// appends for no run of a role, as the fault controller's.
+    invocation: Option<Text>,
     limit: Duration,
     /// The unlock of the log's descriptor, [`File::unlock`] from [`Observer::new`]; the field exists so
     /// that a case can make an unlock fail or be interrupted inside [`Observer::events`] and
@@ -244,9 +250,28 @@ impl Observer {
             episode: Text::from_os(episode),
             profile,
             role,
+            invocation: None,
             limit,
             unlock: File::unlock,
         }
+    }
+
+    /// This observer with `invocation` as the word of its run: each event it appends from then
+    /// on holds the word as its member `invocation`, but for an append whose `fields` hold a
+    /// member of that key, which takes the word's place as a field takes the place of any
+    /// member of its key. The hardware lane and the fault controller give no field of that
+    /// key, so the events of a run of the lane that hold the run's word are the ones it
+    /// appends behind a successful call of `Execution::invoke` (`hardware_run/role.rs`),
+    /// which gives the run its word. The hardware lane draws
+    /// one word for each
+    /// run of a role ahead of the role's first case and gives it to both observers of that run,
+    /// so the events of two runs of a
+    /// role under one episode differ in it, and the lane's judge holds a release's events to
+    /// the copy of the word that the lane writes into the run's directory.
+    #[must_use]
+    pub fn invoked(mut self, invocation: Text) -> Self {
+        self.invocation = Some(invocation);
+        self
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -319,7 +344,8 @@ impl Observer {
     /// `ordinal` is one past the count of nonblank lines after `\r\n` and a lone `\r` are normalized to
     /// `\n`;
     /// `monotonic_ns`, `wall_diagnostic` and `host` are read under the lock. The event holds `episode`,
-    /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
+    /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then `invocation` where the
+    /// observer holds the word of a run, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
     /// `json.dumps(event, sort_keys=True)` writes it, and a newline, written after the log's last byte,
     /// which ends a line or is absent. Behind the write this function unlocks through the log's descriptor,
@@ -506,6 +532,11 @@ impl Observer {
         event.insert("monotonic_ns", Value::Integer(Integer::from(monotonic)));
         event.insert("wall_diagnostic", Value::Float(wall));
         event.insert("host", Value::String(host));
+        if let Some(invocation) = &self.invocation {
+            event.insert("invocation", Value::String(invocation.clone()));
+        }
+        // A field takes the place of a member of its key, the run's word among them. No caller
+        // of the hardware lane or of the fault controller gives a field `invocation`.
         for (key, value) in fields.iter() {
             event.insert(key.clone(), value.clone());
         }

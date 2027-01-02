@@ -4,6 +4,22 @@
 //! custody line go out through [`answer`], so each is one line whatever its names, its failure's
 //! text and its custody text hold.
 //!
+//! A run of a role that reaches its first case has one word of its own. The execution draws it
+//! where it makes the role's lane, ahead of that case, writes it into the run directory as the
+//! file `invocation`, and gives it to the role's observer and to the lane's, so each event the
+//! run appends from then on holds it as `invocation`. A role that ends ahead of the making of
+//! its lane writes no word, and the `end` event of a role that ends ahead of its first case
+//! holds none; a write of the word that fails can leave the file in part or whole. The word is
+//! drawn there and not at the open
+//! of the run directory: such a role records no case, so the judge has no release of it to hold
+//! to a word, and the tree it writes stays the one that two recorded rows of the lane's
+//! commands hold whole (`tests/hardware_lane_command_recorded.json`): a `run` of an admitted
+//! role on an unsupported platform row, and a `sweep` of one provisioned role on such a row,
+//! each of which opens a run directory and ends ahead of any case. The
+//! judge's reads of a run's files (`hardware_lane/judge/run_files.rs`) take the word from that
+//! file and hold the events of a release to it, so the member's name and the file's are the
+//! judge's as well.
+//!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.
 
@@ -22,6 +38,7 @@ use crate::hardware_host::{System, host_facts};
 use crate::hardware_lane as hl;
 use crate::host_stop::{Delivered, Disk, Files, Links, Record, within};
 use crate::json::{self, Integer, Object, Value};
+use crate::kani::run::{Clock as _, HostClock};
 use crate::process::Interrupt;
 use crate::python::{repr, say};
 use crate::test_run::{self, Stop, build};
@@ -333,7 +350,8 @@ impl<'a> Execution<'a> {
     }
 
     /// `cases` runs each case of the role in order and saves the receipt behind each. It stops ahead of
-    /// a case once a signal stands and behind the first case that fails the role.
+    /// a case once a signal stands and behind the first case that fails the role. Ahead of the
+    /// first case it makes the role's lane and gives the run its word, by [`Execution::new_lane`].
     fn cases(&mut self, executable: &Path) -> Result<(), Ending> {
         let declared: Vec<Value> = cases(self.role()).to_vec();
         for case in &declared {
@@ -367,6 +385,11 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    /// `new_lane` makes the lane of the role's cases, ahead of the first of them, and gives the
+    /// run its word, by [`Execution::invoke`]: the lane's observer holds the same word as the
+    /// role's, so every event of the run from its first case on holds it. A lane that cannot be
+    /// made, and a word that cannot be drawn or written, each end the role with no
+    /// case run.
     fn new_lane(&mut self) -> Result<Lane<'a, System>, Halt> {
         let role = Role::new(
             &self.args.episode,
@@ -382,7 +405,15 @@ impl<'a> Execution<'a> {
             };
             Lane::new(&host, role, self.interrupt, System)
         });
-        role.map_err(|error| self.faulted(Text::from(error.to_string())))
+        let mut lane = role.map_err(|error| self.faulted(Text::from(error.to_string())))?;
+        let invocation = self.invoke().map_err(|error| {
+            self.faulted(text!(
+                "the word of the role's run cannot be drawn or written: ",
+                error.to_string()
+            ))
+        })?;
+        lane.observer = lane.observer.clone().invoked(invocation);
+        Ok(lane)
     }
 
     /// The run directory as a save names it, and none where the run has no directory:
@@ -399,6 +430,35 @@ impl<'a> Execution<'a> {
             self.directory = Some(Disk.open_directory(dir, Links::Refuse)?);
         }
         Ok(self.directory.as_ref().map(within))
+    }
+
+    /// `invoke` gives this run its word and returns it: the 32 hexadecimal digits of the
+    /// crate's draw of a run's id, from the kernel's random source. It writes the word and a
+    /// line feed into a new regular file `invocation` of the run directory this execution
+    /// holds, by [`created`], and then gives the word to the role's observer, which writes it
+    /// into each event it appends from then on, the role's `end` event among them. The file is
+    /// written first, so no event holds a word that the directory lacks. The lane makes a run
+    /// directory for one run alone, so an entry that stands at the file's name fails the write
+    /// and is left as it is. The judge's reads of a run's files take the word from this file
+    /// and hold each event of a release to it.
+    ///
+    /// # Errors
+    ///
+    /// `invoke` returns the error of the directory's open, of the draw and of [`created`], and
+    /// an error of the kind `NotFound` for a run with no directory; the role's observer then
+    /// holds no word.
+    fn invoke(&mut self) -> io::Result<Text> {
+        let run = self.run_directory()?;
+        let run = run.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let invocation = HostClock.invocation()?;
+        created(
+            &run.join("invocation"),
+            format!("{invocation}\n").as_bytes(),
+        )?;
+        let invocation = Text::from(invocation);
+        let observer = self.prepared.observer.clone();
+        self.prepared.observer = observer.invoked(invocation.clone());
+        Ok(invocation)
     }
 
     /// `save` sets the hardware section's `first_failure` and, where the run has a directory,
@@ -436,12 +496,7 @@ impl<'a> Execution<'a> {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
-        let created = OpenOptions::new().write(true).create_new(true).open(&new);
-        let filled = |mut file: File| {
-            file.write_all(written.as_bytes())
-                .and_then(|()| close(file))
-        };
-        let saved = created.and_then(filled);
+        let saved = created(&new, written.as_bytes());
         let saved = saved.and_then(|()| fs::rename(&new, run.join("receipt.json")));
         if saved.is_err() {
             let _ = fs::remove_file(&new);
@@ -598,6 +653,19 @@ impl From<Halt> for Ending {
     fn from(Halt(code): Halt) -> Self {
         Self::Halt(code)
     }
+}
+
+/// `created` writes `bytes` into a new regular file at `path`, which it creates exclusively, so
+/// an entry that stands at the name is not opened, and closes the file with the close checked.
+/// It syncs nothing.
+///
+/// # Errors
+///
+/// `created` returns the error of the create, the write or the close, and leaves what it made
+/// at the name.
+fn created(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let file = OpenOptions::new().write(true).create_new(true).open(path);
+    file.and_then(|mut file| file.write_all(bytes).and_then(|()| close(file)))
 }
 
 /// `answer` writes `line` and a line feed through [`say`] and flushes `out`. `say` escapes each

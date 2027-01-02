@@ -488,7 +488,9 @@ fn past_the_limit() -> u64 {
 /// and the cause, and the case records a null mappings and no command, no start and no exit. The
 /// same holds where the case names no input and the path comes from its role's environment alone.
 /// The lane lists the case through the stand-in ahead of its read of the file, so the mark tells
-/// a run of the case from a listing.
+/// a run of the case from a listing. The lane gives a run its word ahead of the preparation of
+/// its first case and not where a case starts, so the run directory of each unstarted case
+/// holds the file `invocation` beside the receipt, one line of text.
 #[test]
 fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run() {
     let past = past_the_limit();
@@ -526,6 +528,15 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
         for unrecorded in ["command", "start", "exit"] {
             assert_eq!(case.get(unrecorded), None, "{named_by}: {unrecorded}");
         }
+        let receipt = ran.receipt_path();
+        let run = receipt.parent().expect("the receipt stands in a directory");
+        let word = fs::read_to_string(run.join("invocation"));
+        let word = word.unwrap_or_else(|error| panic!("{named_by}: the run's word: {error}"));
+        let line = word.strip_suffix('\n').filter(|line| !line.is_empty());
+        assert!(
+            line.is_some_and(|line| !line.contains('\n')),
+            "{named_by}: the run's word is one line: {word:?}"
+        );
     };
     unstarted(state.lane(reset.profile, &[]), "the case's input");
     let role = at(
