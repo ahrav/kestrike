@@ -1,9 +1,8 @@
 //! The cases hold the three measuring tools of the device kind `io2-served`, and the directory of the hosted
 //! adapter, to the files that the kind's workload file lists under `inputs`. They read the list through the
 //! workload reader, from the workload file of the checkout they run in, which [`WORKLOAD`] alone names.
-//! They read the paths of the list and compare no row's digest with its file. The scan opens no file
-//! outside the three directories: of the tools crate's other sources it asks only whether a file stands at a
-//! path.
+//! They read the paths of the list and compare no row's digest with its file. [`scan`] opens no file: of the
+//! tools crate's other sources it asks only whether a file stands at a path.
 //!
 //! Of the adapter's directory, [`ADAPTER`], the cases read the name and the kind of each entry at every
 //! depth and hold the regular files to the paths of the list, both ways; [`adapter_held`] states what
@@ -1211,7 +1210,7 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
 /// Each regular file that stands under the adapter's directory of the checkout, at any depth, and is no
 /// test file has a row in the list of the checkout's workload file; each row below the directory names a
 /// regular file that stands there and is no test file; and no line of a file with such a row holds the text
-/// `fixture`, or the text `_tests` behind no gate line. No entry under the directory is of another
+/// `fixture`, or the text `_tests` directly behind no gate line. No entry under the directory is of another
 /// kind than a regular file or a directory, and the root of the end-to-end program, which the cache
 /// crate's manifest names, is a regular file of the directory with a row. A case that walks the three tool
 /// directories alone passes a measuring file that is added here with no row, a case that compares the count

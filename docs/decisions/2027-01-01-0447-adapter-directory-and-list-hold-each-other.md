@@ -128,19 +128,18 @@ stand ahead of the FIFO. Two opens with no other event between them can read as 
 count of 0 says nothing of another file, and nothing of the helper's call behind the FIFO. The
 watch and the FIFO are made by the module of the measuring tools' cases, so the three blocks of
 the link's case that use that module are built where it is built, on 64-bit Linux for x86-64 and
-aarch64. The third assertion of the link's case, on the FIFO, is one of them: it is built where
-the two watch blocks are built, and on another Linux target it is not built. Where the blocks are
-built, a host that gives no watch is named on standard error where the error is one that the
-module's `held` takes (`ENOSYS`, `EMFILE`, `ENFILE`, `ENOMEM` or `ENOSPC`), and any other error ends
-the case. On another target the three blocks are not built, and nothing says so. A run without a
-watch counted nothing: it is no count of 0.
+aarch64. The assertion of the link's case, on the FIFO, is one of them: it is built where the two
+watch blocks are built, and on another Linux target it is not built. Where the blocks are built, a
+host that gives no watch is named on standard error where the error is one that the module's `held`
+takes (`ENOSYS`, `EMFILE`, `ENFILE`, `ENOMEM` or `ENOSPC`), and any other error ends the case. On
+another target the three blocks are not built, and nothing says so. A run without a watch counted
+nothing: it is no count of 0.
 
 The cases of that file that plant a tree hold each rule to a wrong form:
 
 - `a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_target_is_not_read`
   the walk that takes every entry that is no directory as a file, the helper that admits a
-  listed link where its target has a row as well, the walk that turns links alone away, and the
-  helper that reads a listed path and throws the text away;
+  listed link where its target has a row as well, and the walk that turns links alone away;
 - `a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names`
   the comparison with no floor, in the two helpers and in the function that the checkout's case
   calls;
