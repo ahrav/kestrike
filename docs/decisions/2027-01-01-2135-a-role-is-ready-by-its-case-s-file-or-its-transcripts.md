@@ -5,18 +5,21 @@ one source rules a case at a time. The lane names each case a file in
 `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the run's directory, beside
 the case's two transcripts. The lane makes no file there. Each turn of
 the readiness search looks first at that path, at the entry itself,
-until a look opens a regular file there: the lane holds that file from
-its first open that succeeds and reads it alone, whatever stands at the
-path later, until it has found the line.
-While no entry stands there, the search reads the two transcripts, where
-the role's `ready` string counts anywhere; a string found there counts
-only where a second look at the path, made behind the read, still shows
-no entry. From the first look that finds an entry, the transcripts count
-for nothing, and the role's readiness is a whole line of the file, ended
-by a line feed, that opens with the string. A look that fails by another
-error than a missing entry shows neither: it latches nothing, its turn
-counts no string of a transcript, and a string found ahead of it waits
-for the next turn's look. The file's rule latches:
+until a look shows an entry there. From then on the lane reads that
+entry and no other: each turn opens the path, takes the file it opened
+only where that is a regular file with the device and inode of the
+entry that the look showed, and neither of the case's two transcripts,
+reads it on from where its last turn ended, and closes it. The lane
+holds no descriptor of the file between two turns.
+While no look has shown an entry, the search reads the two transcripts,
+where the role's `ready` string counts anywhere; a string found there
+counts unless a second look at the path, made behind the read, shows an
+entry. From the first look that shows an entry, of whatever kind, the
+transcripts count for nothing, and the role's readiness is a whole line
+of the file, ended by a line feed, that opens with the string. A look
+shows an entry or shows none, and a look that fails shows none, as a
+missing entry does: its turn reads the transcripts, and a string counts
+on that turn. The file's rule latches:
 it holds for the rest of the case, also where the entry is gone again.
 `Search` of
 `crates/kestrike-tools/src/hardware_run/supervise.rs` holds the switch,
@@ -72,11 +75,21 @@ any output that could match the string, its own and that of a program
 it starts, since a turn that found the string in a transcript ahead of
 the file has noted the readiness; and it appends
 whole lines to the file it made, and neither writes it over, nor puts
-another file in its place, nor removes it, since the lane holds the file
-from its first open that succeeds and reads on from where its last turn
-ended, within the budget of a
-transcript. The lane cannot see a file that was made and gone between
-two of its looks, and it reads such a case from its transcripts.
+another file in its place, nor removes it, since the lane reads the
+entry that its first look showed, by that entry's device and inode, on
+from where its last turn ended, within the budget of a transcript.
+Another file at the path is not read, one of the case's own transcripts
+that stands there by a hard link among them, and its case is then never
+ready. A file that was removed gives its device and its inode's number
+free: a later file at the path that gets them is read from the kept
+place, so past its own first bytes, and its line counts for this case
+and for no other. The lane reads two cases from their transcripts
+although a file stood: one whose file was made and gone between two of
+its looks, and one whose file stood while a look failed, where a
+transcript's line was counted on that turn and the look that shows the
+file later takes nothing back. A role's string is no part of the
+variable's name, which a case that prints its environment writes to its
+transcript.
 
 The manifest check refuses a case or a role's `env` that names the
 variable, as it refuses the two other names the lane sets. The rows of
@@ -91,7 +104,11 @@ run's new directory holds nothing unless a program put it there; the
 run's directory stays at its path from the start of a case to its end,
 and the lane, which makes it and moves nothing of it, does not see it
 moved, so a path that is gone with its directory reads as a file that
-was never made; and the cases run over a child of the test executable and
+was never made; where the lane cannot read the device and inode of one of
+a case's transcripts at the case's start, no file gives that case a
+readiness; a turn that cannot open the file, as where no descriptor is
+free, reads nothing of it, also on the last read of a case; and the cases
+run over a child of the test executable and
 a shell stand-in, with nothing run on hardware.
 
 Older entries that this decision touches, each with its sentence as it
@@ -133,10 +150,9 @@ stands there and one line on what is different now:
   > and the host reservation's open of its lock file, of
   > [the decision on the reservation's lock](2026-12-31-1720-reservation-lock-opens-without-a-wait.md).
 
-  Different now: seven. The look of the readiness search opens a case's
-  readiness file with such flags and a look at the descriptor of its
-  own, stands in that row as the seventh, and has its case that calls
-  the helper.
+  Different now: nothing in its count. The readiness search's read of a
+  case's readiness file is one more read of a run's file through that
+  opener, and the six opens stay six.
 
 Rejected:
 

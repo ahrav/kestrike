@@ -4052,7 +4052,8 @@ observer log is named, it appends the role's `ready` event to the log, and a
 role that names this one under `after` starts its case behind that event.
 The lane names each case one file, in `KESTRIKE_HARDWARE_READY`:
 `<stem>.ready` of the run's directory, beside the case's `<stem>.stdout`
-and `<stem>.stderr`. The
+and `<stem>.stderr`. A role's `ready` string is no part of that variable's
+name, which a case that prints its environment writes to its transcript. The
 lane makes no file there. The run's directory stays at its path from the
 start of a case to its end: the lane makes it and moves nothing of it, and
 it does not see it moved, so a path that is gone with its directory reads
@@ -4071,25 +4072,40 @@ case makes its file ahead of any output that could match the string, its own
 and that of a program it starts, and appends its line once its own checks
 hold: a turn that found the string in a transcript ahead of the file has
 noted the readiness, and a file made behind that turn takes nothing back.
-The lane holds the file from its first open that succeeds and reads on from
-it at every later turn, from where its last turn ended and within the
-budget of a transcript, until it has found the line; what stands at the path
-behind that open is not read. So a case appends whole lines to the
+From the first look that shows an entry at the path the lane reads that
+entry and no other. Each turn opens the path, takes the file it opened only
+where that is a regular file with the device and inode of the entry that the
+look showed, reads it on from where its last turn ended, within the budget
+of a transcript, and closes it: the lane holds no descriptor of it between
+two turns. So a case appends whole lines to the
 file it made, and neither writes it over, nor puts another file in its
-place, nor removes it. The lane cannot see a file that was made and gone
-between two of its looks, and it reads such a case from its transcripts.
+place, nor removes it. Another file at the path is not read, and its case is
+then never ready, since no line of a transcript counts behind the first
+entry either. A file that was removed gives its device and its inode's
+number free: a later file at the path that gets them is read from the place
+the lane kept, so past its own first bytes, and its line counts for this
+case and for no other. The lane reads two cases from their transcripts
+although a file stood: one whose file was made and gone between two of its
+looks, and one whose file stood while a look failed, where a transcript's
+line was counted on that turn and the look that shows the file later takes
+nothing back.
 A case that moves the print of its milestone to the file keeps on its
 transcript each line that the manifest names among its `witnesses`: the lane
 counts a case's witnesses in its two transcripts and reads none from the
 file. A file past the budget gives no readiness, and neither does a
 link or another entry that is no regular file; the transcripts give none
-then either. The lane searches the two transcripts for the string, anywhere
-in them, only while no entry stands at the path, which is how each case of
-the committed manifest gives its readiness. A turn looks at the path ahead
-of that search and once more behind a string it finds: the string counts
-where both looks show no entry, it is dropped where a look finds one, and
-where the second look fails it waits for the next turn's look; a turn whose
-first look fails reads no transcript. The limit: a program that a case
+then either. Neither does one of the case's own two transcripts at the path,
+as by a hard link: the lane reads a file only where it is shown to be
+neither of them, by the device and inode of the two that it holds from the
+case's start, and where it could not read those it reads no file. The lane
+searches the two transcripts for the string, anywhere
+in them, only while no look has shown an entry at the path, which is how
+each case of the committed manifest gives its readiness. A turn looks at the
+path ahead of that search and once more behind a string it finds. A look
+shows an entry or shows none, and a look that fails shows none: the string
+counts on that turn unless the second look shows an entry, so a case that
+makes no file is read on each turn, and on the last read behind its exit or
+its stop, from the bytes that stand then. The limit: a program that a case
 starts inherits the variable and can write the file on purpose, and the
 lane's start does not look at the path, where a run's new directory holds
 nothing unless a program put it there. For a case that makes it, the file
