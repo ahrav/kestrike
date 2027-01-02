@@ -3,8 +3,9 @@
 //!
 //! A standing series holds the row's condition on every record. A returning series holds it for a phase, clears it for
 //! a phase and holds it again. A flipping series holds and clears it in turn. The census takes a row's shape from the
-//! row's operator, source, signal, window and `again` count and from whether its control ends on an entry withdrawn for
-//! a store regression. It names no row, so a row that joins the catalog is walked as it stands, and a row whose
+//! row's operator, source, signal, window and `again` count and, for a row over the withdrawal or the watermark of an
+//! entry, from whether its control fires it on an entry withdrawn for a store regression. A withdrawn entry beside
+//! another signal changes no count. It names no row, so a row that joins the catalog is walked as it stands, and a row whose
 //! operator has no series here fails the case. It reads the fields from the catalog's JSON and the entry from the
 //! control's last record, and asks the evaluator for none of them, so a field that the evaluator misreads can move
 //! the firings and never the expected count, which stays where the catalog puts it. Some misreadings move no count over
@@ -15,7 +16,7 @@
 //! whatever their count.
 //!
 //! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
-//! through the one keyed by the activated tenure, and an `above` row of the report and a row whose control ends on an
+//! through the one keyed by the activated tenure, and an `above` row of the report and a row that its control fires on an
 //! entry withdrawn for a store regression through the one keyed by the tenure as read. A row over `entries.ended_exit`
 //! compares the exit's tenure and operation with those it last fired on. The later tenure of a returning series is
 //! activated and carries its own ended exit, so each of the four reads another key there. A returning series of such a
@@ -37,6 +38,7 @@ use super::{
     retime, row, row_at, validate, with_value,
 };
 use crate::failover::report::{Recovery, RecoveryNext, VolumeEntry};
+use crate::failover::serving::State;
 use crate::net::ownership::ActivatedEpoch;
 
 /// What a row fires once for, over a condition that starts, ends and starts again.
@@ -94,9 +96,13 @@ const ACCOUNT: &str = "entries.retention.";
 /// The entry parts whose fields a row reads once a tenure or once an ended exit, whatever its operator.
 const ONCE: [&str; 2] = [ACCOUNT, "entries.ended_exit."];
 
+/// The steps that a row's `control` or `clean` name selects, as [`controls::history`] gives them.
+type History<'h> = dyn Fn(&Value, &str) -> Vec<Step> + 'h;
+
 /// What the census reads of a row, each field from the row's JSON.
 struct Shape<'r> {
     row: &'r Value,
+    history: &'r History<'r>,
     op: &'r str,
     signal: &'r str,
     /// The window of a row that counts reports, and the window of a row that counts microseconds.
@@ -116,6 +122,10 @@ struct Shape<'r> {
 
 impl<'r> Shape<'r> {
     fn of(row: &'r Value) -> Self {
+        Self::over(row, &controls::history)
+    }
+
+    fn over(row: &'r Value, history: &'r History<'r>) -> Self {
         let signal = row["signal"].as_str().unwrap();
         let op = row["condition"]["op"].as_str().unwrap();
         let (reports, us) = (
@@ -125,7 +135,10 @@ impl<'r> Shape<'r> {
         let stated = (row.get("again")).map_or(1, |again| again["reports"].as_u64().unwrap());
         let above = op == "above" && row["source"] == "report";
         let per = match (op, stated) {
-            _ if above || ONCE.iter().any(|part| signal.starts_with(part)) || regressed(row) => {
+            _ if above
+                || ONCE.iter().any(|part| signal.starts_with(part))
+                || regressed(row, history) =>
+            {
                 Per::Tenure
             }
             ("delta", 0) => Per::Rise,
@@ -134,9 +147,14 @@ impl<'r> Shape<'r> {
         let window = us.map(|us| us / STEP + 1).or(reports).unwrap();
         let whole = us.is_none_or(|us| us % STEP == 0);
         assert!(whole, "{}: a window of no whole number of steps", row["id"]);
-        let again = if stated > 1 && leaves(row) { 1 } else { stated };
+        let again = if stated > 1 && leaves(row, history) {
+            1
+        } else {
+            stated
+        };
         Self {
             row,
+            history,
             op,
             signal,
             reports,
@@ -225,7 +243,7 @@ impl<'r> Shape<'r> {
     fn compose(&self, shows: &[Shows]) -> Vec<Input> {
         let (row, op) = (self.row, self.op);
         let last = |history: &str| {
-            let mut steps = controls::history(row, row[history].as_str().unwrap());
+            let mut steps = (self.history)(row, row[history].as_str().unwrap());
             steps.pop().unwrap()
         };
         let counts = ["delta", "flat"].contains(&op);
@@ -345,8 +363,8 @@ impl<'r> Shape<'r> {
 /// the run at once: a field of the filter, read in the record or in its one entry or zone part, holds no value of it.
 /// A twin whose last record holds more entries or parts than one fails the case, since the series that leaves the
 /// filter could then be another one than the series that fires on the control.
-fn leaves(row: &Value) -> bool {
-    let twin = controls::history(row, row["clean"].as_str().unwrap());
+fn leaves(row: &Value, history: &History<'_>) -> bool {
+    let twin = history(row, row["clean"].as_str().unwrap());
     let inputs = accepted(&row["id"], &twin);
     let Some(Input::Record { view, .. }) = inputs.last() else {
         return false;
@@ -371,17 +389,27 @@ fn leaves(row: &Value) -> bool {
     })
 }
 
-/// Whether the last record of the row's control holds an entry withdrawn for a store regression. Each such withdrawal
-/// pages once, so the row fires once a tenure, where a row over the same field whose control holds another withdrawal
-/// fires at each start of its condition.
-fn regressed(row: &Value) -> bool {
-    let control = controls::history(row, row["control"].as_str().unwrap());
+/// The signals whose rows page an entry withdrawn for a store regression once a tenure.
+const WITHDRAWN: [&str; 2] = ["withdrawal", "watermark"];
+
+/// Whether the row's own signal is a withdrawal's and the entry that fires it, in the last record of its control, is
+/// withdrawn for a store regression. Each such withdrawal pages once, so the row fires once a tenure. A row over the
+/// same field whose control holds another withdrawal fires at each start of its condition, and so does a row over
+/// another signal beside which an entry is withdrawn.
+fn regressed(row: &Value, history: &History<'_>) -> bool {
+    let signal = row["signal"].as_str().unwrap();
+    let part = signal.strip_prefix("entries.");
+    let Some(part) = part.filter(|part| WITHDRAWN.contains(part)) else {
+        return false;
+    };
+    let control = history(row, row["control"].as_str().unwrap());
     let inputs = accepted(&row["id"], &control);
     let Some(Input::Record { view, .. }) = inputs.last() else {
         return false;
     };
+    let values = row["condition"]["values"].as_array().unwrap();
     let mut entries = view["entries"].as_array().into_iter().flatten();
-    entries.any(|entry| entry["withdrawal"] == "regression")
+    entries.any(|entry| values.contains(&entry[part]) && entry["withdrawal"] == "regression")
 }
 
 /// Moves `entry` to its shard's next tenure, and its ended exit with it.
@@ -397,7 +425,11 @@ fn next_tenure(entry: &mut VolumeEntry) {
 /// The line of `row`, its firings over each of its series, and the refusal of each series that its shape refuses,
 /// [`Over::Cut`] among them, which the line leaves out.
 fn walk(row: &Value) -> (String, Vec<String>) {
-    let shape = Shape::of(row);
+    walk_over(row, &controls::history)
+}
+
+fn walk_over(row: &Value, history: &History<'_>) -> (String, Vec<String>) {
+    let shape = Shape::over(row, history);
     let counts: Vec<(Over, Vec<Fired>)> = (shape.series().iter())
         .map(|&over| (over, shape.fired(&shape.shows(over))))
         .collect();
@@ -436,37 +468,96 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
 }
 
-/// A withdrawal row's count comes from the entry of its control, whatever the row's id: each shipped row over
-/// `entries.withdrawal` walks under another one's id as under its own. `withdrawn-regression`, whose control holds an
-/// entry withdrawn for a store regression, fires once over a hold that returns inside one tenure and again in a later
-/// one. The two rows whose controls hold another withdrawal fire at each return that fills their window.
+/// How the line of a row over reports ends, whose condition stands in one record: `once` for a row that fires once a
+/// tenure, and else for one that fires at each start of its condition. A flipping series shows one record that holds
+/// and one that clears in turn, over four windows and twelve records at the least, and no flip fills a window of more
+/// reports than one.
+fn counts(row: &Value, once: bool) -> String {
+    let window = row["window"]["reports"].as_u64().unwrap();
+    let flips = (4 * window).max(12) / 2;
+    match (once, window) {
+        (true, _) => format!("Standing 1, Returning 1, Across 2, Flipping 1 of {flips}"),
+        (false, 1) => format!("Standing 1, Returning 2, Flipping {flips} of {flips}"),
+        (false, _) => format!("Standing 1, Returning 2, Flipping 0 of {flips}"),
+    }
+}
+
+/// A withdrawal row's count comes from the entry of its control, whatever the row's id and the control's name: each
+/// shipped row over `entries.withdrawal` walks under another one's id, and with its own control under the name of that
+/// one's, as it does under its own. `withdrawn-regression`, whose control holds an entry withdrawn for a store
+/// regression, fires once over a hold that returns inside one tenure and again in a later one. The two rows whose
+/// controls hold another withdrawal fire at each return that fills their window, and so does one of them over a window
+/// of one report more.
 #[test]
 fn a_withdrawal_row_s_count_comes_from_its_control_s_entry_under_any_id() {
     let catalog = catalog();
-    for (id, other, counts) in [
+    let longer = edited("withdrawn-unverified", "window", "reports", 31);
+    for (own, other, once) in [
         (
-            "withdrawn-regression",
+            row(&catalog, "withdrawn-regression"),
             "hold-no-holder-serving",
-            "Standing 1, Returning 1, Across 2, Flipping 1 of 6",
+            true,
         ),
         (
-            "withdrawn-unverified",
+            row(&catalog, "withdrawn-unverified"),
             "withdrawn-regression",
-            "Standing 1, Returning 2, Flipping 0 of 60",
+            false,
         ),
+        (longer, "withdrawn-regression", false),
         (
-            "hold-no-holder-serving",
+            row(&catalog, "hold-no-holder-serving"),
             "withdrawn-regression",
-            "Standing 1, Returning 2, Flipping 6 of 6",
+            false,
         ),
     ] {
-        let mut row = row(&catalog, id);
-        for name in [id, other] {
-            row["id"] = name.into();
-            let (line, refusals) = walk(&row);
-            assert_eq!(refusals, [""; 0], "{id} under the id {name}");
-            assert!(line.ends_with(counts), "{id} under the id {name}: {line}");
+        let (line, refusals) = walk(&own);
+        assert_eq!(refusals, [""; 0]);
+        assert!(line.ends_with(&counts(&own, once)), "{line}");
+        let (id, control) = (
+            own["id"].as_str().unwrap(),
+            own["control"].as_str().unwrap(),
+        );
+        let (mut under, named) = (own.clone(), row(&catalog, other)["control"].take());
+        (under["id"], under["control"]) = (other.into(), named.clone());
+        let history = |row: &Value, name: &str| {
+            let name = if named == name { control } else { name };
+            controls::history(row, name)
+        };
+        let (renamed, refusals) = walk_over(&under, &history);
+        assert_eq!(refusals, [""; 0], "{id} under the id {other}");
+        assert_eq!(renamed.replacen(other, id, 1), line, "under the id {other}");
+    }
+}
+
+/// An entry withdrawn for a store regression changes the count of no row over another signal: `owner-unstarted`, which
+/// reads a count of the host, with such an entry on the report that holds it and none on the clean one, and
+/// `registrant-foreign`, which reads another field of that entry. Each fires at each start of its condition.
+#[test]
+fn a_withdrawn_entry_beside_another_signal_changes_no_count() {
+    let beside = |row: &Value, name: &str| {
+        let mut steps = controls::history(row, name);
+        let Some(Step::Report { entries, .. }) = steps.last_mut() else {
+            panic!("{}: a control that ends on no report", row["id"]);
+        };
+        if !name.ends_with(".clean") {
+            if entries.is_empty() {
+                entries.push(controls::owner());
+            }
+            (entries[0].serving, entries[0].flip) = (Some(State::Withdrawn), false);
+            entries[0].withdrawal = controls::withdrawn_regression().fault;
         }
+        steps
+    };
+    for id in ["owner-unstarted", "registrant-foreign"] {
+        let row = row(&catalog(), id);
+        let own = walk(&row);
+        assert!(own.0.contains("Standing 1, Returning 2, "), "{}", own.0);
+        assert_eq!(
+            walk_over(&row, &beside),
+            own,
+            "{id} beside a withdrawn entry"
+        );
+        assert_eq!(own.1, [""; 0]);
     }
 }
 

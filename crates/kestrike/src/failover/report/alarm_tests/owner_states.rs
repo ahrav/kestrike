@@ -390,7 +390,7 @@ fn the_regression_row_fires_for_each_withdrawn_tenure_of_a_run() {
     assert_eq!(on, at, "a second withdrawn tenure fires of its own");
     let apart = [withdrawn(2), tenure(4, State::Serving, None), withdrawn(6)];
     let (on, at) = firing_times(&regression, &apart);
-    assert_eq!(on, [at[0], at[2]], "a serving tenure ends the run");
+    assert_eq!(on, [at[0], at[2]], "a serving tenure between the two");
     let late = [withdrawn(2), withdrawn(4), withdrawn(2)];
     let (on, at) = firing_times(&regression, &late);
     assert_eq!(on, [at[0], at[1]], "a late report of the first withdrawal");
@@ -462,7 +462,8 @@ fn fired_over(catalog: &Value, stretches: &[Option<VolumeEntry>]) -> Vec<(String
 /// With a deferred registrant's label on each entry `registrant-foreign` fires as well, once for the run of both
 /// tenures. Two serving tenures under the same label stay one run of the client's alarm: the row of the label fires
 /// once, and a clear or unread watermark fires nothing. A tenure withdrawn behind such a serving entry fires for its
-/// withdrawal, whether or not the serving entry was the same tenure's.
+/// withdrawal, whether or not the serving entry was the same tenure's. With one report for each of the two withdrawn
+/// tenures each report fires the row at its own instant.
 #[test]
 fn each_of_two_withdrawn_tenures_pages_under_each_watermark_and_no_other_count_moves() {
     let catalog = catalog();
@@ -501,6 +502,9 @@ fn each_of_two_withdrawn_tenures_pages_under_each_watermark_and_no_other_count_m
                 "{watermark:?}, {registrants:?}, {tenures:?}"
             );
         }
+        let adjacent = [2, 4].map(|epoch| report(of_tenure(epoch, regressed, watermark)));
+        let (on, at) = firing_times(&row(&catalog, pages), &adjacent);
+        assert_eq!(on, at, "{watermark:?}: one report each, at its own instant");
     }
 }
 
@@ -560,6 +564,30 @@ fn a_parted_withdrawal_pages_once_under_each_watermark_and_a_serving_entry_at_ea
         }
     }
     assert!(refused.is_empty(), "{}", refused.join("\n"));
+}
+
+/// A run that opens on a withdrawal the row has fired on fires at its next entry of the series. Under a label of the
+/// client's alarm one withdrawal, a report with no entry, the same withdrawal again and a later tenure's serving entry
+/// fire the row at the first report and at the last. A row whose returned withdrawal spent the start of its run would
+/// call nobody for the next owner's alarm, and one that fired on it again would page one withdrawal twice.
+#[test]
+fn a_run_that_opens_on_a_fired_withdrawal_pages_at_the_serving_entry_behind_it() {
+    let catalog = catalog();
+    for (watermark, id) in [
+        (Watermark::Log, "store-regression"),
+        (Watermark::Namespace, "store-instance-change"),
+    ] {
+        let withdrawn = || report(of_tenure(2, Some(Withdrawal::Regression), watermark));
+        let omitted = Step::Report {
+            host: 1,
+            state: Box::new(controls::host_state()),
+            entries: Vec::new(),
+        };
+        let serving = report(of_tenure(4, None, watermark));
+        let steps = [withdrawn(), omitted, withdrawn(), serving];
+        let (on, at) = firing_times(&row(&catalog, id), &steps);
+        assert_eq!(on, [at[0], at[3]], "{id}");
+    }
 }
 
 #[test]

@@ -138,14 +138,20 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   the Action's escalation stands. For a `log` taken from the field, apply the later-read rules below: a read that
   shows nothing of the log is not an end. For other alarms record the end, subject to the exceptions below. For
   `withdrawn-regression`, an exception to that rule, no later read is an end.
-  Record each later read with its report's writer host, writer boot and sequence. The evaluator fires the row
+  Record each later read with its report's writer host, writer boot and sequence. A second page of this alarm for
+  the same host, shard and volume shows no second withdrawal by itself: one firing can be delivered twice, and two
+  evaluations started apart each fire for one withdrawal. Compare the two reports that raised the pages. Two
+  firings of this row and series whose reports show two values of `entries.tenure` are two withdrawals for a store
+  regression: take the second through this step by the report that raised it. Where the reports do not show two
+  tenures, one of them unread among these cases, route the second page as a repeat of the first, and record what
+  kept the tenure unread. The reference evaluator fires the row
   once for each `entries.tenure` at which the accepted reports of one host read, in the entry for the same shard
   and volume, `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, also where
-  reports between them leave that entry out or read another value there. So a second page is a second withdrawal
-  for a store regression, at another tenure, and no repeat of the first page: take it through this step by the
-  report that raised it. A later report that shows the first withdrawal again brings no page. `store-regression`
-  and `store-instance-change` fire once for each such tenure as well, also inside a run that began on their own
-  label: there a second page of one tenure can be the client's alarm first and the withdrawal behind it. Where a
+  reports between them leave that entry out or read another value there, and a later report that shows the first
+  withdrawal again brings no firing. For a tenure whose entry reads `entries.withdrawal` `regression` it fires
+  `store-regression` once where `entries.watermark` reads `regression`, `checkpoint` or `log`, and
+  `store-instance-change` once where it reads `namespace`, also inside a run that began on the client's own
+  alarm: there a second firing at one tenure can be the client's alarm first and the withdrawal behind it. Where a
   later report shows the label at another `entries.tenure`, record that entry's `entries.tenure` and
   `entries.watermark` as well. If the report lacks that withdrawal, record what the entry reads or that the report
   holds no entry of the series, and that the read shows no repair of the store. In step G2 open the procedure the

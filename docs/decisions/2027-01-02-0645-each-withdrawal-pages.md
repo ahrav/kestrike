@@ -32,16 +32,30 @@ names for the watermark label:
 **What stays.** An entry that serves under the client's alarm, leaves and comes
 back pages at each start of its run. A run that opens on a withdrawal that has
 paged raises nothing, so its start stays for a serving entry behind it: the
-withdrawal's silence takes no page from the next owner's alarm.
+withdrawal's silence takes no page from the next owner's alarm. The page comes at
+the report of that serving entry, one report or more behind the withdrawal's.
 
 **The census of the catalog gives way at this row.** Three readers of three makers
 ruled on 2027-01-02 that the older clause stands in every history. The census
 record gave every row without a rule of its own two firings over a hold that
 returns, and so contradicted that clause at this one history. It now counts once a
-tenure where the row's control holds an entry withdrawn for a store regression. It
-reads that from the control and from no row's name or field, since
+tenure where a row over `entries.withdrawal` or `entries.watermark` is fired by its
+control on an entry withdrawn for a store regression. It reads that from the row's
+signal and the control's entry and from no row's or control's name, since
 `withdrawn-unverified` and `hold-no-holder-serving` read the same field and keep
-their two firings.
+their two firings. A withdrawn entry that stands beside another signal changes no
+count.
+
+**The catalog's record names the exception.** It also says that a row with no
+`again` member fires again behind one clear record. That stays the default, and the
+withdrawal now stands beside it as an exception, with the rows that fire once a
+tenure or once an ended exit.
+
+**A page here is a firing of the reference evaluator.** What reaches a phone can
+repeat one firing, and two evaluations started apart each fire for one withdrawal.
+So step G1 of `docs/runbooks/failover/RB-route-store.md` asks for the reports of
+the two firings and for two tenures in them before it takes a second page for a
+second withdrawal.
 
 **Why a set of tenures and not the last one alone.** A row over the ended exit
 keeps the exit of its last firing. A report of an earlier withdrawal can arrive
