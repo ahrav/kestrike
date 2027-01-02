@@ -1008,7 +1008,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
     assert!(earlier.generation < later.generation, "{earlier:?}");
     agent.kept = first;
     let changed = planted("published-only", || {
-        agent.keep();
+        agent.keep(t);
         fired()
     });
     assert_eq!(
@@ -1018,7 +1018,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
     );
     agent.kept[0].sent_at = Some(t);
     let changed = planted("published-only", || {
-        agent.keep();
+        agent.keep(t);
         fired()
     });
     assert_eq!(
@@ -1030,7 +1030,7 @@ fn the_published_only_mutant_fires_only_when_its_clear_changes_the_kept_nominati
     assert!(agent.watch().published().is_empty());
     assert_eq!(agent.kept.len(), 1);
     let changed = planted("published-only", || {
-        agent.keep();
+        agent.keep(t);
         fired()
     });
     assert_eq!(
@@ -1522,6 +1522,39 @@ fn a_kept_nomination_is_sent_once_per_window_while_it_revalidates() {
         },
     );
     assert!(nominations(&out).is_empty(), "the sync stopped listing it");
+}
+
+/// A nomination's sends name the incarnation of the status they are addressed by, and its first send states
+/// once what the agent concluded (`Outputs::addressed`, `Outputs::learned`). The fixture's owner, host 11,
+/// sends no heartbeat, and the probers 21 and 22 vote DEAD from the partitions 2 and 3 of the fixture's
+/// placement. The first send states the shard and the target, those two votes, no heartbeat's age, and a
+/// publication no later than the send; the turn between two windows sends nothing and names nothing; the
+/// next window's send names the same incarnation and states nothing more.
+#[test]
+fn a_nomination_s_first_send_states_the_loss_once_and_each_send_names_the_standby_s_incarnation() {
+    let records = [record(1, 11, Some(OWN))];
+    let statuses = [status(1, Phase::Standby)];
+    let (mut agent, first) = nominated(&records, &statuses);
+    assert_eq!(first.addressed, [statuses[0].incarnation]);
+    let [learned] = &first.learned[..] else {
+        panic!("one loss learned at the first send: {:?}", first.learned);
+    };
+    assert_eq!(
+        (learned.shard, learned.target),
+        (records[0].shard, Target::of(&records[0]))
+    );
+    let mut votes = learned.votes.clone();
+    votes.sort_unstable_by_key(|(prober, _)| *prober);
+    assert_eq!(votes, [(host(21), Partition(2)), (host(22), Partition(3))]);
+    assert_eq!(learned.heartbeat_age_us, None);
+    assert!((30..=40).contains(&learned.published_at_us), "{learned:?}");
+    let between = at(&mut agent, 45, &[]);
+    assert_eq!((between.addressed.len(), between.learned.len()), (0, 0));
+    let votes = dead_votes(&agent);
+    let again = at(&mut agent, 50, &votes);
+    assert_eq!(nominations(&again).len(), 1);
+    assert_eq!(again.addressed, [statuses[0].incarnation]);
+    assert_eq!(again.learned, []);
 }
 
 #[test]

@@ -329,6 +329,34 @@ pub struct Outputs {
     pub entries_refused: u64,
     /// The earliest later time the agent has work at, when one exists.
     pub deadline: Option<u64>,
+    /// Whether the agent accepted the turn's sync, and `None` for a turn that was handed none. A refused sync
+    /// stands in `refused` with its refusal and changed no state.
+    pub synced: Option<bool>,
+    /// For each [`Nominate`](Inbound::Nominate) of `messages`, in their order, the incarnation of the status
+    /// by which the agent addressed it: the row that showed a process standing by for the shard. The witness
+    /// rests on that incarnation's status, so a caller that delivers to a process gives the nomination to
+    /// that incarnation and to no later one of the volume, which has not shown itself standing by.
+    pub addressed: Vec<Incarnation>,
+    /// One entry for each nomination the agent keeps to which this turn sent its first
+    /// [`Nominate`](Inbound::Nominate) (NAMED-STANDBY): what the agent concluded of the nominated owner at that
+    /// send. A later send of the same kept nomination adds none.
+    pub learned: Vec<Learned>,
+}
+
+/// What the agent held of an owner at the turn that first sent a nomination of it to the local standby: the
+/// nomination's shard and target, the probers whose DEAD votes the detector counted at that turn, each with
+/// the partition its vote was cast from ([`Watch::counted`]), the age at that turn of the newest heartbeat
+/// the detector admitted from the owner, `None` where it admitted none, and the time of the turn whose tick
+/// first published the nomination, which stands ahead of the send by the time the standby's process took to
+/// show a fresh status. It states the agent's conclusion from its evidence and no fact about the owner's
+/// host: the takeover's compare-and-swap decides (DETECTION-CARRIES-NO-SAFETY).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Learned {
+    pub shard: Shard,
+    pub target: Target,
+    pub votes: Vec<(Host, Partition)>,
+    pub heartbeat_age_us: Option<u64>,
+    pub published_at_us: u64,
 }
 
 impl Outputs {
@@ -396,6 +424,8 @@ struct Unserved {
 struct Kept {
     nominated: Nominated,
     sent_at: Option<u64>,
+    /// The time of the turn whose tick first published the nomination.
+    published_at: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -825,6 +855,7 @@ impl Agent {
             }
             taken => taken.is_some(),
         };
+        out.synced = inputs.sync.map(|_| accepted);
         let grace = self.grace();
         self.gaps.observe(now, accepted, grace);
         let ended = self.gaps.spent(now, grace) && self.watch.declarations() == 0;
@@ -870,7 +901,7 @@ impl Agent {
                 }
                 Err(refusal) => out.refused.push(refusal),
             }
-            self.keep();
+            self.keep(now);
         }
         for bytes in inputs.heartbeats {
             if let Err(refusal) = self.admit(bytes, now) {
@@ -883,7 +914,7 @@ impl Agent {
                 false => self.answer((requester, boot), request, now, inputs.clock, &mut out),
             }
         }
-        self.nominate(now, inputs.clock, healthy, &mut out.messages);
+        self.nominate(now, inputs.clock, healthy, &mut out);
         if now >= self.beat_at {
             self.beat(now, healthy, &mut out);
         }
@@ -2355,7 +2386,7 @@ impl Agent {
         self.stale_us = stale_us;
     }
 
-    fn keep(&mut self) {
+    fn keep(&mut self, now: u64) {
         let same = |kept: &Kept, nominated: &Nominated| {
             kept.nominated.shard == nominated.shard
                 && kept.nominated.nomination.target == nominated.nomination.target
@@ -2378,18 +2409,13 @@ impl Agent {
                 None => self.kept.push(Kept {
                     nominated: *nominated,
                     sent_at: None,
+                    published_at: now,
                 }),
             }
         }
     }
 
-    fn nominate(
-        &mut self,
-        now: u64,
-        clock: Clock,
-        healthy: bool,
-        messages: &mut Vec<(VolumeId, Inbound)>,
-    ) {
+    fn nominate(&mut self, now: u64, clock: Clock, healthy: bool, out: &mut Outputs) {
         let h = self.h;
         let (watch, statuses, roles) = (&self.watch, &self.statuses, &self.roles);
         let stale_us = self.stale_us;
@@ -2416,7 +2442,21 @@ impl Agent {
                     && received.status.phase == Phase::Standby
             });
             if let Some(received) = standby {
-                messages.push((received.status.volume, Inbound::Nominate(witness)));
+                (out.messages).push((received.status.volume, Inbound::Nominate(witness)));
+                out.addressed.push(received.status.incarnation);
+                if kept.sent_at.is_none() {
+                    let counted = watch.counted(witness.target.owner, now);
+                    let (votes, received) = counted.map_or((Vec::new(), None), |counted| {
+                        (counted.votes, counted.received)
+                    });
+                    out.learned.push(Learned {
+                        shard: witness.shard,
+                        target: witness.target,
+                        votes,
+                        heartbeat_age_us: received.map(|at| now.saturating_sub(at)),
+                        published_at_us: kept.published_at,
+                    });
+                }
                 kept.sent_at = Some(now);
             }
         }

@@ -278,6 +278,15 @@ pub struct RepairDemand {
     pub until: u64,
 }
 
+/// What [`Watch::counted`] reads of one tracked host: the probers whose DEAD votes count, each with the
+/// partition its vote was cast from, at most [`MAX_PROBERS`], and the greatest receipt time among the host's
+/// admitted heartbeats, `None` where the table admitted none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counted {
+    pub votes: Vec<(Host, Partition)>,
+    pub received: Option<u64>,
+}
+
 /// A peer's probe lifecycle. `Open(r)` collects round `r`; `Open(rounds + 1)` judges the last round's votes, takes
 /// no replies and reads UNKNOWN at its close. `Held(r)` has reached a quorum and keeps probing. `Vetoed(n)` waits
 /// `n` windows.
@@ -1747,6 +1756,34 @@ impl Watch {
                 generation == peer.generation() && now.saturating_sub(at) <= limit
             });
             recent && !peer.failing(b)
+        })
+    }
+
+    /// What the table holds of `host` for the line a caller says of a nomination: the DEAD votes of the host's
+    /// probe cycle that count at `now` and confirm the table's own reading of the host, which are the votes a
+    /// nomination at `now` hands the arbiter, each with its prober and the partition the vote was cast from, in
+    /// the order the table holds them; and the greatest receipt time among the host's admitted heartbeats. The
+    /// reading changes no table, counter or deadline, and the arbiter reads none of it. `None` for a host the
+    /// table does not track.
+    pub fn counted(&self, host: Host, now: u64) -> Option<Counted> {
+        let p = self.peers.iter().find(|p| p.host == host)?;
+        let reach = self.reach();
+        let own = match self.evidence(p) {
+            Liveness::Dead(own) => Some(own),
+            Liveness::Alive | Liveness::Unknown => None,
+        };
+        let counts = |at: &usize| match p.votes[*at].reading {
+            Liveness::Dead(read) => {
+                p.issued[*at].saturating_add(reach) >= now
+                    && own.is_none_or(|own| confirms(own, read))
+            }
+            Liveness::Alive | Liveness::Unknown => false,
+        };
+        let votes = (0..p.count).filter(counts);
+        let votes = votes.filter_map(|at| Some((p.probers[at]?, p.votes[at].partition)));
+        Some(Counted {
+            votes: votes.collect(),
+            received: p.received,
         })
     }
 
