@@ -210,7 +210,9 @@ library, whose own `fstatat` and `unlinkat` ask for it ahead of the look at
 counts the program's takings of it: it shows the lock held at the look and at
 the three removals, free at the start and taken once by then, so given back
 nowhere between the look and the last removal, and runs no start of the
-hosted client beside the program. The
+hosted client beside the program. The same case reads this program's own
+lock held while that service is up, by an ask from outside, and free once
+the service has ended: a start that goes on keeps its lock to its exit. The
 refusal's case asks for the lock from outside while a refused start's line
 stands on an error stream with no room, for three refusals; the refusals
 over the program's own lock, over the kernel's identity and over a removal

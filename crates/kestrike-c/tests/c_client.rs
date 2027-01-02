@@ -56,7 +56,7 @@ mod shipped;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, TryLockError};
 use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
@@ -165,15 +165,21 @@ fn ran_under(
 /// and x86-64 use.
 const NONBLOCK: i32 = 0o4000;
 
+/// An open of the pipe that `room` writes to, of this call's own, that does
+/// not block and so leaves `room` as it stood.
+fn unwaiting(room: &PipeWriter) -> fs::File {
+    let own = format!("/proc/self/fd/{}", room.as_raw_fd());
+    let mut second = fs::OpenOptions::new();
+    let second = second.write(true).custom_flags(NONBLOCK).open(own);
+    second.expect("the pipe is opened a second time")
+}
+
 /// Fills the pipe that `room` writes to, through an open of this call's own
 /// that does not block and so leaves `room` as it stood: line feeds, in
 /// portions that halve where the pipe turns one back, until it turns back
 /// one byte. A write to `room` then waits for the pipe's reader.
 fn brimmed(room: &PipeWriter) {
-    let own = format!("/proc/self/fd/{}", room.as_raw_fd());
-    let mut second = fs::OpenOptions::new();
-    let second = second.write(true).custom_flags(NONBLOCK).open(own);
-    let mut second = second.expect("the pipe is opened a second time");
+    let mut second = unwaiting(room);
     let feeds = [b'\n'; 4096];
     let mut portion = feeds.len();
     while portion > 0 {
@@ -185,8 +191,18 @@ fn brimmed(room: &PipeWriter) {
     }
 }
 
+/// Whether the pipe that `room` writes to has no room: a write of one byte
+/// that does not wait, through an open of this call's own, is turned back.
+fn brimful(room: &PipeWriter) -> bool {
+    let turned = unwaiting(room).write(b"\n");
+    matches!(turned, Err(error) if error.kind() == ErrorKind::WouldBlock)
+}
+
 /// Starts `program` with `words` over an error stream that is a pipe with
 /// no room, so the first line it writes there stands until this call reads.
+/// The pipe is shown to have no room ahead of the start, and the program
+/// runs under `timeout`, which kills one that is still up six minutes on,
+/// so each wait of this call has its bound.
 /// It waits until the scene's state directory holds the program's own
 /// lock's entry, `c_client.lock`, which a `serve` makes behind its look at
 /// the hosted program's lock, and then asks for the lock of the entry
@@ -222,9 +238,14 @@ fn stalled_beside<T>(
 ) -> ((bool, Option<i32>, String), T) {
     let (mut out, room) = io::pipe().expect("a pipe is made");
     brimmed(&room);
+    assert!(
+        brimful(&room),
+        "the pipe has room ahead of the program's start"
+    );
     // The command holds the pipe's write end, and the pipe ends only without it: the command drops with its block.
     let mut run = {
-        let mut run = Command::new(program);
+        let mut run = Command::new("timeout");
+        run.args(["-s", "KILL", "360"]).arg(program);
         run.args(words).env_clear();
         run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(room);
         run.spawn().expect("the program starts")
@@ -556,6 +577,11 @@ fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
 /// under [`CHECKING`], with [`CHECK`] and the words behind the mark, as an
 /// arm. Its reply is the `RESULT` line that process printed, where it
 /// printed one and ended at 0, and else everything it printed.
+/// A line that opens with `@` is no line of the service either: it names
+/// an entry of the state directory, and its reply is what an ask for that
+/// entry's lock met while the service is up, through an open of this
+/// call's own and without a wait: `held`, or `free`, with the lock given
+/// back at once.
 /// It then stops the service and
 /// waits for its end, which
 /// is an exit of its own and no signal's, whatever its status.
@@ -598,6 +624,14 @@ fn asked(
     let reply = |line: &&str| {
         if let Some(act) = line.strip_prefix('!') {
             return fs::write(scene.acts(), act).map(|()| "\n".to_owned());
+        }
+        if let Some(entry) = line.strip_prefix('@') {
+            let lock = fs::File::open(scene.state.join(entry))?;
+            return Ok(match lock.try_lock() {
+                Ok(()) => "free\n".to_owned(),
+                Err(TryLockError::WouldBlock) => "held\n".to_owned(),
+                Err(TryLockError::Error(error)) => return Err(error),
+            });
         }
         if let Some(arm) = line.strip_prefix('?') {
             let state = scene.state.to_str().expect("the path is text");
@@ -1432,6 +1466,13 @@ mod program {
     /// It rejects a start that keeps the
     /// lock past its last removal, which the library's start would find
     /// held where the mappings stand in the state directory.
+    ///
+    /// A start that goes on keeps this program's own lock, the lock of the
+    /// entry `c_client.lock`, which only a refusal gives back: while the
+    /// service is up, an ask from outside for that lock reads it held, and
+    /// once the service has ended an ask takes it. That rejects a start
+    /// that gives its own lock back where it gives the hosted program's
+    /// back, behind its last removal.
     #[test]
     fn a_start_holds_the_hosted_program_s_lock_from_its_look_to_its_last_removal() {
         let scene = Scene::made();
@@ -1439,7 +1480,15 @@ mod program {
         keyed(&scene.state.join("bind.lock"), "", 0o600);
         keyed(&scene.state.join("end"), FREED, 0o600);
         let script = [("KESTRIKE_SCRIPT_LOCK", "told")];
-        let said = asked(&scene, &scene.words(&scene.key), &service, &script, &[]).1;
+        let words = scene.words(&scene.key);
+        let (own, said) = asked(&scene, &words, &service, &script, &["@c_client.lock"]);
+        assert_eq!(own, ["held"], "this program's lock while the service is up");
+        let own = fs::File::open(scene.state.join("c_client.lock"));
+        let own = own.expect("the lock's entry").try_lock();
+        assert!(
+            own.is_ok(),
+            "this program's lock once the service has ended"
+        );
         let met: Vec<&str> = said.lines().take(5).collect();
         let expected = [
             "scripted: look end lock=held taken=1",
@@ -1507,7 +1556,9 @@ mod program {
     /// the case; behind the mark, so behind the stop's look at `end`, the
     /// case leaves that run's `end` record with a held stage, as a `serve`
     /// whose stop held one publishes it, and starts a `serve` over an error
-    /// stream that is a pipe with no room. That start reads the record and
+    /// stream that is a pipe with no room: the pipe is filled until it turns
+    /// one byte back, and a further byte is shown to be turned back, ahead
+    /// of the start. That start reads the record and
     /// is refused, and the write of its line stands. Once an ask from
     /// outside has taken the lock of `bind.lock`, which that start gives
     /// back at its refusal, the case lets the stop's words end: the `stop`
@@ -1515,7 +1566,10 @@ mod program {
     /// stop that freed, and a second `serve` then ends at 1 with the line of
     /// the unresolved stop, both while the first start is still up. The
     /// case then reads the pipe: the first start ends at 1 with the same
-    /// line, and the state directory holds what stood, byte for byte.
+    /// line, and the state directory holds what stood, byte for byte. Each
+    /// wait has its bound: the mark, the asks and the stop's end by
+    /// [`LIMIT`], each program by the `timeout` it runs under, and the
+    /// stop's words by their own count of turns.
     ///
     /// The case rejects a refusal that writes its line with this program's
     /// lock held: the `stop` then tries the lock for as long as the line
@@ -1540,7 +1594,8 @@ mod program {
         let script = "touch 'MARK'; turns=0; until [ -e 'GATE' ] || [ \"$turns\" -gt 6000 ]; do sleep 0.05; turns=$((turns + 1)); done";
         let script = script.replace("MARK", mark.to_str().expect("text"));
         let script = script.replace("GATE", gate.to_str().expect("text"));
-        let mut stop = Command::new(client());
+        let mut stop = Command::new("timeout");
+        stop.args(["-s", "KILL", "360"]).arg(client());
         stop.args(["stop", "--state", state, "--", "/bin/sh", "-c", &script]);
         stop.env_clear().stdin(Stdio::null()).stdout(Stdio::null());
         let mut stop = stop
