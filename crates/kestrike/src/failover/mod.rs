@@ -157,6 +157,8 @@ mod tenure_search;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod tenure_search_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+test_module! { mod two_cut_recoveries_tests; }
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod unfenced_exit_tests;
 
 #[cfg(test)]
