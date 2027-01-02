@@ -1713,7 +1713,9 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
 }
 
 /// A word of the command line is answered ahead of both modes, with the variables of either mode set: `--help`
-/// and `-h` print the help text, `format-set` prints the declared set, and every other word and each second
+/// and `-h` print the help text, `format-set` prints the declared set, and `clock-reading` alone prints one
+/// reading of the owner reader's clock, which the case of that word holds and this table leaves out. Every
+/// other word and each second
 /// word is refused by the one line that quotes the first word the program refuses, except `--version` and
 /// `-V`, which answer the version at any place among the words, behind `format-set` as well. No row changes
 /// the standing receipt, the mappings file or the state directory, which holds no owner lock behind it; with
