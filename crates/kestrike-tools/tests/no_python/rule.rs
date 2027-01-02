@@ -2,7 +2,7 @@
 
 use kestrike_tools::tools::no_python::{
     self, Finding, Held, LEFT, LEFT_PATH, Spent, bounded, faults_within, invokes, launches,
-    matched, quoted, scanned, spread, starts, valued,
+    matched, quoted, scanned, spread, starts, valued, word_end,
 };
 
 /// The findings of the entry at `path`. The rule holds the pieces of each source of these
@@ -3025,32 +3025,78 @@ fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
     assert_eq!(launched(&source), [start]);
 }
 
+/// A word ends at the first byte that is no word byte or that opens white space outside ASCII,
+/// and `word_end` asks for the bytes in their order, for each once at the most and for none
+/// behind that byte or that white space. The reader of bytes that the case hands it refuses each
+/// offset that is not above the one before it and each offset at or above a bound. The seven
+/// texts, their bounds and their answers are worked by hand. The letter `a` and U+2028, one
+/// hundred times, are 400 bytes: the word is the first `a`, and the white space that ends it
+/// closes at offset 3. A word of three wide letters runs to its text's end, seven bytes; two of
+/// the letters open with a byte that opens white space outside ASCII as well. U+0085 ends a word
+/// of four bytes and closes at offset 5, and the letter at offset 6 stays unread. U+0085 ahead
+/// of a letter opens with no word and closes at offset 1, and the letter at offset 2 stays
+/// unread. U+0085 between two letters ends a word of one byte and closes at offset 2, and the
+/// letter at offset 3 stays unread. A space ahead of a letter opens with no word, and the letter
+/// at offset 1 stays unread. An empty text opens with no word and has no byte to ask for. A scan
+/// that looks three bytes ahead and fetches each byte once asks for the letter at offset 6. One
+/// that fills a window from the first three bytes at hand and then reads one at a time asks for
+/// the letter at offset 2 behind the U+0085 that opens its text. One that fetches the bytes in
+/// pairs ahead of its look at either asks for the letter at offset 3 and for the letter behind
+/// the space, and each other text permits those pairs. In the first text, a scan that counts the
+/// run of word bytes ahead of its search for the white space and one that takes each byte at or
+/// above 0x80 for a word byte and asks for no white space both ask for offset 4. One that ends a
+/// word at its first wide byte answers 0 for the wide letters.
+#[test]
+fn the_end_of_a_word_asks_for_no_byte_behind_the_white_space_that_ends_it() {
+    let ending = |text: &[u8], bound: usize| {
+        let mut next = 0;
+        let byte = |at: usize| {
+            assert!(
+                (next..bound).contains(&at),
+                "offset {at} is asked for where {next}..{bound} stands open"
+            );
+            next = at + 1;
+            text[at]
+        };
+        word_end(text.len(), byte)
+    };
+    assert_eq!(ending(&b"a\xe2\x80\xa8".repeat(100), 4), 1);
+    assert_eq!(ending(b"\xc2\xb5\xe2\xb0\x80\xc3\xa9", 7), 7);
+    assert_eq!(ending(b"ab\xc3\xa9\xc2\x85c", 6), 4);
+    assert_eq!(ending(b"\xc2\x85a", 2), 0);
+    assert_eq!(ending(b"a\xc2\x85b", 3), 1);
+    assert_eq!(ending(b" a", 1), 0);
+    assert_eq!(ending(b"", 0), 0);
+}
+
 /// A raw literal ends at the first quote that as many marks follow as open it, and the count
 /// of the marks behind a quote stops at the first byte that is none. The four bodies are
 /// worked by hand: a literal with no mark ends at its first quote; one with two marks passes
 /// a quote that one mark follows and ends at the next; a body that ends one mark short never
 /// closes; and a quote behind a quote is passed. The fifth body is 100 quotes behind 100
 /// marks, which never closes: `quoted` asks for each byte once and once more behind the
-/// quote ahead of it, 200 calls at the most. A reader that counts the literal's marks behind
-/// every quote asks for the 99 bytes behind the first, the 98 behind the second and so on,
-/// 5,050 calls with the quotes themselves.
+/// quote ahead of it. The case counts the calls for each offset, and no offset of a body is
+/// asked for three times. A reader that counts the literal's marks behind every quote asks for
+/// the 99 bytes behind the first, the 98 behind the second and so on, 5,050 calls with the
+/// quotes themselves. One that looks at the first mark behind a quote and then counts the marks
+/// from that same byte asks three times for the mark at offset 2 of the second body.
 #[test]
 fn the_end_of_a_raw_literal_asks_for_each_byte_twice_at_the_most() {
     let ending = |body: &[u8], marks: usize| {
-        let mut calls = 0;
+        let mut asked = vec![0; body.len()];
         let byte = |at: usize| {
-            calls += 1;
+            asked[at] += 1;
             body[at]
         };
-        (quoted(body.len(), marks, byte), calls)
+        let end = quoted(body.len(), marks, byte);
+        assert!(asked.iter().all(|&times| times <= 2), "{asked:?}");
+        end
     };
-    assert_eq!(ending(b"ab\"cd", 0).0, 2);
-    assert_eq!(ending(b"a\"#b\"##c", 2).0, 4);
-    assert_eq!(ending(b"a\"#", 2).0, 3);
-    assert_eq!(ending(b"\"\"#", 1).0, 1);
-    let (end, calls) = ending(&[b'"'; 100], 100);
-    assert_eq!(end, 100);
-    assert!(calls <= 2 * 100, "{calls} calls for 100 bytes");
+    assert_eq!(ending(b"ab\"cd", 0), 2);
+    assert_eq!(ending(b"a\"#b\"##c", 2), 4);
+    assert_eq!(ending(b"a\"#", 2), 3);
+    assert_eq!(ending(b"\"\"#", 1), 1);
+    assert_eq!(ending(&[b'"'; 100], 100), 100);
 }
 
 /// A source whose raw literal opens with many marks and holds many quotes has its verdict.
