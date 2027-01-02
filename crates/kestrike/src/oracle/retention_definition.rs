@@ -235,6 +235,10 @@ enum Doubt {
     Beside,
     /// A restore that can have read a damaged row unit or another one read the damaged one.
     Read,
+    /// An attempt without an answer landed though the clock of a row of another key had reached
+    /// its deadline. No order has that. Only [`memberships`] asks it: the account says unknown
+    /// of an entry that would be a member so.
+    Barred,
 }
 
 const DOUBTS: [Doubt; 3] = [Doubt::Again, Doubt::Beside, Doubt::Read];
@@ -979,7 +983,9 @@ impl<'r> Judge<'r> {
         let row = unit.row;
         let mut state = before.clone();
         let second = row.sample().unwrap_or(0);
-        state.second = state.second.max(second);
+        if row.key() == Some(self.key) || self.doubt != Some(Doubt::Barred) {
+            state.second = state.second.max(second);
+        }
         if row.key() != Some(self.key) {
             let recorded = unit.tenures.0 == unit.tenures.1;
             let answered = if recorded { unit.to } else { u32::MAX };
@@ -1230,6 +1236,10 @@ impl<'r> Judge<'r> {
         let answered = state.beside.iter().filter(|read| read.0 < unit.to);
         let second = match self.doubt {
             Some(Doubt::Beside) => answered.fold(state.own, |second, read| second.max(read.1)),
+            Some(Doubt::Barred) => {
+                let read = state.beside.iter().map(|read| read.1);
+                read.fold(state.second, u64::max)
+            }
             _ => state.second,
         };
         let early = landing.tenure == state.tenure && !lapsed(landing.deadline, second);
@@ -1449,6 +1459,9 @@ pub(super) fn memberships(
                 .filter(|of| of.0)
                 .flat_map(|of| of.2),
         );
+    }
+    if !binds {
+        ever.extend(told(Some(Doubt::Barred)).into_iter().flat_map(|of| of.2));
     }
     let held = judge.held.iter().enumerate();
     let members = held.map(|(number, held)| Membership {

@@ -55,6 +55,10 @@ pub(super) enum Doubt {
     /// A restore that can have read a damaged row unit or another one read the damaged one,
     /// and the sample of a recovered lookup orders a delivery behind the damage.
     Read,
+    /// An attempt of unknown outcome landed though a clock of another key's row had reached its
+    /// deadline ahead of it. No order has that, by [`landings`](super::candidates::landings).
+    /// The account gives no word on what it would change all the same, and no more than that.
+    Barred,
     /// Each sample that two tenures could hold was read wherever an end asks for it, and keeps
     /// no attempt from landing. Every order that some place of the samples allows is one here.
     /// So a key with no order here has none, and one that has an order proves nothing.

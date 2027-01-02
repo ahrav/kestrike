@@ -188,8 +188,13 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("(1x* (2A2?@7 )1 C1?@5 )2 A3w?<5 0<A x2? T<0", unknown(7)),
         // That sample can also put the one landing without the witness past its
         // deadline, and the entry is live-only.
-        ("C1?@5 A2?<5 A3w? 0<A x2? T<0", members(0)),
+        // The landings would settle the account so, and `main` says unknown. So it is kept, here
+        // and where a restore shows that an open cover had not taken hold.
+        ("C1?@5 A2?<5 A3w? 0<A x2? T<0", unknown(4)),
         ("C1? A2?<5 A3w? 0<A x2? T<0", unknown(4)),
+        ("A1<5 0<A T<0 (1rA x1? )1 qA", unknown(2)),
+        ("A2<5 0<A T<0 (1rA x1? )1 qA", members(1)),
+        ("A1<5 0<A T<0 rA qA", members(1)),
         // Or it puts the one with the witness past its deadline. Then the other one landed,
         // a member that the damage excuses, and without the sample either can have.
         ("C1?@5 A2w?<5 A3? 0<A uA T<0", members(1)),

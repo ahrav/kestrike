@@ -112,6 +112,7 @@ use std::collections::HashSet;
 use super::action::ActionKind;
 use super::candidates::landings;
 use super::checker::{check_keeping, implied_ends, in_order};
+use super::coverage::Cover;
 use super::evidence::DurableFact;
 use super::history::History;
 use super::ids::{KeyId, Label, Ordinal, Tenure};
@@ -261,7 +262,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 }
                 // A restore can have read the damaged unit or another one. Where the damage
                 // is no excuse if it read the damaged one, nothing says which word is due.
-                if !excused((entry, &captured, true)) {
+                if !excused((entry, &captured, true))
+                    || restored_beside_a_cover(&rows, &live, &log, activation, entry)
+                {
                     unknown = unknown.or(Some(left(entry.op)));
                 }
             } else {
@@ -323,6 +326,39 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
         row.kind == ActionKind::Invalidate && row.pending_effect() && row.key() == entry.key()
     });
     of_key.filter(|row| row.invoked < Some(at)).collect()
+}
+
+/// Whether `activation`'s tenure restored `entry` while an unanswered invalidation of its
+/// version was open. A restore finds no covered version, so the cover took hold behind it, or
+/// nowhere, and the entry is a member in each order. The account keeps its word at unknown on
+/// purpose where damage excuses it.
+fn restored_beside_a_cover(
+    rows: &[&Row],
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+) -> bool {
+    let restores = rows.iter().filter(|row| {
+        row.kind == ActionKind::Restore
+            && row.records_event()
+            && log.tag(row) == activation.tenure
+            && (row.key(), row.label) == (entry.key(), entry.label)
+    });
+    let of_entry = |row: &&&Row| (row.key(), row.label) == (entry.key(), entry.label);
+    let publishes = |row: &&&Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+    let landings: Vec<&&Row> = (rows.iter().filter(of_entry).filter(publishes)).collect();
+    let covers = |row: &Row| {
+        let names = |cover: Cover| landings.iter().any(|of| cover.contains(of.version));
+        row.covers.is_none_or(names)
+    };
+    restores
+        .filter_map(|row| Some((row, row.responded?)))
+        .any(|(restore, at)| {
+            let open = |row: &&Row| row.interval().1 > restore.interval().0;
+            let mut open = unanswered(live, entry, at).into_iter().filter(open);
+            open.any(covers)
+        })
 }
 
 /// Whether no row of `entry`'s key can have taken it out of a retained set, so that it is a

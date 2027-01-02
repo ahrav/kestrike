@@ -825,7 +825,7 @@ fn doubted(mut kept: Kept, doubt: Doubt, read: Judged) -> Judged {
         Err((_, Violation { op, .. })) => {
             let reason = match doubt {
                 Doubt::Beside | Doubt::Wherever => Inconclusive::UnplacedSample { op },
-                Doubt::Again | Doubt::Read => Inconclusive::UnknownExclusion { op },
+                Doubt::Again | Doubt::Read | Doubt::Barred => Inconclusive::UnknownExclusion { op },
             };
             kept.doubt = kept.doubt.or(Some(reason));
         }
@@ -851,7 +851,7 @@ impl Joined {
         account: bool,
     ) -> Self {
         let drops = drops(rows, log);
-        let keys = each_key(rows, log, &drops, None, |orders| {
+        let keys = each_key(rows, log, &drops, (None, account), |orders| {
             orders.judge(budget, account)
         });
         Self { drops, keys }
@@ -945,9 +945,13 @@ pub(super) fn sparing(
     entry: &Row,
     settled: &dyn Fn(&Row) -> bool,
 ) -> Result<Option<Vec<Member>>, Inconclusive> {
-    let keys = each_key(rows, log, &drops(rows, log), entry.key(), |orders| {
-        orders.sparing(entry.label, settled)
-    });
+    let keys = each_key(
+        rows,
+        log,
+        &drops(rows, log),
+        (entry.key(), false),
+        |orders| orders.sparing(entry.label, settled),
+    );
     let judged = keys.into_iter().next().map(|(_, judged)| judged);
     let kept = judged.transpose()?.and_then(Result::ok);
     Ok(kept.map(|kept| kept.claims))
@@ -968,10 +972,16 @@ pub(super) fn reports(
     end: &Row,
 ) -> Result<bool, Inconclusive> {
     let mut told = false;
-    let keys = each_key(rows, log, &drops(rows, log), entry.key(), |orders| {
-        told |= orders.reports(entry.label, settled, end)?;
-        Ok(Ok(Kept::of(Vec::new())))
-    });
+    let keys = each_key(
+        rows,
+        log,
+        &drops(rows, log),
+        (entry.key(), false),
+        |orders| {
+            told |= orders.reports(entry.label, settled, end)?;
+            Ok(Ok(Kept::of(Vec::new())))
+        },
+    );
     let stopped = keys.into_iter().find_map(|(_, judged)| judged.err());
     stopped.map_or(Ok(told), Err)
 }
@@ -1015,7 +1025,7 @@ fn each_key(
     rows: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
-    of: Option<KeyId>,
+    (of, account): (Option<KeyId>, bool),
     mut judge: impl FnMut(&mut Orders<'_, '_>) -> Judged,
 ) -> Vec<(KeyId, Judged)> {
     let live: Vec<&Row> = (rows.iter().copied())
@@ -1140,14 +1150,27 @@ fn each_key(
             let open = |effect: &&&Row, row: &Row| asks(effect, row) == (true, true);
             let mut ends = ops.iter().filter(|row| row.ends_by_expiry());
             let rests = ends.find(|end| live.iter().any(|effect| open(&effect, end)));
+            // The rows with no clock sample of another key.
+            let unread: Vec<Row> = (live.iter().copied())
+                .map(|row| {
+                    let clock = row.clock.filter(|_| row.key() == Some(key));
+                    Row {
+                        clock,
+                        ..row.clone()
+                    }
+                })
+                .collect();
             let mut judge = |live: &[&Row], doubt| {
                 let holds = |effect: &Row, row: &Row| {
                     let (here, elsewhere) = asks(effect, row);
                     let read = doubt != Some(Doubt::Beside) || !beside(effect, row);
                     let wherever = doubt == Some(Doubt::Wherever) && row.ends_by_expiry();
-                    here && read && (!elsewhere || wherever)
+                    let lands = doubt == Some(Doubt::Barred) && !row.ends_by_expiry();
+                    here && read && !lands && (!elsewhere || wherever)
                 };
-                let read = (live, rows, &*restarts);
+                let unread: Vec<&Row> = unread.iter().collect();
+                let barred = doubt == Some(Doubt::Barred);
+                let read = (if barred { &*unread } else { live }, rows, &*restarts);
                 let mut orders = orders(read, log, key, &ops, &claims, &drops);
                 orders.doubt = doubt;
                 orders.date(live, &holds);
@@ -1180,12 +1203,30 @@ fn each_key(
                     let judged = read(None);
                     // What a fact row says of one entry is asked in the one reading.
                     let asked = doubts(key, &ops).into_iter().flatten();
-                    asked
+                    let judged = asked
                         .filter(|_| of.is_none())
                         .fold(judged, |judged, doubt| match judged {
                             Ok(Ok(kept)) => doubted(kept, doubt, read(Some(doubt))),
                             judged => judged,
-                        })
+                        });
+                    // The landings of an attempt leave it out behind such a clock, and that would
+                    // settle the account. Its word is kept at unknown on purpose.
+                    let barred = |row: &&&Row| {
+                        let bars =
+                            |effect: &&&Row| effect.key() != Some(key) && asks(effect, row).0;
+                        row.pending_effect()
+                            && !row.ends_by_expiry()
+                            && live.iter().any(|of| bars(&of))
+                    };
+                    match judged {
+                        Ok(Ok(kept)) if account && ops.iter().any(|row| barred(&row)) => {
+                            Ok(Ok(match judge(&live, Some(Doubt::Barred)) {
+                                Ok(Ok(other)) => kept.in_doubt(&other),
+                                _ => kept,
+                            }))
+                        }
+                        judged => judged,
+                    }
                 }
             };
             keys.push((key, judged));

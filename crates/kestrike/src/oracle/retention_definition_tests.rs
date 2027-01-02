@@ -1108,7 +1108,33 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     doubts.extend(members.iter().filter_map(|&of| {
         let (key, _) = named(of.1).expect("an entry");
         let sure = excuses(rows, key, of, &members, true);
-        (!sure).then_some((of.0, true, of.1))
+        // Nor does the account say anything of one that was restored while an unanswered cover
+        // of it was open, though no order has the cover ahead.
+        let label = captured(of.1).label;
+        let publishes = |row: &&Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        let landings = rows
+            .iter()
+            .filter(publishes)
+            .filter(|row| row.label == label);
+        let versions: Vec<_> = landings.map(|row| row.version).collect();
+        let restores = rows.iter().filter(|row| {
+            row.kind == ActionKind::Restore && row.key() == Some(key) && row.label == label
+        });
+        let starts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
+        let starts: Vec<u32> = starts.map(|row| row.interval().1).collect();
+        let since = |row: &Row| starts.iter().filter(|at| **at < row.interval().1).count();
+        let open = restores.filter(|row| since(row) == of.0).any(|restore| {
+            let (from, to) = restore.interval();
+            rows.iter().any(|row| {
+                let names = row
+                    .covers
+                    .is_none_or(|cover| versions.iter().any(|&version| cover.contains(version)));
+                let (began, ended) = row.interval();
+                let cover = row.kind == ActionKind::Invalidate && row.pending_effect();
+                cover && names && row.key() == Some(key) && began < to && from < ended
+            })
+        });
+        (!sure || open).then_some((of.0, true, of.1))
     }));
     let judged = preserved(&stored(rows));
     if let Some(&(_, at)) = unserved {
