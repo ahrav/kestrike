@@ -335,7 +335,7 @@ impl Command {
         Err(io::ErrorKind::TimedOut.into())
     }
 
-    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread, or, in a case that set one, its closure in the pause's place.
+    /// One pause of the wait for Transactions Pending: [`PENDING_PAUSE`] of the calling thread, or, in a case that set one, its closure in the pause's place. The pause is `nanosleep`, called directly ([`pause`](crate::bind::pause)), and its refusal is dropped: where the host's system call policy refuses the sleep, the wait goes on to its next read at once and ends at its bound of reads. The standard library's sleep panics at such a refusal, and a hosted start makes this wait between its failed initialization and its hold, where a panic asks the host for memory and a build whose panics abort ends the process.
     fn pause(&self) {
         #[cfg(test)]
         if let Some(pause) = self
@@ -356,7 +356,7 @@ impl Command {
             pause();
             return;
         }
-        std::thread::sleep(PENDING_PAUSE);
+        let _refused = crate::bind::pause(PENDING_PAUSE);
     }
 
     /// Makes the next bus-master clear run `stall` after its write and before its read-back.
