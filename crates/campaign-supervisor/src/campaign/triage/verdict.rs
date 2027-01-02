@@ -425,15 +425,9 @@ pub(super) fn judge(
         }
         StepKind::Replay | StepKind::Reduce => match artifact.comparison.as_ref() {
             Some(comparison) => match comparison.status.as_str() {
-                // The run alone printed this finding's violation. A replay
-                // that agrees with the retained summary repeats an outcome
-                // that is no violation.
-                "reproduced"
-                    if step.finding.record().kind == FindingKind::Violation
-                        && original
-                            .as_ref()
-                            .is_none_or(|summary| !complete_violation(summary)) =>
-                {
+                // A replay that agrees with the retained summary repeats an
+                // outcome that is no violation.
+                "reproduced" if printed_alone(step.finding.record()) => {
                     ReplayStatus::InsufficientEvidence
                 }
                 "reproduced"
@@ -506,6 +500,19 @@ fn step_artifact(store: &impl ReadStore, step: &Step) -> Result<Dir, Error> {
     store
         .open_dir(&artifacts, &name(step.identity().as_str()))?
         .ok_or_else(|| Error::Held("step artifact missing".into()))
+}
+
+/// Whether the run alone printed the violation of an ordinary `finding`:
+/// the summary that the finding retains shows none. The violation of a
+/// targeted finding stands in its children, not in a summary.
+pub(in crate::campaign) fn printed_alone(finding: &crate::record::Finding) -> bool {
+    finding.kind == FindingKind::Violation
+        && finding.admission.target().is_none()
+        && finding
+            .artifact
+            .as_ref()
+            .and_then(|artifact| artifact.outcome_summary())
+            .is_none_or(|summary| !complete_violation(summary))
 }
 
 pub(super) fn complete_violation(summary: &crate::record::Summarized) -> bool {

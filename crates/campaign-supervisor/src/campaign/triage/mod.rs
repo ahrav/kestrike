@@ -34,6 +34,8 @@ pub struct Step {
 
 pub(in crate::campaign) use report::project;
 
+pub(in crate::campaign) use verdict::printed_alone;
+
 pub(in crate::campaign) use history::facts_settled;
 
 pub(in crate::campaign) use history::stalled_for;

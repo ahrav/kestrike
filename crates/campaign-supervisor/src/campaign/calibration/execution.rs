@@ -86,12 +86,15 @@ pub(super) fn evidence(
     Ok(outcome)
 }
 
+/// A calibration reads an attempt's product failure from its inspected
+/// evidence. A violation that the run alone printed is a finding of its own
+/// and ends no retry: the next attempt can still show the control's plant.
 pub(super) fn snapshot(completed: &Completed, job: Digest) -> CalibrationEvidence {
     CalibrationEvidence {
         artifact: completed.bound().map(|bound| bound.artifact().clone()),
         finished: completed.finished().record().clone(),
         job,
-        product: attempt::finding_kind(completed.finished().record(), completed.bound())
+        product: attempt::inspected_kind(completed.finished().record(), completed.bound())
             .filter(|kind| kind.release_blocker()),
         resources: measured(completed, None),
     }
@@ -114,7 +117,8 @@ pub(super) fn retained_product(
     if finding.record().finished != *finished {
         return Err(Error::Held("retained calibration finish differs".into()));
     }
-    Ok(finding.record().kind.release_blocker())
+    Ok(finding.record().kind.release_blocker()
+        && !super::super::triage::printed_alone(finding.record()))
 }
 
 pub(super) fn control_disagreed(

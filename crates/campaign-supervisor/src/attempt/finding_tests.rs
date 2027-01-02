@@ -619,6 +619,20 @@ fn ended_run(printed: &[u8], ran: u64, exit: u64, summarized: bool) -> Fixture {
     f
 }
 
+/// An attempt that reached its memory limit behind a violation that its
+/// inspection shows.
+pub(crate) fn limited_violation() -> Fixture {
+    let f = fixture(FindingKind::Violation);
+    let directory = f.directory(1);
+    let mut finished = f.expected(1).finished;
+    finished.kernel.memory.insert(text("oom_kill"), 1);
+    f.store
+        .replace_record(&directory, &name("finished"), &finished)
+        .unwrap();
+    rebind(&f, Class::Oom);
+    f
+}
+
 /// The kinds of the findings that `findings` lists, and its release
 /// blockers.
 fn kinds_and_blockers(f: &Fixture) -> (Vec<serde_json::Value>, serde_json::Value) {

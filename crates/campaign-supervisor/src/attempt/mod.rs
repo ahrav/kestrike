@@ -18,7 +18,9 @@ pub use binding::BoundArtifact;
 pub(crate) use capture::capture;
 pub(crate) use capture::dependencies;
 pub(crate) use capture::recorded as capture_recorded;
-pub(crate) use classify::{classify_stopped, finding_kind, inspected_kind};
+#[cfg(test)]
+pub(crate) use classify::finding_kind;
+pub(crate) use classify::{classify_stopped, inspected_kind};
 pub use launch::Launch;
 pub(crate) use launch::scaled;
 pub(crate) use lifecycle::pending_started;

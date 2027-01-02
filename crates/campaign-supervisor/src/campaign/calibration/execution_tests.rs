@@ -174,6 +174,51 @@ fn later_control_success_preserves_an_earlier_disagreement() {
     }
 }
 
+/// A fault control's run prints the planted violation by design. Where its
+/// inspection fails, the attempt is `incomplete` and the next one can still
+/// show the plant, so the printed violation ends no retry and is neither a
+/// product failure of the attempt nor a disagreement of the control. The
+/// finding that records it stands. A violation that the inspection shows is
+/// a product failure in each of the three readings, also behind a memory
+/// limit, whose class is none.
+#[test]
+fn a_violation_printed_alone_ends_no_calibration_retry_and_withholds_no_capacity() {
+    use crate::attempt::tests::settlement::findings::{limited_violation, unrepeated_violation};
+    // Whether the attempt is tried again, whether its retained finding is a
+    // product failure, and whether the control disagreed with its plant.
+    for (row, f, expected) in [
+        (
+            "refused",
+            unrepeated_violation(2, false),
+            (true, false, false),
+        ),
+        (
+            "differs",
+            unrepeated_violation(0, true),
+            (true, false, false),
+        ),
+        ("inspected", limited_violation(), (false, true, true)),
+    ] {
+        assert!(f.settle().unwrap().is_none(), "{row}");
+        let listed = crate::campaign::findings(&f.case.state).unwrap();
+        assert_eq!(
+            listed["findings"][0]["verified"]["kind"], "violation",
+            "{row}"
+        );
+        let completed = latest(&f.store, &f.job).unwrap().unwrap();
+        let outcome = snapshot(&completed, f.job.job().id().digest());
+        assert_eq!(
+            (
+                retry(&outcome, false, 1, 2),
+                retained_product(&f.store, &outcome.finished).unwrap(),
+                control_disagreed(&f.store, &f.job).unwrap(),
+            ),
+            expected,
+            "{row}"
+        );
+    }
+}
+
 #[test]
 fn frozen_minima_separate_missing_checks_from_product_shortfalls() {
     let case = crate::store::fixture::Case::new();
