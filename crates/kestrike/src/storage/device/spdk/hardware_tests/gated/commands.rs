@@ -2062,9 +2062,76 @@ pub(super) fn ahead_of_launch(
 }
 
 /// `reached` holds the workload of `exercise` to the state of a fill that the words of `var` name, ahead
-/// of the start's bind. It refuses no workload: no rule of a state's reach stands here yet.
-pub(super) fn reached(_var: Var<'_>, _exercise: &Exercise) -> Result<(), String> {
-    Ok(())
+/// of the start's bind: the hold of that state takes the write its name tells only over a fill of more
+/// than one write command. A fill's record, its header's bytes and the object's, leaves in commands of
+/// one buffer of the shape, and its first buffer, which holds the header, leaves last. A record that is
+/// no longer than that buffer is one write command, which holds the header as well.
+///
+/// Under `segment-write` and `segment-landed` the hold takes the tenure's first payload write, so the
+/// record of the pattern's first fill is longer than the buffer: over a shorter one the line would name a
+/// segment where the header's write was held. Under `header-write` and `header-landed` the hold takes the
+/// first payload write that starts below the one before it, which only a fill of more than one command
+/// gives, so the record of one fill of the pattern is longer than the buffer. Both starts of a cycle
+/// take the same words and the same workload, and each is held to the rule. Every other state, and a
+/// start whose words name none, pass.
+///
+/// The rule reads the shape's buffer and the record's length as the sizing's own storage lays it out. It
+/// does not read what a volume that joins its writes makes of two records.
+///
+/// # Errors
+///
+/// The refusal of the workload or of its shape, and the rule, with the state, the record's length and the
+/// buffer's.
+pub(super) fn reached(var: Var<'_>, exercise: &Exercise) -> Result<(), String> {
+    let Ok(Some(state)) = named(var) else {
+        return Ok(());
+    };
+    let first = matches!(state, Instant::SegmentWrite | Instant::SegmentLanded);
+    if !first && !matches!(state, Instant::HeaderWrite | Instant::HeaderLanded) {
+        return Ok(());
+    }
+    let workload = commands::admitted_workload(exercise)?;
+    let (acts, shape) = exercise.shaped(&workload, None)?;
+    let shape = sizing::kinded(shape)?;
+    let buffer = u64::from(shape.values().buffer_bytes);
+    let record = shape
+        .fixture(crate::storage::IO_UNIT, 1, 1)?
+        .record
+        .validate();
+    let record = record.map_err(|error| format!("the sizing: the record: {error:?}"))?;
+    let length = |act: &super::super::cell::pattern::Act| {
+        let class = acts.classes()[acts.class(act.key)];
+        let lengths = (u32::try_from(class.metadata), u32::try_from(class.body));
+        match lengths {
+            (Ok(metadata), Ok(body)) => record.layout(metadata, body).record_len(),
+            _ => u64::MAX,
+        }
+    };
+    let fills = acts.acts().into_iter().filter(|act| act.op == Op::Fill);
+    let lengths: Vec<u64> = fills.map(|act| length(&act)).collect();
+    let (held, longest) = match first {
+        true => ("the pattern's first fill", lengths.first().copied()),
+        false => (
+            "the longest fill of the pattern",
+            lengths.iter().copied().max(),
+        ),
+    };
+    match longest {
+        Some(length) if length > buffer => Ok(()),
+        _ => Err(format!(
+            "{}: the state {} is not reached: the record of {held} is {} bytes with its header, no longer \
+             than the shape's buffer of {buffer} bytes, so that fill is one write command, which holds \
+             the header; {}",
+            Reader::name("WORKLOAD"),
+            state.name(),
+            longest.unwrap_or(0),
+            match first {
+                true => "a segment state holds a later segment of the first fill's record",
+                false =>
+                    "a header state holds the header's segment of a fill of more than one command",
+            }
+        )),
+    }
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that
