@@ -957,8 +957,8 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | --- | --- |
 | exit 0 | the pair is admitted |
 | exit 2 with a line that opens with `usage: campaign sim` on standard error and nothing on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
-| any other exit 2 with one reason | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, also where other lines stand beside it, or the last line of its standard error when standard output is blank. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
-| exit 2 with text on standard output and no one reason in it, any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
+| any other exit 2 with one reason | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, also where other lines stand beside it, or the last line of its standard error when standard output is blank. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason. The runner asks again for that pair after the same wait as behind no verdict |
+| exit 2 with text on standard output and no one reason in it, any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last refused or failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
 does at its start and at the start of each stint. A document that names a
@@ -971,7 +971,11 @@ probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
 in phase `blocked` and starts its stint when the verdict arrives. A
-refused pair is not probed again while the runner keeps its verdict.
+refused pair keeps its refusal and is probed again after the stint length in
+force, 60 seconds with no copy in force. The launcher exits 2 also for a fault
+of the host, as where the host names a system preload or the loader's listing
+fails, and nothing in the answer tells the two apart. So behind a repair of the
+host the next probe admits the pair, and the runner needs no restart.
 When a stint composes, whether or not it finds a usable build, the
 runner keeps the verdict of the pair it would
 put in force and of the pair in force and drops every other, and a copy

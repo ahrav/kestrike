@@ -118,6 +118,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint,
     ),
     (
+        "a_probe_refused_for_the_host_asks_again_once_the_host_is_repaired",
+        a_probe_refused_for_the_host_asks_again_once_the_host_is_repaired,
+    ),
+    (
         "a_lost_or_altered_copy_is_rewritten_from_the_source",
         a_lost_or_altered_copy_is_rewritten_from_the_source,
     ),
@@ -2323,7 +2327,12 @@ fn a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it() {
         digest,
         "the old copy stays recorded"
     );
-    assert_eq!(probed(&case), ["a", "a,x"], "each pair is probed once");
+    let asked = probed(&case);
+    assert_eq!(asked[..2], ["a", "a,x"], "each pair is probed first once");
+    assert!(
+        asked[2..].iter().all(|profiles| profiles == "a,x"),
+        "behind a refusal its own pair alone is asked again: {asked:?}"
+    );
     case.assign(&build, &["b"], 1);
     case.wait_for("a stint of the repaired assignment", |case| {
         swept_profiles(case).iter().any(|profiles| profiles == "b")
@@ -2443,7 +2452,11 @@ fn a_launcher_without_the_set_flag_still_judges_the_profiles() {
         .map(|probe| (arg(probe, "--profile"), args_of(probe, "--set").len()))
         .collect();
     let twice = |name: &str| [(name.to_owned(), 1), (name.to_owned(), 0)];
-    assert_eq!(asked, [twice("a"), twice("x")].concat());
+    assert_eq!(asked[..4], [twice("a"), twice("x")].concat());
+    assert!(
+        asked[4..].iter().all(|(name, _)| name == "x"),
+        "behind the refusal its own pair alone is asked again: {asked:?}"
+    );
 }
 
 fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
@@ -2514,6 +2527,54 @@ fn a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint()
         swept[..admitted].iter().all(|profiles| profiles == "a"),
         "{swept:?}"
     );
+}
+
+/// The launcher ends with the exit of a refusal also where the host is at fault, as where it names a system
+/// preload, and nothing in the answer tells the two apart. So the refused pair is asked again behind a stint
+/// of the copy in force, and behind the host's repair the new assignment is swept with no restart of the
+/// runner.
+fn a_probe_refused_for_the_host_asks_again_once_the_host_is_repaired() {
+    let case = Case::new("probe-host-refusal");
+    let build = case.build("one");
+    case.script("capabilities.refused", "c");
+    case.assign(&build, &["a"], 3);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    case.assign(&build, &["c"], 1);
+    let refusal = format!(
+        "the profile probe of builds/{build} refused the copy: profile c has no listed held bounds"
+    );
+    case.wait_for("the refusal in the stored record", |case| {
+        stored_assignment_error(case).as_deref() == Some(refusal.as_str())
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    case.script("capabilities.refused", "");
+    case.wait_for("a stint of the new assignment", |case| {
+        swept_profiles(case).iter().any(|profiles| profiles == "c")
+    });
+    case.wait_for("the stored record to clear", |case| {
+        stored_record(case, RECORD).is_some_and(|record| record["assignment_error"].is_null())
+    });
+    stop(runner);
+    let asked = probed(&case);
+    assert!(asked.len() >= 3, "{asked:?}");
+    assert_eq!(asked[0], "a");
+    assert!(
+        asked[1..].iter().all(|profiles| profiles == "c"),
+        "{asked:?}"
+    );
+    let times: Vec<u64> = probes(&case).iter().map(time).collect();
+    for pair in times[1..].windows(2) {
+        assert!(
+            pair[1] - pair[0] >= 3_000,
+            "a refused pair was asked again inside the 3 s stint in force: {times:?}"
+        );
+    }
 }
 
 fn a_lost_or_altered_copy_is_rewritten_from_the_source() {
@@ -3268,7 +3329,12 @@ fn a_restart_keeps_the_stint_of_the_copy_in_force_while_the_source_is_refused() 
         (2_000..20_000).contains(&waited),
         "the retry came {waited} ms after the restart, outside the 2 s stint in force"
     );
-    assert_eq!(probed(&case), ["a", "x"]);
+    let asked = probed(&case);
+    assert_eq!(asked[..2], ["a", "x"]);
+    assert!(
+        asked[2..].iter().all(|profiles| profiles == "x"),
+        "{asked:?}"
+    );
 }
 
 fn no_confirm_starts_without_a_new_suspect_line() {

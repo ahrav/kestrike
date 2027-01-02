@@ -271,8 +271,9 @@ pub struct Runner {
     fetch_waits: Option<(String, String)>,
     probed: BTreeMap<Pair, Verdict>,
     probe: Option<Probing>,
-    /// The pair whose probe gave no verdict, and when its next probe may
-    /// start.
+    /// The pair whose probe gave a refusal or no verdict, and when its next
+    /// probe may start. The launcher ends with the exit of a refusal also
+    /// for a fault of this host, so no refusal stands for good.
     probe_after: Option<(Pair, Instant)>,
     adopted: bool,
     observed: Option<Result<Observation, String>>,
@@ -1008,8 +1009,12 @@ impl Runner {
         let waits = self
             .probe_after
             .as_ref()
-            .is_some_and(|(failed, after)| *failed == pair && Instant::now() < *after);
-        if waits || self.probed.contains_key(&pair) || self.replacing(&pair.build) {
+            .is_some_and(|(asked, after)| *asked == pair && Instant::now() < *after);
+        let taken = matches!(
+            self.probed.get(&pair),
+            Some(Verdict::Admitted | Verdict::Unprobed)
+        );
+        if waits || taken || self.replacing(&pair.build) {
             return;
         }
         let state = self.options.state.clone();
@@ -1059,6 +1064,10 @@ impl Runner {
         );
         match judged {
             Ok(verdict) if wanted || (fetched && matches!(verdict, Verdict::Refused(_))) => {
+                if matches!(verdict, Verdict::Refused(_)) {
+                    let again = deadline(self.stint_length());
+                    self.probe_after = Some((probing.pair.clone(), again));
+                }
                 self.probed.insert(probing.pair, verdict);
                 self.adopted = true;
             }
@@ -3942,6 +3951,8 @@ mod tests {
         runner
             .probed
             .insert(refused.clone(), Verdict::Refused("refused".to_owned()));
+        let wait = Instant::now() + Duration::from_secs(600);
+        runner.probe_after = Some((refused.clone(), wait));
         runner.latest = Some((returning.clone(), commit.clone()));
         runner.compose().expect("the stint composes");
 
@@ -3954,7 +3965,7 @@ mod tests {
         assert_eq!(
             asked(&mut runner),
             None,
-            "the returned pair has its verdict"
+            "the returned pair has its verdict and its wait"
         );
         runner.compose().expect("the stint composes");
         let kept: Vec<&Pair> = runner.probed.keys().collect();
@@ -3968,6 +3979,12 @@ mod tests {
             runner.assignment.as_ref().map(|copy| &copy.document),
             Some(&first),
             "the refused pair leaves the first copy in force"
+        );
+        runner.probe_after = Some((refused.clone(), Instant::now()));
+        assert_eq!(
+            asked(&mut runner),
+            Some(refused),
+            "behind its wait the refused pair is asked again"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
