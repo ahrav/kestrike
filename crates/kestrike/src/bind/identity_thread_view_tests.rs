@@ -148,6 +148,8 @@ fn a_lookup_on_a_thread_with_its_own_root_judges_a_miss_by_that_thread_s_table()
             let fixture = Fixture::new(512);
             let view = fixture.root.join("view");
             fs::create_dir_all(view.join("sys")).unwrap();
+            // The case forks by itself: its copy's exit code 5 names an `unshare(CLONE_FS)` refused
+            // on a thread, and `in_a_copy` reads a copy's 5 as a refused `chroot`.
             let copy = unsafe { libc::fork() };
             assert!(copy >= 0, "fork failed");
             if copy == 0 {

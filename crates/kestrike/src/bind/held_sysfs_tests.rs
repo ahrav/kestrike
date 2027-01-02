@@ -446,24 +446,8 @@ fn a_planted_host_at_the_root_directory_runs_the_mount_ties() {
                 Err(IdentityError::NotFound),
                 "premise: the same tree as a host planted in a directory, whose ties are skipped"
             );
-            let copy = unsafe { libc::fork() };
-            assert!(copy >= 0, "fork failed");
-            if copy == 0 {
-                let code = std::panic::catch_unwind(|| missed_under(&fixture.root));
-                // SAFETY: `_exit` ends the copy before the harness's exit
-                // handlers run.
-                unsafe { libc::_exit(code.unwrap_or(101)) };
-            }
-            let mut status = 0;
-            // SAFETY: `status` is a valid, writable `c_int`, and `copy` is
-            // this process's child.
-            assert_eq!(unsafe { libc::waitpid(copy, &mut status, 0) }, copy);
-            assert!(libc::WIFEXITED(status), "the copy ended by a signal");
-            match libc::WEXITSTATUS(status) {
+            match in_a_copy(|| missed_under(&fixture.root)) {
                 REFUSED => {}
-                NO_USER_NAMESPACE => panic!("unshare(CLONE_NEWUSER) refused on this host"),
-                NO_ID_MAP => panic!("the writes of setgroups, uid_map and gid_map were refused"),
-                NO_CHROOT => panic!("chroot refused in the user namespace"),
                 CERTIFIED => panic!("a planted sys at the root directory certified a miss"),
                 code => panic!("the copy exited {code}"),
             }

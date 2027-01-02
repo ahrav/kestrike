@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use super::binder::{BindError, BindRequest, STAND_IN_TYPE, mappings_path};
 use super::binder_tests::{ALLOWLISTED, bind_volume, new_binder, observed, untouched};
-use super::configfs_pin_tests::{in_a_copy, mount_code, own_user_namespace};
+use super::configfs_pin_tests::{NO_CHROOT, in_a_copy, mount_code, own_user_namespace};
 use super::fixture::base_tests::private_home_base;
 use super::fixture::{
     BDF, Fixture, ReplayScratch, StandInType, VOLUME, euid, not_run, owner_dir, run_body, temp_base,
@@ -38,11 +38,9 @@ const ROOT_READ: i32 = 25;
 const SERVER_UNKEPT: i32 = 26;
 const LEVEL_REFUSED: i32 = 27;
 const ONE_MOUNT: i32 = 28;
-pub(super) const NO_NAMESPACE: i32 = 30;
 pub(super) const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
 const NO_PROC: i32 = 33;
-const NO_CHROOT: i32 = 34;
 const NO_BIND: i32 = 35;
 
 pub(super) const LOOKUP: u32 = 1;
@@ -221,9 +219,7 @@ pub(super) fn mount_fuse(over: &Path, device: &File) -> bool {
 /// tmpfs at `root`, with the directories of the cases and the host's `/proc`
 /// in it. It returns the code of the first step that the host refuses.
 fn rooted(root: &Path) -> Result<(), i32> {
-    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
-        return Err(NO_NAMESPACE);
-    }
+    own_user_namespace(libc::CLONE_NEWNS)?;
     if mount_code(Path::new("none"), root, c"tmpfs", 0).is_err() {
         return Err(NO_TMPFS);
     }
@@ -395,14 +391,13 @@ fn outcome_of(judged: impl FnOnce(&Path) -> i32) -> i32 {
     outcome
 }
 
-/// `unrooted` takes the `not run` path for the code of a step that the host refused on the way to the copy's root,
-/// and panics for every other code.
+/// `unrooted` takes the `not run` path for the code of a mount that the host refused on the way to the copy's root,
+/// and panics for every other code. For the copy's code of a refused user namespace, of a refused write of its ID
+/// maps and of a refused `chroot`, `in_a_copy` panics ahead of it.
 fn unrooted(code: i32) {
     match code {
-        NO_NAMESPACE => not_run("this host refuses a user and mount namespace"),
         NO_TMPFS => not_run("this host refuses a tmpfs mount in a user namespace"),
         NO_PROC => not_run("this host refuses a bind of /proc in a user namespace"),
-        NO_CHROOT => not_run("this host refuses chroot in a user namespace"),
         code => panic!("the copy exited {code}"),
     }
 }

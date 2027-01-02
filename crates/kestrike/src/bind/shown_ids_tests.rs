@@ -310,7 +310,6 @@ fn the_running_host_s_sysfs_reads_as_by_name_through_a_held_object() {
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const CLASS: &str = "/sys/class/iommu";
-const NO_NAMESPACE: i32 = 30;
 const UNCOVERED_REFUSED: i32 = 31;
 const NOT_DETACHED: i32 = 32;
 const STILL_LISTED: i32 = 33;
@@ -318,8 +317,8 @@ const COVER_HELD: i32 = 34;
 const REFUSED_BEHIND_THE_DETACH: i32 = 35;
 
 fn held_around_a_detached_cover() -> i32 {
-    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
-        return NO_NAMESPACE;
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
     }
     let (host, class) = (Host::system(), Path::new(CLASS));
     if host.held(class).is_err() {
@@ -366,8 +365,8 @@ fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
         CHILD_DEADLINE,
         || match in_a_copy(held_around_a_detached_cover) {
             0 => {}
-            NO_NAMESPACE | NO_MOUNT => {
-                not_run("this host refuses a user namespace, a mount namespace or a mount in them");
+            NO_MOUNT => {
+                not_run("this host refuses a mount in a user and mount namespace");
             }
             UNCOVERED_REFUSED => {
                 panic!("premise: this host's {CLASS} is held ahead of the mount over it")

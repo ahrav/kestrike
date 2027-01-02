@@ -729,6 +729,8 @@ fn the_running_host_s_namespace_files_tell_a_thread_in_its_own_network_namespace
         "bind::eni_thread_view_tests::the_running_host_s_namespace_files_tell_a_thread_in_its_own_network_namespace",
         CHILD_DEADLINE,
         || {
+            // The case forks by itself: its copy's exit code 5 names a network namespace refused
+            // on a thread, and `in_a_copy` reads a copy's 5 as a refused `chroot`.
             let copy = unsafe { libc::fork() };
             assert!(copy >= 0, "fork failed");
             if copy == 0 {

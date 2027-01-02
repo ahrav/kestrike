@@ -37,7 +37,6 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// The forked copies of a case share one cutoff: `DEADLINE - STOP` from the start of the case's body.
 const STOP: Duration = Duration::from_secs(10);
 
-const NO_NAMESPACE: i32 = 30;
 const NO_LAYOUT: i32 = 31;
 const NO_LOCK: i32 = 32;
 const NOT_SHOWN: i32 = 33;
@@ -136,7 +135,7 @@ fn private(path: &Path) -> Result<(), i32> {
 }
 
 fn entered(root: &Path, root_mount: bool) -> Result<(), i32> {
-    own_user_namespace(libc::CLONE_NEWNS).map_err(|_| NO_NAMESPACE)?;
+    own_user_namespace(libc::CLONE_NEWNS)?;
     if root_mount {
         mount_code(root, root, c"", libc::MS_BIND)?;
     }
@@ -413,7 +412,7 @@ fn code(outcome: Result<(), i32>) -> i32 {
 /// The copy drops `Fixture` and `Setup` with both bind mounts active in its mount namespace; the parent removes
 /// both trees in its original mount namespace.
 fn dropped_over_a_bind(outside: &Path, made: &mut Option<(Fixture, Setup)>) -> Result<(), i32> {
-    own_user_namespace(libc::CLONE_NEWNS).map_err(|_| NO_NAMESPACE)?;
+    own_user_namespace(libc::CLONE_NEWNS)?;
     let (fixture, setup) = made.as_ref().ok_or(NO_LAYOUT)?;
     for tree in [&fixture.root, &setup.state] {
         let (outside, at) = (outside.to_str().ok_or(NO_LAYOUT)?, tree.join("bound"));
@@ -424,12 +423,14 @@ fn dropped_over_a_bind(outside: &Path, made: &mut Option<(Fixture, Setup)>) -> R
     Ok(())
 }
 
-/// `judged` returns whether the copy ended at a refusal of the host, and panics for every other code than 0.
+/// `judged` returns whether the copy ended at a mount that the host refused, and panics for every other code than 0.
+/// For the copy's code of a refused user namespace, of a refused write of its ID maps and of a refused `chroot`,
+/// `in_a_copy_by` panics ahead of it.
 fn judged(copy: &str, code: i32) -> bool {
     let row = usize::try_from(code - ROW).ok().map(|at| (at / 4, at % 4));
     let failed = match (code, row) {
         (0, _) => return false,
-        (NO_NAMESPACE | NO_MOUNT, _) => return true,
+        (NO_MOUNT, _) => return true,
         (MOUNT_FAILED, _) => "premise: a mount fails with an error other than a refusal".to_owned(),
         (NO_LAYOUT, _) => "premise: a directory of the layout is made".to_owned(),
         (NO_LOCK, _) => "premise: the owner lock of the state directory is taken".to_owned(),
@@ -485,7 +486,7 @@ fn judged(copy: &str, code: i32) -> bool {
     panic!("{copy}: {failed}");
 }
 
-const REFUSED: &str = "this host refuses a user namespace, a mount namespace or a mount in them";
+const REFUSED: &str = "this host refuses a mount in a user and mount namespace";
 const IN_MEMORY: &str = "the scratch directory stands on a tmpfs";
 
 #[test]

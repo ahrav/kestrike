@@ -10,8 +10,8 @@ use std::time::Duration;
 use super::configfs_pin_tests::{in_a_copy, own_user_namespace};
 use super::fixture::{not_run, run_body, temp_base};
 use super::fuse_base_tests::{
-    BATCH_FORGET, FORGET, GETATTR, INIT, INTERRUPT, LOOKUP, NO_FUSE, NO_NAMESPACE, SERVERS, STATFS,
-    init_out, long, mount_fuse, serve, statfs_out,
+    BATCH_FORGET, FORGET, GETATTR, INIT, INTERRUPT, LOOKUP, NO_FUSE, SERVERS, STATFS, init_out,
+    long, mount_fuse, serve, statfs_out,
 };
 use super::mappings::Mappings;
 use crate::scratch::own_dir;
@@ -102,8 +102,8 @@ fn answer(
 }
 
 fn written_over(root: &Path, listed: &'static [u8]) -> i32 {
-    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
-        return NO_NAMESPACE;
+    if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+        return refused;
     }
     let Ok(device) = OpenOptions::new().read(true).write(true).open("/dev/fuse") else {
         return NO_FUSE;
@@ -159,10 +159,7 @@ fn a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_na
         CHILD_DEADLINE,
         || {
             let outcomes = [&b"record.TMP"[..], STAGING].map(outcome_of);
-            if outcomes
-                .iter()
-                .any(|outcome| [NO_NAMESPACE, NO_FUSE].contains(outcome))
-            {
+            if outcomes.contains(&NO_FUSE) {
                 return not_run("this host refuses a FUSE mount in a user and mount namespace");
             }
             assert_eq!(

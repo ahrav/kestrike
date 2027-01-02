@@ -6,7 +6,7 @@ use super::super::hosted::{WALKED, admitted_on};
 use super::*;
 use crate::bind::Alias;
 use crate::bind::configfs_pin_tests::{
-    NO_CHROOT, NO_ID_MAP, NO_MOUNT, NO_USER_NAMESPACE, in_a_copy_by, mount_code, own_user_namespace,
+    NO_CHROOT, NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace,
 };
 use crate::bind::fixture::{not_run, run_body};
 
@@ -129,9 +129,7 @@ fn a_start_takes_one_inode_on_two_mounts_for_two_directories() {
         let _ = std::fs::remove_dir_all(&root);
         match outcome {
             0 => {}
-            NO_USER_NAMESPACE | NO_ID_MAP | NO_MOUNT | NO_CHROOT => not_run(
-                "this host refuses a user namespace, a mount namespace, a bind mount or a chroot in them",
-            ),
+            NO_MOUNT => not_run("this host refuses a bind mount in a user and mount namespace"),
             code => panic!("the copy on two mounts ended with {code}"),
         }
     });

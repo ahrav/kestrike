@@ -200,6 +200,18 @@ Pull requests and pushes to `main` run, in dependency order:
    tree-removal case that the second starts, and the bodies of the others.
    The second still asserts held: its child passes one case and reports
    no attempted mount.
+   A further case runs its body in no check, for a premise that is no
+   mount:
+   `an_entry_of_another_user_moves_with_its_user_read_where_the_host_can_make_one`
+   of `crates/kestrike/src/bind/aside_tests.rs` gives a staging entry to
+   the user one ID above its own with `chown`. That takes two user IDs
+   that the host maps and a user that may give a file to the second,
+   which takes `CAP_CHOWN`. The checks run the library's cases as a user
+   without that capability, so the case prints `not run` and passes,
+   held or not, and the lane's list does not name it, so no run sets
+   `KESTRIKE_REQUIRE_BODY` for it. A green lane is no run of its body;
+   [the decision on a refused user namespace](../decisions/2027-01-02-1344-a-refused-user-namespace-fails-its-case.md)
+   records why the case stays so.
    The test harness keeps the output of a passing case, so `run.txt`
    shows each of these cases as `ok` with no line of its skip.
    Where the kernel offers no Landlock ABI 3, the ten cases of
@@ -252,6 +264,15 @@ Pull requests and pushes to `main` run, in dependency order:
    these, each case that needs it takes
    its `not run` path, which fails the case under
    `KESTRIKE_REQUIRE_BODY` with the premise it names, and the lane fails.
+   A user namespace that the host refuses, a refused write of its ID
+   maps and a refused `chroot` in it are no such path: for each of them
+   a case of these five that needs it fails in every run, with
+   `KESTRIKE_REQUIRE_BODY` set or not, by the words of the helper
+   `in_a_copy` of
+   `crates/kestrike/src/bind/configfs_pin_tests.rs` for what the host
+   refused, as
+   [the decision on a refused user namespace](../decisions/2027-01-02-1344-a-refused-user-namespace-fails-its-case.md)
+   states, and the lane fails there as well.
    Its headline names the first listed case, in the list's order, that
    lacks its passing line or its `body ran` line. Cargo stops at the
    first test executable that fails, so that case can be one whose

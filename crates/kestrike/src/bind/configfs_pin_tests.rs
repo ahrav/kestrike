@@ -335,6 +335,45 @@ fn a_copy_past_its_deadline_is_killed_by_its_process_id_and_reaped() {
     );
 }
 
+/// A copy that ends at the code of a refused user namespace, of a refused write of the ID maps or
+/// of a refused `chroot` fails its caller through either helper, with the words of what the host
+/// refused. The helper's panic comes ahead of the caller's own reading of the code, so a case
+/// that takes the helpers fails on a host that refuses one of the three.
+#[test]
+fn a_copy_that_ends_at_a_refusal_of_the_host_fails_its_caller_with_the_words_of_the_refusal() {
+    exact_child::run(
+        "bind::configfs_pin_tests::a_copy_that_ends_at_a_refusal_of_the_host_fails_its_caller_with_the_words_of_the_refusal",
+        CHILD_DEADLINE,
+        || {
+            for (code, refused) in [
+                (
+                    NO_USER_NAMESPACE,
+                    "unshare(CLONE_NEWUSER) refused on this host",
+                ),
+                (
+                    NO_ID_MAP,
+                    "the writes of setgroups, uid_map and gid_map were refused",
+                ),
+                (NO_CHROOT, "chroot refused in the user namespace"),
+            ] {
+                let plain = std::panic::catch_unwind(|| in_a_copy(move || code));
+                assert_eq!(
+                    plain.map_err(panic_text),
+                    Err(refused.to_owned()),
+                    "in_a_copy, a copy that exits {code}"
+                );
+                let soon = Instant::now() + Duration::from_secs(10);
+                let bounded = std::panic::catch_unwind(|| in_a_copy_by(soon, move || code));
+                assert_eq!(
+                    bounded.map_err(panic_text),
+                    Err(refused.to_owned()),
+                    "in_a_copy_by, a copy that exits {code}"
+                );
+            }
+        },
+    );
+}
+
 #[test]
 fn a_bounded_copy_refuses_to_start_beside_a_further_thread() {
     exact_child::run(
