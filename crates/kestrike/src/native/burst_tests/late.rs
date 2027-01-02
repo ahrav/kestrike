@@ -263,3 +263,93 @@ fn a_disarm_at_the_deadline_ahead_of_the_worker_reports_the_expiry_and_contains_
         assert_eq!(containment.count(), u32::from(expired), "{reading:?}");
     }
 }
+
+/// How long the opener of [`Gated`] waits for the reclaim's return before it opens the gate. No event marks an owner
+/// that waits in its join, so on a sound tree this bound is what ends the opener's wait, and its length decides no
+/// verdict there.
+const OPENS: Duration = Duration::from_millis(100);
+
+/// The gates of [`Gated`], under one lock.
+#[derive(Default)]
+struct Gates {
+    /// The containment may return.
+    open: bool,
+    /// A containment returned.
+    contained: bool,
+    /// The reclaim returned.
+    reclaimed: bool,
+}
+
+/// A supervisor whose containment counts its request and then stays inside `contain` until its gate opens, or for
+/// twenty seconds.
+#[derive(Default)]
+struct Gated {
+    requests: Containment,
+    gates: Mutex<Gates>,
+    turned: Condvar,
+}
+
+impl Supervisor for Gated {
+    fn contain(&self) {
+        self.requests.contain();
+        let gates = self.gates.lock().unwrap();
+        let shut = |gates: &mut Gates| !gates.open;
+        let (mut gates, _) = (self.turned)
+            .wait_timeout_while(gates, Duration::from_secs(20), shut)
+            .unwrap();
+        gates.contained = true;
+    }
+}
+
+/// The reclaim of an episode that expired returns behind the containment's return, so its disarm joined the
+/// watchdog's worker, however early the worker asked to contain and with the fixture still alive. The worker waits
+/// inside `contain` for the gate. An opener thread waits for the containment's request and then for the reclaim's
+/// return, at most [`OPENS`], and opens the gate. The owner reads under the gates' lock, as the reclaim returns,
+/// whether the containment returned. A reclaim that joined the worker returned behind the opener's bound and the
+/// containment's return. A disarm that wakes the worker and returns without joining it returns the reclaim while
+/// the containment waits at the gate, which the owner reads before its word ends the opener's wait.
+#[test]
+fn a_reclaim_that_ends_an_expired_episode_returns_behind_the_containment_s_return() {
+    let (clock, containment) = (StallClock::default(), Arc::new(Gated::default()));
+    let mut f = watched(mock::arena(), &clock, &containment, Box::new(|| true));
+    let crossing = clock.clone();
+    f.burst.port_mut().stall = Some((
+        RecoveryStage::Stop,
+        Box::new(move || {
+            crossing.cross(RECOVERY_DEADLINE, RECOVERY_DEADLINE);
+            true
+        }),
+    ));
+    quarantine(&mut f);
+    let opener = {
+        let containment = Arc::clone(&containment);
+        std::thread::spawn(move || {
+            containment.requests.wait_requested();
+            let gates = containment.gates.lock().unwrap();
+            let running = |gates: &mut Gates| !gates.reclaimed;
+            let (mut gates, _) = (containment.turned)
+                .wait_timeout_while(gates, OPENS, running)
+                .unwrap();
+            gates.open = true;
+            drop(gates);
+            containment.turned.notify_all();
+        })
+    };
+    f.burst.reclaim();
+    let contained = {
+        let mut gates = containment.gates.lock().unwrap();
+        gates.reclaimed = true;
+        gates.contained
+    };
+    containment.turned.notify_all();
+    opener.join().expect("the watchdog asked to contain");
+    assert!(
+        contained,
+        "the containment had returned when the reclaim returned"
+    );
+    assert_eq!(containment.requests.count(), 1, "one containment");
+    assert_eq!(
+        f.burst.report().episode.expired_at,
+        Some(RecoveryStage::Stop)
+    );
+}
