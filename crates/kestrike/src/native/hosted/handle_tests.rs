@@ -1525,6 +1525,35 @@ fn the_plain_and_the_opening_snapshot_state_the_rule_of_one_opener_among_closing
     assert_eq!(model.stated(), (11, Some(11)), "where the walk ends");
 }
 
+// The end-to-end program's file of the two calls of the handle that its seam's two reads of the counters make, compiled here from the program's directory: the case below holds the functions that the program ships.
+#[path = "../../../benches/end_to_end/spans.rs"]
+mod spans;
+
+/// The end-to-end program's two reads of the counters reach the handle's opening and closing calls. The case calls the program's own two functions over made turns. The opening read states one turn and opens a span; turns of 7 and 30 are counted and return, and the closing read states three turns and 30. A later and longer turn of 90 is counted and returns: the closing read states three turns and 30 again, and a plain snapshot beside it four turns and 90. The opening read then states four turns and 90 and opens the next span, whose one turn of 5 the closing read states.
+///
+/// A closing read that makes the plain call ends nothing and states four turns and 90 behind the later turn. An opening read that makes the plain call opens no span, so the closing read behind the first two turns states no longest turn.
+#[test]
+fn the_program_s_two_reads_of_the_counters_open_and_end_a_span_through_the_handle_s_own_calls() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    timed_turn(&shell, 50);
+    assert_eq!(stated(&spans::opening(&handle)), (1, None));
+    for us in [7, 30] {
+        timed_turn(&shell, us);
+    }
+    assert_eq!(stated(&spans::closing(&handle)), (3, Some(30)));
+    timed_turn(&shell, 90);
+    assert_eq!(
+        stated(&spans::closing(&handle)),
+        (3, Some(30)),
+        "a later and longer turn"
+    );
+    assert_eq!(stated(&handle.counters()), (4, Some(90)));
+    assert_eq!(stated(&spans::opening(&handle)), (4, Some(90)));
+    timed_turn(&shell, 5);
+    assert_eq!(stated(&spans::closing(&handle)), (5, Some(5)));
+}
+
 /// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.
 #[test]
 fn a_clock_s_reading_is_stated_in_whole_microseconds() {
