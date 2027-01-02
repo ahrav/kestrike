@@ -26,9 +26,10 @@
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where that entry is the
 //!   status's own and holds one (`Agent::own_entry` of `host::agent`). Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
-//! - `counts`: `reports_late=`, the count of that name in the own volume entry of the latest status
-//!   for that owner which held an entry of its own, or `none` where that entry stated no count or no
-//!   status for that owner held an entry of its own, and for an owner of several that share a drive
+//! - `counts`: `reports_late=`, the count of that name in the own volume entry of the latest status of
+//!   this child for that owner which held an entry of its own, or `none` where that entry stated no
+//!   count or no status of this child for that owner held an entry of its own, and for an owner of
+//!   several that share a drive
 //!   `shard=`, that owner's shard. The shell writes one such line for each owner behind a child's end,
 //!   ahead of the `end` line.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
@@ -738,8 +739,8 @@ fn appending(file: &File) -> io::Result<()> {
 /// are read through the same descriptor (RECORD-TOLD). Both names are judged ahead of the
 /// return, so a reset that is refused over one of them has emptied neither. The caller's command took
 /// the owner lock ahead of this look, and that lock's sweep can have removed a staging entry of the
-/// state directory, so the refusal of a first line says of the store that nothing of it is removed,
-/// and of the two files that neither is emptied.
+/// state directory, so the refusal of a first line, and of a read that fails, says of the store that
+/// nothing of it is removed, and of the two files that neither is emptied.
 ///
 /// A reset takes and reads no lock of a supervisor: that lock is the state directory's (ONE-SUPERVISOR),
 /// and a reset runs under the owner lock, which an owner holds for its whole run. So a reset runs with no
@@ -765,7 +766,8 @@ pub(crate) fn reset_files(
     for (name, told) in files {
         let unread = |error: io::Error| {
             format!(
-                "supervisor's records: the entry {name:?} cannot be read, and nothing is removed: {error}"
+                "supervisor's records: the entry {name:?} cannot be read; nothing of the store is removed and \
+                 neither file is emptied: {error}"
             )
         };
         let entry = match state.link_metadata(name.as_ref()) {

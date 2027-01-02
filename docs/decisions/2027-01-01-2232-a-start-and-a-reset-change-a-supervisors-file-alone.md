@@ -14,7 +14,7 @@ neither its start nor a reset changes a file under either name that has not that
 The rule is a check of a file's form and no proof of who wrote it. A file of another maker that has
 the form is taken. A file that has not the form is turned back and kept, whoever wrote it.
 
-**What this narrows.** Two entries of `docs/DECISIONS.md`:
+**What this narrows.** Three entries of `docs/DECISIONS.md`, none of which is changed in its place:
 
 - The entry of 2026-12-29 that opens "A supervisor's `start` line states, in one field,
   `executable-sha256=`" says that "the record is what an operator reads of a supervisor and nothing of
@@ -27,6 +27,14 @@ the form is taken. A file that has not the form is turned back and kept, whoever
   open file in place and removes neither" says what a reset empties. A reset now empties each of the
   two files only where the file has its form, and turns back ahead of its first removal where one of
   them has not.
+- The entry of 2026-12-27 that opens "The reader of the supervisor's record takes every whole `end`
+  line whose `label=` word has the form of a label's word" holds the clause "`status` prints such an
+  end under its word, and the supervisor reads its record into no start and no backoff." The clause
+  is NOT KEPT in one case: a start reads the first bytes of its record, 96 at the most, and starts no
+  child where the first line has not a record's form. In every other case it is kept: over a record
+  whose first line has the form, no line of the record, an `end` line under an unknown label among
+  them, is read into a start or into a backoff. `docs/runbooks/failover/RB-activation.md` repeats the
+  clause where it describes `status`, and names that case beside it.
 
 **The open file, exactly.** A file under `open` is recognized where it holds no byte, or where it
 begins with the open line's tag, is no longer than the longest line the shell takes and its line feed,
@@ -72,6 +80,11 @@ Reason: the two files are written differently, so one rule can be exact and the 
   return. A reset leaves no byte, or the close alone where the record ended in a part. Behind a loss of
   power the first bytes can read as zeros. A true record that the rule turned back would keep its
   supervisor from starting until an operator came, so the rule takes each of those forms.
+- What a cut write can leave is shown for a file that ends early, in a part of a line, and not for
+  every state that a loss of power can leave: the cases make no loss of power, and a file system can
+  hand back other bytes than a short file or zeros. A record that is damaged in another way, as one
+  whose first line holds bytes of another file, has not the form. A start and a reset turn it back
+  and keep it, and its operator takes the runbook's road for a refused file.
 - No true record opens with a beginning that a line feed alone closes. A line goes out in one write
   that ends in the line's one line feed, and the only other line feed of a write is the close's, behind
   its carriage return. So a line feed with no carriage return ahead stands behind a whole line, which
@@ -132,6 +145,20 @@ What each reader says of such a line, as one case holds it
   `unread` with `no complete start stands in the part of the record that the word examined`.
 - A starter's check: a whole `start` line that is no child ends the child ahead of it, so the record
   has no newest child, and a kill finds no child.
+
+The readers do not read a `start` line's own numbers in one way, and this decision leaves that as it
+stood. `status` and `launch` take a start by `started` of `reader.rs`, which holds the process ID to
+the digits that print it and does not read the start tick. `kill`, and with it `start` and
+`supervised-restart`, take a child by `begun` there, which holds the tick to `none` or to a number in
+the digits that print it as well. So over a `start` line that is whole but for `started=+9`:
+
+- `status` prints that start as the newest start.
+- `launch` names that start, with the digest that its line states.
+- `kill` reads the line as no child. A whole `start` line that is no child ends the child ahead of
+  it, so the record has no newest child, and `kill` sends nothing.
+
+Over `pid=+9` none of the three takes the line. One row of the case holds a start whose tick alone
+is signed, and a reader that took the sign there would give `kill` a child.
 
 `status`, `launch` and the starter's check say nothing of the line itself, and this decision does not
 change that. They pass over every line that does not read as the writer writes it: a part that a cut

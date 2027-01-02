@@ -2544,8 +2544,9 @@ fn a_first_line_that_no_line_of_the_writer_begins_with_is_no_record_s_and_turns_
     );
 }
 
-/// The rule over the writer's values reads a first line by another road than the rule ahead of it did,
-/// so the first lines that the earlier rule turned back are played over it again (RECORD-TOLD). Over
+/// A first line is a record's only where its kind, its spaces and its fields stand as the writer lays
+/// them (RECORD-TOLD): a listed kind as the first word, one space ahead of each field, and the three
+/// fields by their names and in their order. Over
 /// each row a start and a reset turn back: a part of one word that begins no kind; a part whose first
 /// word only begins with a kind; a part that a space opens; a field that a second space leaves empty; a
 /// name that is no field's; a field out of its order, in a part and in a whole line; a letter in a
@@ -2554,9 +2555,10 @@ fn a_first_line_that_no_line_of_the_writer_begins_with_is_no_record_s_and_turns_
 /// completed a part whatever its field's name the fifth and sixth, and one that split a line at any
 /// white space the last.
 #[test]
-fn a_first_line_that_the_rule_ahead_of_the_writer_s_values_turned_back_is_turned_back_still() {
+fn a_first_line_whose_kind_spaces_or_fields_stand_as_no_line_of_the_writer_s_is_no_record_s_and_turns_a_start_and_a_reset_back()
+ {
     exact_child::run(
-        "bind::supervise::tests::a_first_line_that_the_rule_ahead_of_the_writer_s_values_turned_back_is_turned_back_still",
+        "bind::supervise::tests::a_first_line_whose_kind_spaces_or_fields_stand_as_no_line_of_the_writer_s_is_no_record_s_and_turns_a_start_and_a_reset_back",
         CHILD_DEADLINE,
         || {
             let others: [&[u8]; 10] = [
@@ -2757,9 +2759,11 @@ fn a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_k
 
 /// A reset whose read of one of the two files fails empties neither (RECORD-TOLD): with `pread64`
 /// answered `EIO` on the case's thread, over a supervisor's record and open file, the reset's look ends
-/// with its line for the record, which names the entry and holds the read's error, and both files keep
-/// their bytes. A read whose failure counted as the file's end would take each file as one of no byte,
-/// which has the form, and the reset would empty two files that it could not read.
+/// with its line for the record, which names the entry, holds the read's error and says what the line of
+/// a refused first line says, that nothing of the store is removed and neither file is emptied, and both
+/// files keep their bytes. A read whose failure counted as the file's end would take each file as one of no byte,
+/// which has the form, and the reset would empty two files that it could not read; and a line that read
+/// `nothing is removed` would deny a staging entry that the command's lock swept ahead of the look.
 #[test]
 fn a_reset_whose_read_of_a_file_fails_names_the_entry_and_empties_neither() {
     exact_child::run(
@@ -2779,8 +2783,8 @@ fn a_reset_whose_read_of_a_file_fails_names_the_entry_and_empties_neither() {
             let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
             let cause = io::Error::from_raw_os_error(libc::EIO);
             let unread = format!(
-                "supervisor's records: the entry \"supervisor\" cannot be read, and nothing is removed: \
-                 {cause}"
+                "supervisor's records: the entry \"supervisor\" cannot be read; nothing of the store is \
+                 removed and neither file is emptied: {cause}"
             );
             assert_eq!(emptied, Err(unread));
             assert_eq!(
