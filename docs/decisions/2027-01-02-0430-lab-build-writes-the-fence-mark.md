@@ -1,6 +1,5 @@
 # 2027-01-02. A lab build writes the loss fence's mark in the replacement receipt, and no other build does
 
-<!-- figures: bound -->
 In a build under the lab cfg `kestrike_lab`, `RECEIPT_WRITE_MAX` of
 `crates/kestrike/src/failover/loss.rs` stands at format 2,
 `RECEIPT_FENCE_VERSION`, and `marks_written` returns true. In every
@@ -16,7 +15,6 @@ ahead of the change that gives the reconciler service a report source.
 It lets no service act: the service installs `NoReports` as before, no
 gate opens, and no shipped build changes what it writes.
 
-<!-- figures: bound -->
 The format set states what each build writes. The receipt's row of
 `FormatSet::current` (`crates/kestrike/src/failover/rollout/formats.rs`)
 ends its write range at the highest of the three ceilings, so a lab
@@ -27,7 +25,6 @@ directions, since each reads receipt formats 1 to 4 and so every format
 the other writes; it refuses a lab build beside a build that reads
 format 1 alone, as `PresentReads(Receipt)` or `TargetReads(Receipt)`.
 
-<!-- figures: bound -->
 The way back for a zone of the lab. By the rule of the entry of
 2026-12-26, a rollback behind a written mark goes only to a build that
 reads format 2, and only in a zone whose reconciler and each reconciler
