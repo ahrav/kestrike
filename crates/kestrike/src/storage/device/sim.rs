@@ -2683,7 +2683,8 @@ unsafe impl Disk for SimDisk {
 /// registration the device holds: no command of that queue can run any longer, so an injection that names one
 /// of their tokens reports no command that can still write its memory. One drop ends none: a drop while the
 /// device stands borrowed, as inside an unwind that began under a borrow of it, leaves the registrations as they
-/// stand, and the device goes on refusing an injection for each of their tokens as `Pending`.
+/// stand, and the device goes on refusing an injection for each of their tokens. On a device that is not gone, the
+/// reason is `Pending` for a token without the part mark.
 #[derive(Debug)]
 pub(crate) struct Outer(Rc<RefCell<Core>>);
 
@@ -2711,9 +2712,10 @@ impl SimDisk {
     }
 
     /// Registers `token` for a command the driver wrapping this device accepted into its own queue. While the
-    /// registration stands, [`SimControl::try_inject`] refuses a completion for `token` as `Pending`: the wrapping
-    /// driver may still write the command's memory. The registration ends at [`settle_outer`](Self::settle_outer),
-    /// at [`drop_outer`](Self::drop_outer), or where the wrapping driver's [`Outer`] drops.
+    /// registration stands, [`SimControl::try_inject`] refuses a completion for `token`: the wrapping driver may
+    /// still write the command's memory. On a device that is not gone, the reason is `Pending` for a token without
+    /// the part mark. The registration ends at [`settle_outer`](Self::settle_outer), at
+    /// [`drop_outer`](Self::drop_outer), or where the wrapping driver's [`Outer`] drops.
     ///
     /// # Panics
     ///
@@ -3396,7 +3398,9 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `try_inject` returns `Part` if the token carries the part mark: a later split submit can give that name to a part, and would find it outstanding. It returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
+    /// `try_inject` returns the first of these refusals that applies, in this order. It returns `Part` if the token carries the part mark. It returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
+    ///
+    /// The device names the parts of its split submits under the part mark. A split submit would find an injected completion outstanding only if it were still posted at the moment the device submits a part under its token. The refusal does not depend on that: it covers every name with the mark, whatever would become of one post.
     pub(crate) fn try_inject(
         &self,
         completion: Completion,

@@ -1889,9 +1889,10 @@ fn a_submit_reusing_an_injected_token_breaks_the_precondition() {
     let _ = submit(&mut disk, Operation::Read, 1, block(0), &a);
 }
 
-/// A completion posted under the name that the second part of the next split submit takes is refused at its post,
-/// ahead of the submit that gives the name. A device that admits the post panics inside that submit, behind a
-/// queued first part that no parent names.
+/// A completion posted under the name that either part of the next split submit takes is refused at its post, ahead
+/// of the submit that gives the names. A device that admits the post under the second name alone panics inside that
+/// submit if the completion is still posted there, behind a queued first part that no parent names. A refusal of
+/// only the values above the mark admits the first name, which is the mark itself.
 #[test]
 fn a_foreign_completion_under_the_name_of_a_coming_part_is_refused_at_its_post() {
     let arena = arena();
@@ -1908,6 +1909,15 @@ fn a_foreign_completion_under_the_name_of_a_coming_part_is_refused_at_its_post()
         harness(ScriptKind::Injection, ScriptReason::Part(second)),
         "the device gives this name itself, so no completion is posted under it"
     );
+    let first = Completion {
+        token: token(PART),
+        ..foreign
+    };
+    assert_eq!(
+        control.try_inject(first, Injection::Foreign),
+        harness(ScriptKind::Injection, ScriptReason::Part(first.token)),
+        "the mark alone is the name of the first part, which takes ordinal 0"
+    );
     let a = arena.acquire(PoolKind::ReadResponse).unwrap();
     read(&mut disk, 1, &a);
     assert_eq!(
@@ -1921,7 +1931,8 @@ fn a_foreign_completion_under_the_name_of_a_coming_part_is_refused_at_its_post()
 }
 
 /// A foreign completion posted under a caller's token is admitted and delivered. The token is the largest without
-/// the part mark, so a refusal that reads more of a token than the mark fails here.
+/// the part mark and has every lower bit set. Two refusals fail here: one that any further bit beside the mark also
+/// triggers, and one of every value from a bound below the mark.
 #[test]
 fn a_foreign_completion_under_a_callers_token_is_admitted_and_delivered() {
     let (mut disk, control) = modeled(46);

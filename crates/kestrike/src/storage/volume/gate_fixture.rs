@@ -1924,7 +1924,7 @@ fn an_injection_that_names_a_report_of_a_double_that_is_gone_is_accepted() {
     }
 }
 
-/// The device refuses an injection for the tokens a double holds and for no other. A Report waits under a budget
+/// A held command's registration makes the device refuse injections for its token alone. A Report waits under a budget
 /// of zero, and an injection that names a token no command carries is accepted and goes out at the next pick,
 /// beside the Report the budget still holds. A device that refuses every injection while a double holds a
 /// reservation command passes the cases that inject the held token alone.
