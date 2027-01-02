@@ -16,7 +16,7 @@ use regex::Regex;
 use crate::classes::{SPACE, WORD, compiled};
 use crate::json::{self, Value};
 use crate::rust_text::code;
-use crate::text::words;
+use crate::text::{newlines, words};
 use crate::tla_check::{Definitions, definitions, reached, unquoted};
 
 use super::statements::{fell, last};
@@ -106,7 +106,8 @@ pub fn dropped(old: &Listed, new: &Listed) -> Vec<Change> {
 }
 
 /// `tla` reports each property of the TLA+ module at `path` whose conjuncts fell in number. A base's text
-/// that the reader of definitions refuses declares none, and so does a module that left.
+/// that the reader of definitions refuses declares none, and so does a module that left. Both texts end their
+/// lines as the lane's judge reads them ([`newlines`]), so a comment ends where it ends there.
 ///
 /// # Errors
 ///
@@ -118,7 +119,8 @@ pub fn tla(
     new: &str,
     named: &BTreeSet<String>,
 ) -> Result<Vec<Change>, Failure> {
-    let old = definitions(old).unwrap_or_default();
+    let [old, new] = [old, new].map(|text| newlines(text.to_owned()));
+    let old = definitions(&old).unwrap_or_default();
     let bodies = old.bodies();
     let properties: BTreeSet<&str> = named
         .iter()
@@ -138,7 +140,7 @@ pub fn tla(
     let new = if new.is_empty() || stated.is_empty() {
         Definitions::default()
     } else {
-        definitions(new).map_err(|error| Failure::Refused(format!("{path}: {error}")))?
+        definitions(&new).map_err(|error| Failure::Refused(format!("{path}: {error}")))?
     };
     let changes = stated.into_iter().filter_map(|(name, before)| {
         let after = new.get(name).map(|def| conjuncts(&def.body, "TRUE", count));

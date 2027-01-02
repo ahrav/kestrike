@@ -151,7 +151,8 @@ pub fn judge(
     let files = batch_files(planned.len());
     let run = check_run(evidence, profile, planned.len())?;
     check_provenance(evidence, &run, revision)?;
-    let recorded = recorded_batches(evidence, expected, &planned, &files, profile, &run)?;
+    let names = evidence.names()?;
+    let recorded = recorded_batches(evidence, &names, expected, &planned, &files, profile, &run)?;
     let version = match member(record, "version")? {
         Value::String(version) => version.clone(),
         _ => {
@@ -174,7 +175,8 @@ pub fn judge(
 }
 
 /// `recorded_batches` returns the exit code and the output text of each batch of the run that `run` records:
-/// every one of `planned`, in the files of `files`, with no other batch's file beside them.
+/// every one of `planned`, in the files of `files`, with no other batch's file among `names`, the names of the
+/// evidence directory.
 ///
 /// # Errors
 ///
@@ -182,6 +184,7 @@ pub fn judge(
 /// record that is not marked complete.
 pub(super) fn recorded_batches(
     evidence: &Evidence,
+    names: &[OsString],
     expected: &Declaration,
     planned: &[Vec<String>],
     files: &[BatchFiles],
@@ -192,7 +195,7 @@ pub(super) fn recorded_batches(
         Value::Array(entries) => entries.clone(),
         _ => return Err(Error::Type("the run record's runs is no list".to_owned())),
     };
-    check_batch_files(evidence, profile, &files[..entries.len()])?;
+    check_batch_files(names, profile, &files[..entries.len()])?;
     let workers = member(run, "workers")?;
     let mut recorded = Vec::new();
     for (at, entry) in entries.iter().enumerate() {

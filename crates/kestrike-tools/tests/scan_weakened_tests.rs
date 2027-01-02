@@ -1332,6 +1332,24 @@ fn a_head_s_model_that_the_reader_refuses_passes_where_its_base_states_nothing()
     assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
 }
 
+/// The lane's judge ends a line at a lone carriage return, so the comment of the base ends there, and the
+/// conjunct behind it is checked. The head's lines end with that character alone.
+#[test]
+fn a_conjunct_behind_a_lone_carriage_return_is_read_as_the_lane_reads_it() {
+    let repo = Repo::new("statements-returns");
+    let base = "---- MODULE Returns ----\nSafety == TRUE \\* held\r    /\\ low <= high\n====\n";
+    let head = "---- MODULE Returns ----\rSafety == TRUE\r====\r";
+    repo.prove(&[
+        ("tla/Returns.tla", base),
+        ("verification/tlc/expected.json", TLC_REGISTRY),
+    ]);
+    let run = repo.scan_parent(&repo.prove(&[("tla/Returns.tla", head)]));
+    assert_blocks(
+        &run,
+        "statement-emptied:tla/Returns.tla Safety conjuncts: 2 -> 0",
+    );
+}
+
 /// The declaration of the base lacks its end. The change that repairs it is a finding that a reason clears,
 /// and the change that breaks it ends the scan.
 #[test]

@@ -635,7 +635,9 @@ fn batch_files_in(present: &[&[u8]], count: usize, recorded: usize) -> Result<()
     }
     fs::write(scratch.0.join("kani-run.json"), "").expect("the record is written");
     check_batch_files(
-        &Evidence::new(&scratch.0),
+        &Evidence::new(&scratch.0)
+            .names()
+            .expect("the directory is listed"),
         "scheduled",
         &batch_files(count)[..recorded],
     )
@@ -1283,8 +1285,13 @@ fn the_record_follows_the_lane_batch_by_batch_and_the_judge_reads_it() {
     check_provenance(&Evidence::new(&evidence), &run, Some(&lane.revision))
         .expect("the provenance matches");
     let files = batch_files(2);
-    check_batch_files(&Evidence::new(&evidence), "scheduled", &files)
-        .expect("the batch files match");
+    let names = Evidence::new(&evidence).names();
+    check_batch_files(
+        &names.expect("the directory is listed"),
+        "scheduled",
+        &files,
+    )
+    .expect("the batch files match");
     let expected = declaration(&lane.top()).expect("the declaration loads");
     let planned = batches(&expected, Some("scheduled")).expect("the profile cuts");
     let codes: Vec<Option<u64>> = entries

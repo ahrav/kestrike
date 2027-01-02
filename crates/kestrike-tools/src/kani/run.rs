@@ -8,7 +8,7 @@
 //! clock that `begin` sampled, and each count is an integer.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -423,10 +423,10 @@ pub fn check_provenance(
     Ok(())
 }
 
-/// `check_batch_files` refuses an evidence directory whose batch files differ from those of the
-/// recorded batches `files`.
+/// `check_batch_files` refuses an evidence directory with the names `names` whose batch files differ from
+/// those of the recorded batches `files`.
 pub fn check_batch_files(
-    evidence: &Evidence,
+    names: &[OsString],
     profile: &str,
     files: &[BatchFiles],
 ) -> Result<(), Error> {
@@ -436,8 +436,8 @@ pub fn check_batch_files(
         .map(Text::from)
         .collect();
     let mut present = BTreeSet::new();
-    for name in evidence.names()? {
-        let name = Text::from_os(&name);
+    for name in names {
+        let name = Text::from_os(name);
         if names_batch_file(&name) {
             present.insert(name);
         }

@@ -137,7 +137,9 @@ fn a_run_that_is_not_whole_gives_no_count() {
     }
 }
 
-fn compared(exit: &str, output: &str, beside: &[&str]) -> Result<Counted, Error> {
+/// The evidence of a comparison whose `arms` ran, each under its own command and with one exit and one output.
+/// A name of `beside` that ends with `/` is a directory, and each other one is a file.
+fn compared(arms: &[&str], exit: &str, output: &str, beside: &[&str]) -> Result<Counted, Error> {
     let scratch = Scratch::new("kani-counts");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
@@ -150,32 +152,48 @@ fn compared(exit: &str, output: &str, beside: &[&str]) -> Result<Counted, Error>
         fs::create_dir_all(path.parent().expect("a directory")).expect("the directory is made");
         fs::write(path, text).expect("the declaration is written");
     }
-    let export = evidence.join("compare-with.json");
-    let argv = format!(
-        "cargo\nkani\n-p\nkestrike\n--lib\n--exact\n--harness\nm::new\n-j\n2\n--output-format\nterse\n\
-         --target-dir\n/target\n-Z\nunstable-options\n--export-json\n{}\n--cbmc-args\n\
-         --max-field-sensitivity-array-size\n128\n",
-        export.display()
-    );
-    for (name, text) in [
-        ("compare-with.argv", argv.as_str()),
-        ("compare-with.exit", exit),
-        ("compare-with.txt", output),
-    ] {
-        fs::write(evidence.join(name), text).expect("the record is written");
+    for arm in arms {
+        let export = evidence.join(format!("compare-{arm}.json"));
+        let arguments = if *arm == "with" {
+            "--cbmc-args\n--max-field-sensitivity-array-size\n128\n"
+        } else {
+            ""
+        };
+        let argv = format!(
+            "cargo\nkani\n-p\nkestrike\n--lib\n--exact\n--harness\nm::new\n-j\n2\n--output-format\nterse\n\
+             --target-dir\n/target\n-Z\nunstable-options\n--export-json\n{}\n{arguments}",
+            export.display()
+        );
+        for (kind, text) in [("argv", argv.as_str()), ("exit", exit), ("txt", output)] {
+            fs::write(evidence.join(format!("compare-{arm}.{kind}")), text)
+                .expect("the record is written");
+        }
     }
     for name in beside {
-        fs::write(evidence.join(name), "{}").expect("the file is written");
+        let path = evidence.join(name);
+        let made = if name.ends_with('/') {
+            fs::create_dir(path)
+        } else {
+            fs::write(path, "{}")
+        };
+        made.expect("the entry is made");
     }
     counts(&scratch.0, &evidence)
 }
 
+/// The run under the arguments stands alone, beside the whole run without them, and beside the lane's build
+/// directory, which a comparison lays into its evidence where the two places are one.
 #[test]
 fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
-    let other_arm = ["compare-without.argv", "compare-without.txt"];
-    let counted = compared("0\n", COMPARED, &other_arm).expect("the comparison gives its count");
-    assert_eq!(counted.member, "  \"checks\": {\n    \"m::new\": 7\n  },\n");
-    assert_eq!(counted.left, (2, 3));
+    for (arms, beside) in [
+        (&["with"][..], &[][..]),
+        (&["without", "with"], &[]),
+        (&["without", "with"], &["kani-target/", "compare.json"]),
+    ] {
+        let counted = compared(arms, "0\n", COMPARED, beside).expect("the comparison counts");
+        assert_eq!(counted.member, "  \"checks\": {\n    \"m::new\": 7\n  },\n");
+        assert_eq!(counted.left, (2, 3));
+    }
     let one = COMPARED.replace("2 of 2 cover", "1 of 1 cover");
     for (exit, output, beside, reason) in [
         ("137\n", COMPARED, &[][..], "exited 137"),
@@ -204,7 +222,7 @@ fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
             "the evidence holds kani-99.txt of the lane kani",
         ),
     ] {
-        let words = words(compared(exit, output, beside));
+        let words = words(compared(&["with"], exit, output, beside));
         assert!(words.contains(reason), "{words}");
     }
     let empty = Scratch::new("kani-counts-empty");
