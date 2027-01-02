@@ -104,7 +104,8 @@
 //! `m@11 A1<20 0<A T<0 rA (1dA@9 C3?~@10 rA )1 T<0` pass, where the capture and the second
 //! restore stand at second 10 or later and so behind the expiry, and
 //! `m@11 A1 0<A T<0 eA (1hA C3?~@9 rA )1` passes, where the hit at second 1 stands ahead of the
-//! restore and finds an evicted entry.
+//! restore and finds an evicted entry. No recorder of the tree writes such a sample either,
+//! since each files an upload as its owner's.
 //!
 //! A third limit goes both ways. Each such sample is asked alone whether another tenure can
 //! have held it. Where no one clock holds two of them, as second 8 and behind its answer
