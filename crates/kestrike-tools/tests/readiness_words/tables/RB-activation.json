@@ -2643,7 +2643,7 @@
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Action"}, {"after": "- No capture policy:"}, {"before": "- No roll cap:"}],
    "in": [
-          "A call that opens the log can succeed and still report that it did not open it. While the tenure is still opening its log over a record that names a checkpoint, the owner schedules another try. Its earliest time is the starting sample of the turn that took the result, plus one view period, or plus 1 microsecond if placement or opening found the lock busy. A due try still needs a free lane and an owner able to submit it. If you know only when the call was sent, write that the time of the next try is unknown, and read the next report."]},
+          "A call that opens the log can succeed and still report that the log did not open. While the tenure is still opening its log over a record that names a checkpoint, the owner then tries again: one view period behind the turn that took the result, or as soon as a later turn of the owner where the placement or the opening met a lock in use. A due try waits as well for a free lane and for an owner able to submit it. The time at which the call was sent does not give the time of the next try: with that time alone write the next try as unknown, and read the next report."]},
   {"case": "a_committed_activation_tells_a_reserved_range_from_an_open_log_and_times_the_next_try_of_an_open",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Action"}],

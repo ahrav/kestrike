@@ -1357,12 +1357,12 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     belongs to an earlier moment. It is the standby of the record that the call was given or, where the call
     wrote, of its last write that the store acknowledged. It does not show the standby at the time the call
     ended. If nobody read the record at that time, write that the standby at that time is unknown.
-    A call that opens the log can succeed and still report that it did not open it. While the tenure is still
-    opening its log over a record that names a checkpoint, the owner schedules another try. Its earliest time is
-    the starting sample of the turn that took the result, plus one view period, or plus 1 microsecond if
-    placement or opening found the lock busy. A due try still needs a free lane and an owner able to submit it.
-    If you know only when the call was sent, write that the time of the next try is unknown, and read the next
-    report.
+    A call that opens the log can succeed and still report that the log did not open. While the tenure is
+    still opening its log over a record that names a checkpoint, the owner then tries again: one view period
+    behind the turn that took the result, or as soon as a later turn of the owner where the placement or
+    the opening met a lock in use. A due try waits as well for a free lane and for an owner able to submit
+    it. The time at which the call was sent does not give the time of the next try: with that time alone
+    write the next try as unknown, and read the next report.
   - No roll cap: the tenure starts no bound roll, whatever its capture policy (`roll_starts`). At a due handoff,
     a capture start with no free checkpoint slot or a stage refused for placement it sets `entries.roll_due` and
     serves hits, its log refuses a mutation only at its own bound (`record` in `storage/recovery/suffix.rs`), and

@@ -827,6 +827,11 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -1748,6 +1753,11 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -2000,6 +2010,11 @@
     {
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
      "sha256": null
     }
    ],
@@ -3683,6 +3698,11 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -3935,6 +3955,11 @@
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
+     "sha256": null
     }
    ],
    "alarms": [
@@ -4186,6 +4211,11 @@
     {
      "path": "crates/kestrike/src/host/duties_roll.rs",
      "symbol": "fn outlasts",
+     "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/host/duties_capture.rs",
+     "symbol": "fn start",
      "sha256": null
     }
    ],
