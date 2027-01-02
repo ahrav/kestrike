@@ -191,6 +191,20 @@ impl Mapping for Order {
 /// operation that it names, and the rule.
 type Refusal = (u32, u8, RuleText);
 
+/// What the orders keep whose captures say the least against them ([`Word::keep`]).
+#[derive(Default)]
+struct Members {
+    /// What the captures say against each of these orders.
+    hollow: u8,
+    /// The members in every one of them, and in some. An entry that only effects of unknown
+    /// outcome took out counts as one in some: the account gives no word on it.
+    always: Vec<u128>,
+    ever: Vec<u128>,
+    /// For each publication without the witness that landed the spared entry, the members in
+    /// every one of them that it landed in.
+    under: Vec<(u8, Vec<u128>)>,
+}
+
 /// What the orders of a key say together.
 #[derive(Default)]
 struct Word {
@@ -200,14 +214,8 @@ struct Word {
     /// The publications that landed in the orders that break no rule, and the count of
     /// members in the first of them.
     clean: Option<(u128, u32)>,
-    /// Of the orders that break no rule but by a loss, those whose captures say the least
-    /// against them ([`Word::keep`]): what they say, and the members in every one of them and
-    /// in some. An entry that only effects of unknown outcome took out counts as one in some:
-    /// the account gives no word on it.
-    members: Option<(u8, Vec<u128>, Vec<u128>)>,
-    /// Of those orders, for each publication without the witness that landed the spared
-    /// entry, the members in every one that it landed in.
-    under: Vec<(u8, Vec<u128>)>,
+    /// What the orders that break no rule but by a loss keep.
+    members: Option<Members>,
     /// The publications whose entry an order loses that breaks no other rule. A capture
     /// that stands ahead of every landing holds no publication's entry.
     lost: Vec<(u8, Fault)>,
@@ -225,25 +233,29 @@ impl Word {
     /// one that is `asked` does. `landing` is the publication that landed the spared entry.
     fn keep(&mut self, order: &Order, asked: u128, landing: Option<u8>) {
         let hollow = u8::from(order.hollow != 0) + u8::from(order.hollow & asked != 0);
-        if self.members.as_ref().is_none_or(|of| hollow < of.0) {
-            self.under.clear();
-            self.members = Some((hollow, order.members.clone(), order.members.clone()));
+        if self.members.as_ref().is_none_or(|of| hollow < of.hollow) {
+            self.members = Some(Members {
+                hollow,
+                always: order.members.clone(),
+                ever: order.members.clone(),
+                under: Vec::new(),
+            });
         }
         let unsure = |index: usize| order.unsure.get(index).copied().unwrap_or(0);
-        let Some((_, always, ever)) = self.members.as_mut().filter(|of| of.0 == hollow) else {
+        let Some(members) = self.members.as_mut().filter(|of| of.hollow == hollow) else {
             return;
         };
         for (index, held) in order.members.iter().enumerate() {
-            always[index] &= held;
-            ever[index] |= held | unsure(index);
+            members.always[index] &= held;
+            members.ever[index] |= held | unsure(index);
         }
         let Some(landing) = landing else { return };
-        match self.under.iter_mut().find(|of| of.0 == landing) {
+        match members.under.iter_mut().find(|of| of.0 == landing) {
             Some((_, under)) => {
                 let both = under.iter_mut().zip(&order.members);
                 both.for_each(|(under, held)| *under &= held);
             }
-            None => self.under.push((landing, order.members.clone())),
+            None => members.under.push((landing, order.members.clone())),
         }
     }
 }
@@ -1050,8 +1062,8 @@ impl<'r, 'l> Orders<'r, 'l> {
                 .filter(|of| asked && clean & (1 << of.0) == 0);
             let lost = lost.map(|of| of.1);
             let Some(lost) = lost.min_by_key(|&fault| self.place(fault)) else {
-                let (_, always, ever) = word.members.unwrap_or_default();
-                let claims = self.members(&always, &ever);
+                let kept = word.members.unwrap_or_default();
+                let claims = self.members(&kept.always, &kept.ever);
                 return Ok(Ok(Kept {
                     members,
                     claims,
@@ -1137,17 +1149,17 @@ impl<'r, 'l> Orders<'r, 'l> {
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.spare_entry(label, settled, None)?;
         let word = self.word(&mut SearchBudget::per_key())?;
-        let members = word.members.filter(|(hollow, ..)| *hollow < 2);
+        let members = word.members.filter(|of| of.hollow < 2);
         Ok(members.map_or_else(
             || Err(self.no_order()),
-            |(_, mut always, ever)| {
-                for (_, under) in &word.under {
-                    let all = always.iter_mut().zip(under);
+            |mut kept| {
+                for (_, under) in &kept.under {
+                    let all = kept.always.iter_mut().zip(under);
                     all.for_each(|(all, under)| *all |= under);
                 }
                 Ok(Kept {
                     members: 0,
-                    claims: self.members(&always, &ever),
+                    claims: self.members(&kept.always, &kept.ever),
                     doubt: None,
                 })
             },

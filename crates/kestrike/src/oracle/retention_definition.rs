@@ -1280,6 +1280,17 @@ impl<'r> Judge<'r> {
     }
 }
 
+/// What the orders with one number of [`State::hollow`] keep.
+struct Kept {
+    hollow: u8,
+    /// The members in every one of them, and in some.
+    always: Vec<usize>,
+    ever: Vec<usize>,
+    /// For each attempt that landed a label without the witness, the members in every one of
+    /// them that it landed in.
+    under: Vec<(Label, usize, Vec<usize>)>,
+}
+
 /// What the orders gave so far.
 #[derive(Default)]
 struct Tally {
@@ -1293,11 +1304,8 @@ struct Tally {
     /// orders that assume more count for nothing.
     fewest: Option<usize>,
     /// Of the orders that break no rule but by a loss, those with the least [`State::hollow`]:
-    /// that number, and the members in every one of them and in some.
-    members: Option<(u8, Vec<usize>, Vec<usize>)>,
-    /// The members in every one of those in which an attempt landed a label without the
-    /// witness, for each such landing.
-    under: Vec<(Label, usize, Vec<usize>)>,
+    /// what they keep.
+    members: Option<Kept>,
     /// The landings of the orders that break no rule.
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
@@ -1309,21 +1317,28 @@ impl Tally {
     /// that its label landed, so an order in which one stands ahead of every landing counts
     /// only where no order has fewer grounds against it ([`State::hollow`]).
     fn keep(&mut self, order: &State) {
-        if self.members.as_ref().is_none_or(|of| order.hollow < of.0) {
-            let members = order.members.clone();
-            self.members = Some((order.hollow, members, Vec::new()));
-            self.under.clear();
+        if self
+            .members
+            .as_ref()
+            .is_none_or(|of| order.hollow < of.hollow)
+        {
+            self.members = Some(Kept {
+                hollow: order.hollow,
+                always: order.members.clone(),
+                ever: Vec::new(),
+                under: Vec::new(),
+            });
         }
-        let counts = |of: &&mut (u8, _, _)| of.0 == order.hollow;
-        if let Some((_, always, ever)) = self.members.as_mut().filter(counts) {
-            always.retain(|member| order.members.contains(member));
-            ever.extend(&order.members);
-            ever.extend(&order.unsure);
+        let counts = |of: &&mut Kept| of.hollow == order.hollow;
+        if let Some(kept) = self.members.as_mut().filter(counts) {
+            kept.always.retain(|member| order.members.contains(member));
+            kept.ever.extend(&order.members);
+            kept.ever.extend(&order.unsure);
             for landing in order.landings.iter().filter(|landing| !landing.witness) {
                 let of = (landing.label, landing.attempt);
-                match self.under.iter_mut().find(|under| (under.0, under.1) == of) {
+                match kept.under.iter_mut().find(|under| (under.0, under.1) == of) {
                     Some(under) => under.2.retain(|member| order.members.contains(member)),
-                    None => self.under.push((of.0, of.1, order.members.clone())),
+                    None => kept.under.push((of.0, of.1, order.members.clone())),
                 }
             }
         }
@@ -1413,14 +1428,11 @@ pub(super) fn memberships(
         judge.doubt = doubt;
         let tally = judge.tally();
         let bears_out = tally.passes;
-        let members = tally
-            .members
-            .filter(|(hollow, ..)| !(binds && *hollow == 2));
-        let under = tally.under.into_iter().filter(|of| Some(of.0) == bound);
-        let under: Vec<usize> = under.flat_map(|of| of.2).collect();
-        members.map(|(_, mut always, ever)| {
-            always.extend(under);
-            (bears_out, always, ever)
+        let kept = tally.members.filter(|of| !(binds && of.hollow == 2));
+        kept.map(|mut kept| {
+            let under = kept.under.into_iter().filter(|of| Some(of.0) == bound);
+            kept.always.extend(under.flat_map(|of| of.2));
+            (bears_out, kept.always, kept.ever)
         })
     };
     let (_, always, mut ever) = told(None)?;

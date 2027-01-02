@@ -256,6 +256,7 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1? x1 A2? 0<A x2? bA T<0 m", unserved(4)),
         ("A1? x1 A2? 0<A x2? T<0 m", unknown(4)),
         ("A1? x1 0<A A2? x2? bA T<0 m", members(0)),
+        ("(1A1? 0<A )1 x1 A2? x2? bA T<0 m", members(0)),
         ("A1? x1 0<A A2? 0<A x2? bA T<0 m", unknown(5)),
     ] {
         let steps = steps(history);
