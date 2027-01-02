@@ -89,20 +89,31 @@ on this road:
   write on such a volume, as before.
 - The entry of 2026-12-27 that opens "The gone mark of an ended entry
   that the takeover fence waits for follows a newest listing that shows
-  the instance the named standby's live entry binds" says that the exit
-  over such a volume waits by the asking shard's test: where the step's
-  shard has no live attach of its owner on the volume and its named
-  standby holds a live entry there whose instance the listing omits.
-  That sentence stands on every such volume, with its end at a lost
-  standby: the named shard's wait is made beside it and takes nothing
-  of it away. Two sentences of that entry do not hold where the named
-  shard's record names the volume active: that neither site reads the
-  shard that the volume's record names, and that no fence runs over
-  such a volume, so that the wait protects nothing there. Both sites
-  read that shard's record for its wait, and the fence that the mark
-  can complete is that shard's, as the entry of 2026-12-26 says. Where
-  the named shard's record names another volume active, that entry
-  stands whole. The rest of it stands on every volume.
+  the instance the named standby's live entry binds" keeps every word
+  in the decision record. It says that the exit over such a volume
+  waits by the asking shard's test: where the step's shard has no live
+  attach of its owner on the volume and its named standby holds a live
+  entry there whose instance the listing omits. That sentence stands on
+  every such volume, with its end at a lost standby: the named shard's
+  wait is made beside it and takes nothing of it away. Two sentences of
+  that entry are not kept where the named shard's record names the
+  volume active. Neither lets a write through or turns one down: the
+  first says which records are read, and the second gives a ground.
+  - Not kept: "Neither site reads the shard that the volume's record
+    names". The two sites show it: `Reconciler::release_attach`
+    (`crates/kestrike/src/failover/reconcile.rs`) takes that shard's
+    record from `Reconciler::entry_exits` and asks `fence_waits` of its
+    owner (its binding `named`), and `ZoneLoop::release`
+    (`crates/kestrike/src/failover/zone_loop/reclaim.rs`) reads that
+    record from the survey (its binding `fence`).
+  - Not kept: "No fence runs over such a volume, and that wait protects
+    nothing there." The case
+    `failover::zone_loop::tests::last_mark::foreign::a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_listing_when_due`
+    shows it: there the asking shard's gone mark is the write behind
+    which the named shard's takeover fence reads complete.
+
+  Where the named shard's record names another volume active, that
+  entry stands whole. The rest of it stands on every volume.
 
 Limits: on such a volume a lost standby of the named shard, whose live
 entry binds an instance that no listing shows, holds the asking shard's
