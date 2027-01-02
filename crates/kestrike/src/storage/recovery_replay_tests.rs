@@ -495,6 +495,8 @@ enum Driver {
     LeasesNextVersion,
     /// The warm load leaves in each slot a locator built again from its extent's start and unit count alone.
     RebuildsLocators,
+    /// What a `Fill` reads of the session word that the attach's authority holds is one above it.
+    ReadsNextSession,
 }
 
 /// The first unit and the length of an extent, in units of the volume.
@@ -962,6 +964,11 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let mut fill = fill.map_err(|error| format!("fill {error:?}"))?;
         let locator = self.storage.pool().records()[fill.id().slot_index()].locator();
         world.take(self.storage, write.u, locator)?;
+        // The fill's session is the word that the driver handed to the attach, and the authority's has to be it.
+        let next = u64::from(world.driver == Driver::ReadsNextSession);
+        if self.volume.tenure_session() + next != self.session {
+            return Err("session of the fill".into());
+        }
         let identity = RecordIdentity {
             key: object,
             allocation: fill.id().record_tag(),
@@ -1374,7 +1381,7 @@ fn committed_recovery_behaviors_replay() {
 /// invalidation that was not delivered again. Either of these two serves the record that it held ahead of the death: the
 /// behavior agrees whole where its last state binds the label to that record.
 ///
-/// Nine wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of
+/// Ten wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of
 /// its other comparisons shows: a command of the dead tenure that runs one unit past its fill's extent, at the death
 /// that leaves it to the device; a landed header with true checksums that names the body's payload offset, which the
 /// format's scan claims and its check refuses, at its landing; the same header on the fill's unit ahead of the landing,
@@ -1383,8 +1390,9 @@ fn committed_recovery_behaviors_replay() {
 /// than the reader's, at the recovery, behind which the second tenure reads the first one's record; a header with true
 /// checksums and the version one below its fill's, under a check that overlooks the version, at the landing behind the
 /// recovery; a request that names the version in the place of the session, at the first lease; a leased slot that names
-/// the version one above its fill's beside a right request, at the first lease as well; and a restored locator without
-/// its tail, whose read asks for the whole unit, at the first lease behind the recovery.
+/// the version one above its fill's beside a right request, at the first lease as well; a restored locator without its
+/// tail, whose read asks for the whole unit, at the first lease behind the recovery; and the authority's session word
+/// read at a fill as one above the word that the attach was given, at the first fill.
 #[test]
 fn a_driver_that_departs_from_the_model_fails_at_its_state() {
     for ((name, json, recipe), driver, error) in [
@@ -1451,6 +1459,11 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
             RECOVER_REUSE,
             Driver::RebuildsLocators,
             "state 6: record end of label 1",
+        ),
+        (
+            RECOVER_REUSE,
+            Driver::ReadsNextSession,
+            "state 1: session of the fill",
         ),
     ] {
         let failed = replay(json, recipe, driver).unwrap_err();

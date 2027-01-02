@@ -1631,7 +1631,7 @@
       ],
       "strength": "sampled",
       "witness": {
-        "check": "record recovery-trace-correspondence, job workspace: the record's 4 tests and the 31 controls the record names in 3 tests ran and passed in the lane's run",
+        "check": "record recovery-trace-correspondence, job workspace: the record's 4 tests and the 32 controls the record names in 3 tests ran and passed in the lane's run",
         "expect": "storage::recovery_replay_tests::committed_recovery_behaviors_replay ... ok"
       },
       "mutant": {
