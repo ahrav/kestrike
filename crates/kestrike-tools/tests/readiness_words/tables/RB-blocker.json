@@ -2942,7 +2942,7 @@
   {"case": "a_committed_serving_check_takes_two_reports_at_one_tenure",
    "document": "docs/runbooks/failover/RB-wave.md",
    "region": [{"row": "Verification"}],
-   "in": ["names the canary's host: its owner passes [the serving check](README.md#the-serving-check), and a fresh report of the canary's host, by the target digest, holds an entry of the shard and its active volume that reads `entries.role` `standby`, `entries.phase` `standby`, `entries.named` true and `entries.readiness` other than `detached`."]},
+   "in": ["names the canary's host: its owner passes [the serving check](README.md#the-serving-check), and the wait of the canary's host is shown by a sample of the process that waits now.", "Take two reports of that host behind a read of the record that names it standby and behind the restart's release, by steps 2 and 5 of that check, which state for an owner's reports what is asked of these. Both name the target digest, and each holds an entry of the shard and its active volume that reads `entries.role` `standby`, `entries.phase` `standby`, `entries.named` true and `entries.readiness` other than `detached`."]},
   {"case": "a_committed_serving_check_takes_two_reports_at_one_tenure",
    "document": "docs/runbooks/failover/README.md",
    "region": [{"section": "### The serving check"}],

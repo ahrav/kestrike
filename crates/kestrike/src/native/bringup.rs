@@ -486,7 +486,9 @@ pub enum StartError<E> {
     /// leaves the process's one environment unspent, and so does a posture
     /// the environment could not read. A page hold refused inside an
     /// initialization that returned 0 ([`EnvError::Pin`] at
-    /// [`PinStep::Page`](super::pin::PinStep::Page)) left the environment
+    /// [`PinStep::Page`](super::pin::PinStep::Page), or at
+    /// [`PinStep::Outside`](super::pin::PinStep::Outside) of a page of
+    /// the library) left the environment
     /// live: its release stops the functions the environment was allowed,
     /// at [`ReleaseStage::PortStop`], for a start that claimed nothing,
     /// and for a start whose caller claimed its network function asks
