@@ -51,41 +51,46 @@ commit. The owner's existing digest and declared formats do not
 themselves name its source commit, so an older owner that declares the
 same formats can pass a formats-only comparison.
 
-What it changes in `docs/DECISIONS.md`:
+The exception stands by the vote of three judges who wrote neither text.
+
+The older sentences of `docs/DECISIONS.md` on these options stand
+whole, each in its entry:
 
 - The entry of 2026-12-26 that opens "`kestrike-bind`,
   `kestrike-client`, `kestrike-soak`, `kestrike-reconciler` and, in a
-  lab build, `kestrike-owner` answer the word `format-set`" says that a
-  lab build of `kestrike-owner` has no version word. This entry replaces
-  that half sentence. The lab build still turns `format-set -V` down at
-  status 2, as that entry states, and everything else in it stands.
+  lab build, `kestrike-owner` answer the word `format-set`" says: "a lab
+  build of `kestrike-owner`, which has no version word, refuses
+  `format-set -V` behind its lab line with status 2". The sole
+  `--version` and the sole `-V` of a lab build are an exception to it,
+  and to nothing else in it. The lab build still turns `format-set -V`
+  down at status 2.
 - The entry of 2026-12-25 that opens "Each of the six binaries that
-  answer `--version`" says that `kestrike-owner` keeps the answer of
-  2026-12-24. For a default build it does; for a lab build this entry
-  stands in its place.
-- The entry of 2026-12-24 that opens "`kestrike-owner` gives no version
-  answer while an answer would name the `kestrike` crate" stands for the
-  default build, by its own ground: naming that crate would link the
-  native libraries into a build that its record holds to its refusal
-  alone. A lab build links them already, and its answer does name the
-  crate, so a lab build's sole `--version` or `-V` is an exception to
-  that entry's words.
-- The entry of 2026-12-23 that opens "The command line of
-  `kestrike-soak` takes the one word `format-set`" says that `--version`
-  "states the source revision and the formats a program itself reads or
-  writes". That sentence describes `kestrike-soak`, which keeps it. The
-  lab owner's version answer holds no format line, as the paragraph
-  above that opens "It prints no format line" states.
+  answer `--version`" says: "`kestrike-owner` keeps the refusal that the
+  entry of 2026-12-24 above records." The sole `--version` and the sole
+  `-V` of a lab build are an exception to it, and to nothing else in it.
+- The entry of 2026-12-24 says: "`kestrike-owner` gives no version
+  answer while an answer would name the `kestrike` crate." The sole
+  `--version` and the sole `-V` of a lab build are an exception to it,
+  and to nothing else in it. Its ground is the default build's: naming
+  that crate would link the native libraries into a build that its
+  record holds to its refusal alone. A lab build links them already,
+  and its answer does name the crate.
 - The entry of 2026-12-17 that opens "A build of the kernel crate that
   received the lab cfg `kestrike_lab` fails at the lab guard" says that a
   lab build answers its words "and refuses every other invocation behind
-  the line at exit status 2". A lab build's sole `--version` or `-V` is
-  an exception to those words as well, and every other command line that
-  opens with none of the build's words keeps status 2. Where that entry
-  says that an environment that carries both the cfg and the marker
-  compiles the lab owner, this entry adds a condition: the environment's
-  `KESTRIKE_SOURCE_REVISION` is absent, empty or of the revision form
-  above.
+  the line at exit status 2". The sole `--version` and the sole `-V` of
+  a lab build are an exception to it, and to nothing else in it. Every
+  other command line that opens with none of the build's words keeps
+  status 2. Where that entry says that an environment that carries both
+  the cfg and the marker compiles the lab owner, this entry adds a
+  condition: the environment's `KESTRIKE_SOURCE_REVISION` is absent,
+  empty or of the revision form above.
+- The entry of 2026-12-23 that opens "The command line of
+  `kestrike-soak` takes the one word `format-set`" says that `--version`
+  "states the source revision and the formats a program itself reads or
+  writes". It was written for the words of `kestrike-soak`. Where it
+  binds each program that answers the option, the rowless answer of the
+  lab owner is an exception to it as well.
 
 This entry edits no earlier entry.
 
@@ -117,12 +122,25 @@ is outside every status above: that check tries its own refusal on
 standard error and exits with status 126, with no lab line and no
 version line (`crates/spdk-sys/native/cpu.c`).
 
-A row that stays open: the same rule of `docs/agents/code-style.md`
-asks that a program whose report standard output refuses writes one
-line on standard error that names the stream. `answer` writes the
-program's name, `the version text: ` and the system's error, and names
-no stream, for each of the eight programs that call it. A line that
-names the stream is a change of `answer` and of each of those answers.
+Five rows stay open behind this entry:
+
+- No case starts the built program with a version option over the full
+  device, over a pipe whose reader has gone or with standard output
+  closed; the paragraph that opens "What no case observes" gives the
+  rule.
+- `answer` names no stream in the line of a failed write, where
+  `docs/agents/code-style.md` asks for one line that names the stream:
+  it writes the program's name, `the version text: ` and the system's
+  error for each of the eight programs that call it.
+- The lab cases read the standard library's buffer of standard output
+  behind an answer and not the C library's, so a byte that native code
+  left in the C library's buffer of that stream is read by no case.
+- Four lab cases other than the version's remove their file at its size
+  limit at their end alone, so a failing run of one leaves that file
+  under the scratch root.
+- Where the allocator gives no memory, the standard library ends the
+  process ahead of every status of this entry, and no case holds that
+  end.
 
 Rejected as the only on-host answer: a SHA-256 read cannot name a
 revision without the build record, and the new version answer does not
