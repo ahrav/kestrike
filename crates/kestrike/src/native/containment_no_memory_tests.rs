@@ -452,56 +452,97 @@ fn a_port_without_the_room_for_its_line_still_records_its_loss_and_asks() {
     );
 }
 
-/// A supervisor that counts its requests and whose answer on leaving panics once a case arms it.
+/// A supervisor that counts its requests and whose answer on leaving panics once a case arms it. It counts
+/// the calls of that answer from the arming on, and keeps the lines its port's writer had counted as its
+/// first request began.
 #[derive(Default)]
 struct Armed {
     asked: AtomicU32,
     armed: std::sync::atomic::AtomicBool,
+    queried: AtomicU32,
+    lines: Option<Arc<Handoff>>,
+    offered: AtomicU64,
 }
 
 impl Supervisor for Armed {
     fn contain(&self) {
-        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            let counted = self.lines.as_ref().map(|lines| lines.tally());
+            let offered = counted.map_or(0, |tally| tally.taken + tally.refused);
+            self.offered.store(offered, Ordering::SeqCst);
+        }
     }
 
     fn leaves(&self) -> bool {
-        assert!(
-            !self.armed.load(Ordering::SeqCst),
-            "the supervisor's answer panics"
-        );
+        if self.armed.load(Ordering::SeqCst) {
+            self.queried.fetch_add(1, Ordering::SeqCst);
+            panic!("the supervisor's answer panics");
+        }
         false
     }
 }
 
-/// An I/O error's payload whose text panics where it is written.
+thread_local! {
+    /// The entries of the calling thread into the text of [`Unwritable`].
+    static UNWRITTEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// An I/O error's payload whose text panics where it is written, and counts each entry ahead of the panic.
 #[derive(Debug)]
 struct Unwritable;
 
 impl std::fmt::Display for Unwritable {
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        UNWRITTEN.with(|entries| entries.set(entries.get() + 1));
         panic!("the reason's text panics");
     }
 }
 
 impl std::error::Error for Unwritable {}
 
-/// Drops, in a body that panics, a leased port at `address` that holds a receive pool and was lent a
-/// writer, under a supervisor that `arm` arms behind the port's making, and returns the supervisor's count
-/// of requests. The port's driver's stop fails where `card` is `None`; otherwise its stop reaches the reset
-/// of `card`.
-fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> u32 {
+/// What the body's panic says.
+const BODY: &str = "the body's check fails";
+
+/// What a port that was dropped in a body that panics left.
+#[derive(Debug, PartialEq, Eq)]
+struct Dropped {
+    /// The supervisor's count of requests.
+    requests: u32,
+    /// The lines the port's writer had counted as the first request began: one where the request came from
+    /// the port's loss, behind its line, and none where the drop asked in the place of a loss that panicked
+    /// ahead of its line's offer.
+    offered: u64,
+    /// The calls of the supervisor's answer on leaving from behind the port's lending on.
+    queried: u32,
+    /// The lost address the port's environment names.
+    named: Option<&'static str>,
+    /// The entries into the text of [`Unwritable`] on the dropping thread.
+    unwritten: u32,
+    /// What the panic that left the body says.
+    payload: Option<&'static str>,
+}
+
+/// Drops, in a body that panics, a leased port at `address` of an environment's record that holds a
+/// receive pool and was lent a writer, under a supervisor that `arm` arms behind the port's lending, and
+/// reads what the drop left. The port's driver's stop fails where `card` is `None`; otherwise its stop
+/// reaches the reset of `card`.
+fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> Dropped {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
     let dir = Dir::new(0x0406, Some(false));
-    let lines = Handoff::over(Kept::default(), "unshown-dropped", 4, 4096).unwrap();
-    let supervisor = Arc::new(Armed::default());
+    let lines = Arc::new(Handoff::over(Kept::default(), "unshown-dropped", 4, 4096).unwrap());
+    let supervisor = Arc::new(Armed {
+        lines: Some(Arc::clone(&lines)),
+        ..Armed::default()
+    });
     let (lease, registration, contained) = leased(&mut registration);
     let asks: Arc<dyn Supervisor> = supervisor.clone();
     let function = Function::file_backed(dir.path()).unwrap();
     let receive = Some(std::ptr::NonNull::dangling());
     let port = EnaPort::detached(function, receive, registration, false, asks)
         .leased(lease)
-        .claiming(address);
+        .claiming(address)
+        .sharing(env.registrations());
     let mut port = match card {
         Some(card) => port.device(card),
         None => port.driver_stop(|_| -libc::EIO),
@@ -509,35 +550,66 @@ fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> u32 {
     port.contained(contained);
     port.replay_to(&lines);
     supervisor.armed.store(arm, Ordering::SeqCst);
+    let entered = UNWRITTEN.with(std::cell::Cell::get);
     let body = std::panic::AssertUnwindSafe(move || {
         let _port = port;
-        panic!("the body's check fails");
+        std::panic::panic_any(BODY);
     });
-    assert!(std::panic::catch_unwind(body).is_err(), "the body panicked");
-    supervisor.asked.load(Ordering::SeqCst)
+    let unwound = std::panic::catch_unwind(body).expect_err("the body panicked");
+    Dropped {
+        requests: supervisor.asked.load(Ordering::SeqCst),
+        offered: supervisor.offered.load(Ordering::SeqCst),
+        queried: supervisor.queried.load(Ordering::SeqCst),
+        named: env.registrations().lost_port(),
+        unwritten: UNWRITTEN.with(std::cell::Cell::get) - entered,
+        payload: unwound.downcast_ref::<&'static str>().copied(),
+    }
 }
 
 /// A port that is dropped on a thread that unwinds, under a supervisor whose answer on leaving panics from
-/// behind the port's making, asks once: its stop asked that answer where the port was made and calls it no
-/// more, so the unshown stop comes to its request.
+/// behind the port's lending, asks once, from its loss: the answer is called no more, the line was offered
+/// as the request began, the environment names the port, and the body's panic goes on with its own payload.
 ///
-/// The case rejects a port that asks the supervisor's answer between its loss and its request: the answer's
-/// panic then leaves the port lost with nobody asked.
+/// The case rejects a port that asks the supervisor's answer between its loss and its request. The
+/// answer's panic then ends the loss ahead of its line, and the drop asks in the loss's place: one request
+/// still, with no line offered ahead of it and one call of the answer.
 #[test]
 fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
-    assert_eq!(dropped_unwinding("0000:7e:02.5", None, true), 1);
+    const ADDRESS: &str = "0000:7e:02.5";
+    let asked = Dropped {
+        requests: 1,
+        offered: 1,
+        queried: 0,
+        named: Some(ADDRESS),
+        unwritten: 0,
+        payload: Some(BODY),
+    };
+    assert_eq!(dropped_unwinding(ADDRESS, None, true), asked);
 }
 
 /// A port whose loss panics ahead of its request is asked for by its drop. The port's device registers fail
 /// with an error whose text panics where the loss writes it into the line: behind the mark of the loss and
-/// its record, and ahead of `contain`. The drop, on the thread that unwinds, makes the request once.
+/// its record, and ahead of the line's offer and of `contain`. The text is entered once. The drop, on the
+/// thread that unwinds, makes the request once, the environment names the port, and the body's panic goes on
+/// with its own payload.
 ///
-/// The case rejects a drop that takes a port which reads lost for one that has asked.
+/// The case rejects a drop that takes a port which reads lost for one that has asked, a loss that writes
+/// its reason more than once, and a drop that lets the panic of the reason's text leave in the place of
+/// the body's.
 #[test]
 fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
+    const ADDRESS: &str = "0000:7e:02.6";
     let card = Rc::new(Card::default());
     card.unread.set(Some(|| std::io::Error::other(Unwritable)));
-    assert_eq!(dropped_unwinding("0000:7e:02.6", Some(card), false), 1);
+    let asked = Dropped {
+        requests: 1,
+        offered: 0,
+        queried: 0,
+        named: Some(ADDRESS),
+        unwritten: 1,
+        payload: Some(BODY),
+    };
+    assert_eq!(dropped_unwinding(ADDRESS, Some(card), false), asked);
 }
 
 /// The cases that stop a port while the test allocator refuses every allocation of the process, each in a
@@ -552,7 +624,7 @@ mod refused {
 
     use super::{Road, leased, line, port};
     use crate::exact_child;
-    use crate::instrument::refuse_every;
+    use crate::instrument::{allocations, refuse_every};
     use crate::native::burst::{Port, Unproven};
     use crate::native::containment::ControllerSupervisor;
     use crate::native::ena_reset::DEV_RESET;
@@ -600,6 +672,10 @@ mod refused {
         card: (Vec<Act>, bool),
         /// The writer's counts at its end, and what it wrote.
         written: (Tally, String),
+        /// The stopping thread's calls of the allocator from the stop's entry to its return.
+        calls: usize,
+        /// Whether the function's `reset` holds the byte of the kernel's write.
+        reset: bool,
         /// What the native log's destination wrote, where the case set one up.
         native: Option<String>,
     }
@@ -674,7 +750,9 @@ mod refused {
         assert!(said, "the premise: the case's threads say where they stand");
         assert!(slept, "the premise: the harness's thread sleeps");
         refuse_every(true);
+        let before = allocations();
         let stopped = Port::stop(&mut port);
+        let calls = allocations() - before;
         refuse_every(false);
         let lifted = lifted.load(Ordering::SeqCst);
         if let Some((error, _)) = &destination {
@@ -686,6 +764,7 @@ mod refused {
             supervisor.acknowledged(),
         );
         let (lost, command) = (env.registrations().lost_port(), dir.command());
+        let reset = std::fs::metadata(dir.path().join("reset")).is_ok_and(|file| file.len() == 1);
         let card = (card.acts(), card.writes());
         drop(port);
         // The request pipe's last writer: the controller's read ends where no frame came.
@@ -709,6 +788,8 @@ mod refused {
             command,
             card,
             written,
+            calls,
+            reset,
             native,
         }
     }
@@ -728,13 +809,17 @@ mod refused {
             command: 0x0402,
             card,
             written: (tally(2, 0, 2, 0), format!("{FIRST}{}", line(address, why))),
+            calls: 0,
+            reset: false,
             native: None,
         }
     }
 
     /// What a stop that is shown leaves under the refusal: no call and no request, no lost address, the
-    /// card reset by its two writes and quiet, and the writer offered no line but the first.
-    fn shown() -> Left {
+    /// card reset by its two writes and quiet, the writer offered no line but the first, and no call of
+    /// the allocator on the stopping thread. `kernel` says which reset showed the stop: the function's
+    /// `reset` holds the kernel's write where the kernel's did, and nothing where the device's own did.
+    fn shown(kernel: bool) -> Left {
         Left {
             stopped: Ok(()),
             frame: String::new(),
@@ -745,6 +830,8 @@ mod refused {
             command: 0x0402,
             card: (vec![Act::Control(DEV_RESET), Act::Control(0)], false),
             written: (tally(1, 0, 1, 0), FIRST.to_owned()),
+            calls: 0,
+            reset: kernel,
             native: None,
         }
     }
@@ -773,12 +860,14 @@ mod refused {
     /// and wrote no request, the writer was offered no line, and the environment names no lost address.
     ///
     /// The case rejects a stop that asks its supervisor where its steps were shown, a stop that is shown
-    /// with no reset of its card, and a shown stop that asks the allocator on its way.
+    /// with no reset of its card, a shown stop that asks the allocator on its way, and a stop that
+    /// takes the kernel's reset where the device's own is shown.
     #[test]
     fn a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused() {
         const ID: &str = "native::containment_no_memory_tests::refused::a_stop_that_is_shown_asks_for_no_containment_while_every_allocation_is_refused";
         exact_child::run(ID, DEADLINE, || {
-            assert_eq!(stopped_refused("0000:7e:00.7", Road::Shown), shown());
+            let left = stopped_refused("0000:7e:00.7", Road::Shown);
+            assert_eq!(left, shown(false));
         });
     }
 
@@ -786,12 +875,14 @@ mod refused {
     /// while the process can get no memory, and asks for nothing: the second reset is reached.
     ///
     /// The case rejects a first reset whose reason is made through the allocator ahead of the second: the
-    /// refusal ends the child there, with the stop that the kernel's reset would have shown unread.
+    /// refusal ends the child there, with the stop that the kernel's reset would have shown unread. It
+    /// rejects a stop that is shown with no reset by the kernel: the function's `reset` then holds nothing.
     #[test]
     fn a_reset_the_kernel_shows_proves_the_stop_while_every_allocation_is_refused() {
         const ID: &str = "native::containment_no_memory_tests::refused::a_reset_the_kernel_shows_proves_the_stop_while_every_allocation_is_refused";
         exact_child::run(ID, DEADLINE, || {
-            assert_eq!(stopped_refused("0000:7e:03.0", Road::KernelReset), shown());
+            let left = stopped_refused("0000:7e:03.0", Road::KernelReset);
+            assert_eq!(left, shown(true));
         });
     }
 
@@ -820,6 +911,10 @@ mod refused {
     /// The case rejects a hook that copies a line for the queue through a call that cannot fail, which ends
     /// the child ahead of the port's loss and its request. The line is the ethdev layer's, for an ID that
     /// names no port: the ENA driver's own logger runs over a probed card alone, and no case opens one.
+    ///
+    /// The stopping thread asks the allocator once for each part it logs, for the queue's copy, and for
+    /// nothing else: its calls over the stop are the count of dropped lines that the destination writes.
+    /// That rejects a stop that asks for more than its native lines' copies and survives it.
     #[test]
     fn a_native_line_on_the_stopping_thread_is_dropped_and_the_request_goes_out() {
         const ID: &str = "native::containment_no_memory_tests::refused::a_native_line_on_the_stopping_thread_is_dropped_and_the_request_goes_out";
@@ -827,13 +922,15 @@ mod refused {
         exact_child::run(ID, DEADLINE, || {
             let mut left = stopped_refused(ADDRESS, Road::NativeStop);
             let native = left.native.take().expect("the destination's text");
+            let calls = std::mem::take(&mut left.calls);
             let why = "the driver's stop failed";
             assert_eq!(left, unshown(ADDRESS, why, (vec![], true)));
             let dropped = native
                 .strip_prefix("line 0\nkestrike: dropped ")
                 .and_then(|rest| rest.strip_suffix(" native log lines\n"))
-                .and_then(|count| count.parse::<u64>().ok());
+                .and_then(|count| count.parse::<usize>().ok());
             assert!(dropped.is_some_and(|dropped| dropped > 0), "{native:?}");
+            assert_eq!(Some(calls), dropped, "a call for each part logged");
         });
     }
 }

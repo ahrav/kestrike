@@ -961,14 +961,16 @@ fn a_line_that_gets_no_memory_is_dropped_and_its_count_stands_in_its_place() {
     });
 }
 
-/// A native line behind dropped ones, which gets no memory itself, is dropped with them: the count that
-/// stands is written into the hook's own frame and rises by one, and every line offered is written or
-/// counted. A burst past the queue's bound leaves a count standing, with memory to be had; the next line
-/// then reaches the real hook of the installed destination while the test allocator refuses every
-/// allocation of the process.
+/// A native line behind a dropped one, which gets no memory itself, is dropped with it: the count that
+/// stands is written into the hook's own frame and rises by one, to the exact count of the two lines, and
+/// goes out ahead of the next line. The queue holds no line as the two arrive, so each finds a free slot
+/// and is lost for want of memory alone. Both reach the real hook of the installed destination while the
+/// test allocator refuses every allocation of the process.
 ///
 /// The case rejects a count that is formatted through the allocator, and an entry of count and line that is
-/// grown through it: the refusal ends the child there.
+/// grown through it: the refusal ends the child there. It rejects a hook that makes its copy by a call that
+/// cannot fail behind a look for a free slot, which a full queue would hide, and a count that loses or
+/// doubles a line.
 #[cfg(all(debug_assertions, not(loom)))]
 #[test]
 fn a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them() {
@@ -976,29 +978,41 @@ fn a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them() {
         "native::log_tests::a_line_behind_dropped_ones_that_gets_no_memory_is_counted_with_them";
     crate::exact_child::run(ID, CHILD, || {
         let (mut error, full) = held_destination();
-        let burst: String = (1..=OFFERED).map(|line| format!("line {line}\n")).collect();
-        super::env::echo(&burst);
-        let refused = format!("line {}\n", OFFERED + 1);
         crate::instrument::refuse_every(true);
-        logged(&refused);
+        logged("line 1\n");
+        logged("line 2\n");
         crate::instrument::refuse_every(false);
         error.restored();
-        let mut offered = OFFERED + 2;
-        let text = loop {
-            let last = format!("line {offered}\n");
-            super::env::echo(&last);
-            offered += 1;
-            let began = Instant::now();
-            let quiet = Duration::from_millis(200);
-            let text = error.read_behind(full, |text| {
-                text.ends_with(&last) || began.elapsed() >= quiet
-            });
-            if text.ends_with(&last) {
-                break text;
-            }
-        };
-        let (at, dropped) = accounted(&text);
-        assert_eq!(at, offered, "every line offered is written or counted");
-        assert!(dropped > 0, "premise: the burst passed the queue's bound");
+        super::env::echo("line 3\n");
+        let text = error.read_behind(full, |text| text.ends_with("line 3\n"));
+        assert_eq!(
+            text,
+            "line 0\nkestrike: dropped 2 native log lines\nline 3\n"
+        );
+    });
+}
+
+/// A count that goes alone, with no line behind it, stands while its own entry gets no memory and goes out
+/// once it gets some, with the count it had: the wait for the queue offers it at each look while the test
+/// allocator refuses every allocation of the process, and again with the refusal lifted.
+///
+/// The case rejects a count whose entry is made by a call that cannot fail, which ends the child at the
+/// wait's first look, and a count that a refused offer raises or clears.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_count_that_goes_alone_stands_while_it_gets_no_memory_and_goes_out_exact() {
+    const ID: &str = "native::log_tests::a_count_that_goes_alone_stands_while_it_gets_no_memory_and_goes_out_exact";
+    crate::exact_child::run(ID, CHILD, || {
+        let (mut error, full) = held_destination();
+        crate::instrument::refuse_every(true);
+        logged("line 1\n");
+        super::log::written();
+        crate::instrument::refuse_every(false);
+        error.restored();
+        // The count is offered again, with memory to be had, and its line waits for the stream's reader.
+        super::log::written();
+        let count = "kestrike: dropped 1 native log lines\n";
+        let text = error.read_behind(full, |text| text.ends_with(count));
+        assert_eq!(text, format!("line 0\n{count}"));
     });
 }
