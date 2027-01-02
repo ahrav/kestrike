@@ -38,6 +38,26 @@ pub(super) struct Claim<'r> {
     /// recorded damage accounts for its loss beside every capture of the cut.
     pub(super) restored: bool,
     pub(super) excused: bool,
+    /// Whether the damage accounts for it also where the activation is held to every capture
+    /// and a refusal excuses no sibling ([`Doubt::Read`]).
+    pub(super) surely: bool,
+}
+
+/// A reading of the rows that they allow beside the one that the orders are judged in. A
+/// history that fails in it has no pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Doubt {
+    /// An attempt of unknown outcome landed behind a removal of an entry of its label.
+    Again,
+    /// An end by expiry read no sample that was still open at its answer, and none that no
+    /// row places.
+    Beside,
+    /// A restore that can have read a damaged row unit or another one read the damaged one.
+    Read,
+    /// Each sample that two tenures could hold was read wherever an end asks for it, and keeps
+    /// no attempt from landing. Every order that some place of the samples allows is one here.
+    /// So a key with no order here has none, and one that has an order proves nothing.
+    Wherever,
 }
 
 /// A drop of `cut` by the tenure that had activated from it.
@@ -123,6 +143,10 @@ struct Order {
     /// For each activation entered so far, the captures whose entry its retained
     /// set holds.
     members: Vec<u128>,
+    /// The captures whose entry only effects of unknown outcome took out of each set, and the
+    /// labels whose entry only such an invalidation covers.
+    unsure: Vec<u128>,
+    loosely: [bool; LABELS],
     /// The broken rule whose row answered first, the first loss of each label's
     /// entry, and whether the order breaks another rule than by a loss.
     first: Option<Fault>,
@@ -177,7 +201,8 @@ struct Word {
     clean: Option<(u128, u32)>,
     /// Of the orders that break no rule but by a loss, those whose captures say the least
     /// against them ([`Word::keep`]): what they say, and the members in every one of them and
-    /// in some.
+    /// in some. An entry that only effects of unknown outcome took out counts as one in some:
+    /// the account gives no word on it.
     members: Option<(u8, Vec<u128>, Vec<u128>)>,
     /// The publications whose entry an order loses that breaks no other rule. A capture
     /// that stands ahead of every landing holds no publication's entry.
@@ -199,12 +224,13 @@ impl Word {
         if self.members.as_ref().is_none_or(|of| hollow < of.0) {
             self.members = Some((hollow, order.members.clone(), order.members.clone()));
         }
+        let unsure = |index: usize| order.unsure.get(index).copied().unwrap_or(0);
         let Some((_, always, ever)) = self.members.as_mut().filter(|of| of.0 == hollow) else {
             return;
         };
         for (index, held) in order.members.iter().enumerate() {
             always[index] &= held;
-            ever[index] |= held;
+            ever[index] |= held | unsure(index);
         }
     }
 }
@@ -266,6 +292,8 @@ pub(super) struct Orders<'r, 'l> {
     readings: Vec<Vec<Reading>>,
     /// The entry that a fact row says was left alone, where the orders are read for it.
     spared: Option<Spared>,
+    /// The reading that the orders are judged in, beside the one that every pass stands on.
+    pub(super) doubt: Option<Doubt>,
     /// For each operation and each activation, the latest second that a row of that
     /// activation's tenure, of whichever key, read and answered ahead of the operation.
     read_ahead: Vec<Vec<u64>>,
@@ -283,9 +311,21 @@ pub(super) struct Orders<'r, 'l> {
 pub(super) struct Kept {
     pub(super) members: u32,
     pub(super) claims: Vec<Member>,
+    /// Why the key has no pass, where it fails in a reading that its rows allow as well
+    /// ([`Doubt`]).
+    pub(super) doubt: Option<Inconclusive>,
 }
 
 impl Kept {
+    /// What the key keeps where it passes in `doubt`'s reading as well: what is a member
+    /// there can be one.
+    pub(super) fn in_doubt(mut self, other: &Self) -> Self {
+        for (member, other) in self.claims.iter_mut().zip(&other.claims) {
+            member.ever |= other.ever;
+        }
+        self
+    }
+
     /// What two readings of the key keep: a member of both is one in every order.
     pub(super) fn beside(mut self, other: &Self) -> Self {
         for (member, other) in self.claims.iter_mut().zip(&other.claims) {
@@ -351,6 +391,10 @@ impl<'r, 'l> Orders<'r, 'l> {
             refused(&from, failure);
             None
         })?;
+        let key = match (key, self.again(&from, step)) {
+            (Transition::Next(refused), Some(landed)) => Transition::Open { refused, landed },
+            (key, _) => key,
+        };
         let read = self.read_ahead[step.i][self.index(step.at)].max(second);
         let key = key.map(&from.key, |key| key.past(read));
         self.take(&from, step, key, all).ok_or(None)
@@ -363,6 +407,28 @@ impl<'r, 'l> Orders<'r, 'l> {
         let readings = self.readings.get(step.i).into_iter().flatten();
         let read = readings.filter(move |of| of.ahead & !step.done == 0);
         read.map(|of| &of.end)
+    }
+
+    /// The key's state where `step`'s attempt lands though an entry of its label had landed,
+    /// in the reading that allows it. That entry is out: covered, superseded, ended, or left
+    /// out by the tenure. An order that already breaks a rule is asked nothing more.
+    fn again(&self, from: &Order, step: Step) -> Option<KeyState> {
+        let row = self.ops[step.i];
+        let asked = self.doubt == Some(Doubt::Again) && row.pending_effect();
+        let label = self.reads(row).filter(|_| asked && from.first.is_none())?;
+        from.landed[label]?;
+        let name = self.labels[label];
+        let mut claims = self.bounds[self.index(step.at)].claims.iter();
+        let restored = claims.any(|of| of.label == label && of.claim.restored);
+        let stays = from.key.published_in(Some(name)) == Some(step.at) || restored;
+        if stays && from.latest == Some(label as u8) && from.key.stands(Some(name), step.at) {
+            return None;
+        }
+        let later = self.constraints[step.i].published_later;
+        match from.key.without(name).step(row, step.at, later) {
+            Ok(Transition::Open { landed, .. }) => Some(landed),
+            _ => None,
+        }
     }
 
     /// What `key`, the key's transition at `step`, makes of `from`.
@@ -378,6 +444,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         let mut next = from.clone();
         if let Some(spared) = self.spared.filter(|of| of.settled & (1 << i) != 0) {
             return Some(self.spare(from, next, i, key, spared));
+        }
+        if row.kind == ActionKind::Invalidate {
+            return Some(self.covered(from, row, key));
         }
         let Some(label) = self.reads(row) else {
             return Some(key.map(&from.key, |key| next.clone().with_key(key)));
@@ -413,8 +482,28 @@ impl<'r, 'l> Orders<'r, 'l> {
                 landed.latest = Some(label as u8);
                 landed.supplied[label] = dropped;
                 landed.resident[label] = dropped;
-                let barred = !dropped && self.captures[label] & done != 0;
+                let again = from.landed[label].is_some();
+                let barred = !dropped && !again && self.captures[label] & done != 0;
+                if again {
+                    // No capture ahead of the second landing holds its entry. What they hold is
+                    // asked where the label lands once.
+                    let out = self.captures[label] & done;
+                    for (_, ended) in landed.ahead(index) {
+                        *ended |= out;
+                    }
+                    let claims = self.bounds[index].claims.iter();
+                    let unrestored = claims.filter(|of| !of.claim.restored);
+                    let unrestored = unrestored.fold(0, |held, of| held | 1 << of.capture);
+                    landed.members[index] &= !(out & unrestored);
+                }
                 let covered = self.covered_ahead(from, label, row);
+                let acknowledged = self.ops.iter().enumerate().any(|(op, other)| {
+                    done & (1 << op) != 0
+                        && other.kind == ActionKind::Invalidate
+                        && !other.pending_effect()
+                        && other.covers.is_some_and(|of| of.contains(row.version))
+                });
+                landed.loosely[label] = !acknowledged;
                 return Some(match key {
                     Transition::Next(_)
                         if row.outcome == Some(Outcome::Acknowledged) && covered =>
@@ -495,6 +584,39 @@ impl<'r, 'l> Orders<'r, 'l> {
             next.other = true;
         }
         Some(key.map(&from.key, |key| next.clone().with_key(key)))
+    }
+
+    /// What the invalidation `row` makes of `from` with the key's transition `key`. An entry
+    /// that it is the first to cover is covered by it alone, and one that it acknowledges
+    /// covering is out for certain.
+    fn covered(&self, from: &Order, row: &Row, key: Transition) -> Transition<Order> {
+        let refused = from.clone();
+        let mut landed = from.clone();
+        for (label, op) in from.landed.iter().enumerate() {
+            let Some(op) = op else { continue };
+            let version = self.ops[usize::from(*op)].version;
+            let covers = row.covers.unwrap_or(Cover::All).contains(version);
+            let known = from.key.covers(self.labels[label]);
+            landed.loosely[label] = if !covers {
+                from.loosely[label]
+            } else {
+                row.pending_effect() && (!known || from.loosely[label])
+            };
+        }
+        match key {
+            Transition::Unchanged => Transition::Next(refused),
+            Transition::Next(key) if row.pending_effect() => {
+                Transition::Next(refused.with_key(key))
+            }
+            Transition::Next(key) => Transition::Next(landed.with_key(key)),
+            Transition::Open {
+                refused: key,
+                landed: covered,
+            } => Transition::Open {
+                refused: refused.with_key(key),
+                landed: landed.with_key(covered),
+            },
+        }
     }
 
     /// What the settled invalidation `i` makes of `from`. It lands nowhere where it would
@@ -604,8 +726,20 @@ impl<'r, 'l> Orders<'r, 'l> {
             self.hollow(state, of) || !gone
         });
         let held = held.fold(0, |held, of| held | 1 << of.capture);
-        state.members.resize(index, 0);
-        state.members.push(held);
+        // Out by another label's attempt alone.
+        let latest = state
+            .latest
+            .and_then(|label| state.landed[usize::from(label)]);
+        let attempt = latest.is_some_and(|op| self.ops[usize::from(op)].pending_effect());
+        let unsure = self.bounds[index].claims.iter().filter(|of| {
+            let capture = 1 << of.capture;
+            attempt && (held | ended) & capture == 0 && !self.witnessed(state, of.label)
+        });
+        let unsure = unsure.fold(0, |unsure, of| unsure | 1 << of.capture);
+        for (sets, set) in [(&mut state.members, held), (&mut state.unsure, unsure)] {
+            sets.resize(index, 0);
+            sets.push(set);
+        }
     }
 
     /// Whether the capture of a claim stands ahead of every landing of its label. The
@@ -622,9 +756,15 @@ impl<'r, 'l> Orders<'r, 'l> {
         let taken = claims.clone().filter(|of| self.taken(state, of));
         let taken = taken.fold(0, |taken, of| taken | 1 << of.capture);
         let owed = state.members.get(index).copied().unwrap_or(0) & !taken;
+        // Where a restore is taken to have read the damaged unit, each capture that no cover
+        // took out answers for it, one that an end took out among them.
+        let held = match self.doubt {
+            Some(Doubt::Read) => !taken,
+            _ => owed,
+        };
         let at = self.log.activations()[index].at.0;
         let claims = claims.filter(move |of| {
-            owed & (1 << of.capture) != 0 && !of.claim.restored && !self.excused(index, of, owed)
+            owed & (1 << of.capture) != 0 && !of.claim.restored && !self.excused(index, of, held)
         });
         claims.map(move |of| {
             let rule = if state.refused[of.label] == Some(true) {
@@ -645,8 +785,17 @@ impl<'r, 'l> Orders<'r, 'l> {
         .partition(|other| held & (1 << other.capture) != 0);
         let held: Vec<&Row> = held.iter().map(|of| of.claim.entry).collect();
         let activation = &self.log.activations()[index];
-        of.claim.excused
-            || (!out.is_empty() && excused(self.rows, self.log, activation, of.claim.entry, &held))
+        let read = self.doubt == Some(Doubt::Read);
+        let excused = |held| excused(self.rows, self.log, activation, of.claim.entry, held);
+        self.accounted(of) || (!out.is_empty() && excused((&held, !read)))
+    }
+
+    /// Whether damage accounts for the loss of a claim beside every capture of its cut.
+    fn accounted(&self, of: &Placed<'_>) -> bool {
+        match self.doubt {
+            Some(Doubt::Read) => of.claim.surely,
+            _ => of.claim.excused,
+        }
     }
 
     /// Whether an invalidation covers the entry of a claim whose tenure restored it
@@ -671,7 +820,13 @@ impl<'r, 'l> Orders<'r, 'l> {
         }
         for of in &self.bounds[index].claims {
             if !of.claim.restored && self.taken(state, of) {
-                state.members[index] &= !(1 << of.capture);
+                let held = state.members[index] & (1 << of.capture);
+                state.members[index] &= !held;
+                if state.loosely[of.label] {
+                    state.unsure[index] |= held;
+                } else {
+                    state.unsure[index] &= !(1 << of.capture);
+                }
             }
         }
         Some(())
@@ -696,6 +851,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         let step = |state: &Order, i, at, done| step(state, Step { i, at, done });
         let start = [Order {
             members: vec![0],
+            unsure: vec![0],
             ended: vec![0; self.bounds.len()],
             ..Order::default()
         }];
@@ -865,17 +1021,26 @@ impl<'r, 'l> Orders<'r, 'l> {
             return Ok(Ok(Kept {
                 members: found.count(),
                 claims: self.members(&found.members, &found.members),
+                doubt: None,
             }));
         }
         let word = self.word(budget)?;
         let named = |(at, op, rule): Fault| (at, op, rule.rule());
         let failure = if let Some((clean, members)) = word.clean {
-            let lost = word.lost.iter().filter(|of| clean & (1 << of.0) == 0);
+            let asked = self.doubt != Some(Doubt::Wherever);
+            let lost = word
+                .lost
+                .iter()
+                .filter(|of| asked && clean & (1 << of.0) == 0);
             let lost = lost.map(|of| of.1);
             let Some(lost) = lost.min_by_key(|&fault| self.place(fault)) else {
                 let (_, always, ever) = word.members.unwrap_or_default();
                 let claims = self.members(&always, &ever);
-                return Ok(Ok(Kept { members, claims }));
+                return Ok(Ok(Kept {
+                    members,
+                    claims,
+                    doubt: None,
+                }));
             };
             Some(named(lost))
         } else {
@@ -930,7 +1095,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         refused.any(|(_, (row, _))| {
             let claims = self.bounds.iter().flat_map(|bounds| &bounds.claims);
             claims.clone().any(|of| {
-                of.claim.entry.label == row.label && !of.claim.restored && !of.claim.excused
+                of.claim.entry.label == row.label && !of.claim.restored && !self.accounted(of)
             })
         })
     }
@@ -961,6 +1126,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 Ok(Kept {
                     members: 0,
                     claims: self.members(&always, &ever),
+                    doubt: None,
                 })
             },
         ))
@@ -1251,6 +1417,7 @@ pub(super) fn orders<'r, 'l>(
         given_up,
         readings: Vec::new(),
         spared: None,
+        doubt: None,
         read_ahead,
         passed,
         bounds,

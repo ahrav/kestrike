@@ -18,7 +18,10 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that some of those orders keep and others take out is an unknown
 //! exclusion: it makes the judgment inconclusive where no fact row settles it,
-//! since the history records no evidence that the entry left. An order in which a
+//! since the history records no evidence that the entry left. So is one that only
+//! effects of unknown outcome took out, also where another row proves that one of them
+//! landed: an acknowledged effect or a recorded end takes an entry out for certain. An order
+//! in which a
 //! capture stands ahead of every landing of its label counts only where each order
 //! has such a capture, since the capture shows that its label landed.
 //! Under a live cancelled or timed-out invalidation of the entry's key
@@ -171,8 +174,14 @@ pub(crate) struct Preserved {
 /// is no unknown one.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let (verdict, joined) = check_keeping(history);
-    let (Verdict::Pass(_), Some(joined)) = (verdict, joined) else {
-        return Err(verdict);
+    // A key that passes and fails in another reading of its rows leaves the other entries
+    // judged: one that was never served is a failure all the same.
+    let (mut unknown, joined) = match (verdict, joined) {
+        (Verdict::Pass(_), Some(joined)) => (None, joined),
+        (Verdict::Inconclusive(reason), Some(joined)) if joined.doubts(reason) => {
+            (Some(reason), joined)
+        }
+        (verdict, _) => return Err(verdict),
     };
     let all = in_order(history.rows().iter());
     let live = all.iter().copied();
@@ -182,15 +191,15 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let rows = in_order(all.iter().copied().chain(&ended));
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
     let mut judged = Vec::new();
-    let mut unknown = None;
     for (index, activation) in log.activations().iter().enumerate() {
         let Some(cut) = activation.cut else {
             continue;
         };
+        let left = |op| Inconclusive::UnknownExclusion { op };
         let mut members = Vec::new();
         let dropped = dropped_count(&rows, &log, activation);
-        let captured = captured_in(&rows, activation, cut).into_iter();
-        for entry in captured.filter(|_| dropped == 0) {
+        let captured = captured_in(&rows, activation, cut);
+        for &entry in captured.iter().filter(|_| dropped == 0) {
             let last = |fact| last_read(&rows, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let read = last(DurableFact::Binding);
@@ -198,7 +207,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.retained_set().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
-            let doubt = (ever && !always).then_some(entry.op);
+            let doubt = (ever && !always).then_some(left(entry.op));
             if excluded {
                 let revived = revived(&rows, &live, &log, activation, entry);
                 if let Some(row) = revived.map_err(Verdict::Inconclusive)? {
@@ -216,7 +225,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             } else {
                 match read.map(|read| bound(&rows, &live, &log, index, entry, read)) {
                     Some(Bound::Member) => members.push(entry),
-                    Some(Bound::Unread) => unknown = unknown.or(Some(entry.op)),
+                    Some(Bound::Unread) => unknown = unknown.or(Some(left(entry.op))),
                     Some(Bound::Left) | None => unknown = unknown.or(doubt),
                 }
             }
@@ -230,6 +239,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             dropped,
         };
         let refused = refusals(&rows, &log, activation);
+        let excused = |asked| excused_by_damage(&rows, &log, activation, &refused, asked);
         let mut counted = HashSet::new();
         for &entry in &members {
             // A further capture row of a counted entry is judged and counts nothing.
@@ -242,9 +252,14 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if excused_by_damage(&rows, &log, activation, &refused, (entry, &members)) {
+            } else if excused((entry, &members, true)) {
                 if first {
                     account.excused.push(named);
+                }
+                // A restore can have read the damaged unit or another one. Where the damage
+                // is no excuse if it read the damaged one, nothing says which word is due.
+                if !excused((entry, &captured, false)) {
+                    unknown = unknown.or(Some(left(entry.op)));
                 }
             } else {
                 return Err(Verdict::Violation(Violation {
@@ -257,7 +272,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         judged.push(account);
     }
     match unknown {
-        Some(op) => Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op })),
+        Some(reason) => Err(Verdict::Inconclusive(reason)),
         None => Ok(judged),
     }
 }
@@ -454,13 +469,14 @@ fn served_by<'r>(
 }
 
 /// Whether a damage row excuses unserved `entry`, as the module states, where `refused` holds the activation's
-/// [`refusals`].
+/// [`refusals`]. `held` are the captures that answer for a restore, and damage that a refusal names excuses each of
+/// them where `siblings`.
 fn excused_by_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     refused: &[&Row],
-    (entry, members): (&Row, &[&Row]),
+    (entry, held, siblings): (&Row, &[&Row], bool),
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
     let replied = |row: &Row| {
@@ -484,7 +500,7 @@ fn excused_by_damage(
                 refused,
                 row,
                 &named,
-                (entry, members),
+                (entry, held, siblings),
             )
         },
     )

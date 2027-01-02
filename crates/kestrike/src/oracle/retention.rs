@@ -77,8 +77,10 @@
 //! later second rests on a sample that two tenures could hold, the key is judged once for
 //! each way to place such samples: each is read in one of the tenures that a row of the key
 //! asks it for, or in none of them. The key passes or fails where every reading does. Where
-//! they part the sample is the reason. Where more than four places are asked for, no order of
-//! the key is read, and the key's live rows alone can still prove a failure. In
+//! they part the sample is the reason. Where more than four places are asked for, the key is
+//! read once, with each sample read wherever an end asks for it and keeping no attempt from
+//! landing. Every order that some place of the samples allows is one there, so a key with none
+//! fails, and one that has an order has no verdict. In
 //! `(1C3?~@10 T<0 A1<5 C2?~@6 nxA )1 B4?<9 1<B T<1 rB`, in the
 //! [notation](super::retention_notation), the end needs second 6 in the later tenure, and B
 //! can only land there if second 10 was read in the earlier one.
@@ -113,6 +115,30 @@
 //! `B1w 0<B T<0 A5w?<9 C2?~@8 C3?~@6 A4?<5 1<A T<1` either one keeps the second attempt from
 //! landing. The check lets it land, and so it fails the omission of A, which is live-only. With
 //! `rA` behind, it passes that restore, which should fail.
+//!
+//! # Where the rows fit two runs
+//!
+//! The same rows can be those of a right run and of a wrong one. Then neither word is the
+//! check's to say. A key that passes is read again in each of three ways that its rows allow
+//! as well ([`Doubt`]), and where it fails in one it has no verdict. A failure stands
+//! whatever another reading says.
+//!
+//! - An attempt of unknown outcome lands behind a removal of an entry of its own label. In
+//!   `A3? hA x3 A5? 0<A T<0` the cut can hold the first landing, which the invalidation
+//!   covers, or a second one, which the tenure lost. An acknowledged publication of the label
+//!   refuses every other attempt of it. And an attempt behind the capture is in no cut, so
+//!   the omission in `A3? 0<A x3 A5? T<0` is right in both runs, and the key passes.
+//! - An end by expiry read no sample of the other key that was still open at its answer, and
+//!   none that no row places. In `A1<5 0<A (1C3@9 nxA )1 T<0` the end read second 9 from the
+//!   same clock, or came a moment ahead of its deadline. A sample of the end's tenure that is
+//!   answered ahead of the end's own answer bears the second out.
+//! - A restore that can have read a damaged row unit or another one read the damaged one,
+//!   whole. Then each capture that the cut held answers for its unit, one that an end took
+//!   out among them, and no refusal of the load excuses a sibling.
+//!
+//! An entry that only effects of unknown outcome took out is an unknown exclusion of the
+//! account, also where another row proves that such an effect landed
+//! ([`preserved`](super::preservation::preserved)).
 //!
 //! # What a recorder has to keep
 //!
@@ -197,7 +223,7 @@ use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
-use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
+use super::retention_order::{Claim, Doubt, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Activations, Inconclusive, RuleText, Violation};
@@ -397,7 +423,7 @@ pub(super) fn damages(
     refused: &[&Row],
     damage: &Row,
     bounded: &[&Row],
-    (entry, held): (&Row, &[&Row]),
+    (entry, held, siblings): (&Row, &[&Row], bool),
 ) -> bool {
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
         return false;
@@ -497,7 +523,7 @@ pub(super) fn damages(
             let on_payload = row.damaged_unit == payload;
             let on_row = row.damaged_unit == row_unit && !on_payload;
             row.responded > capture.responded
-                && (of_refusal(row)
+                && ((siblings && of_refusal(row))
                     || row.damaged_unit.is_none()
                     || (on_row && began(restore) < row.responded)
                     || (on_payload && !payload_read(row)))
@@ -732,6 +758,21 @@ fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
     }
 }
 
+/// What a key that passes as `kept` keeps beside another reading of its rows. Where it fails
+/// there, the rows fit a right run and a wrong one, and the key has no pass.
+fn doubted(kept: Kept, doubt: Doubt, read: Judged) -> Judged {
+    Ok(Ok(match read? {
+        Ok(other) => kept.in_doubt(&other),
+        Err((_, Violation { op, .. })) => Kept {
+            doubt: kept.doubt.or(Some(match doubt {
+                Doubt::Beside | Doubt::Wherever => Inconclusive::UnplacedSample { op },
+                Doubt::Again | Doubt::Read => Inconclusive::UnknownExclusion { op },
+            })),
+            ..kept
+        },
+    }))
+}
+
 /// What the orders of each key say that a rule of a retained set reaches.
 pub(super) struct Joined {
     /// Each activation whose own tenure dropped its cut, with the drop's ordinal.
@@ -758,19 +799,24 @@ impl Joined {
 
     /// Whether an order that breaks no rule bears `key` out. It is a legal order of
     /// the key's operations as well, so the key search has one. Where two readings of a
-    /// sample part, one of them has such an order, and the sample stays the reason.
+    /// sample part, one of them has such an order, and the sample stays the reason. So it does
+    /// where the key asks for more places than are read, and no order that any of them allows
+    /// is missing.
     pub(super) fn bears_out(&self, key: KeyId) -> bool {
         let stands = |judged: &Judged| {
-            matches!(judged, Ok(Ok(_)) | Err(Inconclusive::UnplacedSample { .. }))
+            matches!(
+                judged,
+                Ok(Ok(_))
+                    | Err(Inconclusive::UnplacedSample { .. } | Inconclusive::UnreadPlaces { .. })
+            )
         };
         (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
 
-    /// Whether `key` asks for a sample in more places than were read, so that no order of it
-    /// was ([`Inconclusive::UnreadPlaces`]).
-    pub(super) fn leaves_unread(&self, key: KeyId) -> bool {
-        let unread = |judged: &Judged| matches!(judged, Err(Inconclusive::UnreadPlaces { .. }));
-        (self.keys.iter()).any(|(of, judged)| *of == key && unread(judged))
+    /// Whether `reason` is that of a key that passes, and fails in another reading.
+    pub(super) fn doubts(&self, reason: Inconclusive) -> bool {
+        let doubts = |judged: &Judged| matches!(judged, Ok(Ok(of)) if of.doubt == Some(reason));
+        self.keys.iter().any(|(_, judged)| doubts(judged))
     }
 
     /// What each retained set holds of its cut, for every key that stands: each captured
@@ -804,6 +850,7 @@ pub(super) fn judge_retention(
                 for _ in 0..kept.members {
                     activations.activate(Obligation::Restart);
                 }
+                bound = Inconclusive::foremost(bound, kept.doubt);
             }
             Ok(Err(failure)) => failed = failed.or(Some(*failure)),
             Err(reason) => bound = Inconclusive::foremost(bound, Some(*reason)),
@@ -866,6 +913,7 @@ pub(super) fn reports(
         Ok(Ok(Kept {
             members: 0,
             claims: Vec::new(),
+            doubt: None,
         }))
     });
     let stopped = keys.into_iter().find_map(|(_, judged)| judged.err());
@@ -969,6 +1017,14 @@ fn each_key(
             tenure => (tenure == log.clock_domain(row), false),
         }
     };
+    // Whether a sample that an end by expiry can have read was still open at its answer, or
+    // stands in no tenure by the rows.
+    let beside = |effect: &Row, row: &Row| {
+        let open = effect.interval().1 > row.interval().1;
+        row.ends_by_expiry()
+            && effect.key() != row.key()
+            && (open || log.clock_domain(effect).is_none())
+    };
     let derived = Derived::of(&live, log);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
@@ -979,6 +1035,29 @@ fn each_key(
     });
     let restarts: Vec<Row> = restarts.collect();
     let claims = claims(rows, log, drops);
+    // The readings that the rows of a key give anything to ask.
+    let damaged = rows.iter().any(|row| row.kind == ActionKind::Damaged);
+    let doubts = |key: KeyId, ops: &[&Row]| {
+        let publishes = |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        // An acknowledged publication of the label refuses every other attempt of it.
+        let again = ops.iter().filter(|row| publishes(row)).any(|row| {
+            let other = |of: &&&Row| publishes(of) && of.label == row.label;
+            let attempts = || ops.iter().filter(other);
+            attempts().count() > 1 && attempts().all(|of| of.pending_effect())
+        });
+        let open = ops.iter().any(|row| {
+            let mut effects = live.iter();
+            effects.any(|effect| beside(effect, row) && asks(effect, row).0)
+        });
+        let mut of_key = claims.iter().filter(|of| of.entry.key() == Some(key));
+        let read = damaged && of_key.any(|of| !of.surely);
+        let asked = [
+            (again, Doubt::Again),
+            (open, Doubt::Beside),
+            (read, Doubt::Read),
+        ];
+        asked.map(|(asks, doubt)| asks.then_some(doubt))
+    };
     let drops = drops.iter().filter_map(|&(activation, at)| {
         Some(Dropped {
             tenure: activation.tenure,
@@ -1014,24 +1093,42 @@ fn each_key(
                 })
                 .collect();
             let choices: Vec<Choice> = choices.into_iter().collect();
-            let mut judge = |chosen: Vec<Choice>| {
+            let mut judge = |chosen: Vec<Choice>, doubt| {
                 let holds = |effect: &Row, row: &Row| {
                     let (here, elsewhere) = asks(effect, row);
-                    here && (!elsewhere || chosen.contains(&(effect.op, log.clock_domain(row))))
+                    let read = doubt != Some(Doubt::Beside) || !beside(effect, row);
+                    let wherever = doubt == Some(Doubt::Wherever) && row.ends_by_expiry();
+                    let chosen = || chosen.contains(&(effect.op, log.clock_domain(row)));
+                    let placed = !elsewhere || wherever || chosen();
+                    here && read && placed
                 };
                 let read = (&*live, rows, &*restarts);
                 let mut orders = orders(read, log, key, &ops, &claims, &drops);
+                orders.doubt = doubt;
                 orders.date(&live, &holds);
                 orders.refuse(&|row| live.iter().any(|effect| holds(effect, row)));
                 judge(&mut orders)
             };
             let judged = match rests {
                 Some(end) if choices.len() > MAX_CHOICES => {
-                    Err(Inconclusive::UnreadPlaces { op: end.op })
+                    let judged = judge(Vec::new(), Some(Doubt::Wherever));
+                    let unread = |_| Err(Inconclusive::UnreadPlaces { op: end.op });
+                    judged.and_then(|judged| judged.map_or_else(|failure| Ok(Err(failure)), unread))
                 }
                 _ => {
-                    let readings: Result<Vec<_>, _> = readings(&choices).map(&mut judge).collect();
-                    readings.and_then(joined)
+                    let mut read = |doubt| {
+                        let readings = readings(&choices).map(|chosen| judge(chosen, doubt));
+                        readings.collect::<Result<Vec<_>, _>>().and_then(joined)
+                    };
+                    let judged = read(None);
+                    // What a fact row says of one entry is asked in the one reading.
+                    let asked = doubts(key, &ops).into_iter().flatten();
+                    asked
+                        .filter(|_| of.is_none())
+                        .fold(judged, |judged, doubt| match judged {
+                            Ok(Ok(kept)) => doubted(kept, doubt, read(Some(doubt))),
+                            judged => judged,
+                        })
                 }
             };
             keys.push((key, judged));
@@ -1067,7 +1164,8 @@ fn claims<'r>(
                 activation: index,
                 entry,
                 restored,
-                excused: excused(rows, log, activation, entry, &captured),
+                excused: excused(rows, log, activation, entry, (&captured, true)),
+                surely: excused(rows, log, activation, entry, (&captured, false)),
             });
         }
     }
@@ -1076,13 +1174,14 @@ fn claims<'r>(
 
 /// Whether damage accounts for the loss of `entry` where `activation` is held to the
 /// captures `held` of its cut. Fewer captures witness for fewer reads, so what is
-/// excused beside some captures is excused beside a part of them.
+/// excused beside some captures is excused beside a part of them. Damage that a refusal names
+/// keeps the excuse of each of them where `siblings`.
 pub(super) fn excused(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-    held: &[&Row],
+    (held, siblings): (&[&Row], bool),
 ) -> bool {
     let refused = refusals(rows, log, activation);
     let answered = answered_by(log, activation);
@@ -1094,7 +1193,15 @@ pub(super) fn excused(
         &answered,
         |row, all| {
             row.damaged_unit.is_none()
-                || damages(rows, log, activation, &refused, row, all, (entry, held))
+                || damages(
+                    rows,
+                    log,
+                    activation,
+                    &refused,
+                    row,
+                    all,
+                    (entry, held, siblings),
+                )
         },
     )
 }

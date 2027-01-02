@@ -24,7 +24,8 @@ use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
     COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, FILL_CURRENT, Fault,
     LATE_PUBLICATION, LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE,
-    UNCAPTURED, UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, excuses, given_up, judged, memberships,
+    UNCAPTURED, UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, excuses, given_up, is_doubted, judged,
+    memberships,
 };
 use super::retention_notation::{Act, Step, line, rows, steps, stored};
 use super::retention_order::Member;
@@ -39,12 +40,22 @@ fn defined(rows: &[Row]) -> Option<Fault> {
     judged(rows, &[K, J])
 }
 
-fn violation(history: &History) -> Option<Violation> {
+/// The check's failure of `history`, if it has one, or the reason where its rows fit a right
+/// run and a wrong one.
+fn violation(history: &History) -> Result<Option<Violation>, Inconclusive> {
     match check(history) {
-        Verdict::Pass(_) => None,
-        Verdict::Violation(violation) => Some(violation),
+        Verdict::Pass(_) => Ok(None),
+        Verdict::Violation(violation) => Ok(Some(violation)),
+        Verdict::Inconclusive(reason) if fits_both(reason) => Err(reason),
         Verdict::Inconclusive(reason) => panic!("the check stopped: {reason:?}"),
     }
+}
+
+const fn fits_both(reason: Inconclusive) -> bool {
+    matches!(
+        reason,
+        Inconclusive::UnknownExclusion { .. } | Inconclusive::UnplacedSample { .. }
+    )
 }
 
 /// How the check's words stand against the definition's: how many histories are of
@@ -53,6 +64,10 @@ fn violation(history: &History) -> Option<Violation> {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Counts {
     histories: usize,
+    /// Histories whose rows fit a right run and a wrong one by the definition, and those that
+    /// it and the check part on so.
+    no_verdict: usize,
+    no_verdict_parts: usize,
     /// Histories that the check passes and the definition fails, and the other way
     /// round.
     wrong_passes: usize,
@@ -89,6 +104,15 @@ impl Counts {
         self.histories += 1;
         let orders = four_orders(rows);
         let said: Vec<_> = orders.iter().map(violation).collect();
+        let open = said.iter().filter(|said| said.is_err()).count();
+        let doubted = is_doubted(rows, &[K, J]) && defined(rows).is_none();
+        self.no_verdict += usize::from(doubted);
+        if doubted || open > 0 {
+            let parts = !doubted || open < said.len();
+            self.no_verdict_parts += usize::from(parts);
+            return;
+        }
+        let said: Vec<_> = said.into_iter().flatten().collect();
         let failures: Vec<&Violation> = said.iter().flatten().collect();
         if ![0, said.len()].contains(&failures.len()) {
             self.orders_part += 1;
@@ -154,10 +178,21 @@ fn hold(named: &[Named]) -> usize {
         assert_eq!(line(&steps), history);
         let rows = rows(&steps).expect(history);
         let fault = defined(&rows);
-        let said = fault.map_or((PASS, 0), |fault| (fault.text, step_of(&steps, fault)));
+        let passes = if is_doubted(&rows, &[K, J]) {
+            NO_VERDICT
+        } else {
+            PASS
+        };
+        let said = fault.map_or((passes, 0), |fault| (fault.text, step_of(&steps, fault)));
         assert_eq!(said, (due, at), "{history}");
         let mut counts = Counts::default();
         counts.take(&rows);
+        assert_eq!(
+            counts.no_verdict,
+            usize::from(due == NO_VERDICT),
+            "{history}"
+        );
+        counts.no_verdict = 0;
         other += counts.other_key_rule;
         counts.other_key_rule = 0;
         let agrees = Counts {
@@ -267,12 +302,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 7_343,
+        histories: 7_563,
+        no_verdict: 201,
+        no_verdict_parts: 0,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 261,
+        other_key_rule: 262,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -285,6 +322,8 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
         histories: 73_468,
+        no_verdict: 13,
+        no_verdict_parts: 0,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -297,6 +336,8 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
 }
 
 const PASS: &str = "pass";
+/// The rows fit a right run and a wrong one, so neither word is due.
+const NO_VERDICT: &str = "no verdict";
 
 /// Histories that pass, where the check says neither: one way to place the samples of no
 /// recorded tenure bears each out, and another way does not.
@@ -321,7 +362,9 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
     let shared = rows(&steps(shared)).expect(shared);
     for judged in [
         defined(&shared).map(|fault| fault.text),
-        violation(&stored(&shared)).map(|said| said.rule.text()),
+        violation(&stored(&shared))
+            .expect("a word")
+            .map(|said| said.rule.text()),
     ] {
         assert_eq!(judged, Some(EARLY_END));
     }
@@ -341,11 +384,10 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
     }
 }
 
-/// B is lost wherever the end read its second. With five places to read one the check reads
-/// no order of the key, and says so. It proves no failure by that, and hides none: where A was
-/// never published, the key's live rows alone fail the end of it, with five places as with one.
-/// A failure that rests on a sample is none of those. In the last history the end can have read
-/// second 10, which is open beside it, and it passes.
+/// B is lost wherever the end read its second, and with five places to read one as with four.
+/// So it is where A was never published, and the end fails. In the last history the end can
+/// have read second 10 in the later tenure, and five places are asked for. An order bears it
+/// out with each sample read wherever the end asks for it, and that proves no pass.
 #[test]
 fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
     let never_held = "a removal of a label the key never held";
@@ -355,7 +397,7 @@ fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
             "B1 0<B T<0 A1<5 C2?~@10 C2?~@10 C2?~@10 C2?~@10 nxA",
             Some(LOST),
         ),
-        (&format!("B1 0<B T<0 A1<5{many} nxA"), None),
+        (&format!("B1 0<B T<0 A1<5{many} nxA"), Some(LOST)),
         ("B1 0<B T<0 C2?~@10 nxA", Some(never_held)),
         (&format!("B1 0<B T<0{many} nxA"), Some(never_held)),
         (
@@ -502,7 +544,7 @@ const NAMED: &[Named] = &[
     // label of its own the second upload is a legal run.
     ("A1w? (1A3?@5 0<A m@3 )1 1<A T<1 rA", LIVE_ONLY, 8),
     ("A1w? (1B3?@5 0<A m@3 )1 1<B T<1 rB", PASS, 0),
-    ("A1 B2w? 0<B T<0 B3? 1<B T<1", PASS, 0),
+    ("A1 B2w? 0<B T<0 B3? 1<B T<1", NO_VERDICT, 0),
     // A capture that timed out recorded no event: it is none and bars nothing.
     ("A1w? 0<A? A2? 1<A T<1 rA", PASS, 0),
     // The capture bars the attempt that would explain the expiry.
@@ -614,32 +656,48 @@ const NAMED: &[Named] = &[
     ("A3? 0<A x3? A5w? T<0 hA", LOST, 2),
     ("A3? 0<A x3 A5w? T<0 1<A T<1 rA", COVERED_RESTORE, 8),
     ("A3? 0<A x3 A5w? T<0 T<0 hA", COVERED_HIT, 7),
+    // The rows of an attempt behind a removal of its own label fit two runs. In one it did
+    // nothing, the capture holds the first landing, and the omission is right. In the other it
+    // landed, the capture holds that, and the omission is a loss. The first two twins are those
+    // runs: with no second attempt, and with a second label. A first attempt that was
+    // acknowledged refuses the second one, and a capture ahead of it, or behind no removal,
+    // holds the first landing alone.
+    ("A3? hA x3 A5? 0<A T<0", NO_VERDICT, 0),
+    ("A3? hA x3 0<A T<0", PASS, 0),
+    ("A3? hA x3 B5? 0<B T<0", LOST, 5),
+    ("A3 hA x3 A5? 0<A T<0", PASS, 0),
+    ("A3? 0<A x3 A5? T<0", PASS, 0),
+    ("A3? hA A5? 0<A x3 T<0", PASS, 0),
+    // The same where the tenure left a live-only entry out.
+    ("A1w? 0<A T<0 A2? 1<A T<1", NO_VERDICT, 0),
+    ("A1w? 0<A T<0 1<A T<1", PASS, 0),
+    ("A1w? 0<A T<0 B2? 1<B T<1", LOST, 5),
     // A label that is attempted again behind its own landing.
-    ("A3? hA B4 A5? 0<A T<0", PASS, 0),
+    ("A3? hA B4 A5? 0<A T<0", NO_VERDICT, 0),
     ("A3w B4 A5? 0<A T<0 rA", LIVE_ONLY, 6),
     ("A3w B4 A5? 0<A T<0 hA", LIVE_ONLY, 6),
-    ("A3? hA B4? A5? 0<A T<0", PASS, 0),
+    ("A3? hA B4? A5? 0<A T<0", NO_VERDICT, 0),
     ("B1 A2 0<A B3? T<0", LOST, 3),
     ("A3w? eA A5? 0<A C1w? eC C2? 0<C T<0 rA rC", LIVE_ONLY, 10),
     ("C1 2<C A3? 0<A T<0 rA eA A5? 1<A B6 T<1", PASS, 0),
     ("A2w? hA A3? x3 A5? 0<A T<0", PASS, 0),
     ("A3 0<A T<0 A5? eA A7? 1<A x3-5 T<1", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1 nxA", PASS, 0),
+    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1", NO_VERDICT, 0),
+    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1 nxA", NO_VERDICT, 0),
     ("A3? 0<A T<0 rA eA A5? x5? 1<A x3 T<1", PASS, 0),
     ("A3? 0<A T<0 rA eA A5? 1<A x3-5 T<1", PASS, 0),
     ("A3w? hA 0<A T<0 A5? 1<A T<1 rA", LIVE_ONLY, 8),
-    ("(1x3 A3? hA )1 A5? 0<A T<0", PASS, 0),
-    ("(1x3? A3? hA )1 A5? 0<A T<0", PASS, 0),
-    ("(1x* A3? hA )1 A5? 0<A T<0", PASS, 0),
+    ("(1x3 A3? hA )1 A5? 0<A T<0", NO_VERDICT, 0),
+    ("(1x3? A3? hA )1 A5? 0<A T<0", NO_VERDICT, 0),
+    ("(1x* A3? hA )1 A5? 0<A T<0", NO_VERDICT, 0),
     ("A3? eA A5? 0<A x3 x5? T<0", PASS, 0),
     ("A3 C1 0<C T<0 rC rA eA A5? T<0 rC", UNCAPTURED, 6),
     ("A3? 0<A eA A5? T<0 rA T<0 rA", PASS, 0),
     ("A1? hA A2? B3? 0<B T<0 rB", PASS, 0),
-    ("x3-7? A3w? eA A5? 0<A T<0", PASS, 0),
-    ("A3w? x3-7? eA A5? 0<A T<0", PASS, 0),
-    ("x3-7? A3? eA A5? 0<A x3 T<0", PASS, 0),
-    ("x3-7? A3w? hA x3 A5? 0<A T<0", PASS, 0),
+    ("x3-7? A3w? eA A5? 0<A T<0", NO_VERDICT, 0),
+    ("A3w? x3-7? eA A5? 0<A T<0", NO_VERDICT, 0),
+    ("x3-7? A3? eA A5? 0<A x3 T<0", NO_VERDICT, 0),
+    ("x3-7? A3w? hA x3 A5? 0<A T<0", NO_VERDICT, 0),
     ("A3w? (1x3-7? eA )1 A5? 0<A T<0", PASS, 0),
     ("A3w? eA x5? A5? 0<A T<0", PASS, 0),
     ("(1A3 eA A5?@4 0<A B4@5 )1 0<B x3-4? T<0 rA", LOST, 7),
@@ -716,10 +774,15 @@ const NAMED: &[Named] = &[
     ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2),
     // An earlier tenure's restore stands ahead of a later tenure's eviction, also where
     // it answered behind that one. So the eviction ended the first two captures for good,
-    // and the restore may have read the row unit that the last capture does not name. The
-    // twin has one row unit, which the restore read behind the damage.
-    ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", PASS, 0),
+    // and the restore may have read the row unit that the last capture does not name. It may
+    // have read the one that it names as well, whole and behind the damage, and then nothing
+    // excuses the loss. The twins are those two runs: the first has the cut on the other unit
+    // where the restore read it, and the second has one row unit.
+    ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", NO_VERDICT, 0),
+    ("A1 0<A 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", PASS, 0),
     ("A1 0<A 1<A T<0 T<1 eA 0<A qA 1'rA T<0", LOST, 7),
+    // So it is where a refusal names the block of the first capture alone.
+    ("A1 0<A J 0<A+ qA+ T<0 rA T<0 L0", NO_VERDICT, 0),
     // One capture of a unit that nothing excuses is enough, wherever it stands.
     ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4),
     ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5),
@@ -752,17 +815,22 @@ const NAMED: &[Named] = &[
     ("A1<5 0<A (1nxA m@9 )1 T<0", PASS, 0),
     ("A1<5 0<A (1nxA nxA m@9 )1", EARLY_END, 4),
     // The other key's sample: one that is open beside an end, and one that alone orders a
-    // row against the capture or the restore that it is open across.
-    ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
+    // row against the capture or the restore that it is open across. The first fits two runs:
+    // the end read the deadline's second from the same clock, or came a moment ahead of it.
+    // Where the sample is answered ahead of the end's own answer, it bears the second out.
+    ("A1<5 0<A (1C3@9 nxA )1 T<0", NO_VERDICT, 0),
+    ("A1<5 0<A (1nxA C3@9 )1 T<0", PASS, 0),
+    ("A1<5 0<A C3@9 nxA T<0", PASS, 0),
+    ("A1<5 0<A nxA C3@9 T<0", EARLY_END, 3),
     // The end is answered ahead of the later hit of second 1, and that one comes ahead of the
     // hit of second 9. So the end stands ahead of second 9 and has not read it. Without the
-    // later hit it can have.
+    // later hit it can have, and need not.
     ("A1<5 C2 0<A (1hC@9 nxA hC@1 )1 T<0", EARLY_END, 5),
-    ("A1<5 C2 0<A (1hC@9 nxA )1 T<0", PASS, 0),
+    ("A1<5 C2 0<A (1hC@9 nxA )1 T<0", NO_VERDICT, 0),
     // What the end read of the other key's sample holds for each row behind the end, and a
     // sample answered ahead of an attempt whose tenure no row records for that attempt.
     ("A1<5 0<A (1C3@9 nxA B2<5 )1 T<0", LATE_PUBLICATION, 5),
-    ("A1<5 0<A (1C3@9 nxA B2<10 )1 T<0", PASS, 0),
+    ("A1<5 0<A (1C3@9 nxA B2<10 )1 T<0", NO_VERDICT, 0),
     ("B1 0<B fA (1hA@1 C3@9 pA2?~ )1", UNPUBLISHED_HIT, 4),
     ("B1 0<B fA (1hA@1 C3@1 pA2?~ )1", PASS, 0),
     ("A1<5 (1dA@9 C3@10 0<A )1 T<0", LOST, 4),
@@ -778,7 +846,7 @@ const NAMED: &[Named] = &[
         PASS,
         0,
     ),
-    ("A1<5 0<A (1C2?@10 nxA T<0 )1 B3?<9 1<B T<1 rB", PASS, 0),
+    ("A1<5 0<A (1C2?@10 nxA T<0 )1 B3?<9 1<B T<1 rB", NO_VERDICT, 0),
     // A key with no end by expiry needs the sample nowhere, so it can have been read in the
     // earlier tenure.
     ("A1w 0<A (1C2?~@10 T<0 )1 B3?<9 1<B T<1 rB", PASS, 0),
@@ -808,9 +876,10 @@ const NAMED: &[Named] = &[
     ("A1<5 0<A T<0 D0 T oA@9", PASS, 0),
     ("A1? 0<A T<0 D0 T A2? hA", PASS, 0),
     // The second attempt explains the hit where the end can have read its deadline's second,
-    // from a sample of the other key that is open beside it or answered inside it. One
+    // from a sample of the other key that is answered inside it, and may where the sample is
+    // still open at the end's answer. One
     // second less explains nothing, and neither does a sample that begins behind the end.
-    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA (2C3@3 )1 )2", PASS, 0),
+    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA (2C3@3 )1 )2", NO_VERDICT, 0),
     ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA C3@3 )1", PASS, 0),
     ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA (2C3@2 )1 )2", REVIVED, 7),
     ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 nxA (2C3@3 )2", REVIVED, 7),
@@ -920,12 +989,22 @@ struct Accounts {
     bound_parted: usize,
     told: usize,
     told_parted: usize,
+    /// Accounts of a history whose rows fit a right run and a wrong one, and those that say
+    /// another thing than that or than the failure of another entry.
+    open: usize,
+    open_parted: usize,
 }
 
 impl Accounts {
     fn take(&mut self, steps: &[Step], rows: &[Row]) {
-        let (Verdict::Pass(_), Some(joined)) = check_keeping(&stored(rows)) else {
-            return;
+        let joined = match check_keeping(&stored(rows)) {
+            (Verdict::Pass(_), Some(joined)) => joined,
+            (Verdict::Inconclusive(reason), Some(joined)) if joined.doubts(reason) => {
+                self.open += 1;
+                self.open_parted += usize::from(!tells(rows, None));
+                return;
+            }
+            _ => return,
         };
         self.histories += 1;
         let claims: Vec<Member> = joined.retained_set().copied().collect();
@@ -1014,7 +1093,7 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
                 }
                 None => (of.always, doubt),
             };
-            doubts.extend(doubt.then_some((of.by, of.at)));
+            doubts.extend(doubt.then_some((of.by, false, of.at)));
             members.extend(member.then_some((of.by, of.at)));
         }
     }
@@ -1022,15 +1101,24 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     let named = |at: u32| captured(at).key().zip(captured(at).label);
     let unserved = members.iter().find(|&&of| {
         let (key, _) = named(of.1).expect("an entry");
-        !excuses(rows, key, of, &members)
+        !excuses(rows, key, of, &members, false)
     });
+    // A member that damage excuses in one reading of a restore alone.
+    doubts.extend(members.iter().filter_map(|&of| {
+        let (key, _) = named(of.1).expect("an entry");
+        let sure = excuses(rows, key, of, &members, true);
+        (!sure).then_some((of.0, true, of.1))
+    }));
     let judged = preserved(&stored(rows));
     if let Some(&(_, at)) = unserved {
         let due = (Obligation::Restart, NEVER_SERVED, captured(at).op);
         let told = |said: &Violation| (said.obligation, said.rule.text(), said.op) == due;
         return matches!(&judged, Err(Verdict::Violation(said)) if told(said));
     }
-    if let Some(&(_, at)) = doubts.iter().min() {
+    if is_doubted(rows, &[K, J]) {
+        return matches!(judged, Err(Verdict::Inconclusive(reason)) if fits_both(reason));
+    }
+    if let Some(&(_, _, at)) = doubts.iter().min() {
         let op = captured(at).op;
         return judged == Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }));
     }
@@ -1088,12 +1176,14 @@ fn the_account_against_the_definition_over_every_history_of_four_operations() {
         accounts.take(steps, &rows(steps).expect("a script"));
     });
     let registered = Accounts {
-        histories: 43_572,
+        histories: 43_559,
         parted: 0,
         bound: 8_920,
         bound_parted: 0,
-        told: 68_286,
+        told: 68_263,
         told_parted: 0,
+        open: 13,
+        open_parted: 0,
     };
     assert_eq!(accounts, registered);
 }
@@ -1112,12 +1202,14 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_329,
+        histories: 2_240,
         parted: 0,
-        bound: 579,
+        bound: 540,
         bound_parted: 0,
-        told: 5_849,
+        told: 5_706,
         told_parted: 0,
+        open: 201,
+        open_parted: 0,
     };
     assert_eq!(accounts, registered);
 }

@@ -216,6 +216,15 @@ impl KeyState {
         self
     }
 
+    /// This state with no publication of `label`, as where the label had never landed.
+    pub(super) fn without(&self, label: Label) -> Self {
+        let mut next = self.clone();
+        next.published.retain(|entry| entry.label != label);
+        next.removed_here.retain(|&removed| removed != label);
+        next.covered.free(label);
+        next
+    }
+
     /// The tenure that `label` was published in.
     pub(super) fn published_in(&self, label: Option<Label>) -> Option<Tenure> {
         self.entry(label?).map(|entry| entry.tenure)

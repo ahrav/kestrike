@@ -11,7 +11,7 @@ use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::script::Script;
 use super::tenure_golden::{CUT, T1};
-use super::verdict::{RuleText, Verdict, Violation};
+use super::verdict::{Inconclusive, RuleText, Verdict, Violation};
 
 const OTHER_CUT: CutId = CutId(2);
 const T1_SECOND: Tenure = Tenure { g: 1, a: 2 };
@@ -352,8 +352,9 @@ fn journal_damage_behind_the_tenures_first_reply_leaves_a_refused_member_unserve
 }
 
 /// One cut captures the entry twice, and the block that a later load of it names takes damage between the two. The
-/// earlier tenure's restore may have read the first capture's row unit, which that damage excuses, so it retires no
-/// damage of the second one's. With no damage of the block the first capture is lost.
+/// earlier tenure's restore may have read the first capture's row unit, which that damage excuses, and then the
+/// damage of the second one's stands. It may have read the second one's as well, and then that capture was lost with
+/// no excuse. So the check says neither. With no damage of the block the first capture is lost.
 #[test]
 fn a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_excuses() {
     for block in [true, false] {
@@ -363,7 +364,7 @@ fn a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_e
         if block {
             damaged(&mut s);
         }
-        s.captured(RECOVERED, (K, A), CUT, (2, 12));
+        let second = s.captured(RECOVERED, (K, A), CUT, (2, 12));
         s.damaged(RECOVERED, Some(2));
         activated(&mut s, T1);
         s.restore(K, A, CUT);
@@ -373,8 +374,9 @@ fn a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_e
         s.load_refused(RECOVERED, (T1_SECOND, CUT), BLOCK);
         let judged = preserved(&s.finish());
         if block {
-            let accounts = judged.expect("each capture has an excuse");
-            assert_eq!(accounts[1].excused, [(K, A)]);
+            let op = second;
+            let neither = Verdict::Inconclusive(Inconclusive::UnknownExclusion { op });
+            assert_eq!(judged, Err(neither));
         } else {
             let lost = rule!("a retained entry outside every damage set was lost on host loss");
             let judged = judged.expect_err("no damage excuses the first capture");

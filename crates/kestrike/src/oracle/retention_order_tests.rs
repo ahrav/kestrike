@@ -132,8 +132,9 @@ fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
 /// a capture that the later activation is held to. The first restored tenure answers
 /// behind the second one's eviction and restores ahead of it in every order, so that
 /// eviction takes the two earlier captures out, and the restore may have read a unit
-/// that no capture left asks for. Where the eviction leaves a capture on each unit, or
-/// there is none, both units are asked, and the damage is retired.
+/// that no capture left asks for, or the damaged one. Nothing says which, so the key has no
+/// verdict. Where the eviction leaves a capture on each unit, or there is none, both units
+/// are asked, and the damage is retired.
 #[test]
 fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation() {
     for (history, due) in [
@@ -152,6 +153,11 @@ fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation()
         let defined = defined.map(|fault| (fault.text, step_of(&steps, fault.op)));
         assert_eq!(defined, due, "{history}");
         let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
+        if due.is_none() {
+            let neither = matches!(said, Err(Inconclusive::UnknownExclusion { .. }));
+            assert!(neither, "{history}: {said:?}");
+            continue;
+        }
         assert_eq!(said, Ok(due), "{history}");
     }
 }
@@ -223,8 +229,13 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A uA T<0", members(1)),
         // A later activation reads the restore of the one ahead of it.
         ("A3? 0<A eA A5? T<0 rA T<0 rA", unserved(2)),
-        // B's hit shows that its attempt landed and took A out, though it got no answer.
-        ("A1 0<A B2? hB T<0", members(0)),
+        // B's hit shows that its attempt landed, though it got no answer. An effect of unknown
+        // outcome alone took A out all the same, and the account gives no word on that. With an
+        // end of A, or an acknowledged cover of it, A is out for certain.
+        ("A1 0<A B2? hB T<0", unknown(2)),
+        ("A1 0<A B2? hB eB T<0", unknown(2)),
+        ("A1 0<A eA B2? hB T<0", members(0)),
+        ("A1 0<A B2? hB x1 T<0", members(0)),
         // A binding says that the unanswered invalidation left A in place. In the first two
         // B has not expired, so its end shows that the invalidation landed, over A as well.
         // In the third A's capture stands ahead of its one landing. So no order bears the
@@ -386,14 +397,21 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         // tenure did not read it.
         "A1w?<5 0<A T<0 B2?~@10 A3<5 nxA",
         // The earlier tenure's clock stood past the sample ahead of it, so the later one
-        // read it. There it also keeps a later attempt from landing.
+        // read it. There it also keeps a later attempt from landing. No row places it all the
+        // same, so where the first bears the history out the check says neither.
         "B1w 0<B m@11 T<0 A1<5 C2?~@10 nxA",
         "B1w 0<B m@11 T<0 C2?~@10 A1?<5 nxA",
     ] {
         let steps = steps(history);
         let defined = definition(&rows(&steps).expect(history), K);
         let defined = defined.map(|fault| (fault.text, fault.op));
-        assert_eq!(failure(&steps), Ok(defined), "{history}");
+        let said = failure(&steps);
+        if defined.is_none() {
+            let neither = matches!(said, Err(Inconclusive::UnplacedSample { .. }));
+            assert!(neither, "{history}: {said:?}");
+            continue;
+        }
+        assert_eq!(said, Ok(defined), "{history}");
     }
 }
 
@@ -445,22 +463,26 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     }
 }
 
-/// An end by expiry can have read a sample of the other key that is open beside it. Behind
+/// An end by expiry can have read a sample of the other key that is answered inside it. Behind
 /// that second the plain attempt can have landed and expired, so the restore gives back its
-/// entry and not the live-only one. Where two tenures could hold the sample it excuses no
-/// end for certain, and no end fails by the other reading alone: the sample is the reason.
+/// entry and not the live-only one. Where the sample is still open at the end's answer, or two
+/// tenures could hold it, it excuses no end for certain, and no end fails by the other reading
+/// alone: the sample is the reason.
 #[test]
 fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
     for history in [
-        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
-        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 1<A T<1 rA",
-        "T<0 A1w?<5 A2?<9 m@5 (1C3?@10 nxA )1 1<A T<1 rA",
+        "A1w?<5 A2?<9 m@5 (1nxA C3?~@10 )1 1<A T<1 rA",
+        "A1w?<5 A2?<9 m@5 (1nxA C3@10 )1 1<A T<1 rA",
+        "T<0 A1w?<5 A2?<9 m@5 (1nxA C3?@10 )1 1<A T<1 rA",
     ] {
         let rows = rows(&steps(history)).expect(history);
         assert!(definition(&rows, K).is_none(), "{history}");
         assert_eq!(failure(&steps(history)), Ok(None), "{history}");
     }
     for history in [
+        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 1<A T<1 rA",
+        "T<0 A1w?<5 A2?<9 m@5 (1C3?@10 nxA )1 1<A T<1 rA",
         "A1w<5 0<A T<0 B2<5 (1C3?~@10 nxB )1",
         "A1w<5 0<A (1nxA T<0 (2C3?~@10 )1 )2",
     ] {
@@ -476,8 +498,9 @@ fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
 
 /// Two lookups of the other key are open beside the end and read seconds 5 and 9. Second 5
 /// explains the end, so a publication behind it with a deadline at second 7 stands. A rule
-/// that hands the latest second on would refuse it, and one that hands none on would pass the
-/// deadline at second 5.
+/// that hands the latest second on would refuse it, and one that hands none on would let the
+/// deadline at second 5 by. The end need not have read either, so what does not fail has no
+/// verdict.
 #[test]
 fn an_end_by_expiry_hands_on_the_least_second_that_explains_it() {
     for (deadline, due) in [
@@ -500,8 +523,12 @@ fn an_end_by_expiry_hands_on_the_least_second_that_explains_it() {
         let history = s.finish();
         let defined = judged(history.rows(), &[K, J]).map(|fault| fault.text);
         assert_eq!(defined, due, "{deadline}");
-        let passes = matches!(check(&history), Verdict::Pass(_));
-        assert_eq!(passes, due.is_none(), "{deadline}");
+        let fails = match check(&history) {
+            Verdict::Violation(_) => true,
+            Verdict::Inconclusive(Inconclusive::UnplacedSample { .. }) => false,
+            verdict => panic!("{deadline}: {verdict:?}"),
+        };
+        assert_eq!(fails, due.is_some(), "{deadline}");
     }
 }
 

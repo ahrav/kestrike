@@ -6531,8 +6531,10 @@ fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
 
 /// The lookup of another key read the second of the end's deadline, and it is open when the end responds. One
 /// clock had reached that second while both were open, so the end can have read it, and the retry explains the
-/// hit. The search of one key alone, which no capture reaches, samples an expiry end at the latest sample of its
-/// tenure that ended before the end responded, and refuses the history with the lookup still open there.
+/// hit. It need not have: an end that came a moment too early leaves the same rows. So the check says neither.
+/// Where the lookup is answered first it bears the second out. The search of one key alone, which no capture
+/// reaches, samples an expiry end at the latest sample of its tenure that ended before the end responded, and
+/// refuses the history with the lookup still open there.
 #[test]
 fn an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds() {
     let beside = |across: bool| {
@@ -6559,7 +6561,12 @@ fn an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_resp
     for across in [true, false] {
         let (served, _) = beside(across);
         let judged = check(&served);
-        assert!(matches!(judged, Verdict::Pass(_)), "{across}: {judged:?}");
+        let due = match judged {
+            Verdict::Inconclusive(Inconclusive::UnplacedSample { .. }) => across,
+            Verdict::Pass(_) => !across,
+            _ => false,
+        };
+        assert!(due, "{across}: {judged:?}");
         let alone = key_search(&retry_alone(&served));
         assert_eq!(alone.is_ok_and(|admitted| admitted.is_ok()), !across);
     }

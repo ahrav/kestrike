@@ -65,6 +65,12 @@ impl Coverage {
         self.labels.dedup();
     }
 
+    /// Frees `label` of the invalidations that named no version. They covered what the key
+    /// held then, and a later landing of the label was not among it.
+    pub(super) fn free(&mut self, label: Label) {
+        self.labels.retain(|&covered| covered != label);
+    }
+
     /// Whether an invalidation already covered `label` at `version`.
     pub(crate) fn covers(&self, label: Label, version: Option<u64>) -> bool {
         self.all

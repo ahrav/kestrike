@@ -171,8 +171,8 @@ pub(crate) enum Inconclusive {
     },
     /// An end by expiry, `op`, rests on a sample that two tenures could hold, and
     /// its key's rows ask for such samples in more places than the retention
-    /// check reads. It read no order of the key, so this bears nothing out, and
-    /// a failure that the key's own rows prove stands ahead of it.
+    /// check reads one by one. Some order bears the key out where each sample was
+    /// read wherever an end asks for it, which no one place of them has to allow.
     UnreadPlaces {
         op: OpId,
     },
