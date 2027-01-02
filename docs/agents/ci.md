@@ -1520,6 +1520,7 @@ input lists in data files too.
 | `net/observe.rs`, `net/world_tests.rs`, `oracle/obligation.rs`, `sim/trace.rs`, and `bundle.rs`, `catalog.rs`, `cluster.rs`, `fleet.rs` and `narrate/rules.rs` under `net/world_tests/`, all under `crates/kestrike/src/` | `campaign-supervisor`: calibration controls |
 | `crates/kestrike/src/host/plan.rs` | `kestrike-aws`: the owner's service |
 | `crates/kestrike/src/scratch.rs` | `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
+| `crates/kestrike/src/crate_dir.rs` | The tests of `kestrike-c` and the pre-push cases of `kestrike-tools` |
 | `version.rs`, `format_set_word.rs` and `format_set_refusal.rs` under `crates/kestrike/tests/support/` | The service tests of `kestrike-reconciler` |
 | `crates/kestrike/tests/support/file_size_limit.rs` | The service tests of `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
 | `crates/kestrike/tests/support/store_check.rs` | The store record tests of `kestrike-aws` |

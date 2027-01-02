@@ -180,6 +180,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 
+use crate::crate_dir::crate_dir;
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, is_identifier, manifest_dependencies, sources, tokens,
     workspace_within,
@@ -241,13 +242,14 @@ pub(crate) type Files = BTreeMap<String, String>;
 pub(crate) static ONE_TREE: Mutex<()> = Mutex::new(());
 
 /// Reads the root `Cargo.toml`, each `crates/*/Cargo.toml`, and every `.rs`
-/// file under each of those crates' `src/` directories.
+/// file under each of those crates' `src/` directories, in the checkout of the
+/// run ([`crate_dir`]).
 ///
 /// # Panics
 ///
 /// If a directory or file the guard reads cannot be read.
 pub(crate) fn workspace() -> Files {
-    files_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    files_within(&crate_dir().join("../.."))
 }
 
 fn files_within(root: &Path) -> Files {
@@ -375,7 +377,8 @@ fn merged(mut files: Files, found: Vec<(String, String)>) -> Files {
 ///
 /// As [`workspace`], [`benches`], [`merged`] and [`lossless`] do.
 pub(crate) fn walk_files() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let package = crate_dir();
+    let root = package
         .ancestors()
         .nth(2)
         .expect("a crate stands two directories below its workspace's root");

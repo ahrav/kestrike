@@ -94,6 +94,37 @@ fn on_contract(path: &str, held: Held) -> Vec<Check> {
     checks_for(&[path], Some(&none), Some(&none), false, affected, held)
 }
 
+/// The cases that read the checkout's own files through `top` read the checkout of the run, also where
+/// another checkout built this executable: with the run's package directory in a checkout whose chaos
+/// project freezes one path more, the case above takes that path in.
+#[test]
+fn a_case_reads_the_checkout_of_the_run() {
+    const FROZEN: &str = "crates/planted/src/of_the_run.rs";
+    let checkout = crate::paths::tests::Scratch::new("checkout-of-the-run");
+    let package = checkout.0.join("crates/kestrike-tools");
+    fs::create_dir_all(&package).expect("the package's directory is made");
+    fs::create_dir(checkout.0.join("chaos")).expect("the project's directory is made");
+    let project = format!("frozen_paths:\n  - {FROZEN}\n");
+    fs::write(checkout.0.join("chaos/project.yaml"), project).expect("the project is written");
+    let case = crate::case_id(
+        module_path!(),
+        "each_shared_input_alone_selects_contract_and_judges",
+    );
+    let run = std::process::Command::new(std::env::current_exe().expect("the test executable"))
+        .args(["--exact", &case, "--nocapture"])
+        .env("CARGO_MANIFEST_DIR", &package)
+        .output()
+        .expect("the test executable starts");
+    let said = [run.stdout, run.stderr].concat();
+    let said = String::from_utf8_lossy(&said);
+    assert!(said.contains("1 passed"), "{said}");
+    let selected = format!("{FROZEN}: ");
+    assert!(
+        said.lines().any(|line| line.starts_with(&selected)),
+        "{FROZEN}: {said}"
+    );
+}
+
 #[test]
 fn each_contract_input_selects_its_checks() {
     let contract = vec![Check::Contract];

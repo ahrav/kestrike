@@ -280,6 +280,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 use crate::clients_closed_tests::{
     Files, ONE_TREE, binary_sources, edited, members, string_fields, workspace,
 };
+use crate::crate_dir::crate_dir;
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
 use crate::oracle::guard_tests::{is_identifier, sources, tokens};
@@ -845,7 +846,8 @@ fn tree() -> &'static Files {
 }
 
 fn read() -> Files {
-    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let package = crate_dir();
+    let root = checkout(&package);
     named(root);
     let mut files = workspace();
     beside(root, &mut files);
@@ -5456,6 +5458,57 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
     }
 }
 
+/// The rule judges the checkout of the run, also where another checkout built this executable: with the run's
+/// package directory in a small checkout of the case's own, the rule finds the three lines there that stand
+/// outside their closed forms, two in files that the closed-clients guard's read takes and one in a file that
+/// the read beside it takes, and the stored assignment's case reads the digits that stand there. Each of the
+/// two passes over the checkout that built them, as their own runs beside this one do.
+#[test]
+fn the_rule_and_the_stored_assignment_s_case_judge_the_checkout_of_the_run() {
+    let root = crate::scratch::own_dir(&std::env::temp_dir(), "gates-run", 0o700);
+    let assignment = format!("{OWNER}assignment.hex");
+    let held = [
+        (".cargo/config.toml", "include = [\"lab.toml\"]\n"),
+        ("Cargo.toml", "[workspace]\n"),
+        ("crates/kestrike-aws/Cargo.toml", "description = \"\"\"\n"),
+        ("crates/kestrike/Cargo.toml", "description = \"\"\"\n"),
+        ("crates/kestrike-aws/src/lib.rs", ""),
+        ("crates/kestrike/src/lib.rs", ""),
+        (assignment.as_str(), "00c0ffee\n"),
+    ];
+    for (name, text) in held {
+        let path = root.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        placed(&path, text);
+    }
+    for (case, seen) in [
+        (
+            "no_default_build_compiles_a_gate_constructor_and_nothing_sets_the_lab_cfg",
+            "left: [\"form M2: crates/kestrike-aws/Cargo.toml:1: a triple quote\", \
+             \"form M2: crates/kestrike/Cargo.toml:1: a triple quote\", \
+             \"form K1: .cargo/config.toml:1: the letters `include`\"]",
+        ),
+        (
+            "the_lab_cases_assignment_is_the_one_the_test_build_signs",
+            "left: Some(\"00c0ffee\\n\")",
+        ),
+    ] {
+        let ran = {
+            let _quiet = crate::bind::fixture::spawn_quiet();
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &format!("gates_closed_tests::{case}")])
+                .env("CARGO_MANIFEST_DIR", root.join("crates/kestrike"))
+                .output()
+                .unwrap()
+        };
+        let said = [ran.stdout, ran.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(said.contains("running 1 test\n"), "{case}: {said}");
+        assert!(said.contains(seen), "{case} does not say {seen}: {said}");
+    }
+    cleared(&root, &held.map(|(name, _)| name)).unwrap();
+}
+
 /// The owner binary's lab cases verify a stored assignment, since the signer is this crate's own and no other
 /// crate calls it. The
 /// stored bytes are the ones this build signs under the sample host key for the sample assignment with another
@@ -5464,7 +5517,8 @@ fn the_owner_binary_s_default_build_is_its_refusal_alone() {
 /// file above its bound, so a failure prints the text of that one file of the checkout.
 #[test]
 fn the_lab_cases_assignment_is_the_one_the_test_build_signs() {
-    let root = checkout(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let package = crate_dir();
+    let root = checkout(&package);
     let stored = format!("{OWNER}assignment.hex");
     let mut found = Files::new();
     let named = |name: &str| name == stored;

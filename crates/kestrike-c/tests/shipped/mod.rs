@@ -10,13 +10,17 @@
 //! The test targets share helpers for building and running programs against
 //! the shipped library.
 
-use std::env;
+#[path = "../../../kestrike/src/crate_dir.rs"]
+mod crate_dir;
+
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::OnceLock;
+
+pub use crate_dir::crate_dir;
 
 /// Runs `command` to its end and returns its standard output.
 ///
@@ -146,17 +150,6 @@ pub fn library() -> &'static Path {
         Ok(library) => library,
         Err(reason) => panic!("{reason}"),
     }
-}
-
-/// The crate's directory in the checkout under test: the one Cargo names to
-/// the test process it starts, and the one the test was compiled in where
-/// the executable is started by hand. Checkouts that share one target
-/// directory can run a test executable that another of them built, since
-/// Cargo keys a workspace member by its path below the workspace, so the
-/// compile-time value alone could name another checkout.
-pub fn crate_dir() -> PathBuf {
-    env::var_os("CARGO_MANIFEST_DIR")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
 }
 
 /// Whether `messages`, the artifact messages a Cargo invocation printed,

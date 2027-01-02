@@ -67,6 +67,11 @@ use std::time::{Duration, Instant};
 
 use super::chaos_checks::{CONTROLS, JUDGES};
 
+#[path = "../../../kestrike/src/crate_dir.rs"]
+mod crate_dir;
+
+use crate_dir::crate_dir;
+
 pub const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 pub const ZERO: &str = "0000000000000000000000000000000000000000";
 
@@ -1037,12 +1042,15 @@ impl Fixture {
 /// preserves the program's path bytes.
 const DELEGATE: &str = r#""${0%/*}/../delegate/git""#;
 
-/// `top` is the checkout the executable was built from, two levels above the package.
+/// `top` is the checkout of the run, two levels above the package directory that [`crate_dir`] names.
 pub fn top() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("the package stands two levels below the checkout's top")
+    static TOP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    TOP.get_or_init(|| {
+        let package = crate_dir();
+        let top = package.parent().and_then(Path::parent);
+        top.expect("the package stands two levels below the checkout's top")
+            .to_path_buf()
+    })
 }
 
 /// A started tool that a case has not yet passed to [`finished`]. Dropping it, as a failing case does when
