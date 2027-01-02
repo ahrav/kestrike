@@ -16,7 +16,8 @@ const LENGTHS: [usize; 8] = [1, 2, 513, 514, 4_096, 8_076, 8_077, 8_192];
 
 const AHEAD: [Kind; 3] = [Kind::PutBegin, Kind::PutPrepare, Kind::PutData];
 
-fn taking(ahead: u32) -> OwnerConfig {
+/// [`FOUR_SLOTS`] with one PUT at once under a window of 32 and [`PutConfig::ahead`] at `ahead`: at 1 the owner takes an upload's PREPARE and its lone fragment behind its BEGIN, ahead of PUT READY.
+pub(super) fn taking(ahead: u32) -> OwnerConfig {
     OwnerConfig {
         put: PutConfig {
             ahead,
