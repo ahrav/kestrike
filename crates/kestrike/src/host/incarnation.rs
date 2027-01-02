@@ -130,7 +130,10 @@
 //!   incarnation whose connect never ran, or unwound and returned nothing, and that does not park returns the
 //!   transport
 //!   in the
-//!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
+//!   result with no stop. The rule: an incarnation that took no custody and does not park returns the transport
+//!   in the result with no stop. NOT KEPT behind a connect that ran and returned an attach error, as the doc of
+//!   [`incarnate`] states with its case. The last driver call of a custody's release, the one that consumes a
+//!   quiesced volume
 //!   or shuts an owner down, runs inside an unwind boundary: where it unwinds, the stop takes what the unwind
 //!   left ([`Held::Unwound`]) and the incarnation ends [`Rerun::Unwound`]. The order holds for the lane the
 //!   caller's `lane` closure hands back: a lane that the closure started and then lost ends inside the closure.
@@ -1764,7 +1767,10 @@ pub struct Retiring {
     pub ended: Label,
 }
 
-/// What became of the custody an incarnation left.
+/// What became of the custody an incarnation left. The rule of [`Stopped::Nothing`]: the incarnation took no
+/// custody and its exit does not park, so no stop ran and its transport returns. NOT KEPT behind a connect that
+/// ran and returned an attach error, which took no custody of a disk: that end reads [`Stopped::Custody`], as
+/// the variant's own doc and the doc of [`incarnate`] state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
@@ -1855,6 +1861,13 @@ pub enum Stopped<Z, T> {
 /// state, of the duties or of the hook ends that turn, each of which outranks the request; a status the held
 /// cell refused on that turn comes back unpublished where its hand-over fails too, and a request set behind
 /// that read ends the tenure one turn later.
+/// The rule of the caller's stop (STOP-BEFORE-WAIT): it runs exactly
+/// once on each path that took a custody or that parks, ahead of the lane's end and of a park, and on no path
+/// that took none and does not park. NOT KEPT on a path whose connect ran and returned an attach error and
+/// that does not park: it took no custody of a disk, and the connect's own closure may have kept a controller,
+/// so the stop runs once there too. The rows "a failed connect" and "an unnamed role's failed connect" of
+/// `host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released`
+/// show it. The sentences that follow say what the code does.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
 /// once on each path that took a custody, whose connect ran and refused, or that parks, ahead of the lane's end
 /// and of a park, and on no path whose connect never ran, or unwound and returned nothing, and that does not
@@ -1913,7 +1926,9 @@ pub enum Stopped<Z, T> {
 /// caller's stop with the transport, an end whose takeover's connect returned an attach error hands the stop
 /// the custody that says so, and an end whose connect never ran, or unwound and returned nothing, took no
 /// custody and returns its
-/// transport with no stop.
+/// transport with no stop. The rule: an end that connected no disk took no custody and returns its transport
+/// with no stop. NOT KEPT behind a takeover's connect that returned an attach error, as the paragraph on `stop`
+/// above states.
 ///
 /// The open is accepted once the owner is `Live` and its duties are built, as [`Opening::accepted`] states.
 /// Every other end is a refused open with its [`Cause`]: the one [`begin`] or [`settle`] returned, or else the

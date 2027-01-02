@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-standby-arm-takes-over-in-the-fleet-world-the-older-words-on-a-failed-connect-stand-as-not-kept",
+  "kind": "contract-change",
+  "changed": "One sentence of the invariant of a-standby-arm-takes-over-in-the-fleet-world gets its older words back, and no behavior changes. The words that came back, as the record held them before the caller's stop was run behind a refused connect: a takeover whose connect returns, behind its write, an attach error that Driver::of_attach maps to none, as the error of a failed connect is, ends Rerun::Takeover with that error as the refused open's cause, nothing to stop and the transport returned. Set beside them: NOT KEPT in the words nothing to stop and the transport returned, with the reason the code gives, that the connect's own closure may have kept a controller, with what happens, the caller's stop runs once, and with the two rows of the case that show it. The record's sentence that the stop runs once with the transport in the custody that says the connect ran and refused, whatever the error, stands behind the mark with every word on the stop as it stood; it is what the code does and guards. One clause left that sentence, the cause of an error that Driver::of_attach maps to none, because the older sentence states it and nothing is said twice; the cause of an error it maps to a driver condition stays there. The sentence on a takeover refused behind its acknowledged write is not changed. The text as changed allows no state that the text ahead of it forbade: it orders the same stop on the same paths, and the older rule beside it is marked as not kept there.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-standby-arm-takes-over-in-the-fleet-world",
+    "reason": "The record's invariant holds the older rule again and says beside it that the code does not keep it. The rows a failed connect and an unnamed role's failed connect of host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released, which the record lists, read the events park, told and stop and the custody that says the connect ran and refused: they show the state the mark names and stay green as they stand, since no line of code changes."
+  }
+}
