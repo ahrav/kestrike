@@ -62,9 +62,11 @@
 //!   replaces a successor's untaken one in the cell, and the agent drops a predecessor's status it takes after a
 //!   successor's (INCARNATION-ORDER in [`agent`]). The agent's held-restart latch
 //!   (HELD-RESTART-LATCH in [`agent`]) clears on that `Starting` status when the exit label is absent or differs
-//!   from `held`. The restart grace begins when the agent first accepts a `Starting` status labelled `held`
-//!   or a notice of a later incarnation whose statuses its caller does not read (`Inputs::unread` in
-//!   [`agent`]): the latch persists until the grace expires, a later volume status or sync clears the
+//!   from `held`. The restart grace counts from the first `Starting` status labelled `held` that the agent
+//!   takes; where it takes none in that time, the count of a notice of a later incarnation whose statuses its
+//!   caller does not read (`Inputs::unread` in [`agent`]) ends the latch, and a notice starts a count only
+//!   while none runs (HELD-RESTART-LATCH in [`agent`] states the rule whole). The latch persists until a
+//!   count ends it, a later volume status or sync clears the
 //!   latch, or the agent's caller says that the volume's store was erased (`Agent::erased`), so a report
 //!   can carry the earlier latch past the new incarnation's bump.
 //! - ONE-EXIT: an incarnation's recovery attempt ends through exactly one [`Exit`]. The exits that park keep the

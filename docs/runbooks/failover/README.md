@@ -943,15 +943,17 @@ entry is the last status of a child that has ended: an ordinary one for the
 3 s behind its receipt in which it is fresh, or a final held one. The agent
 keeps a final held status until it takes a later status of the volume, with
 one exception: a `Starting` status of a later child that carries the label
-`held` and no entry leaves it for up to the restart grace of 60 s from that
-status. An agent that is given a sync keeps it only while the records of its
+`held` and no entry leaves it. The restart grace of 60 s counts from the first
+such status that the agent takes; where it takes none within one grace of a
+notice, that notice's own count ends the entry, a notice being what the
+supervisor gives its agent of each child's first status that it refuses for
+its link version; and a notice starts a count only while none runs
+([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states the
+rule whole). An agent that is given a sync keeps it only while the records of its
 last sync support it. The supervisor's agent drops it, with each other status
 it holds of the volume, where the supervisor's record file reads shorter than
 its own appends left it, as a `reset` leaves it
-([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). The supervisor also tells its agent of each child's
-first status that it refuses for its link version, and that status starts the
-same grace; neither a later `Starting` status nor a later refused one starts
-it again. So behind a child whose statuses are all refused the entry of a
+([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)). So behind a child whose statuses are all refused the entry of a
 child before it stands in a report for 60 s at most, counted from the first of
 them, and for as long as no later child publishes or writes a status and the
 supervisor reads no cut of its record file, it stands in each. The volume has no entry where no held status stands for it, its last

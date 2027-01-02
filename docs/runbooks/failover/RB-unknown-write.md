@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 60 |
+| Revision | 61 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write that the store client returned as unknown: its reply was lost or timed out, the store throttled it, or a later request of the same write was refused or not sent behind one that was throttled or had no answer. Also the one record read for a denied call that RB-blocker refers here: its writer and the write's outcome stay unknown. Excludes a write that the store client returned as refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)); a refusal of one request behind an earlier one of the same write is no such return. |
@@ -66,10 +66,11 @@ held, `entries.ended` `held` and the refused recovery part, so `unknown-recovery
 where the agent takes each rerun's final status and every accepted report of that time carries the entry. A missing entry shows nothing: step 1 looks the entry up once for each selection. Where it is missing, keep the alarm or the referral and the deciding record, and take no writer from the owner that the record names now. The grace counts from the first `Starting` status labelled held
 that the agent takes behind the latched status, and a rerun whose final status the agent does not take leaves
 that count running through the rerun behind it, so the entry can end and the row page again though each rerun
-ended inside the grace. The supervisor of a lab build gives its agent a notice of a later incarnation's first
-status that it refuses for its link version (no default build gives one). The notice starts a count of its own:
-the entry ends one restart grace behind the first such notice where the agent takes no `Starting` status labelled
-held in that time, and where it takes one, the grace counts from that status. A sync that supports the latch no longer ends the entry as well (step 4). While the
+ended inside the grace. The entry ends by one rule: the grace counts from the first `Starting` status labelled
+held that the agent takes; where it takes none within one grace of a notice, that notice's own count ends the
+entry, a notice being what the supervisor of a lab build gives its agent of a later incarnation's first status
+that it refuses for its link version (no default build gives one); and a notice starts a count only while none
+runs ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole). A sync that supports the latch no longer ends the entry as well (step 4). While the
 owner reads live the reconciler shows the blocker `RestartHeld` on the shard's row (HELD-RESTART in
 `failover/zone_loop/plan.rs`), except on a row that carries a blocker the plan names ahead of the owner's hold.
 `StandbySilent` is one, on the row of a shard whose named standby the loop reads silent. For a standby with no
@@ -319,9 +320,11 @@ values at equal versions as bytes by the `Item.val.B` strings of the two saved r
   of the preceding routes. Keep an unlinked entry apart and the supplied row as read. The lookup does not
   establish that the published blocker cleared. A later row could differ for several reasons:
   the agent's latch cleared (an agent restart, a sync that supports the latch no longer, a status of the next
-  incarnation other than a `Starting` status labelled held, or the restart grace behind that incarnation's
-  `Starting` status or behind the notice that a lab build's supervisor gives of that incarnation's refused
-  status, or, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error))),
+  incarnation other than a `Starting` status labelled held, or the end of a count on the latch, which is the
+  restart grace from the first `Starting` status labelled held that the agent takes and, where it takes none
+  within one grace of a notice that a lab build's supervisor gives of a refused status, that notice's own
+  count, a notice starting a count only while none runs
+  ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states the rule whole), or, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error))),
   the record names another owner, the owner no longer reads live,
   or a blocker the plan prints first hides this one. Record the current owner from the shard record.
   Name the writer only from evidence of that held attempt: the held restart's entry or the alarm's series.

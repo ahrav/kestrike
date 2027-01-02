@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 140 |
+| Revision | 141 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -60,11 +60,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   `Starting` status labelled held that the agent takes behind the latched status, until the agent takes the next
   final status. A refused run longer than that grace
   ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
-  of them, because the cell replaced that status untaken or its hand-over was abandoned. The supervisor of a lab
-  build gives its agent a notice of a later incarnation's first status that it refuses for its link version (no
-  default build gives one). The notice starts a count of its own: the entry ends one restart grace behind the
-  first such notice where the agent takes no `Starting` status labelled held in that time, and where it takes
-  one, the grace counts from that status. The page fires again
+  of them, because the cell replaced that status untaken or its hand-over was abandoned. The entry ends by one
+  rule: the grace counts from the first `Starting` status labelled held that the agent takes; where it takes none
+  within one grace of a notice, that notice's own count ends the entry, a notice being what the supervisor of a
+  lab build gives its agent of a later incarnation's first status that it refuses for its link version (no
+  default build gives one); and a notice starts a count only while none runs
+  ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole). The page fires again
   only where an accepted report of the host holds no match for that shard and volume ahead of one that does: between the latch's
   end and the next final refusal the agent takes, or, while the latch stands, in a report that leaves it out. Where no
   report seals in that gap, which a report period
@@ -285,11 +286,21 @@ the device acceptance record, so no hold stands on that record's refusal.
   takeover the standby's. A shard record of single reach (`Reach::Instance` or `Reach::Attached`) names no
   standby, so no takeover ends its hold and that section's standby steps do not apply: the hold ends by the
   supervisor's rerun alone. The held entry leaves the reports when the next incarnation ends with no held
-  status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status
-  while it still runs, at the restart grace behind the notice that a lab build's supervisor gives of that
-  incarnation's refused status where the agent takes no `Starting` status labelled held in that time, on a sync that supports the latch no longer, on an agent restart and, on a lab host, on a cut of the supervisor's record file (step D1's
+  status or publishes an entry of its own, at the restart grace behind that incarnation's `Starting` status,
+  or behind the notice that a lab build's supervisor gives of that incarnation's refused status,
+  while it still runs, on a sync that supports the latch no longer, on an agent restart and, on a lab host, on a cut of the supervisor's record file (step D1's
   Precondition), so an absent entry is no
-  evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
+  evidence that the hold ended. NOT KEPT in what that sentence says of an incarnation's end: the end of an
+  incarnation is written to the supervisor's record and is not told to the agent, so an incarnation that ends
+  with no held status ends no entry, and a count that stands on the entry runs on behind that end, through
+  the supervisor's backoff and into the next run. What ends the entry is what the agent takes: a later status
+  of the volume that is no `Starting` status labelled held, an entry of the next incarnation's own or its final
+  held status among them; the end of a count, by the one rule of step D1's Precondition, under which the grace
+  counts from the first `Starting` status labelled held that the agent takes, a notice's own count ends the
+  entry where the agent takes none within one grace of that notice, and a notice starts a count only while none
+  runs ([HELD-RESTART-LATCH](../../../crates/kestrike/src/host/agent.rs) states it whole); a sync that supports
+  the latch no longer; an agent restart; and, on a lab host, a cut of the supervisor's record file. An absent
+  entry is no evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
   until the owner passes [the serving check](README.md#the-serving-check), or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
   its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump
   (`SingleReachCheck::Mint`) raises it, so read the reruns from the entry and not from `E`.
