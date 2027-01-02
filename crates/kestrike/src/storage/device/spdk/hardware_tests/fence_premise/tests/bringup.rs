@@ -422,6 +422,87 @@ fn a_failure_of_the_stop_behind_its_proven_disable_is_named_beside_the_step() {
     );
 }
 
+/// The medium gate behind a production attach is held to the bit the attach returned and to a read the driver
+/// refuses, and a gate that fails either reading ends its driver through the shared proven stop before the case
+/// fails. Each driver is scripted and leased from a ready registration. The first holds an attach authority,
+/// which closes the gate: its bit reads closed, its read of the first block is refused as `NotVerified`, and the
+/// step hands the driver on, still attached. The second is the same driver with the attach's bit given as
+/// open: the step fails on the bit. The third holds no authority and a range marked verified, so the driver
+/// takes the read: the step fails on the read, which is outstanding at the stop. Both failures keep nothing,
+/// each controller is detached behind its proven disable, and every read buffer is back in the arena. A step
+/// that asserted its readings would unwind with the controller attached, in the third run with the read's
+/// buffer at the device.
+#[test]
+fn a_medium_gate_that_fails_a_reading_ends_its_driver_through_the_proven_stop() {
+    in_child(
+        "a_medium_gate_that_fails_a_reading_ends_its_driver_through_the_proven_stop",
+        || {
+            use crate::bind::AttachAuthority;
+            use crate::failover::record::{Binding, LocalRecord};
+            use crate::storage::device::spdk::disk_tests::limits;
+            use crate::storage::device::spdk::hardware_tests::medium_gate_closed;
+            use crate::storage::gate_fixture::own;
+            const CLOSED: &str = "scripted:medium-gate-closed";
+            const OPEN: &str = "scripted:medium-gate-open-at-the-attach";
+            const TAKEN: &str = "scripted:medium-gate-read-taken";
+            let stops = Refused::Stops(WITHIN);
+            let env = Environment::detached();
+            let arena = arena_on(TestPlatform::heap(4096), 16, 5);
+            let free = || arena.report(PoolKind::ReadResponse).free;
+            let whole = free();
+            // A driver leased from a ready registration, under an attach authority for the fixture's own pair
+            // where `withheld`, built in memory, and else with its arena's first read range marked verified.
+            let leased = |address: &str, withheld: bool| {
+                let mut registration = registration_tests::ready(&env, &arena);
+                SCRIPT.take();
+                let queue = limits(8);
+                let mut disk =
+                    SpdkDisk::<Scripted>::scripted_leased(address, queue, &mut registration);
+                if withheld {
+                    let binding = Binding {
+                        instance: "i-0123456789abcdef0".into(),
+                        volume: "vol-0123456789abcdef0".into(),
+                        attachment: "attach-1".into(),
+                    };
+                    let pair = own();
+                    let exhid = || Some(pair.exhid.bytes());
+                    let record = LocalRecord::fresh(binding, pair.key, exhid).unwrap();
+                    let entry = crate::bind::mappings_tests::sample(None).nvme.unwrap();
+                    disk.set_authority(AttachAuthority::of(record, entry));
+                } else {
+                    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+                    disk.mark_verified(probe.range(4096).unwrap());
+                }
+                (registration, disk)
+            };
+            let (registration, disk) = leased(CLOSED, true);
+            let bit = disk.medium_withheld();
+            let Ok((registration, disk)) =
+                medium_gate_closed((registration, disk), &arena, bit, stops)
+            else {
+                panic!("a gate that reads closed twice passes");
+            };
+            assert!(bit && attached().contains(CLOSED) && free() == whole);
+            assert!(connect::stop(disk, registration, WITHIN).is_ok());
+            let Err(open) = medium_gate_closed(leased(OPEN, true), &arena, false, stops) else {
+                panic!("a gate that read open at the attach fails the case");
+            };
+            let at_the_attach = "the medium gate: the attach left the medium gate open";
+            assert_eq!((open.words.as_str(), open.kept), (at_the_attach, false));
+            let Err(taken) = medium_gate_closed(leased(TAKEN, false), &arena, true, stops) else {
+                panic!("a read the driver took fails the case");
+            };
+            let read = "the medium gate: the driver took a read before the volume's gate";
+            assert_eq!((taken.words.as_str(), taken.kept), (read, false));
+            let detached = !attached().contains(OPEN) && !attached().contains(TAKEN);
+            assert!(
+                detached && free() == whole,
+                "each proven stop detached its controller, and each read's buffer is back"
+            );
+        },
+    );
+}
+
 /// The variable that tells a child of the case below what became of its refused registration's rollback:
 /// `failed` or `taken`. Each child is given one of the two, so neither takes a value from the case's own
 /// environment.

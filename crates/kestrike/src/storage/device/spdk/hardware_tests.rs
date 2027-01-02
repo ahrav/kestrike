@@ -604,6 +604,52 @@ fn tabled<'a, 'l, N: Native>(
     }
 }
 
+/// The medium gate of a driver behind a production attach and its bring-up, held to its two readings. `closed`
+/// is the gate's bit as the attach's own return showed it, ahead of the map, the verification and the
+/// enabling. The second reading is a read of the volume's first block, submitted here ahead of the volume's
+/// gate: the driver refuses it as `NotVerified`, so the read never stands at the device.
+///
+/// # Errors
+///
+/// Behind the stop of `refused`, in words that name the reading: a gate that read open at the attach, a read
+/// the driver refused for another reason, a read it took, and a buffer or a range the read was not given. A
+/// read the driver took is outstanding at that stop, and its buffer returns to the arena only behind it.
+#[cfg(test)]
+fn medium_gate_closed<'a, 'l, N: Native>(
+    (registration, mut disk): (ArenaRegistration<'a>, SpdkDisk<'l, N>),
+    arena: &'a BufferArena<TestPlatform>,
+    closed: bool,
+    refused: Refused,
+) -> Result<(ArenaRegistration<'a>, SpdkDisk<'l, N>), Unready> {
+    let buffer = arena.acquire(PoolKind::ReadResponse);
+    let ranges = buffer.as_ref().map_err(|refusal| format!("{refusal:?}"));
+    let ranges = ranges.and_then(|buffer| {
+        let memory = buffer.range(4096).map_err(|error| format!("{error:?}"))?;
+        let first = DeviceRange::new(0, 4096).map_err(|error| format!("{error:?}"))?;
+        Ok((first, memory))
+    });
+    let read = ranges.map(|(first, memory)| {
+        // SAFETY: `buffer` is exclusive to this read. A refused read leaves it with the caller, and a read the
+        // driver took keeps it alive, in this frame, until the driver's stop below has returned.
+        unsafe { disk.submit_read(CommandToken::from_raw(1), first, memory) }
+    });
+    let open = match read {
+        _ if !closed => "the attach left the medium gate open".to_owned(),
+        Ok(Err(refusal)) if refusal.reason == RefusalReason::NotVerified => {
+            return Ok((registration, disk));
+        }
+        Ok(Err(refusal)) => format!(
+            "a read before the volume's gate was refused as {:?}",
+            refusal.reason
+        ),
+        Ok(Ok(())) => "the driver took a read before the volume's gate".to_owned(),
+        Err(ungiven) => format!("the read before the volume's gate was not made: {ungiven}"),
+    };
+    let unready = refused.stopped(format!("the medium gate: {open}"), (disk, registration));
+    drop(buffer);
+    Err(unready)
+}
+
 /// [`tabled`] for a standing case, under the stop policy within [`PATIENCE`]: a refused table ends the driver it
 /// hands back through the shared proven stop, and the case then fails as [`Unready::end`] fails it.
 #[cfg(test)]
@@ -4325,28 +4371,19 @@ fn a_production_attach_reaches_live_and_serving_on_the_volume() {
     let registration = registered(&env, &arena, policy)
         .unwrap_or_else(|unready| unready.end("the production attach's registration failed"));
     let metadata = crate::bind::Imds::connect(60).unwrap();
+    // The gate's bit is read where the attach returns, ahead of the map, the verification and the enabling
+    // that the bring-up runs behind it.
+    let closed = std::cell::Cell::new(false);
     let attach = |registration: &mut ArenaRegistration<'_>| {
-        SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)
+        let disk = SpdkDisk::<Spdk>::attach(&host, &lock, &metadata, registration, CONFIG, limits)?;
+        closed.set(disk.medium_withheld());
+        Ok(disk)
     };
-    let attached = readied(attach, registration, Refused::Stops(PATIENCE));
-    let (registration, mut disk) =
-        attached.unwrap_or_else(|unready| unready.end("the production attach failed"));
-    assert!(disk.medium_withheld(), "the attach closes the medium gate");
-    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
-    // SAFETY: a refused read keeps the exclusive buffer with the caller.
-    let refused = unsafe {
-        disk.submit_read(
-            CommandToken::from_raw(1),
-            DeviceRange::new(0, 4096).unwrap(),
-            buffer.range(4096).unwrap(),
-        )
-    };
-    assert_eq!(
-        refused.unwrap_err().reason,
-        RefusalReason::NotVerified,
-        "no read before the volume's gate"
-    );
-    drop(buffer);
+    let stops = Refused::Stops(PATIENCE);
+    let attached = readied(attach, registration, stops);
+    let gated = attached.and_then(|held| medium_gate_closed(held, &arena, closed.get(), stops));
+    let (registration, disk) =
+        gated.unwrap_or_else(|unready| unready.end("the production attach failed"));
     let attach = Volume::attach(
         &storage,
         &arena,
