@@ -66,7 +66,8 @@ head under `<work>/plants/<id>/` with Git hooks disabled, it:
    Both reruns start the image that runs this tool, so a patch of the tree
    that changes a source of the tools crate or the launcher leaves the
    `reproduce-test` they start as it is; Cargo builds the proof's test from
-   the tree each rerun runs in. `reproduce-test` gives Cargo `--locked`, so
+   the tree each rerun runs in, under `CARGO_PROFILE_DEV_OPT_LEVEL=1` over any
+   level the caller sets. `reproduce-test` gives Cargo `--locked`, so
    a rerun in a tree that holds the run's `Cargo.lock` where that lock does
    not satisfy the tree's manifests ends as rejected input, exit 2; a tree
    without the run's lock is the run's own check, below. A run in which no patch applies starts
