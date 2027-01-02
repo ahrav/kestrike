@@ -5703,7 +5703,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// `compare` ends 1 with `absent` where the listed file holds no entry of the printed build's digest.
     /// A listed file that holds no line holds no entry of any digest:
     /// it is read, and the build is `absent` there with status 1, where a `compare` that refused such a file
-    /// would end 2.
+    /// would end 2. A printed digest that differs from the listed one in its first digit alone is another
+    /// digest and reads `absent`: a `compare` that held two digests to each other by their last bytes would
+    /// read it `equal`.
     #[test]
     fn compare_ends_1_with_absent_for_a_digest_the_listed_file_does_not_hold() {
         let files = Files::new("absent");
@@ -5715,6 +5717,16 @@ family=SuffixBound reads=1-2 writes=2-2
         assert_eq!(
             compare(&files, "", &print(BUILD_A, ROWS)),
             reported(1, &format!("{BUILD_A} absent\n"))
+        );
+        let first = BUILD_B.replacen("=b", "=a", 1);
+        assert_eq!(
+            first,
+            format!("executable-sha256=a{}", "b".repeat(63)),
+            "premise: the digest differs from the listed one in its first digit alone"
+        );
+        assert_eq!(
+            compare(&files, &listed, &print(&first, ROWS)),
+            reported(1, &format!("{first} absent\n"))
         );
     }
 
