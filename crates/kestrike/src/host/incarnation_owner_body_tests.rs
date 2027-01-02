@@ -1650,13 +1650,15 @@ fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_bet
 /// end that was told between the two would stand ahead of that step. The case pauses a `park` there, behind its
 /// reading, and ends range 0 in the pause: on its own thread where the lock that an end takes is free, and on a
 /// second thread where the `park` holds it, in which case the pause waits until that thread stands at the lock
-/// or has returned. The pause then samples what a script reads of the end, the count of the range's ends and its
-/// `Ended` line, with the clock beside them; where the pause read neither, the case samples behind the ending
-/// thread's return. The `park` holds its lock through its step, and `Rig::ended` logs and counts under that
-/// lock, so the count reads 1 and the line stands behind the step alone. A `park` that lets the lock go between
+/// or has returned. A script reads the end by two signs, the count of the range's ends and the `Ended` line of
+/// its owner, and the case reads each by itself. The `park` holds its lock through its step, and `Rig::ended`
+/// logs and counts under that lock, so in the pause neither sign stands. A `park` that lets the lock go between
 /// its reading and its step, a `Rig::ended` that counts the end ahead of the lock, and one that logs the line
-/// ahead of it each show the pause an end that was told, and the step behind it fails the case. The case's own
-/// thread calls `Rig::place`, so the thread of the range's body lives to the case's end.
+/// ahead of it each show the pause a sign of an end, and the step lands behind that end. Behind the return of
+/// the thread that ends, the count reads 1 and the log holds one such line, while the seat of the range is
+/// still out. A `Rig::ended` that tells one sign and not the other fails there, as one does that counts an end
+/// only once the range's seat is back. The next `park` then leaves the clock where that step put it. The case's
+/// own thread calls `Rig::place`, so the thread of the range's body lives to the case's end.
 #[test]
 fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_work() {
     let sim = Sim::new(0);
@@ -1664,11 +1666,11 @@ fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_w
     let _seat = Holder(&sim).lend(0);
     drop(owner_body::Owner::place(&rig, 0, Kept::default()));
     sim.read(0);
-    // The clock, where a script reads range 0's end as told: by the count of its ends or by its `Ended` line.
-    let told = || {
-        let counted = sim.ranges[0].ends.load(Ordering::Acquire) == 1;
-        let ended = |line: &Line| matches!(line, Line::Ended { owner: 0, .. });
-        (counted || sim.lines().iter().any(ended)).then(|| sim.now())
+    // What a script reads of range 0's end: the count of its ends, and how many `Ended` lines of owner 0 stand.
+    let signs = || {
+        let ended = |line: &&Line| matches!(line, Line::Ended { owner: 0, .. });
+        let lines = sim.lines().iter().filter(ended).count();
+        (sim.ranges[0].ends.load(Ordering::Acquire), lines)
     };
     let paused = std::thread::scope(|scope| {
         let mut paused = None;
@@ -1689,21 +1691,30 @@ fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_w
             } else {
                 owner_body::Owner::ended(&rig, 0, End::default());
             }
-            paused = Some(told());
+            paused = Some(signs());
         });
         paused
     });
-    let paused = paused.expect("premise: the park paused behind its reading");
+    assert_eq!(
+        paused,
+        Some((0, 0)),
+        "the park paused behind its reading, and ahead of its step neither sign of the end stands"
+    );
     assert_eq!(
         sim.now(),
         STEP_US,
         "premise: the reading found range 0 at work with the clock's value read, so the park stepped"
     );
-    let read = paused.or_else(told);
+    assert_eq!(
+        signs(),
+        (1, 1),
+        "behind the return of the thread that ends, with the range's seat still out, the end is counted once \
+         and logged once"
+    );
     sim.park();
     assert_eq!(
-        Some(sim.now()),
-        read,
+        sim.now(),
+        STEP_US,
         "the clock stands from the end that a script reads: no step lands behind it"
     );
 }
@@ -1810,7 +1821,9 @@ fn an_ended_range_holds_the_clock_while_its_body_s_thread_lives_and_for_one_park
 /// The premise of that hold, on the toolchain that builds the case: a scoped thread reads finished, which is what
 /// the loop asks before it joins, ahead of the drop of the thread's locals, where its body returns and where it
 /// unwinds. The local's drop tells the case that it began and waits for the case's answer, and the case reads
-/// the thread between the two.
+/// the thread between the two. The case then reads the join itself on each row: the row of the return takes a
+/// return and no unwind, whatever the unwind carried, and the row of the unwind takes the case's own payload
+/// and no other.
 #[test]
 fn a_scoped_thread_reads_finished_ahead_of_the_drop_of_its_locals() {
     struct Waits(Sender<()>, Receiver<()>);
@@ -1845,12 +1858,13 @@ fn a_scoped_thread_reads_finished_ahead_of_the_drop_of_its_locals() {
                 finished,
                 "the thread's result is released ahead of its locals: unwinds {unwinds}"
             );
-            let unwound = thread.join().err();
-            let words = unwound.and_then(|body| body.downcast::<&str>().ok());
+            let ended = thread.join();
+            let ended = ended.map_err(|body| body.downcast_ref::<&str>().copied());
+            let expected = if unwinds { Err(Some("a body")) } else { Ok(()) };
             assert_eq!(
-                words.map(|words| *words),
-                unwinds.then_some("a body"),
-                "the thread ends as the case had it end, and unwinds by no other cause"
+                ended, expected,
+                "the thread returns where the case had it return, and unwinds by the case's payload alone: \
+                 unwinds {unwinds}"
             );
         });
     }

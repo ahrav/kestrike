@@ -3876,17 +3876,37 @@ fn entry_stands(state: &crate::bind::HeldDirectory, name: &str) -> Result<bool, 
     }
 }
 
+/// The bytes of the entry `name` of the directory `state`, which the owner lock holds: a private regular file of
+/// `owner`, `bound` bytes long at the most. The entry is taken by the directory's descriptor and by no name of
+/// the directory, so the bytes are of the held directory, whatever a name leads to by then. A private file is
+/// one of mode 0600 of that user, as the owner lock has it for its own reads of a held directory: the case
+/// `the_key_reader_of_these_cases_takes_a_host_key_where_the_owner_lock_takes_it` holds this rule to the
+/// lock's.
+///
+/// # Errors
+///
+/// `NotFound` for an absent entry, and the refusal of an entry that is no such file, a link among them.
+#[cfg(test)]
+fn private_in(
+    state: &crate::bind::HeldDirectory,
+    name: &str,
+    bound: usize,
+    owner: u32,
+) -> std::io::Result<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let private = |meta: &std::fs::Metadata| meta.mode() & 0o777 == 0o600 && meta.uid() == owner;
+    Mappings::read_bytes_in(state, OsStr::new(name), bound as u64, private)
+}
+
 /// The host key of the directory `state`, which the owner lock holds: the 32 bytes of its `host.key`, a private
-/// regular file of `owner`, read through that directory. The rule for a private file is the owner lock's own,
-/// through its reader for tests (`bind::private_read`), which takes the entry by the name that is anchored at
-/// the held directory.
+/// regular file of `owner`, read through that directory ([`private_in`]).
 ///
 /// # Errors
 ///
 /// In words: an entry that is no such file of 32 bytes, a link among them.
 #[cfg(test)]
 fn host_key(state: &crate::bind::HeldDirectory, owner: u32) -> Result<[u8; 32], String> {
-    crate::bind::private_read(&state.anchored().join("host.key"), 32, owner)
+    private_in(state, "host.key", 32, owner)
         .ok()
         .and_then(|key| key.try_into().ok())
         .ok_or_else(|| {

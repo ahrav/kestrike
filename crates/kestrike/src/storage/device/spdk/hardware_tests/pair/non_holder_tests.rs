@@ -23,8 +23,8 @@ use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::fence_premise::start_behind;
 use super::super::{
-    PATIENCE, entry_stands, held_to_entry, host_key, locked_as_read, masks, recorded, recorded_as,
-    recorded_by,
+    PATIENCE, entry_stands, held_to_entry, host_key, locked_as_read, masks, private_in, recorded,
+    recorded_as, recorded_by,
 };
 use super::found::Found;
 use super::holder_tests::{parked, slow_stop_poll};
@@ -1160,11 +1160,14 @@ fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
 }
 
 /// An entry whose lookup fails reads neither as standing nor as absent. The fixture's `assignment` stands and
-/// a name the directory does not hold is absent. The case then fails the lookup of `assignment` itself, at its
-/// read of the entry that it opened, by the error of a refused permission, which is no absence: the answer is the
-/// failure in words. With the read let through again the entry stands as before. A check that took each failed
-/// lookup for an absent entry would answer that nothing stands there, and one that took it for an entry that
-/// `assignment` stands.
+/// a name the directory does not hold is absent. The case then fails the lookup at each of its two places, and
+/// the answer to each is the failure in words. Ahead of an open: a name as long as the kernel's bound on a path
+/// is one that the system call itself turns down, on every file system and by no file system's own limit on a
+/// name. Behind the open: the lookup of `assignment` fails at its read of the entry that it opened, by the error
+/// of a refused permission, and with the read let through again the entry stands as before. Neither failure is
+/// an absence. A check that took each failed lookup for an absent entry would answer that nothing stands there,
+/// one that took it for an entry that `assignment` stands, and one that gave one of the two errors on and took
+/// the other for an absence would answer at the other that nothing stands there.
 #[test]
 fn an_entry_whose_lookup_fails_reads_neither_as_standing_nor_as_absent() {
     use crate::bind::{Opened, STAND_IN_READ};
@@ -1172,6 +1175,14 @@ fn an_entry_whose_lookup_fails_reads_neither_as_standing_nor_as_absent() {
     let held = setup.lock.directory();
     assert_eq!(entry_stands(held, "assignment"), Ok(true));
     assert_eq!(entry_stands(held, "absent"), Ok(false));
+    let long = "n".repeat(usize::try_from(libc::PATH_MAX).unwrap());
+    let bound = std::io::Error::from_raw_os_error(libc::ENAMETOOLONG);
+    let words = format!("the state directory's entry `{long}` cannot be inspected: {bound}");
+    assert_eq!(
+        entry_stands(held, &long),
+        Err(words),
+        "a name as long as the kernel's bound on a path, which the system call turns down ahead of an open"
+    );
     STAND_IN_READ.set(Some(Box::new(|operation, opened| {
         let named = matches!(opened, Opened::Named(name) if *name == OsStr::new("assignment"));
         (operation == "fstat" && named).then_some(libc::EACCES)
@@ -1348,8 +1359,7 @@ fn the_records_helper_lays_its_records_in_the_held_directory_behind_a_move_of_it
     let owner = crate::bind::fixture::euid();
     let key = host_key(held, owner);
     let incarnation = key.as_ref().ok().and_then(|key| {
-        let assignment = held.anchored().join("assignment");
-        let signed = crate::bind::private_read(&assignment, ASSIGNMENT_BYTES, owner).ok()?;
+        let signed = private_in(held, "assignment", ASSIGNMENT_BYTES, owner).ok()?;
         let verified = verify(&signed, key).ok()?;
         Some(verified.fields().incarnation.get())
     });
@@ -1365,6 +1375,98 @@ fn the_records_helper_lays_its_records_in_the_held_directory_behind_a_move_of_it
         (stand_in_with(&[]), true, Some(2), Some(refused.to_owned())),
         "what the directory at the saved name holds, the key and the key incarnation of the assignment as \
          read back through the held directory, and the words of the helper's end at the fresh path"
+    );
+}
+
+/// The records helper signs under the host key of the directory that its lock holds, and under no other. The
+/// held directory holds no local record, no assignment and a `host.key` of 31 bytes. Behind the helper's check
+/// of the directory the directory is moved aside, and a stand-in stands at the name the lock saved, with a
+/// private key of 32 bytes beside its mark. The helper refuses the key of the held directory in the words of
+/// that refusal and lays no assignment there, and the stand-in stands as it was laid. A helper that read the
+/// key by the saved name reads a good one, signs an assignment under it and lays that in the held directory.
+#[test]
+fn the_records_helper_refuses_a_bad_host_key_in_the_held_directory_behind_a_move_of_its_name() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let named = setup.lock.state_dir().to_path_buf();
+    for name in ["authority", "assignment"] {
+        std::fs::remove_file(named.join(name)).unwrap();
+    }
+    std::fs::write(named.join("host.key"), [7u8; 31]).unwrap();
+    let checked = named.clone();
+    let moved = crate::bind::ahead_of("directoryChecked", move || {
+        moved_aside(&checked);
+        crate::bind::authority_tests::private(&checked.join("host.key"), &[7u8; 32]);
+    });
+    let helper = || recorded(&mut setup.lock, &host, &Placement, 1);
+    let ended = catch_unwind(AssertUnwindSafe(helper));
+    drop(moved);
+    let held = setup.lock.directory();
+    let refused = "the state directory's host key is no private file of 32 bytes of this user";
+    assert_eq!(
+        (
+            ended.err().and_then(words_of),
+            entry_stands(held, "assignment"),
+            holds(&named),
+        ),
+        (
+            Some(refused.to_owned()),
+            Ok(false),
+            stand_in_with(&["host.key"]),
+        ),
+        "the words of the helper's end, whether the held directory holds an assignment, and what the \
+         directory at the saved name holds"
+    );
+}
+
+/// The key's reader of these cases takes a host key where the owner lock takes it, and nowhere else. The reader
+/// ([`host_key`]) takes the entry by the held directory's descriptor and holds it to the rule for a private
+/// file in words of its own; the lock reads the key through its own reader of a held directory, ahead of its
+/// assignment (`OwnerLock::keyed_assignment`), and answers `HostKey` where it refuses the key. Each row lays the
+/// `host.key` of an unmoved directory anew and asks both. The lock takes the first row's key and goes on to the
+/// assignment, which does not verify under it, and refuses each other row's key: a mode that is not 0600, a
+/// length that is not 32 bytes, and a link to a private key of 32 bytes. A reader whose rule left the lock's
+/// gives another answer than the lock at the row where the two differ.
+#[test]
+fn the_key_reader_of_these_cases_takes_a_host_key_where_the_owner_lock_takes_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new();
+    let owner = crate::bind::fixture::euid();
+    let key = setup.lock.state_dir().join("host.key");
+    let asked = || {
+        let lock = setup.lock.keyed_assignment().map(drop);
+        (
+            host_key(setup.lock.directory(), owner).is_ok(),
+            lock != Err(AdmissionError::HostKey),
+        )
+    };
+    let rows: [(&[u8], u32, bool); 5] = [
+        (&[7; 32], 0o600, true),
+        (&[7; 32], 0o640, false),
+        (&[7; 32], 0o400, false),
+        (&[7; 31], 0o600, false),
+        (&[7; 33], 0o600, false),
+    ];
+    for (bytes, mode, taken) in rows {
+        std::fs::remove_file(&key).unwrap();
+        crate::bind::authority_tests::private(&key, bytes);
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            asked(),
+            (taken, taken),
+            "a key of {} bytes at mode {mode:o}: whether the reader takes it, and whether the lock does",
+            bytes.len()
+        );
+    }
+    std::fs::remove_file(&key).unwrap();
+    let kept = key.with_extension("kept");
+    crate::bind::authority_tests::private(&kept, &[7; 32]);
+    std::os::unix::fs::symlink(&kept, &key).unwrap();
+    assert_eq!(
+        asked(),
+        (false, false),
+        "a link to a private key of 32 bytes: whether the reader takes it, and whether the lock does"
     );
 }
 
