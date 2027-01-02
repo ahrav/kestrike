@@ -4831,9 +4831,9 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// A coverage page that the handle's own invalidates spent, through the hosted handle. The link's thread seeds its owner's shard record from the fixture's two thread-local values, the page count and the page size, and sets neither. The case reads those two values on its own thread, which sets neither either, and states them: two pages of 20,467 bytes, which hold 426 entries each, 19 bytes of a page's fixed part and 48 an entry. It does not read the owner's record. Invalidates of 426 keys of page 1, one interval each, fill that page and leave it open, so a put of a further key of the page is published. The invalidate of one key more overflows the page, and its owner writes it saturated. A put of another key of that page, which no invalidate named, then ends `Failed` with status 27, `AttemptExhausted`, by endpoint 0, at version 0 and at version 9, and a get behind each refusal reads `Missing`. Page 0 still answers by its own entries: behind an invalidate of one of its keys a put at the invalidated version ends `Failed` with status 30, `Covered`, and a put at the next version is published and a get reads its bytes.
+/// A coverage page that the handle's own invalidates spent, through the hosted handle. The link's thread seeds its owner's shard record from the fixture's two thread-local values, the page count and the page size, and sets neither. The case reads those two values on its own thread, which sets neither either, and states them: two pages of 20,467 bytes, which hold 426 entries each, 19 bytes of a page's fixed part and 48 an entry. It does not read the owner's record. Invalidates of 426 keys of page 1, one interval each, fill that page and leave it open, so a put of a further key of the page is published. The invalidate of one key more overflows the page, and its owner writes it saturated. Behind it a put of a key of page 0, which holds no entry yet, is published and a get reads its bytes; an invalidate then names another key of page 0, so page 0 is the page written last. A put of another key of page 1, which no invalidate named, then ends `Failed` with status 27, `AttemptExhausted`, by endpoint 0, at version 0 and at version 9, and a get behind each refusal reads `Missing`. A put of the invalidated key of page 0 at the invalidated version ends `Failed` with status 30, `Covered`, and a get behind it reads `Missing`; a put at the next version is published and a get reads its bytes.
 ///
-/// The case rejects an owner that answers the put of a spent page's key as a covered version, status 30; a coverage that writes a page saturated at the entry that fills it, under which the put behind 426 entries fails; an owner that answers status 27 for every page once one page is spent, under which the covered put of page 0 reads 27; and an owner that publishes the put it reports with status 27, under which the get behind the refusal reads the object.
+/// The case rejects an owner that answers the put of a spent page's key as a covered version, status 30; a coverage that writes a page saturated at the entry that fills it, under which the put behind 426 entries fails; an owner that answers status 27 for every page once one page is spent, under which the covered put of page 0 reads 27; an owner that publishes the put it reports with status 27 or with status 30, under which the get behind the refusal reads the object; an owner that takes the saturation of the page written last for that of the key's own page, under which the put of the spent page's key at version 0 reads 30; and an admission that refuses the keys of a page with no entry once one page is spent, under which the first put of page 0 fails.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4865,6 +4865,19 @@ fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_ot
         "a page that its 426th entry fills takes the put of a further key"
     );
     invalidated(of_the_page.next().expect("a key"));
+    let (other, empty) = (key_on(0, shard.pages, 0), key_on(0, shard.pages, 1));
+    assert_eq!(
+        put(&handle, empty, 1, b"free", 0).outcome(),
+        Outcome::Published,
+        "page 0, which holds no entry, takes a put beside the spent page"
+    );
+    let read = fetched(&handle, empty);
+    assert_eq!(
+        (read.outcome(), read.bytes()),
+        (Outcome::Complete, &b"free"[..])
+    );
+    drop(read);
+    invalidated(other);
     for version in [0, 9] {
         let refused = put(&handle, spent, version, b"late", 0);
         assert_eq!(
@@ -4878,8 +4891,6 @@ fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_ot
             "the put refused at version {version} left no object"
         );
     }
-    let other = key_on(0, shard.pages, 0);
-    invalidated(other);
     let covered = put(&handle, other, 5, b"old", 0);
     assert_eq!(
         (covered.outcome(), covered.status(), covered.endpoint()),
@@ -4887,6 +4898,11 @@ fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_ot
         "page 0 answers by its own entries beside the spent page"
     );
     drop(covered);
+    assert_eq!(
+        fetched(&handle, other).outcome(),
+        Outcome::Missing,
+        "the put refused at version 5 left no object"
+    );
     assert_eq!(
         put(&handle, other, 6, b"kept", 0).outcome(),
         Outcome::Published
