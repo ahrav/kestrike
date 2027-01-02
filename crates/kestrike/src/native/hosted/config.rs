@@ -446,7 +446,8 @@ impl MappingsRefusal {
 
 impl std::fmt::Display for MappingsRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.sentence)
+        // The sentence is written through the formatter, so a caller's width and precision pad and cut the refusal as they pad and cut a string.
+        std::fmt::Display::fmt(self.sentence.as_str(), f)
     }
 }
 
