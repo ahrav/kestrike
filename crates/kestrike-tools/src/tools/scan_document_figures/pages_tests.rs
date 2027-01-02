@@ -369,15 +369,15 @@ fn a_mark_in_another_place_or_above_a_block_in_which_another_begins_is_refused_a
 }
 
 #[test]
-fn a_comment_ties_no_number_to_a_word() {
+fn what_stands_in_the_place_of_a_comment_or_a_code_span_is_no_name() {
     for text in [
         "After restart, <!-- retry count -->3 of the 10 requests were late.\n",
         "After restart, <!-- figures: bound -->3 of the 10 requests were late.\n",
+        "After restart, <!-- retry count -->1e2 of the 110 requests were late.\n",
+        "After restart, `gets`-3 of the 10 requests were late.\n",
     ] {
         assert_eq!(readings(text), [1], "{text}");
     }
-    let named = "The 2 maps were kept in `slot`3 of the zone.\n";
-    assert!(readings(named).is_empty());
 }
 
 #[test]

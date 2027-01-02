@@ -3,7 +3,7 @@
 
 use std::sync::LazyLock;
 
-use regex::{Captures, Match, Regex};
+use regex::{Captures, Regex};
 
 /// [`tells`] treats a match as a run report unless `has` or `have` immediately precedes it.
 const PAST: &str = "took|was|were|had|gave|wrote|stood|ran|went|met|fell|rose|grew|came|got|saw";
@@ -48,16 +48,6 @@ const UNIT: &str = r"(?:ns|us|µs|ms|s|(?:nano|micro|milli)?seconds?|min|minutes
 
 const PER: &str = r"/(?:s|sec|second|min|minute|h|hour)\b";
 
-/// The hyphen of a keyboard, the typographic one and the one that breaks no line, for a class of characters.
-const HYPHENS: &str = r"\-\u{2010}\u{2011}";
-
-/// What stands in the place of a comment in [`bare`]'s text. A page shows nothing there, and no name holds the sign, so it
-/// ties no number to a word.
-const HIDDEN: char = '\u{1}';
-
-/// A whole that begins with a digit, to the end of its word.
-const DIGITS: &str = r"\d[\w.,'’/\-\u{2010}\u{2011}]*";
-
 /// A code span that holds a unit and nothing else.
 static UNIT_SPAN: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"(?i)^`(?P<unit>\s*(?:{UNIT}|\w+{PER})\s*)`$")));
@@ -65,52 +55,36 @@ static UNIT_SPAN: LazyLock<Regex> =
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?:^|[^\w.,-]|[^\w][.,-])(?P<number>\d[\w.,]*)"));
 
-/// The form of an ordinal and of a version of three parts or more. [`apart`] reads it.
+/// [`figure`] skips ordinals and versions of three parts or more.
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
 
-/// A count with a point ahead of each group of three digits, as `1.234.567`.
-static GROUPED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\d{1,3}(?:\.\d{3}){2,}[.,]*$"));
-
-/// The last digit of a number ahead of `of` or `in`, and the whole of which the number is a share.
-const LAST: &str = r"\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{2,}\b|1(?:,0{3})+\b|a (?:hundred|thousand|million)\b)";
-
-/// A number beside the unit that makes it a time, a rate or a share. A share is found by its [`LAST`] digit, so the
-/// digits that end a name are found too, and [`aside`] says which of them are none.
+/// A number beside the unit that makes it a time, a rate or a share.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|{LAST}",
+        r"(?i)\d[\d.,]*\s*(?:{UNIT})|\d[\d.,]*(?:\s+[^\s.;]+){{0,4}}?(?:\s+(?:a|per) second\b|{PER})|\d of (?:\d|a hundred\b|its\b|the\b|raw\b)|\d in (?:every )?(?:10{{2,}}\b|1(?:,0{{3}})+\b|a (?:hundred|thousand|million)\b)",
     ))
 });
 
-/// A match of [`QUANTITY`] that is a share and no time or rate.
-static LAST_FORM: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("(?i)^(?:{LAST})$")));
+/// The last digit of a number ahead of `of` or `in`, and the whole of which the number is a share. The joins take more than
+/// one blank, since [`plain`] leaves one for each sign of emphasis, and a blank groups the zeros of a whole as a comma does.
+const SPACED: &str = r"\d\s+of\s+(?:\d|a\s+hundred\b|its\b|the\b|raw\b)|\d\s+in\s+(?:every\s+)?(?:10{2,}\b|1(?:,0{3})+\b|10{0,2}(?:\s0{3})+\b|a\s+(?:hundred|thousand|million)\b)";
 
-/// The end of a text in digits that a hyphen, a slash, a point or a letter ties to a word ahead of them, as in
-/// `SHA-256`, `slot/2`, `TLS1.3` and `P1`. The word begins with a letter, so `1e2` and `0x12` are numbers. One sign
-/// stands between two parts of a name, so a dash of two hyphens ties nothing, and no more does a comma or a low line.
+/// A share that [`QUANTITY`] misses, for a sign of emphasis at it or for a whole that a blank groups.
+static SPACED_SHARE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("(?i){SPACED}")));
+
+/// A whole match that is a share. A longer one is a time or a rate.
+static SHARE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("(?i)^(?:{SPACED})$")));
+
+/// A whole in digits behind a number.
+static COUNTED: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?i)^\s+of\s+\d"));
+
+/// The end of a text in digits that a hyphen, a slash, a point or a letter ties to the `word` ahead of them, as in `SHA-256`,
+/// `slot/2`, `TLS1.3` and `P1`. One sign stands between two parts of a name.
 static TIED: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?:^|[^\w./{HYPHENS}])\p{{L}}[\p{{L}}\d]*(?:[./{HYPHENS}][\p{{L}}\d]+)*$"
-    ))
-});
-
-/// The end of a text in a version of three parts or more behind the word that says so.
-static RELEASED: LazyLock<Regex> =
-    LazyLock::new(|| compiled(r"(?i)\b(?:release|version)\s+\d+(?:\.\d+){2,}[.,]*$"));
-
-/// The whole in digits behind a number.
-static WHOLE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!("(?i)^ of (?P<whole>{DIGITS})")));
-
-/// A number ahead of `of` or `in` and the whole of which it is a share. It begins where no word and no other number
-/// stands ahead of it, so the digits that end a name, as in `SHA-256 of the file` or `slot/2 of the standby`, are none.
-/// `whole` holds a whole that begins with a digit, with the letters behind it. Each blank can be more than one, since
-/// [`plain`] leaves one for each sign of emphasis.
-static SHARE: LazyLock<Regex> = LazyLock::new(|| {
-    compiled(&format!(
-        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d|\d[\d.,]*e[+-]?\d+|0x[\da-f]+)\s+(?:of\s+(?:(?P<whole>{DIGITS})|a\s+hundred\b|(?P<words>its|the|raw)\b)|out\s+of\s+(?P<total>{DIGITS})|in\s+(?:every\s+)?(?:10{{0,2}}(?:[,\s]0{{3}})+\b|10{{2,}}\b|a\s+(?:hundred|thousand|million)\b))",
-    ))
+    compiled(
+        r"(?:^|[^\w./\-\u{2010}\u{2011}])(?P<word>[\p{L}\d]+)(?:[./\-\u{2010}\u{2011}][\p{L}\d]+)*$",
+    )
 });
 
 /// A word that makes a time, a rate or a share of a number that stands with no unit. [`valued`] reads the
@@ -151,8 +125,8 @@ pub(super) fn compiled(pattern: &str) -> Regex {
     Regex::new(pattern).expect("each pattern of this tool is a constant that its cases compile")
 }
 
-/// `bare` replaces each byte of a code span, link target, web address and date in `text` with `X`, and each of an HTML
-/// comment with [`HIDDEN`]. Of a code span that holds a unit alone it replaces the two backticks, with spaces, so the unit
+/// `bare` replaces each byte of a code span, link target, HTML comment, web address and date in `text`
+/// with `X`. Of a code span that holds a unit alone it replaces the two backticks, with spaces, so the unit
 /// stays beside its number. Byte offsets in the result are byte offsets in `text`.
 pub fn bare(text: &str) -> String {
     let mut out = text.to_owned();
@@ -164,9 +138,7 @@ pub fn bare(text: &str) -> String {
             if let Some(span) = UNIT_SPAN.captures(found.as_str()) {
                 out.push_str(&format!(" {} ", &span["unit"]));
             } else {
-                let comment = found.as_str().starts_with("<!--");
-                let mask = if comment { HIDDEN } else { 'X' };
-                out.extend(std::iter::repeat_n(mask, found.len()));
+                out.extend(std::iter::repeat_n('X', found.len()));
             }
             at = found.end();
         }
@@ -194,27 +166,10 @@ pub fn plain(bare: &str) -> String {
     out
 }
 
-/// `apart` is true for an ordinal, for a version and for an [`address`], which are no count. A number that is [`GROUPED`]
-/// has the form of a version as well. It is a count where it is no address and no [`RELEASED`] version.
-fn apart(plain: &str, number: &Match<'_>) -> bool {
-    let text = number.as_str();
-    APART.is_match(text)
-        && (!GROUPED.is_match(text) || address(text) || RELEASED.is_match(&plain[..number.end()]))
-}
-
-/// `address` is true for four groups of 0 to 255 each, the form of a host's address.
-fn address(number: &str) -> bool {
-    let parts = number.trim_end_matches(['.', ',']).split('.');
-    let parts: Vec<_> = parts.map(str::parse::<u8>).collect();
-    parts.len() == 4 && parts.iter().all(Result::is_ok)
-}
-
 pub fn figure(plain: &str) -> bool {
-    NUMBER.captures_iter(plain).any(|found| {
-        found
-            .name("number")
-            .is_some_and(|number| !apart(plain, &number))
-    })
+    NUMBER
+        .captures_iter(plain)
+        .any(|found| !APART.is_match(&found["number"]))
 }
 
 /// `valued` is true where a [`STATISTIC`] word stands in `plain` beside a fraction, or beside a number that
@@ -223,7 +178,7 @@ fn valued(plain: &str) -> bool {
     STATISTIC.is_match(plain)
         && NUMBER.captures_iter(plain).any(|found| {
             let number = found.name("number").expect("each match holds the group");
-            if apart(plain, &number) || LABEL.is_match(&plain[..number.start()]) {
+            if APART.is_match(number.as_str()) || LABEL.is_match(&plain[..number.start()]) {
                 return false;
             }
             BEHIND
@@ -239,69 +194,38 @@ fn valued(plain: &str) -> bool {
 /// `quantity` is true for a number in digits that is a time, a rate or a share: by the unit beside it, or
 /// by a word such as `percentile` or `ratio` in the text where the number has no unit.
 pub fn quantity(plain: &str) -> bool {
-    figure(plain) && (beside(plain) || share(plain) || valued(plain))
+    figure(plain) && (beside(&QUANTITY, plain) || beside(&SPACED_SHARE, plain) || valued(plain))
 }
 
-/// `beside` is true where a [`QUANTITY`] stands in `plain` that is a time or a rate, or a share that is not set [`aside`].
-fn beside(plain: &str) -> bool {
+/// `beside` is true where `pattern` finds a time or a rate in `plain`, or a share whose number is not [`named`].
+fn beside(pattern: &Regex, plain: &str) -> bool {
     let mut at = 0;
-    while let Some(found) = QUANTITY.find_at(plain, at) {
+    while let Some(found) = pattern.find_at(plain, at) {
         let digit = found.as_str().chars().next().map_or(1, char::len_utf8);
         at = found.start() + digit;
-        if !LAST_FORM.is_match(found.as_str()) || !aside(&plain[..at], &plain[at..]) {
+        if !SHARE.is_match(found.as_str()) || !named(&plain[..at], &plain[at..]) {
             return true;
         }
     }
     false
 }
 
-/// `aside` is true for the digits at the end of `ahead` that are no share of the whole that `behind` begins with. There
-/// are three reasons and no fourth: no whole in digits stands behind `of` and the digits are [`TIED`] to a word, the
-/// whole is a [`name`], or the digits end a [`RELEASED`] version.
-fn aside(ahead: &str, behind: &str) -> bool {
-    let whole = WHOLE.captures(behind);
-    whole.map_or_else(|| TIED.is_match(ahead), |found| name(&found["whole"]))
-        || RELEASED.is_match(ahead)
+/// `named` is true for the digits at the end of `ahead` that are [`TIED`] to a word and have no whole in digits `behind` an
+/// `of`: they end a name and count nothing. A word begins with a letter, so `1e2-3` is a number, and the `X` that [`bare`]
+/// writes over a text is none.
+fn named(ahead: &str, behind: &str) -> bool {
+    let word = TIED.captures(ahead);
+    let word = word.as_ref().map_or("", |found| &found["word"]);
+    !COUNTED.is_match(behind)
+        && word
+            .trim_start_matches('X')
+            .starts_with(char::is_alphabetic)
 }
 
-/// `share` is true where a [`SHARE`] stands in `plain` that is not passed over. Ahead of a whole in digits the number is
-/// a share whatever its form, unless the whole is a [`name`]. Ahead of the other wholes an ordinal and a version
-/// ([`apart`]) are none, and another count in the sentence makes no share of them. The number of a [`LABEL`] is none ahead
-/// of a whole in words.
-fn share(plain: &str) -> bool {
-    let mut at = 0;
-    while let Some(found) = SHARE.captures_at(plain, at) {
-        let number = found.name("number").expect("each match holds the group");
-        let passed = match found.name("whole").or(found.name("total")) {
-            Some(whole) => name(whole.as_str()),
-            None => {
-                let label = || LABEL.is_match(&plain[..number.start()]);
-                apart(plain, &number) || found.name("words").is_some() && label()
-            }
-        };
-        if !passed {
-            return true;
-        }
-        at = number.end();
-    }
-    false
-}
-
-/// `name` is true for the two names that begin with a digit and are known to stand behind `of`. Every other word that
-/// begins with a digit counts as a whole, `10M` and `5PB` among them, so a form that this rule does not know is refused
-/// and not passed over.
-fn name(whole: &str) -> bool {
-    matches!(whole.trim_end_matches(['.', ',']), "2FA" | "3DES")
-}
-
-/// `opens` is true for a cell that begins with a number. The cell of a version is passed over, also where its form is a
-/// [`GROUPED`] count's.
 pub fn opens(plain: &str) -> bool {
-    AHEAD.find(plain).is_some_and(|found| {
-        NUMBER
-            .captures_iter(found.as_str())
-            .any(|found| !APART.is_match(&found["number"]))
-    })
+    AHEAD
+        .find(plain)
+        .is_some_and(|found| figure(found.as_str()))
 }
 
 /// `sized` is true for the head of a column whose cells are sizes.
