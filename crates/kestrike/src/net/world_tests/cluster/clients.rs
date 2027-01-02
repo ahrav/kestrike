@@ -231,8 +231,9 @@ thread_local! {
 type HandedOut = (Outcome, Option<u32>);
 
 /// One entry of a case's record of the terminals handed out: the terminal
-/// beside the outcome an engine gave its operation.
-type Witnessed = (HandedOut, Option<Fetched>);
+/// beside the outcome an engine gave its operation, and the time of the
+/// turn that admitted the operation, where its terminal holds one.
+type Witnessed = (HandedOut, Option<Fetched>, Option<u64>);
 
 thread_local! {
     /// A case's record of each terminal the clients hand a partition, in
@@ -264,7 +265,7 @@ pub(super) fn witnessing() -> Witnessing {
 pub(super) fn witnessed() -> Vec<HandedOut> {
     HANDED_OUT.with_borrow(|record| {
         let handed = record.iter().flatten();
-        handed.map(|(terminal, _)| *terminal).collect()
+        handed.map(|(terminal, ..)| *terminal).collect()
     })
 }
 
@@ -274,7 +275,17 @@ pub(super) fn witnessed() -> Vec<HandedOut> {
 pub(super) fn witnessed_engines() -> Vec<Option<Fetched>> {
     HANDED_OUT.with_borrow(|record| {
         let handed = record.iter().flatten();
-        handed.map(|(_, engine)| *engine).collect()
+        handed.map(|(_, engine, _)| *engine).collect()
+    })
+}
+
+/// Whether each terminal that [`witnessed`] lists holds an admission, in
+/// the same order: for an invalidate, that a turn's transport took its
+/// INVALIDATE, and for a get or a put, that an engine admitted it.
+pub(super) fn witnessed_admissions() -> Vec<bool> {
+    HANDED_OUT.with_borrow(|record| {
+        let handed = record.iter().flatten();
+        handed.map(|(.., admitted)| admitted.is_some()).collect()
     })
 }
 
@@ -525,7 +536,8 @@ impl<'m> Clients<'m> {
         let (_, mut terminal, engine, unallocated) = self.decided.remove(at);
         HANDED_OUT.with_borrow_mut(|record| {
             if let Some(record) = record {
-                record.push(((terminal.outcome, terminal.endpoint), engine));
+                let handed = (terminal.outcome, terminal.endpoint);
+                record.push((handed, engine, terminal.admitted_us));
             }
         });
         if let Some(named) = NAMING.get() {

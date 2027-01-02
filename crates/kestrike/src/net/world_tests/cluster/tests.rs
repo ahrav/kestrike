@@ -5584,11 +5584,17 @@ fn an_invalidate_the_next_owner_acknowledged_fails_the_routing_rule_at_its_ackno
             // the links' return: one terminal was handed out, and it is no
             // acknowledgment. An arm that stopped with the invalidate
             // still out would show nothing of a lost one, and the owner
-            // could acknowledge that first invalidate behind the heal.
+            // could acknowledge that first invalidate behind the heal. The
+            // terminal holds an admission, the turn in which a transport
+            // took the INVALIDATE: the invalidate left its driver, and an
+            // invalidate that its driver ended unsent, with no frame taken,
+            // would hold none. Owner 0's links are sound and it answered
+            // nothing of the kind, so the frame left toward owner 1.
             let lost = super::clients::witnessed();
             assert!(
-                matches!(lost[..], [(ended, _)] if ended != Ended::Acknowledged),
-                "the premise: the invalidate sent to the silent owner ended with no acknowledgment, and the clients handed out {lost:?}"
+                matches!(lost[..], [(ended, _)] if ended != Ended::Acknowledged)
+                    && super::clients::witnessed_admissions() == [true],
+                "the premise: the invalidate sent to the silent owner left its driver and ended with no acknowledgment, and the clients handed out {lost:?}"
             );
             // Owner 1 answers again and acknowledges the next one.
             cells[1].set_faults(
@@ -6960,28 +6966,59 @@ fn a_complete_read_that_the_judge_refused_answers_no_probe() {
 
 /// A probe's miss whose terminal names no endpoint is no owner's answer.
 /// The wrong form is a judgment that credits the partition that tracks
-/// the read where no endpoint decided it. The probe's read of key 0 ends
-/// with `Missing` under a terminal that names no endpoint, so the
-/// partition judges it under its own owner, owner 0, which the contract
-/// names for the key: the probe starts over at owner 0 and nothing fails.
-/// A judgment that took the tracking partition for the deciding owner
-/// would pass the probe on to owner 1.
+/// the read where no endpoint decided it. Owner 0 holds no object of key
+/// 0 and answers the probe's read of it with a miss, and the clients hand
+/// the partition that terminal, as they collect it from the driver, under
+/// no endpoint. The partition judges it under its own owner, owner 0,
+/// which the contract names for the key, and the checker keeps no miss
+/// of an owner: with what the collection left, the probe starts over at
+/// owner 0 and nothing fails. A partition that put its own owner in the
+/// place of the missing endpoint, and a judgment that took the tracking
+/// partition for the deciding owner, would each pass the probe on to
+/// owner 1.
 #[test]
 fn a_probes_miss_that_no_endpoint_decided_credits_nothing() {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut collected = None;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, crate::net::link::UNBOUNDED),
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[0].active(1),
+            );
+            let _witness = super::clients::witnessing();
+            let get = cells[0].get(1, 0, (0, 0), true, now);
+            assert_eq!(get, super::APPLIED);
+            let _named = super::clients::naming(None);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+            );
+            assert_eq!(
+                super::clients::witnessed(),
+                vec![(Ended::Missing, Some(0))],
+                "the premise: owner 0's reply decided the probe's read with a miss"
+            );
+            collected = Some((checker.first.get(), checker.last, checker.missed));
+        },
+    );
+    let (failure, last, missed) = collected.expect("the partitions ran");
     let mut world = refused_probe_world();
-    let read = Judged {
-        client: 1,
-        owner: Some(0),
-        key: 0,
-        floor: 0,
-        probe: true,
-        endpoint: None,
-    };
-    world.checker.decided(read, Fetched::Missing, &[]);
+    (world.checker.last, world.checker.missed) = (last, missed);
     world.settle(0);
     assert_eq!(
-        (world.phase, world.checker.first.get()),
-        (STARTED_OVER, None)
+        (failure, world.phase, world.checker.first.get()),
+        (None, STARTED_OVER, None)
     );
 }
 
@@ -7052,9 +7089,11 @@ fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule(
 
 /// The judgment of owner 0's probe behind one invalidate of key 0 whose
 /// terminal partition 0 collected, over two versioned partitions under the
-/// contract's key function: the world's phase and first failure once the
-/// probe's read is settled at the time the terminal was collected and
-/// again [`super::RETIRE_WAIT_US`] later. The invalidate is the one
+/// contract's key function: the world's phase and first failure at three
+/// settlements of the probe's read, at the time the terminal was
+/// collected, one tick short of [`super::RETIRE_WAIT_US`] behind it and at
+/// that wait's end, while the clients name a turn at every instant. The
+/// invalidate is the one
 /// operation the partitions were given, so no GET and no upload stands
 /// unretired. With `sent`, client 0 holds its session with owner 0, which
 /// acknowledges; without, the invalidate is submitted ahead of that
@@ -7064,7 +7103,7 @@ fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule(
 fn probed_behind_a_collected_invalidate(
     sent: bool,
     kept: bool,
-) -> (super::Phase, Option<super::Failure>) {
+) -> Vec<(super::Phase, Option<super::Failure>)> {
     use crate::net::driver::Outcome as Ended;
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
     let mut judged = None;
@@ -7121,17 +7160,37 @@ fn probed_behind_a_collected_invalidate(
             };
             let broad = shape("cluster-broad").unwrap();
             let mut world = world(broad, topology, cells, checker, reading);
-            world.clients = clients;
+            // The clients name a turn at every instant, as a driver does
+            // while an ended request waits to retire, so a kept entry gets
+            // the wait of an unretired request. The partitions ask the
+            // drivers themselves whether an entry left its table.
+            drop(clients);
+            world.clients = Box::new(Turning);
             // The probe's read is recorded as read, as `held_world` records
             // it: the resources alone are judged.
             world.checker.last = Some((0, 0, 0));
-            world.settle(now);
-            world.settle(now + super::RETIRE_WAIT_US);
-            judged = Some((world.phase, world.checker.first.get()));
+            let mut settled = Vec::new();
+            for at in [
+                now,
+                now + super::RETIRE_WAIT_US - 1,
+                now + super::RETIRE_WAIT_US,
+            ] {
+                world.settle(at);
+                settled.push((world.phase, world.checker.first.get()));
+            }
+            judged = Some(settled);
         },
     );
     judged.expect("the partitions ran")
 }
+
+/// The probe of owner 0 at its read of version 0, where
+/// [`probed_behind_a_collected_invalidate`] starts its judgment.
+const AT_ITS_READ: super::Phase = super::Phase::Probing {
+    owner: 0,
+    attempt: 0,
+    probe: super::Probe::Reading(Some(0)),
+};
 
 /// The resource rule's failure, as a run's first failure.
 fn kept_resources() -> Option<super::Failure> {
@@ -7147,18 +7206,27 @@ fn kept_resources() -> Option<super::Failure> {
 /// run under the resource rule once the wait of an unretired request has
 /// passed, and without the plant the same history passes the probe on. A
 /// partition that dropped the handle where it took the terminal would
-/// pass the probe on with the entry kept.
+/// pass the probe on with the entry kept. The clients name a turn at
+/// every instant, and the judgment is read three times: it waits where
+/// the terminal was collected and one tick short of the wait's end, with
+/// no failure, and fails at the end. A judgment that failed a kept
+/// invalidate at once, where a kept get has its wait, would fail at the
+/// first reading.
 #[test]
 fn an_acknowledged_invalidate_whose_entry_the_driver_keeps_fails_the_resource_rule() {
     assert_eq!(
         probed_behind_a_collected_invalidate(true, false),
-        (PASSED_ON, None),
+        vec![(PASSED_ON, None); 3],
         "the invalidate's entry left the table"
     );
     assert_eq!(
         probed_behind_a_collected_invalidate(true, true),
-        (super::Phase::Done, kept_resources()),
-        "the invalidate's entry is kept"
+        vec![
+            (AT_ITS_READ, None),
+            (AT_ITS_READ, None),
+            (super::Phase::Done, kept_resources())
+        ],
+        "the invalidate's entry is kept: the judgment waits, and fails at the wait's end"
     );
 }
 
@@ -7170,18 +7238,24 @@ fn an_acknowledged_invalidate_whose_entry_the_driver_keeps_fails_the_resource_ru
 /// judgment ends the run under the resource rule, and without the plant
 /// the same history passes the probe on. A partition that kept the handle
 /// behind its branch on the outcome would pass the probe on with the
-/// entry kept.
+/// entry kept. The judgment is read three times, as for the acknowledged
+/// invalidate: it waits twice with no failure and fails at the wait's
+/// end.
 #[test]
 fn an_unsent_invalidate_whose_entry_the_driver_keeps_fails_the_resource_rule() {
     assert_eq!(
         probed_behind_a_collected_invalidate(false, false),
-        (PASSED_ON, None),
+        vec![(PASSED_ON, None); 3],
         "the invalidate's entry left the table"
     );
     assert_eq!(
         probed_behind_a_collected_invalidate(false, true),
-        (super::Phase::Done, kept_resources()),
-        "the invalidate's entry is kept"
+        vec![
+            (AT_ITS_READ, None),
+            (AT_ITS_READ, None),
+            (super::Phase::Done, kept_resources())
+        ],
+        "the invalidate's entry is kept: the judgment waits, and fails at the wait's end"
     );
 }
 
@@ -7252,12 +7326,20 @@ fn a_probe_upload_that_another_endpoint_refused_starts_the_probe_over() {
                 assert_eq!(cells[0].put(0, version, object, true, now), super::APPLIED);
                 checker.invoked(0, 0, 2000);
                 let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                // The record of the turn that collects the probe's upload
+                // holds that collection alone, with the status the owner
+                // gave: the outcome's code is one for every failure.
+                let _earlier = cells[0].take_collected();
                 let planted = named.map(super::clients::naming);
                 let outcome = cells[0].apply(&collection, now, &mut checker, Plant::None);
                 drop(planted);
+                let status = match cells[0].take_collected() {
+                    super::Collected::Put(0, _, UploadOutcome::Failed(status)) => Some(status),
+                    _ => None,
+                };
                 assert_eq!(
-                    (outcome, checker.first.get()),
-                    (refused, None),
+                    (outcome, status, checker.first.get()),
+                    (refused, Some(Status::StoragePressure), None),
                     "the premise: owner 0 refused the probe's upload under storage pressure"
                 );
                 let topology = Topology {
