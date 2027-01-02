@@ -296,6 +296,7 @@ impl Scene {
                 unhealthy: 0,
                 // A scene's lost host stands for one whose instance ended.
                 down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
+                instance_down: self.verdicts[&entry.host.get()] == HostEvidence::Lost,
                 held_us: 0,
                 gap_us: None,
                 over_us: 0,

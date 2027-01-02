@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use crate::failover::records::Host;
 use crate::failover::report::status::{CLEAR_TICKS, serves};
 use crate::failover::zone_loop::evidence::{HostEvidence, ReportMemory};
-use crate::failover::zone_loop::observe::{Observation, ShardRecords};
+use crate::failover::zone_loop::observe::{HostView, Observation, ShardRecords};
 use crate::failover::zone_loop::status::Unserved;
 use crate::net::ownership::Shard;
 
@@ -69,7 +69,10 @@ impl Clocks {
     /// `warming` leaves every clock as it stands. `foreign` says that the last conclusive reading of the store table, a
     /// `Some` of [`Observation::records_foreign`], was as another fleet's, or that the run has none yet: the host that
     /// the directory lists under an owner's number can then be another host than the owner, so a survey counts nothing
-    /// for it unless the loop holds a report-read stamp for that owner equal to the survey's loop time.
+    /// for it unless the loop holds a report-read stamp for that owner equal to the survey's loop time. Without that
+    /// stamp a survey counts for a gone host's shard only where it refused the owner's report, did not also mark the
+    /// read as unanswered ([`HostView::answered`]), and the listing shows the instance down: an owner beside impaired
+    /// checks can still serve, and a read with no answer shows nothing of the owner.
     pub(super) fn survey(
         &mut self,
         observation: &Observation,
@@ -91,11 +94,14 @@ impl Clocks {
         };
         let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
         let gone = |host: Host| {
-            let own = !foreign || reports.read_at(host, now_us);
             let at = (view.hosts).binary_search_by_key(&host, |held| held.entry.host);
             let held = at.ok().map(|at| &view.hosts[at]);
-            own && !fresh(host)
-                && held.is_some_and(|held| held.verdict == HostEvidence::Lost && held.down)
+            let down = |held: &HostView| match reports.read_at(host, now_us) {
+                true => held.down,
+                false => !foreign && held.answered && held.instance_down,
+            };
+            !fresh(host)
+                && held.is_some_and(|held| held.verdict == HostEvidence::Lost && down(held))
         };
         for held in &view.shards {
             let Some(owner) = held.owner else {

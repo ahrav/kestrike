@@ -79,8 +79,8 @@ use crate::failover::zone_loop::directory::{
 use crate::failover::zone_loop::disks::DiskRecords;
 use crate::failover::zone_loop::evidence::{
     HostEvidence, HostRule, LISTING_GAP_TICKS, ListedVolumeState, ViewRun, VolumeCondition,
-    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, loss_run, terminated,
-    tick_evidence,
+    VolumeJudgement, VolumeMemory, answers_no_probe, gap_origin, instance_down, loss_run,
+    terminated, tick_evidence,
 };
 use crate::failover::zone_loop::sources::{
     InstanceSource, ListedVolume, ReportSource, Unreachable, VolumeSource,
@@ -194,6 +194,8 @@ pub struct HostView {
     /// report silent past the silence window with no unanswered report read inside that window. QUORUM-PREMISE in
     /// `plan` reads it for a retired host.
     pub down: bool,
+    /// This tick's listing shows the host's instance down (`evidence::instance_down`), whatever its checks read.
+    pub instance_down: bool,
     pub held_us: u64,
     pub gap_us: Option<u64>,
     /// `over_us` records the tick overrun from the advance that recorded `gap_us`.
@@ -1188,6 +1190,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 preceded_us: self.reports.preceded_us(host),
                 unhealthy: self.reports.unhealthy(host),
                 down: answers_no_probe(&rule, silence, answered_us, instance),
+                instance_down: instance_down(&rule, instance),
                 held_us: silence.silent_us,
                 gap_us: self.reports.gap_us(host),
                 over_us: self.reports.over_us(host),

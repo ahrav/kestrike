@@ -921,6 +921,7 @@ mod survey {
             preceded_us: None,
             unhealthy: 0,
             down: verdict == HostEvidence::Lost,
+            instance_down: verdict == HostEvidence::Lost,
             held_us: 0,
             gap_us: None,
             over_us: 0,
