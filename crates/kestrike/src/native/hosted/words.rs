@@ -59,8 +59,8 @@ const PUT_FIRST: u8 = 100;
 const PUT_LAST: u8 = ABSENT - 1;
 /// The number of the object no step puts.
 const ABSENT: u8 = 255;
-/// The time to live every put asks, in milliseconds, and its cache version: a cycle begins on a wiped store.
-const TTL_MS: u32 = 3_600_000;
+/// The time to live every put asks, in milliseconds, and its cache version: a cycle begins on a wiped store. The life is six hours because an exercise with a change of owner in its middle has to end inside an object's life: a get behind that life misses, and the miss does not say whether the change of owner or the clock took the object.
+const TTL_MS: u32 = 21_600_000;
 const VERSION: u64 = 1;
 /// How long a step waits ahead of a request it submits again.
 const AGAIN: Duration = Duration::from_millis(1);
