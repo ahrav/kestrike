@@ -227,7 +227,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_raw_pair/schedule.rs",
-   "sha256": "d5ab907b6936d36f01a3100d4062ebfe2e8d6b10726913ec1e9a422029733023"
+   "sha256": "d2981d33ef60431073a4375c0dc9fbcd4fd1f8b8d274fd3c447b45fe82e13bd9"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_tape.rs",
@@ -263,7 +263,7 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/program.rs",
-   "sha256": "510e27eabff142b081853a5b491557861df62493feaa1d2aee9834df44700809"
+   "sha256": "6f2159e5331988215d206800ff0a7eca5a24cc9d8c995d6ca5b02c1432cca6fd"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/settings.rs",
@@ -271,11 +271,11 @@
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
-   "sha256": "020c5b26f31e56fade07e2858e7628d0c6d16a15ba454be40006698fdac89448"
+   "sha256": "162791be33cf23b7de87a872b542e4a0b7c66fd8773cc89702a2ac0cc906102a"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs",
-   "sha256": "a1ca3d4b1d070b23f82ce935f7b85a2dddee76c339a0339398d273afcf7ac77f"
+   "sha256": "e9ab2e6ba1d6a34434cbd64b713c708442f70307161a6680a08d6ecb10a55c58"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2-served.md",

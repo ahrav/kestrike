@@ -49,7 +49,7 @@ pub(crate) fn count(len: u32, transfer: u32) -> u32 {
 
 /// A write shorter than this counts on an `st1` volume as an operation of its own, of the 500 it gives a second; an adjoining
 /// write of this length or more joins the one before it.
-const JOINS_FROM: u32 = 32 << 10;
+pub(crate) const JOINS_FROM: u32 = 32 << 10;
 
 /// The bytes of each part but the last, where `len` bytes leave in [`count`] parts of at most `most` bytes each: the equal
 /// share rounded up to whole [`IO_UNIT`]s, and at least the lesser of `most` and [`JOINS_FROM`]. `most` is a positive number
@@ -113,15 +113,15 @@ pub struct Shares {
     pub shared: u32,
     pub writes: u32,
     kept: u32,
-    gets: u32,
+    pub(crate) gets: u32,
     each: u32,
 }
 
 impl Shares {
     const WRITES: u32 = 16;
 
-    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), long: u32) -> Option<Self> {
-        let kept = 2 * long;
+    /// The places for gets and fills where `kept` of the `commands` stay free for the long commands.
+    pub(crate) fn of(commands: u32, (gets, each): (u32, u32), kept: u32) -> Option<Self> {
         let shared = commands.checked_sub(kept)?;
         let writes = shared.saturating_sub(gets * each).max(Self::WRITES);
         (shared >= gets + writes).then_some(Self {
@@ -133,13 +133,12 @@ impl Shares {
         })
     }
 
-    pub(crate) fn of_read(self, (out, free): (u32, u32)) -> u32 {
-        let later = self.gets.saturating_sub(out.div_ceil(self.each) + 1);
+    pub(crate) fn of_read(self, (standing, free): (u32, u32)) -> u32 {
+        let later = self.gets.saturating_sub(standing + 1);
         free.saturating_sub(self.kept + later).clamp(1, self.each)
     }
 
-    pub(crate) fn of_write(self, (out, free): (u32, u32)) -> Option<u32> {
-        let standing = out.div_ceil(self.each);
+    pub(crate) fn of_write(self, (standing, free): (u32, u32)) -> Option<u32> {
         let later = self.gets.saturating_sub(standing);
         let left = free
             .checked_sub(self.kept + later)
