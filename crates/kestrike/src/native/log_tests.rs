@@ -1057,3 +1057,35 @@ fn a_count_that_goes_alone_stands_while_it_gets_no_memory_and_goes_out_exact() {
         assert_eq!(text, format!("line 0\n{count}"));
     });
 }
+
+/// A process that leaves while the host turns its waits down, and while it can get no memory, leaves with
+/// the status it chose: the wait for the native libraries' lines, which the queue's thread does not write
+/// here, ends at the pause of its first look and hands the process on to its exit.
+///
+/// The case rejects a wait that panics on the answer of its system call: under the refusal the panic's text
+/// ends the child by a signal in the place of its status.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_process_that_leaves_with_its_waits_turned_down_and_no_memory_leaves_with_its_status() {
+    use crate::exact_child::{ExactChild, Outcome, is_child};
+    const ID: &str = "native::log_tests::a_process_that_leaves_with_its_waits_turned_down_and_no_memory_leaves_with_its_status";
+    if is_child(ID) {
+        // The destination's thread stands inside a write, so the queue holds a line that is not written.
+        let _held = held_destination();
+        for call in [
+            libc::SYS_ppoll,
+            libc::SYS_nanosleep,
+            libc::SYS_clock_nanosleep,
+        ] {
+            crate::bind::tool_tests::refuse(call, libc::EPERM);
+        }
+        crate::instrument::refuse_every(true);
+        super::leave(13);
+    }
+    let child = ExactChild::spawn(ID, &[]).expect("the child starts");
+    let outcome = child.finish(Instant::now() + CHILD);
+    let Outcome::Failed { status, .. } = &outcome else {
+        panic!("the child ended otherwise than by its own exit: {outcome:?}");
+    };
+    assert_eq!(status.code(), Some(13), "{outcome:?}");
+}

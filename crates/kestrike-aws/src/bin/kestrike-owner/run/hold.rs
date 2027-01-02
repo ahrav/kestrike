@@ -1,5 +1,5 @@
 use std::io::Write;
-use std::sync::mpsc;
+use std::sync::{Mutex, PoisonError};
 
 use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{
@@ -43,13 +43,42 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
 #[derive(Clone)]
 pub(crate) enum Unproven {
     Parks,
-    Ends(Drained),
+    Ends(Last),
+}
+
+/// What a run that ends in the place of a park holds for its last line, from ahead of its devices: the
+/// handle on the handoff in front of standard error, and the room of one line of it.
+///
+/// NOTHING IS ALLOCATED ON THE WAY TO THE END: the room is taken where this value is made, and a clone
+/// takes a room of its own where it is cloned, so the run makes each of them ahead of the bring-up that
+/// starts its devices. The end makes its line in that room and the handoff's queue takes the room as it
+/// stands ([`Unproven::hold_as`]).
+pub(crate) struct Last {
+    lines: Drained,
+    /// The room of the last line; empty once an end took it, and where the room could not be had.
+    room: Mutex<Vec<u8>>,
+}
+
+impl Last {
+    fn over(lines: Drained) -> Self {
+        let room = Mutex::new(lines.room());
+        Self { lines, room }
+    }
+}
+
+impl Clone for Last {
+    fn clone(&self) -> Self {
+        Self::over(self.lines.clone())
+    }
 }
 
 impl Unproven {
+    /// What a run with its devices' memory in named files (`files`), or with none, does behind a stop that is
+    /// not proven. The run calls this, and clones the value, ahead of the bring-up that starts its devices:
+    /// each takes the room of a last line from `err` there ([`Last`]).
     pub(crate) fn of(files: bool, err: &Handoff) -> Self {
         match files {
-            true => Self::Ends(err.drained()),
+            true => Self::Ends(Last::over(err.drained())),
             false => Self::Parks,
         }
     }
@@ -58,19 +87,39 @@ impl Unproven {
         self.hold_as(End::Left, why)
     }
 
+    /// Ends the process with the status of `end` behind one line on standard error that names `why` and the
+    /// panic the process kept, or parks where the run keeps its custody ([`parks`]).
+    ///
+    /// NOTHING IS ALLOCATED ON THE WAY TO THE END: the line is made in the room that this value took ahead of
+    /// the run's devices ([`last_line`]) and is offered, as it stands, to the handoff in front of standard
+    /// error, behind the run's earlier lines. The end waits for that handoff twice, each within [`DRAIN`] and
+    /// by a wait that hands its error back: once ahead of the offer, so the line finds a free slot, and once
+    /// behind it, for the line's write. Then the process leaves with its status ([`leave`]). A refused
+    /// allocation would end the process by a signal in the place of that status, and for a cycle that has
+    /// ended the status alone bars the next start.
+    ///
+    /// The last words can be lost, and the status stands: where the handoff refuses the line, because its
+    /// queue is still full behind the first wait or it has ended; where the room could not be had or another
+    /// end of this value took it; and where the host turns a wait down, which ends that wait at once. The
+    /// line keeps its head, its instruction ([`LEFT`]) and its line feed whatever the length of `why` and of
+    /// the kept panic, which are cut to what [`LINE`] leaves beside them.
     pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
-        let Self::Ends(lines) = self else { parks(why) };
-        let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
-        let panicked = panicked.unwrap_or_default();
-        let head = format!("kestrike-owner: run: {why}{panicked}");
-        lines.within(DRAIN);
-        let (writing, written) = mpsc::channel::<()>();
-        let line = std::thread::Builder::new().spawn(move || {
-            let _writing = writing;
-            let _ = writeln!(std::io::stderr().lock(), "{head}; {LEFT}");
-        });
-        if line.is_ok() {
-            let _ = written.recv_timeout(DRAIN);
+        let Self::Ends(last) = self else { parks(why) };
+        let mut room =
+            std::mem::take(&mut *last.room.lock().unwrap_or_else(PoisonError::into_inner));
+        let _ = last.lines.within(DRAIN);
+        if room.capacity() >= LINE {
+            let reason = match kept_panic() {
+                Some(panicked) => [why, "; ", panicked],
+                None => [why, "", ""],
+            };
+            room.resize(LINE, 0);
+            let line = last_line(&mut room, "", HEAD, &reason, &["; ", LEFT])
+                .1
+                .len();
+            room.truncate(line);
+            let _ = last.lines.offer_made(room);
+            let _ = last.lines.within(DRAIN);
         }
         leave(end.status())
     }
@@ -95,9 +144,8 @@ const HEAD: &str = "kestrike-owner: run: ";
 /// park. This program sends no request to a controller: the line and the park are its whole answer. The
 /// line keeps its tag, its instruction ([`KEPT`]) and its line feed whatever the length of `why` and of the
 /// kept panic: the two are cut, at a character's boundary, to what [`LINE`] leaves beside them
-/// ([`last_line`]). The rule ends at this park: a run that ends
-/// in the place of a park ([`Unproven::Ends`]) makes its line's thread where it is wanted, and an end of the
-/// process by another cause can come ahead of either.
+/// ([`last_line`]). A run that ends in the place of a park has its own rule ([`Unproven::hold_as`]), and an
+/// end of the process by another cause can come ahead of either.
 fn parks(why: &str) -> ! {
     let mut room = [0_u8; LINE];
     let reason = match kept_panic() {

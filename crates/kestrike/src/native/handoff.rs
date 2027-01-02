@@ -26,6 +26,12 @@
 //!   lines were taken. Behind a line the sink may hold a part of, one it refused behind its first byte or
 //!   one whose flush failed, it writes no later line: each is counted as failed, so a reader of lines finds
 //!   no line joined to a part.
+//! - THE LAST LINE NEEDS NO MEMORY: a [`Drained`] offers a line in storage that its holder took from the
+//!   handoff ahead ([`Drained::room`], [`Drained::offer_made`]) and waits for the drain thread by a call that
+//!   hands its error back ([`Drained::within`]). So a process that ends behind a handoff's lines, by its own
+//!   status, makes and offers its last line and waits for it with no call of the allocator and with no wait
+//!   that panics on an answer of the kernel. A `Drained` holds the queue's end weakly: it keeps neither the
+//!   queue nor the drain thread's loop alive past the handoff's end.
 //! - NO-DETACH: a drain thread's handle is joined once its thread has ended and is never dropped unjoined. A
 //!   handoff that ends while its thread is still inside a write leaves the handle to a list a static holds,
 //!   and each later handoff joins the list's ended threads where it is built and where it ends behind its
@@ -36,7 +42,7 @@
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -108,8 +114,9 @@ impl Counts {
 /// handoff reads no framing, so `write!` and `writeln!`, which hand a writer a line in parts, offer each part
 /// as a line of its own.
 pub struct Handoff {
-    /// The queue's sending end; `None` once the handoff has ended.
-    lines: Option<SyncSender<Vec<u8>>>,
+    /// The queue's sending end; `None` once the handoff has ended. A [`Drained`] reaches it through a weak
+    /// handle.
+    lines: Option<Arc<SyncSender<Vec<u8>>>>,
     counts: Arc<Counts>,
     /// The longest line the handoff takes, in bytes.
     line_bytes: usize,
@@ -118,23 +125,102 @@ pub struct Handoff {
     ended: Mutex<Receiver<()>>,
 }
 
+/// A handle on a [`Handoff`] for the thread that ends the process behind the handoff's lines: it offers one
+/// last line and waits, within a bound, until the drain thread has written what the handoff took (THE LAST
+/// LINE NEEDS NO MEMORY). It outlives no handoff's queue: behind the handoff's end its offer is refused as a
+/// write is.
 #[derive(Clone)]
-pub struct Drained(Arc<Counts>);
+pub struct Drained {
+    counts: Arc<Counts>,
+    lines: Weak<SyncSender<Vec<u8>>>,
+    line_bytes: usize,
+}
 
 impl Drained {
-    pub fn within(&self, bound: Duration) -> bool {
+    /// Waits until the drain thread has written, or failed, every line the handoff took, for `bound` at the
+    /// most, and answers whether it has. Between two looks it waits a millisecond in [`crate::bind::idle`],
+    /// which asks the allocator for nothing and hands the answer of its system call back.
+    ///
+    /// # Errors
+    ///
+    /// The error of a wait that the host turned down: the look ends there, ahead of the bound, with lines
+    /// that the drain thread may not have written.
+    pub fn within(&self, bound: Duration) -> io::Result<bool> {
         let began = Instant::now();
         loop {
-            let tally = self.0.tally();
+            let tally = self.counts.tally();
             if tally.written + tally.failed >= tally.taken {
-                return true;
+                return Ok(true);
             }
             if began.elapsed() >= bound {
-                return false;
+                return Ok(false);
             }
-            std::thread::sleep(Duration::from_millis(1));
+            crate::bind::idle(Duration::from_millis(1))?;
         }
     }
+
+    /// Storage for one line of the handoff, as [`Handoff::room`] gives it, for a holder that makes it
+    /// ahead of the moment it wants its last line.
+    pub fn room(&self) -> Vec<u8> {
+        room(self.line_bytes)
+    }
+
+    /// Takes `line` whole or refuses it, as [`Handoff::offer_made`] does, with no call of the allocator,
+    /// and counts it in the handoff's tally either way.
+    ///
+    /// # Errors
+    ///
+    /// As a write to the handoff: `WouldBlock` for a line that found the queue full, `InvalidInput` for an
+    /// empty line and for one longer than the handoff's bound, and `BrokenPipe` once the handoff or its
+    /// drain thread has ended. Nothing of a refused line was taken.
+    pub fn offer_made(&self, line: Vec<u8>) -> io::Result<usize> {
+        let lines = self.lines.upgrade();
+        let (lines, bytes) = (lines.as_deref(), line.len());
+        queued(&self.counts, self.line_bytes, lines, bytes, || Some(line))
+    }
+}
+
+/// Storage for one line of at most `line_bytes` bytes and one byte more, or empty storage where it cannot be
+/// had ([`Handoff::room`]).
+fn room(line_bytes: usize) -> Vec<u8> {
+    let mut room = Vec::new();
+    let _ = room.try_reserve_exact(line_bytes.saturating_add(1));
+    room
+}
+
+/// Queues on `lines` the line of `bytes` bytes that `line` gives, where the line is one the handoff takes,
+/// of `line_bytes` bytes at the most, or refuses it, and counts it in `counts` either way. `line` is called
+/// for a line the handoff would take, and gives `None` where the line's storage cannot be had. `lines` is
+/// `None` once the handoff has ended.
+fn queued(
+    counts: &Counts,
+    line_bytes: usize,
+    lines: Option<&SyncSender<Vec<u8>>>,
+    bytes: usize,
+    line: impl FnOnce() -> Option<Vec<u8>>,
+) -> io::Result<usize> {
+    let refused = |kind: io::ErrorKind| {
+        counts.refused.fetch_add(1, Ordering::AcqRel);
+        Err(kind.into())
+    };
+    if bytes == 0 || bytes > line_bytes {
+        return refused(io::ErrorKind::InvalidInput);
+    }
+    let Some(lines) = lines else {
+        return refused(io::ErrorKind::BrokenPipe);
+    };
+    let Some(line) = line() else {
+        return refused(io::ErrorKind::OutOfMemory);
+    };
+    // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
+    counts.taken.fetch_add(1, Ordering::AcqRel);
+    let kind = match lines.try_send(line) {
+        Ok(()) => return Ok(bytes),
+        Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
+        Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
+    };
+    counts.taken.fetch_sub(1, Ordering::AcqRel);
+    refused(kind)
 }
 
 impl Handoff {
@@ -204,7 +290,7 @@ impl Handoff {
                 }
             })?;
         Ok(Self {
-            lines: Some(sender),
+            lines: Some(Arc::new(sender)),
             counts,
             line_bytes,
             drain: Some(drain),
@@ -217,8 +303,14 @@ impl Handoff {
         self.counts.tally()
     }
 
+    /// A handle for the thread that ends the process behind this handoff's lines (THE LAST LINE NEEDS NO
+    /// MEMORY). It asks the allocator for nothing.
     pub fn drained(&self) -> Drained {
-        Drained(Arc::clone(&self.counts))
+        Drained {
+            counts: Arc::clone(&self.counts),
+            lines: self.lines.as_ref().map_or_else(Weak::new, Arc::downgrade),
+            line_bytes: self.line_bytes,
+        }
     }
 
     /// Takes `line` whole or refuses it, and counts it either way.
@@ -246,9 +338,7 @@ impl Handoff {
     /// takes and is refused as any such line is. A room that cannot be had is empty, and a line written into
     /// it is refused as an empty line is.
     pub(crate) fn room(&self) -> Vec<u8> {
-        let mut room = Vec::new();
-        let _ = room.try_reserve_exact(self.line_bytes.saturating_add(1));
-        room
+        room(self.line_bytes)
     }
 
     /// Takes `line` whole or refuses it, as a write does, and counts it either way. The queue takes the
@@ -262,28 +352,8 @@ impl Handoff {
     /// is called for a line the handoff would take, and gives `None` where the line's storage cannot be
     /// had.
     fn queue(&self, bytes: usize, line: impl FnOnce() -> Option<Vec<u8>>) -> io::Result<usize> {
-        let refused = |kind: io::ErrorKind| {
-            self.counts.refused.fetch_add(1, Ordering::AcqRel);
-            Err(kind.into())
-        };
-        if bytes == 0 || bytes > self.line_bytes {
-            return refused(io::ErrorKind::InvalidInput);
-        }
-        let Some(lines) = &self.lines else {
-            return refused(io::ErrorKind::BrokenPipe);
-        };
-        let Some(line) = line() else {
-            return refused(io::ErrorKind::OutOfMemory);
-        };
-        // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
-        self.counts.taken.fetch_add(1, Ordering::AcqRel);
-        let kind = match lines.try_send(line) {
-            Ok(()) => return Ok(bytes),
-            Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
-            Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
-        };
-        self.counts.taken.fetch_sub(1, Ordering::AcqRel);
-        refused(kind)
+        let lines = self.lines.as_deref();
+        queued(&self.counts, self.line_bytes, lines, bytes, line)
     }
 
     /// Ends the handoff: takes no further line, waits at most `bound` for the drain thread to write the lines
@@ -302,7 +372,8 @@ impl Handoff {
     }
 
     fn end(&mut self, bound: Duration) {
-        // The queue's last sender: the drain thread's loop ends behind the lines the queue holds.
+        // The queue's sender, which is its last but for a `Drained` in the middle of an offer: the drain
+        // thread's loop ends behind the lines the queue holds.
         drop(self.lines.take());
         let Some(drain) = self.drain.take() else {
             return;
