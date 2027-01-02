@@ -98,8 +98,8 @@ use crate::oracle::ownership::Step;
 use crate::oracle::{Inconclusive, Obligation, Preserved, Tenure, Verdict};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
-use crate::storage::owner_fixture::whole_suffix_records;
-use crate::storage::page_coverage::{Withdraw, decode_entries};
+use crate::storage::owner_fixture::{complete_block_records, suffix_blocks, whole_suffix_records};
+use crate::storage::page_coverage::{PageRequest, Withdraw, decode_entries};
 use crate::storage::store::sim::{Arm, Counting, Point, Requests, Shared, hooked};
 use crate::storage::store::{Client, Key, Store, StoreError};
 use crate::storage::store_tests::{client as store_client, shard};
@@ -429,11 +429,13 @@ fn reads_suffix(world: &World, lost: Tenure, n: u8) -> bool {
     }) && (world.a.entries.iter()).any(|entry| entry.key == object_key(n))
 }
 
-/// Whether an independently decodable whole block of `lost`'s suffix on the media holds the record of the removal of
-/// A's captured entry of object `n`. Where [`removal`] ends at the first block that does not read whole, this reads
-/// every block that the shard record names for the suffix, each by itself, and classifies no hole. So a case that takes
-/// a `None` of [`removal`] for a media without the record asks this as well, behind [`reads_suffix`].
-fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
+/// Whether an independently decodable block of `lost`'s suffix on the media holds the whole record of the removal of
+/// A's captured entry of object `n`, also a block that opens or ends inside another record
+/// ([`complete_block_records`]). Where [`removal`] ends at the first block that does not read whole, this searches the
+/// blocks that the shard record names for the suffix, its last one, each by itself up to the first that holds the
+/// record, and classifies no hole. So a case that takes a `None` of [`removal`] for a media without the record asks
+/// this as well, behind [`reads_suffix`].
+pub(super) fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
     assert!(reads_suffix(world, lost, n), "{lost:?}'s own suffix, last");
     let captured = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
     let record = restart_tests::shard_now(&world.records);
@@ -441,22 +443,66 @@ fn removal_anywhere(world: &World, lost: Tenure, n: u8) -> bool {
     let (captured, suffix) = captured.zip(suffix).expect("as `reads_suffix` found");
     (suffix.start..suffix.end).any(|lsn| {
         let block = world.unit(block_unit(lsn));
-        whole_block_records(&block, suffix.session, lsn)
-            .is_some_and(|records| records.contains(&invalidation_of(captured)))
+        complete_block_records((world.shard, suffix.session, lsn), &block)
+            .is_some_and(|(records, _)| records.contains(&invalidation_of(captured)))
     })
 }
 
-/// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
-/// the fence of the successor whose session is `fence`: the stored coverage page first, then the media ([`removal`]).
+/// A block that holds the removal whole shows it, also where the block ends inside a later record or opens inside an
+/// earlier one. A read that gives nothing for such a block would say that the removal never reached the media. The case
+/// lands a block of each kind at one place of the suffix in turn, and never the two together.
+#[test]
+fn a_removal_whole_beside_a_part_of_another_record_is_read_on_the_media() {
+    let (world, _) = super::suffixed(1, super::Suffix::Unwritten, super::Chain::Short);
+    let record = restart_tests::shard_now(&world.records);
+    let suffix = *(record.ancestry.as_slice().last()).expect("premise: a recorded suffix");
+    let (session, lsn) = (suffix.session, suffix.start);
+    let lost = super::tenure_of(session);
+    let captured = |n| {
+        let of = (world.a.entries.iter()).find(|entry| entry.key == object_key(n));
+        of.expect("premise: an entry A captured")
+    };
+    assert_eq!(removal(&world, lost, 4), None, "premise: no block landed");
+    assert!(
+        !removal_anywhere(&world, lost, 4),
+        "premise: no block landed"
+    );
+    let mut records = vec![invalidation_of(captured(1)); 100];
+    records[0] = invalidation_of(captured(4));
+    records[99] = invalidation_of(captured(4));
+    for (at, closes) in [(0, false), (1, true)] {
+        let blocks = suffix_blocks((world.shard, session, lsn - at), 0, &records);
+        let block = &blocks[at as usize][..];
+        assert_eq!(
+            (blocks.len(), whole_block_records(block, session, lsn)),
+            (2, None),
+            "premise: the two blocks share a record"
+        );
+        let held = complete_block_records((world.shard, session, lsn), block);
+        let (held, closed) = held.expect("premise: the block decodes");
+        assert_eq!(
+            closed, closes,
+            "block {at}: whether it ends at a record's end"
+        );
+        world.land(block_unit(lsn), block);
+        assert_eq!(
+            [4, 3].map(|n| removal_anywhere(&world, lost, n)),
+            [true, false],
+            "block {at} holds the removal of object 4 whole and none of object 3: {held:?}"
+        );
+    }
+}
+
+/// Whether the stored coverage page of object `n`, under the fence of the tenure whose session is `fence`, covers the
+/// object's INVALIDATE. It reads the page alone and nothing of the media.
 ///
 /// # Panics
 ///
 /// When the page or its entries do not decode, when it holds another fence or another interval of the key than the
-/// INVALIDATE's, when it does not cover the INVALIDATE and [`reads_suffix`] does not hold or [`removal`] meets no record
-/// where one stands behind the end of its read ([`removal_anywhere`]), and when it covers the INVALIDATE and holds no entry
-/// of its interval: a load omits a version 0 entry for any interval of its key, and [`covers`] tests the INVALIDATE's
-/// interval on a page with entries, and gives true for a saturated page.
-fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
+/// INVALIDATE's, and when it covers the INVALIDATE and holds no entry of its interval: a load omits a version 0 entry
+/// for any interval of its key, and [`covers`] tests the INVALIDATE's interval on a page with entries, and gives true
+/// for a saturated page.
+pub(super) fn covered(world: &World, fence: u64, n: u8) -> bool {
     let entry = (object_key(n), super::interval());
     let page = world.page_key(n);
     let stored = (world.records.0.borrow().current(&page)).map(|item| item.value.clone());
@@ -471,11 +517,24 @@ fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
         other, None,
         "the page holds the INVALIDATE's interval alone"
     );
-    if covers(&stored, fence, &entry) {
-        assert!(
-            held.contains(&entry),
-            "the page holds the INVALIDATE's entry"
-        );
+    let covered = covers(&stored, fence, &entry);
+    assert!(
+        !covered || held.contains(&entry),
+        "the page holds the INVALIDATE's entry"
+    );
+    covered
+}
+
+/// What the INVALIDATE of object `n` that `lost`'s owner never acknowledged left of the entry A captured, behind
+/// the fence of the successor whose session is `fence`: the stored coverage page first ([`covered`]), then the media
+/// ([`removal`]).
+///
+/// # Panics
+///
+/// As [`covered`], and when the page does not cover the INVALIDATE and [`reads_suffix`] does not hold or [`removal`]
+/// meets no record where one stands in the block that ends its read or behind it ([`removal_anywhere`]).
+fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
+    if covered(world, fence, n) {
         return Left::Covered;
     }
     assert!(
@@ -863,6 +922,11 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                 Left::Covered,
                 "{name}: D's fenced page covers C's entry"
             );
+            assert_eq!(
+                c.control.accepted(Operation::Write),
+                0,
+                "{name}: C's device accepted no write, since C fills no object and its removal's record stays in the suffix's open block, which no capture pass seals and no flush takes while the storage's clock stands still"
+            );
             assert!(
                 reads_suffix(world, tenure, n),
                 "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
@@ -1095,7 +1159,7 @@ fn a_successor_whose_device_a_loss_fence_detaches_behind_its_takeover_surfaces_n
 
 /// The cut of an INVALIDATE that C's host is lost at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cut {
+pub(super) enum Cut {
     /// C holds the entry and began no page write.
     Held,
     /// C began the page write and no store request left it.
@@ -1146,6 +1210,45 @@ fn beside_2(world: &World) -> u8 {
     let page = world.page_key(2);
     let other = (1..=OBJECTS).find(|&n| n != 2 && world.page_key(n) == page);
     other.expect("an object whose key lies on object 2's coverage page")
+}
+
+/// Takes C's one held INVALIDATE, whose key lies on the coverage page `page`, to `cut`. Its premise is the cut's own:
+/// the page's commits and its acknowledged replies grow as `cut` states. Returns the page write that [`Cut::Begun`]
+/// began, which no store request left.
+pub(super) fn cut_at(
+    world: &World,
+    c: &mut Serving<'_>,
+    page: Key,
+    cut: Cut,
+    name: &str,
+) -> Option<PageRequest> {
+    let (before, mut begun) = (counts(&world.records, page), None);
+    let mut client = store_client(&world.records);
+    let grown = match cut {
+        Cut::Held => (0, 0),
+        Cut::Begun => {
+            let now = c.time();
+            begun = c.owner.cover_begin(None, now).expect("C's fence stands");
+            assert!(begun.is_some(), "{name}: C begins the page write");
+            (0, 0)
+        }
+        Cut::Unknown => {
+            world.records.schedule(Arm::Timeout { commit: true });
+            assert_eq!(cover(c, &mut client), (Ok(()), 0), "{name}");
+            (1, 0)
+        }
+        Cut::Taken | Cut::Acknowledged => {
+            assert_eq!(cover(c, &mut client), (Ok(()), 1), "{name}");
+            (1, 1)
+        }
+    };
+    let after = (before.0 + grown.0, before.1 + grown.1);
+    assert_eq!(
+        counts(&world.records, page),
+        after,
+        "{name}: the page's commits and acknowledged replies"
+    );
+    begun
 }
 
 /// As [`lost_at`], with an INVALIDATE of the object [`beside_2`] draws, which C takes to `beside` ahead of its hold of
@@ -1206,32 +1309,7 @@ fn lost_beside(
             c.capture_pass();
             c.run_until_quiet();
         }
-        let before = counts(&world.records, page);
-        let mut begun = None;
-        let grown = match cut {
-            Cut::Held => (0, 0),
-            Cut::Begun => {
-                let now = c.time();
-                begun = c.owner.cover_begin(None, now).expect("C's fence stands");
-                assert!(begun.is_some(), "{name}: C begins the page write");
-                (0, 0)
-            }
-            Cut::Unknown => {
-                world.records.schedule(Arm::Timeout { commit: true });
-                assert_eq!(cover(c, &mut client), (Ok(()), 0), "{name}");
-                (1, 0)
-            }
-            Cut::Taken | Cut::Acknowledged => {
-                assert_eq!(cover(c, &mut client), (Ok(()), 1), "{name}");
-                (1, 1)
-            }
-        };
-        let after = (before.0 + grown.0, before.1 + grown.1);
-        assert_eq!(
-            counts(&world.records, page),
-            after,
-            "{name}: the page's commits and acknowledged replies"
-        );
+        let begun = cut_at(world, c, page, cut, &name);
         let writes = c.control.accepted(Operation::Write);
         assert_eq!(
             writes,
@@ -1241,6 +1319,26 @@ fn lost_beside(
         assert!(
             reads_suffix(world, c.tenure, n),
             "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
+        );
+        // `removal_anywhere` takes a removal beside a part of another record too. The block that lands here reads whole
+        // and holds the one removal alone.
+        let landed_of = written.then_some(if landed { n } else { other });
+        let expected = landed_of.map(|n| {
+            let captured = (world.a.entries.iter()).filter(|entry| entry.key == object_key(n));
+            captured.map(invalidation_of).collect::<Vec<_>>()
+        });
+        let record = restart_tests::shard_now(&world.records);
+        let suffix = *(record.ancestry.as_slice().last()).expect("as `reads_suffix` found");
+        let first = world.unit(block_unit(suffix.start));
+        assert_eq!(
+            whole_block_records(&first, suffix.session, suffix.start),
+            expected,
+            "{name}: the first block of C's suffix reads whole and holds the landed removal alone, or never landed"
+        );
+        assert_eq!(
+            removal_anywhere(world, c.tenure, other),
+            landed_of == Some(other),
+            "{name}: some block of C's suffix holds the record of object {other}'s removal or none does"
         );
         assert_eq!(
             removal(world, c.tenure, n).is_some(),

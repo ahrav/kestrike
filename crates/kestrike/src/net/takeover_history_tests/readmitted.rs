@@ -611,6 +611,11 @@ fn successor(
         assert!(d.fill(world, *n), "premise: D publishes fill {n}");
     }
     if let Some((n, last)) = row.invalidate {
+        let served = &tenured.sweeps[0].hits;
+        assert!(
+            served.contains(&(n, first(n).0)),
+            "premise: D's load holds object {n} and D serves it ahead of its INVALIDATE: {served:?}"
+        );
         let held = hold_to(d, n, last);
         assert!(held.is_ok(), "premise: D holds the INVALIDATE: {held:?}");
         let mut client = store_client(&world.records);
@@ -879,7 +884,8 @@ fn line(row: Row, shown: &Shown) -> String {
 const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 const UNDETACHED: &str =
     "the closed end leaves this loss where C's commands still land behind its mark";
-const UNSERVED: &str = "a retained entry outside every damage set was never served after host loss";
+pub(super) const UNSERVED: &str =
+    "a retained entry outside every damage set was never served after host loss";
 /// The ownership monitor's rule for a command of a deposed tenure that the device completed with success.
 pub(super) const DEPOSED: &str =
     "a deposed tenure's medium command, accepted after its successor's fence, succeeded";

@@ -806,6 +806,37 @@ pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
 }
 
+/// The records that `block`, the bytes of one unit, holds complete as delta block `lsn` of `session` in `shard`'s
+/// suffix, and whether the block ends at a record's end. `None` when the bytes do not decode as that block. A part of a
+/// record whose rest lies in another block gives no record and hides none beside it.
+///
+/// It takes a block written under [`BlockWrite::Atomic`](super::device::BlockWrite::Atomic) alone. A valid block written
+/// under `Sealed` gives `None`, whatever records it holds, so over a device of that form this read shows no absence.
+///
+/// Over `Atomic` blocks, a case that says that a record stands in no block of the media asks this read of each block:
+/// [`whole_block_records`](super::warm_sim::whole_block_records) gives nothing for a block that opens or ends inside a
+/// record, whatever complete records the block holds.
+pub(crate) fn complete_block_records(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    block: &[u8],
+) -> Option<(Vec<super::warm_sim::SuffixRecord>, bool)> {
+    use super::recovery::delta::{Assembler, Block, decode};
+    let expected = Block {
+        shard,
+        session,
+        lsn,
+    };
+    let parts = decode(Crc32c::detect(), expected, session, block, Vec::new()).ok()?;
+    let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+    let (mut assembler, mut records) = (Assembler::default(), Vec::new());
+    // Behind a reset the assembler drops the parts of a record that an earlier block opened.
+    assembler.reset();
+    for part in parts {
+        records.extend(super::recovery::delta_tests::fed(&mut assembler, part).ok()?);
+    }
+    Some((records, closed))
+}
+
 pub(crate) fn sweep_owed(storage: &Storage<TestPlatform>) -> usize {
     let owed = &storage.live_pool().unwrap().sweep_owed;
     owed.load(std::sync::atomic::Ordering::Relaxed)
