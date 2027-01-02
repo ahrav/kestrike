@@ -16,6 +16,7 @@ use super::end::Stated;
 use super::left::adopting;
 use super::node::{host_class, node_of, node_opened};
 use super::notes::NOTE;
+use super::own_node::made;
 use super::raw::Raw;
 use crate::storage::warm_cycle;
 
@@ -136,6 +137,8 @@ pub(in super::super) fn characterized(table: Table, var: &dyn Fn(&str) -> Option
         fio: &admission.fio,
         fio_sha256: &admission.fio_sha256,
         rdev: admission.node.rdev,
+        make: &made,
+        owner: 0,
         node: &|| node_of(&admission.host, named, &node_opened),
         childless: &|clock| adopted.childless(clock),
         boot: &admission.boot,

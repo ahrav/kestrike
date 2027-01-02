@@ -44,7 +44,7 @@ const CALLS: [(&str, &str); 13] = [
 ];
 
 /// The places where the copy departs from the kind's driver to cure a fault of it, each with the kind's text and the text here. The kind's driver keeps them while its files are sealed.
-const CURED: [(&str, &str); 46] = [
+const CURED: [(&str, &str); 51] = [
     // The run starts fio's program and the tools as root by their paths and writes in the state directory, so no other account may put another entry there.
     (
         "settled(&inputs.state, 0)?;",
@@ -66,7 +66,7 @@ const CURED: [(&str, &str); 46] = [
     // The name that the mark's removal takes is free ahead of the run.
     (
         "custody_begun(&self.held(), self.boot, true)",
-        "self.aside_free()?; custody_begun(&self.held(), self.boot, true)",
+        "self.aside_free()?; let state = (self.inputs.state.as_path(), self.sealing); let node = OwnNode::made_by(self.make, state, self.owner, self.rdev)?; custody_begun(&self.held(), self.boot, true)",
     ),
     // The removal of the mark by hand is offered at the state path, and a refusal under the mark is claimed for it, so only where that path is read to name the locked directory.
     (
@@ -196,7 +196,10 @@ const CURED: [(&str, &str); 46] = [
         "let named = (admission.serial.as_str(), admission.namespace.as_str());",
         "let named = (admission.node.serial.as_str(), admission.namespace.as_str());",
     ),
-    ("rdev: admission.rdev,", "rdev: admission.node.rdev,"),
+    (
+        "rdev: admission.rdev,",
+        "rdev: admission.node.rdev, make: &made, owner: 0,",
+    ),
     // `RECORD` states the depth of the raw rates beside them.
     (
         "sums, workload: sealed,",
@@ -248,6 +251,27 @@ const CURED: [(&str, &str); 46] = [
     (
         r#"refused("a path that leads through no procfs mount")"#,
         r#"refused("a path that leads through no procfs mount and that the walk for one follows to its end, with every level read and at most 40 links",)"#,
+    ),
+    // The writer is handed a node of the run's own, whose number no other device takes while the run holds the admitted one, and not the caller's name, which can lead to another device by the writer's open.
+    (
+        "(&self, clock: &mut dyn FnMut() -> Option<u64>) -> Result<Collected, Stopped>",
+        "(&self, node: &OwnNode, clock: &mut dyn FnMut() -> Option<u64>) -> Result<Collected, Stopped>",
+    ),
+    (
+        r#""--device".as_ref(), inputs.device.as_os_str(),"#,
+        r#""--device".as_ref(), node.handed().as_os_str(),"#,
+    ),
+    (
+        "[fio, &inputs.device, &job, &output]",
+        "[fio, node.handed(), &job, &output]",
+    ),
+    (
+        "let collected = self.collected(clock);",
+        "let collected = node_removed(self.collected(&node, clock), node);",
+    ),
+    (
+        r#""node": inputs.device,"#,
+        r#""node": inputs.device, "handed": inputs.state.join(OWN_NODE),"#,
     ),
     // The number's attribute is read as the serial's is, over zeroed records and with the root held open.
     (
@@ -327,7 +351,7 @@ const PROBED: [(&str, &str); 6] = [
 ];
 
 /// The items that the cures and the table add, and the functions that read an end, a run or the lock for another file: the kind's files have none of them.
-const ADDED: [&str; 36] = [
+const ADDED: [&str; 44] = [
     "KERNEL_OWNED",
     "kernel_owned",
     "level",
@@ -364,6 +388,14 @@ const ADDED: [&str; 36] = [
     "raw_depth",
     "host_class",
     "wall_us",
+    "OWN_NODE",
+    "STANDS",
+    "nodev",
+    "made",
+    "OwnNode::made_by",
+    "OwnNode::handed",
+    "OwnNode::removed",
+    "node_removed",
 ];
 
 /// The operator's texts that are written anew and compared with no text of the kind: the note names no case and no ids and states what the cures ask of the operator, and the three others say what lifts a mark by who wrote it and when its write failed.
@@ -480,6 +512,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         ("left.rs", include_str!("left.rs"), &[]),
         ("node.rs", node, &[DRIVER, KIND_START]),
         ("notes.rs", include_str!("notes.rs"), &[DRIVER]),
+        ("own_node.rs", include_str!("own_node.rs"), &[]),
         ("pinned.rs", include_str!("pinned.rs"), &[]),
         ("probe.rs", include_str!("probe.rs"), &[CELL]),
         ("raw.rs", include_str!("raw.rs"), &[DRIVER]),
@@ -507,6 +540,7 @@ fn each_function_of_the_driver_is_the_io2_kind_s_but_for_the_listed_calls() {
         "admission_tests.rs",
         "cell_form.rs",
         "forms_tests.rs",
+        "own_node_tests.rs",
         "run_tests.rs",
         "stand_in.rs",
     ]);

@@ -63,7 +63,7 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
             "--workload",
             "SEALED",
             "--device",
-            "@ROOT@/node",
+            "@STATE@/cell-raw-node",
             "--fio",
             "@ROOT@/fio",
             "--job",
@@ -88,6 +88,111 @@ fn both_tools_are_handed_the_words_of_their_commands_in_order() {
         ]
     );
     assert_eq!(ran.words[0][3], ran.words[1][3], "one copy of the workload");
+}
+
+/// The writer's own open reaches the device that the admission holds, whatever the caller's name leads to by then. Behind the admission of the case the node of another volume takes that name, and the look behind the writing finds the first volume there again, so nothing but what the writer was handed keeps its writes off the other. A node of the case is a file that holds its number.
+#[test]
+fn the_writer_reaches_the_held_device_whatever_the_caller_s_name_leads_to() {
+    let ran = StandIn::WHOLE.entered(TABLE, |state| {
+        let device = state.parent().expect("the scratch directory").join("node");
+        std::fs::write(device, "66306").unwrap();
+    });
+    let ran = ran.unwrap_or_else(|(why, _)| panic!("{why}"));
+    assert_eq!(ran.reached, "66305", "the number of the held node");
+    assert_eq!(ran.exit, 0);
+    // `RECORD` states the caller's name and the one that the writer was handed.
+    let device = &record(&ran)["device"];
+    for (member, end) in [("node", "/node"), ("handed", "/state/cell-raw-node")] {
+        let stated = device[member].as_str().expect("a path");
+        assert!(stated.ends_with(end), "{member}: {stated}");
+    }
+}
+
+/// A run that gets no node of its own is refused ahead of its mark and of every tool: where the making fails, and where an entry stands at the node's name, as one that a killed run left. That entry stays, and no caller's name is handed out in its place.
+#[test]
+fn a_run_that_gets_no_node_of_its_own_writes_nothing() {
+    let unmade = StandIn {
+        make: |_, _| Err("no node".to_owned()),
+        ..StandIn::WHOLE
+    };
+    let Err((why, left)) = unmade.entered(TABLE, |_| ()) else {
+        panic!("a run with no node");
+    };
+    assert_eq!(why, "KESTRIKE_CELL_STATE: cell-raw-node: no node");
+    assert_eq!(left, ["bind.lock"]);
+    let ran = StandIn::WHOLE.entered(TABLE, |state| {
+        std::fs::write(state.join("cell-raw-node"), "another's").unwrap();
+    });
+    let Err((why, left)) = ran else {
+        panic!("a run over another's node");
+    };
+    let stands = "KESTRIKE_CELL_STATE: cell-raw-node: it stands in the state directory";
+    assert!(why.starts_with(stands), "{why}");
+    assert_eq!(left, ["bind.lock", "cell-raw-node"]);
+}
+
+/// The run's own node leaves at every end: behind a `fio-run` that failed, a judge that failed and a run that held. One that cannot be removed ends a run that held with exit 1, no line and the reason in the cut, and it stands behind the reason of a run that did not hold. In the place of the node the case puts a directory, which no removal of a file takes.
+#[test]
+fn the_run_s_own_node_leaves_at_every_end_or_the_run_says_that_it_stays() {
+    let whole = StandIn::WHOLE;
+    let node = "cell-raw-node".to_owned();
+    for exits in [(0, 0), (1, 0), (0, 3)] {
+        let ran = StandIn { exits, ..whole }.ran(TABLE);
+        assert!(!ran.left.contains(&node), "{exits:?}: {:?}", ran.left);
+    }
+    let late = r#"mv "$dir/state/cell-raw-node" "$dir/gone" && mkdir "$dir/state/cell-raw-node""#;
+    let stays = "the run's own node cell-raw-node was not removed from the state directory: ";
+    for (exits, cut) in [
+        ((0, 0), stays.to_owned()),
+        ((1, 0), format!("measure-judge fio-run exited 1; {stays}")),
+    ] {
+        let ran = StandIn {
+            exits,
+            late,
+            ..whole
+        }
+        .ran(TABLE);
+        let record = record(&ran);
+        let stated = record["cut"].as_str().expect("a cut");
+        assert!(stated.starts_with(&cut), "{stated}");
+        assert_eq!(ran.exit, 1, "{stated}");
+        assert!(tagged_lines(&ran.printed, "MEASURE").is_empty(), "{stated}");
+        assert!(ran.left.contains(&node), "premise: {stated}");
+    }
+}
+
+/// The receipt names the run's own node, which the writer was handed. One that names the caller's is of another call, and is refused as a receipt of another device is.
+#[test]
+fn a_receipt_that_names_the_caller_s_node_is_refused() {
+    let ran = StandIn {
+        late: r#"set -- "$1" "$2" "$3" "$4" "$5" "$dir/node" "$7" "$8" "$9" "${10}" "${11}" "${12}" "${13}" "${14}""#,
+        ..StandIn::WHOLE
+    }
+    .ran(TABLE);
+    let receipt = ran.receipt.as_deref().expect("a receipt");
+    assert!(receipt.contains("/node\""), "premise: {receipt}");
+    let record = record(&ran);
+    let refused = "the receipt names another device than the block node of the probed volume";
+    assert_eq!((&record["cut"], ran.exit), (&json!(refused), 1));
+    assert!(tagged_lines(&ran.printed, "MEASURE").is_empty());
+}
+
+/// The receipt states the number of the node that the writer held, and the run holds it to the number of the node that it holds itself. Here the writer reaches the node of another volume at the name it was handed: the run is cut with no line, though both tools exit 0 and the caller's name passes its look.
+#[test]
+fn a_receipt_with_another_device_number_is_refused() {
+    let ran = StandIn {
+        make: |at, rdev| {
+            let standing = (StandIn::WHOLE.make)(at, rdev)?;
+            std::fs::write(at, "66306").expect("the other number");
+            Ok(standing)
+        },
+        ..StandIn::WHOLE
+    }
+    .ran(TABLE);
+    assert_eq!(ran.reached, "66306", "premise: the other volume");
+    let refused = "the receipt names another device than the block node of the probed volume";
+    assert_eq!((&record(&ran)["cut"], ran.exit), (&json!(refused), 1));
+    assert!(tagged_lines(&ran.printed, "MEASURE").is_empty());
 }
 
 /// A whole run prints a line for each row of the table, in its order, and `RECORD` behind them as its last line, and exits 0. Its mark holds the boot's id when `fio-run` starts and leaves behind it. Two ids of one raw figure carry equal figures. The rate is the recorded one times 273,022 over 274,432, each figure rounded down, and `RECORD` states both forms. It states the digests of the recorded output and of the receipt that `fio-run` wrote.

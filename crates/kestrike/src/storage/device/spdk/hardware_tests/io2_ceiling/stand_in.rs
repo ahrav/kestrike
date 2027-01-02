@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use super::super::cell::binding::{self, BOOT, OwnerLock};
+use super::super::cell::commands::own_euid;
 use super::super::cell::inputs::Inputs;
 use super::super::cell::measure::clock_us;
 use super::super::cell::state;
@@ -14,6 +15,7 @@ use super::admission_tests::variables;
 use super::conversion::{Table, table_admitted};
 use super::driver::lines_written;
 use super::end::Stated;
+use super::own_node::Standing;
 use super::raw::Raw;
 use super::sums::Sums;
 
@@ -49,6 +51,8 @@ pub(in super::super) struct StandIn {
     pub(super) childless: fn(Clock<'_>) -> Result<(), String>,
     /// The driver's look at the node's name behind `fio-run`.
     pub(super) node: fn() -> Result<u64, String>,
+    /// What makes the run's own node. No process but root makes a device node, so the stand-in makes a file that holds the number and reads it back as such a node.
+    pub(super) make: fn(&Path, u64) -> Result<Standing, String>,
 }
 
 /// What a run over the stand-in left.
@@ -60,6 +64,8 @@ pub(in super::super) struct Ran {
     pub(in super::super) words: Vec<Vec<String>>,
     /// The receipt that `fio-run` wrote, or nothing where it wrote none.
     pub(super) receipt: Option<String>,
+    /// What `fio-run` read at the name that it was handed as its device, which its receipt states as the device's number, or nothing where no file stood there.
+    pub(super) reached: String,
     /// Whether the end of the writers is proven.
     pub(super) proven: bool,
     /// The run's mark as it stood when `fio-run` started, and as it stands in the locked directory behind the run.
@@ -77,9 +83,17 @@ impl StandIn {
         late: ":",
         childless: |_| Ok(()),
         node: || Ok(NODE),
+        make: |at, rdev| {
+            std::fs::write(at, rdev.to_string()).expect("the file for the node");
+            Ok(Standing {
+                mode: libc::S_IFBLK | 0o600,
+                rdev,
+                owner: own_euid(),
+            })
+        },
     };
 
-    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` ends with exit 9 where a name it is to write is not one of a run's own in the state directory, so no other word of a run is opened for writing. It keeps a copy of the run's mark, and writes the job text, the recorded output and a receipt of what it was handed and of [`WORD`], in the form of the tool's own. The tools' judge takes no such receipt with that output: among other things, the job text is not the one that the workload derives, and the recorded output names `/dev/made` where the receipt names [`WORD`] and states another workload's digest in its jobs. The stand-in's `fio` makes none of those checks: it ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise. A step of the script that fails ends it with exit 9 as well.
+    /// The stand-in's text, a shell script that takes the tools' words. `fio-run` ends with exit 9 where a name it is to write is not one of a run's own in the state directory, so no other word of a run is opened for writing. It keeps a copy of the run's mark and of what stands at the device's name, and writes the job text, the recorded output and a receipt of what it was handed and of [`WORD`], in the form of the tool's own. The tools' judge takes no such receipt with that output: among other things, the job text is not the one that the workload derives, and the recorded output names `/dev/made` where the receipt names [`WORD`] and states another workload's digest in its jobs. The stand-in's `fio` makes none of those checks: it ends with exit 9 where its output is not the recorded one or its receipt is not the one `fio-run` wrote, and prints the recorded lines with their changed 90th percentile otherwise. A step of the script that fails ends it with exit 9 as well.
     fn script(self, dir: &Path) -> String {
         let dir = dir.to_str().expect("a path in UTF-8");
         let dir = dir.replace('\'', r"'\''");
@@ -94,6 +108,8 @@ fio-run)
     case "$made" in "$dir"/state/cell-raw-*) ;; *) exit 9 ;; esac
   done
   cat "$dir/state/cell-unstopped" > "$dir/marked" && echo '[prefill]' > "${{10}}" || exit 9
+  reached=$(cat "$6" 2> /dev/null)
+  printf '%s' "$reached" > "$dir/reached" || exit 9
   cat "$dir/output" > "${{12}}" || exit 9
   workload=$(digest "$4") && job=$(digest "${{10}}") && output=$(digest "${{12}}") || exit 9
   {{
@@ -103,7 +119,7 @@ fio-run)
   cat > "${{14}}" << END || exit 9
 {{"form": 1, "workload_sha256": "$workload", "job_sha256": "$job",
 "arguments": ["$8", "--filename={WORD}", "--size=1073741824", "--output-format=json", "--output=${{12}}", "${{10}}"],
-"device": {{"path": "$6", "word": "{WORD}", "dev": 5, "ino": 77, "rdev": {NODE}, "type": "{device}", "length": 1073745920}},
+"device": {{"path": "$6", "word": "{WORD}", "dev": 5, "ino": 77, "rdev": $reached, "type": "{device}", "length": 1073745920}},
 "output_sha256": "$output", "status": 0}}
 END
   cp "${{14}}" "$dir/receipt" || exit 9
@@ -173,6 +189,8 @@ esac
             fio: &dir.path().join("fio"),
             fio_sha256: &sha256_of(b""),
             rdev: NODE,
+            make: &self.make,
+            owner: own_euid(),
             node: &self.node,
             childless: &self.childless,
             boot: BOOT,
@@ -221,6 +239,7 @@ esac
             proven,
             marked: text(&dir.path().join("marked")),
             receipt: text(&dir.path().join("receipt")),
+            reached: text(&dir.path().join("reached")).unwrap_or_default(),
             kept,
             left,
         })

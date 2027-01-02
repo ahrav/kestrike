@@ -19,7 +19,8 @@ use super::notes::{
     FIO_LEFT_NOTE, LIMIT_NOTE, MOVED_NOTE, UNNAMED_NOTE, UNOWNED_NOTE, UNPROVEN, UNSTOPPED_NOTE,
     UNWRITTEN_NOTE,
 };
-use super::raw::{Collected, Raw, Stopped, Writer};
+use super::own_node::{OWN_NODE, OwnNode};
+use super::raw::{Collected, Raw, Stopped, Writer, node_removed};
 
 /// The entry of the state directory that marks an unproven stop.
 const MARK: &str = "cell-unstopped";
@@ -74,6 +75,7 @@ impl Raw<'_> {
             "working": {"requests_per_second": stated.rate},
             "device": {
                 "node": inputs.device,
+                "handed": inputs.state.join(OWN_NODE),
                 "serial": stated.serial,
                 "rdev": self.rdev,
                 "length": stated.length,
@@ -87,7 +89,7 @@ impl Raw<'_> {
     ///
     /// # Errors
     ///
-    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot, one that holds no boot's id, which is refused in every boot, or one that cannot be read; an entry at one of the four names that `fio-run` makes, or at the name that the mark's removal takes; and a mark that could not be installed, which the refusal says stays where its removal did not complete either, though it may or may not stand then. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
+    /// A refusal ahead of the first tool, by the variable it names: a mark of this boot, one that holds no boot's id, which is refused in every boot, or one that cannot be read; an entry at one of the four names that `fio-run` makes, or at the name that the mark's removal takes; the run's own node, where [`OwnNode::made_by`] gives none; and a mark that could not be installed, which the refusal says stays where its removal did not complete either, though it may or may not stand then. `fio-run` refuses such a name with an exit that is not told from a fio left running, so the names are looked up ahead of the mark.
     pub(super) fn run(
         &self,
         stated: &Stated<'_>,
@@ -107,9 +109,12 @@ impl Raw<'_> {
             return Err(format!("KESTRIKE_CELL_CYCLE: {name}: {stands}"));
         }
         self.aside_free()?;
+        let state = (self.inputs.state.as_path(), self.sealing);
+        // The node leaves with this value, also where the mark's install refuses the run.
+        let node = OwnNode::made_by(self.make, state, self.owner, self.rdev)?;
         custody_begun(&self.held(), self.boot, true)
             .map_err(|refused| format!("KESTRIKE_CELL_DEVICE: {}", refused.why()))?;
-        let collected = self.collected(clock);
+        let collected = node_removed(self.collected(&node, clock), node);
         let proven = proven(&collected);
         Ok((
             self.finished(stated, collected, clock, load, &|collected| {

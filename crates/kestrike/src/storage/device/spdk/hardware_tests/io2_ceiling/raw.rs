@@ -16,6 +16,7 @@ use super::super::cell::tools::{
 };
 use super::conversion::Table;
 use super::fio::executable_sha256;
+use super::own_node::{Make, OwnNode};
 use super::receipt::receipt_bound;
 use super::sums::Sums;
 
@@ -41,8 +42,11 @@ pub(super) struct Raw<'r> {
     pub(super) fio: &'r Path,
     /// The digest of fio's file at the admission, which the file is held to again behind `fio-run`. The two reads do not pin the image that ran between them.
     pub(super) fio_sha256: &'r str,
-    /// The device number of the volume's node, which the admission holds open to the run's end and the receipt's device is held to.
+    /// The device number of the volume's node, which the admission holds open to the run's end. The run's own node is made with it, and the receipt's device is held to it.
     pub(super) rdev: u64,
+    /// What makes the run's own node, and the owner that the state directory and that node have to have.
+    pub(super) make: Make<'r>,
+    pub(super) owner: u32,
     /// The admission's check of the node, made again behind `fio-run`.
     pub(super) node: &'r dyn Fn() -> Result<u64, String>,
     /// The wait behind an exit 0 of `fio-run` for each process that it left. An `Err` says that one can live on. An `Ok` stands for the writers' end only in a process that adopted what is left ahead of the run.
@@ -119,6 +123,21 @@ impl Stopped {
     }
 }
 
+/// What the two tool runs left, behind the removal of `node`, the run's own. A removal that failed ends a run that held, and stands behind the reason of one that did not.
+pub(super) fn node_removed(
+    collected: Result<Collected, Stopped>,
+    node: OwnNode,
+) -> Result<Collected, Stopped> {
+    match (collected, node.removed()) {
+        (collected, Ok(())) => collected,
+        (Ok(_), Err(stays)) => Err(Stopped::behind_exit_0(stays)),
+        (Err(Stopped { why, writer }), Err(stays)) => Err(Stopped {
+            why: format!("{why}; {stays}"),
+            writer,
+        }),
+    }
+}
+
 impl Raw<'_> {
     /// The names of the run's three files.
     pub(super) fn names(&self) -> [String; 3] {
@@ -144,9 +163,10 @@ impl Raw<'_> {
         }
     }
 
-    /// The two tool runs and the checks around them. Behind an exit 0 of `fio-run`, in this order: no process that it left runs; the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path, the three files and the `.part` file beside the receipt unchanged until the command has returned and every fio of the run has exited.
+    /// The two tool runs and the checks around them. `fio-run` is handed `node`, the run's own node, as its device, and the receipt has to name it. Behind an exit 0 of `fio-run`, in this order: no process that it left runs; the state path still names the locked directory and the tools their sealed image; the node and fio's file are the ones admitted; and the receipt is of this run's bytes, device and names. `fio-run` takes its three names and the node's by the state path, since it refuses a path through a descriptor's link, and everything else goes through the lock's descriptor: the operator keeps the state path, the three files, the run's own node and the `.part` file beside the receipt unchanged until the command has returned and every fio of the run has exited.
     pub(super) fn collected(
         &self,
+        node: &OwnNode,
         clock: &mut dyn FnMut() -> Option<u64>,
     ) -> Result<Collected, Stopped> {
         let (inputs, limit_us) = (self.inputs, self.limit_us);
@@ -184,7 +204,7 @@ impl Raw<'_> {
             "--workload".as_ref(),
             workload.as_os_str(),
             "--device".as_ref(),
-            inputs.device.as_os_str(),
+            node.handed().as_os_str(),
             "--fio".as_ref(),
             fio.as_os_str(),
             "--job".as_ref(),
@@ -243,7 +263,7 @@ impl Raw<'_> {
             &receipt_read,
             (self.workload.sha256(), &job_sha256, ran.sha256()),
             self.rdev,
-            [fio, &inputs.device, &job, &output],
+            [fio, node.handed(), &job, &output],
         )
         .map_err(Stopped::behind_exit_0)?;
         let stated = Pinned::of(&receipt_read)

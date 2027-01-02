@@ -364,7 +364,7 @@ fn a_number_that_passes_to_another_volume_ahead_of_the_hold_is_refused() {
         under(checked);
         opened.set(false);
         let open = |path: &Path, admits: &dyn Fn((u64, bool)) -> bool| {
-            assert_eq!(path, node, "the node that fio-run is handed");
+            assert_eq!(path, node, "the node at the device's name");
             if !admits((number, true)) {
                 return None;
             }

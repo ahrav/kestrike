@@ -19,6 +19,8 @@ mod held;
 mod left;
 mod node;
 mod notes;
+mod own_node;
+mod own_node_tests;
 mod pinned;
 mod probe;
 mod raw;

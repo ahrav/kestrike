@@ -1,6 +1,6 @@
 //! The volume and its kernel node.
 //!
-//! - PROBED-NODE: the node a run hands `fio-run` is, at the check, a block device of the number and the serial that the kernel shows for the volume the probe read. `fio-run` opens the name again, so the check prevents no write to a node put there behind it.
+//! - PROBED-NODE: the node at the device's name is, at the check, a block device of the number and the serial that the kernel shows for the volume the probe read. The name can lead to another node behind the check, so no writer is handed it: `own_node.rs` makes the one that `fio-run` opens.
 //! - HELD-NUMBER: an admitted run holds that node open until it ends, and the kernel gives the number of a device that is held open to no other device. So a number that equals the held one behind the admission is the probed volume's, in the receipt as at the name.
 
 use std::ffi::OsStr;
