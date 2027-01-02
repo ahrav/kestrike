@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "s2-nvme-acceptance-atomic-unit",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "s2-nvme-acceptance-atomic-unit",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/acceptance_tests.rs": "dd82cc4ea8bcda1db822cfc7dab6c611f76c097dd898312d709545f3e35094f5"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::device::acceptance_tests::a_sealed_verdict_holds_a_derived_unit_of_whole_512_byte_sectors_below_4096_bytes ... ok"
+  },
+  "run": {
+    "started": "2027-01-02T00:36:55Z",
+    "seconds": 28.41,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
+  }
+}

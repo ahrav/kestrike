@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i6-nvme-warm-behind-a-power-cut",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-nvme-warm-behind-a-power-cut",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs": "8d484f9e65fd1cecd0e499ff7963f1077ec0b074e3623ed50bafc963d0e1bdbc"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_behind_a_power_cut_opens_warm_with_every_durable_object_and_no_operator FAILED: nvme, landing 0: the start behind the cut loses an object whose insert was durable"
+  },
+  "run": {
+    "started": "2027-01-02T00:49:34Z",
+    "seconds": 324.31,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
+  }
+}

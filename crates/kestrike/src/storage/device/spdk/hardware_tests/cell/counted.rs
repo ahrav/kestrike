@@ -384,6 +384,9 @@ impl Seated {
 }
 
 impl Several {
+    /// Reads the words of a run of several owners, and `None` where one owner runs.
+    ///
+    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
     fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
         let reader = Reader(var);
         let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
@@ -424,8 +427,10 @@ impl Several {
         });
         let absolute = |name: &str| {
             let path = PathBuf::from(reader.text(name)?);
-            let whole = path.is_absolute() && path.file_name().is_some();
-            let rule = "an absolute path that ends in a name";
+            let upward = |part| part == std::path::Component::ParentDir;
+            let named = path.is_absolute() && path.file_name().is_some();
+            let whole = named && !path.components().any(upward);
+            let rule = "an absolute path that ends in a name and holds no .. component";
             whole
                 .then_some(path.clone())
                 .ok_or_else(|| refused(name, &path.display().to_string(), rule))
@@ -437,10 +442,16 @@ impl Several {
                 return Err(refused(WATCH, &watch, WATCHERS_RULE));
             }
         }
+        let (state, record) = (absolute(OWNERS_STATE)?, absolute(OWNERS_RECORD)?);
+        let cell = reader.set("STATE")?;
+        let cell = cell.map(|text| Reader::absolute("STATE", text)).transpose()?;
+        let inside = (cell.iter().chain([&state])).any(|dir| record.starts_with(dir));
+        let rule = "a path neither in nor below that of STATE or of OWNERS_STATE";
+        Reader::held(OWNERS_RECORD, record.display(), rule, !inside)?;
         Ok(Some(Self {
-            state: absolute(OWNERS_STATE)?,
+            state,
             seats,
-            record: absolute(OWNERS_RECORD)?,
+            record,
         }))
     }
 }

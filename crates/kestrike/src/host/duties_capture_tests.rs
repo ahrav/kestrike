@@ -370,7 +370,7 @@ impl<'k> GetRun<'k> {
 }
 
 /// The kind of `pass` and of its unit command, for the per-turn transition check.
-fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
+pub(super) fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     match pass {
         Pass::Idle => (0, None),
         Pass::Walking { .. } => (1, None),

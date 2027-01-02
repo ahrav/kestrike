@@ -1,20 +1,46 @@
+//! Runs of one volume's owner in sequence, each started with the label of the last exit and beside the agent of its
+//! host. The fixture works the schedule of the starts from the product's own backoff
+//! ([`Policy::backoff_us`]); the supervisor's core does not run here. A case can give the named standby's agent too,
+//! which turns behind each turn of the owner's, over its heartbeats. The fixture answers that agent's open probe
+//! round for two probers.
+//!
+//! Limits of the cases with a standby:
+//!
+//! - A nomination is a message of the standby's agent. No case runs the takeover it would start.
+//! - A case whose restart parks runs past the first nomination, to the end of the park.
+//! - The two answers are both a declared failure and arrive in one turn. No probe packet is sent and no quorum is
+//!   delayed.
+//! - The two agents read two placement maps of one directory version. The owner's puts every host in one partition;
+//!   the standby's gives each prober a partition of its own.
+//! - No case shows the order in which a deployed host starts its processes, a real loop over the owner's lock, or
+//!   the program that writes the host-local record.
+
 use super::*;
-use crate::failover::report::alarm_tests::{Deltas, catalog, controls, evaluate};
-use crate::failover::report::{HeldShape, HostState, Members, RecoveryCheck, VolumeEntry};
+use crate::failover::detect::host::Revalidated;
+use crate::failover::detect::tests::DECLARED;
+use crate::failover::report::alarm_tests::{catalog, report_rows_over};
+use crate::failover::report::{
+    BuildIdentity, HeldShape, HostReport, Members, RecoveryCheck, VolumeEntry,
+};
+use crate::failover::restart::Local;
+use crate::host::agent_composed_tests::{Standby, TURN_US, agent_turning_each, beats_to, resync};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::storage::warm_sim::on_case_threads;
 
-const STEP_US: u64 = 250_000;
+/// One detector window of the standby's agent ([`agent_turning_each`]), so that agent closes each window observed.
+const STEP_US: u64 = TURN_US;
 
+/// One report of the watched agent: the bytes it sealed at `at_us`, and the report the production reader decodes.
 struct Sealed {
     at_us: u64,
-    host: HostState,
-    entries: Vec<VolumeEntry>,
+    bytes: Vec<u8>,
+    report: HostReport,
 }
 
 impl Sealed {
     fn own(&self) -> Option<&VolumeEntry> {
-        self.entries.iter().find(|entry| entry.shard == shard())
+        let mut entries = self.report.entries.iter();
+        entries.find(|entry| entry.shard == shard())
     }
 }
 
@@ -25,18 +51,31 @@ struct Watcher {
     records: [ShardRecord; 1],
     now: u64,
     reports: Vec<Sealed>,
+    /// Each status the owner's agent took, by the time of its turn.
+    took: Vec<(u64, Phase)>,
     unhealthy_at: Option<u64>,
+    /// C, the named standby, whose agent turns behind each turn of the owner's where a case gives one.
+    standby: Option<Standby>,
+    /// The first nomination that C's agent sent, by the time of its turn.
+    nominated: Option<(u64, Revalidated)>,
 }
 
 impl Watcher {
+    /// Watches `world`'s owner by an agent that seals each `period_us` and reports the build
+    /// [`NEW`](crate::failover::rollout::tests::NEW), the target of a restart that a rollout fixture admits.
     fn over(world: &World, period_us: u64) -> Self {
         let own = shard_now(&world.store).owner;
+        let (writer, build, instance) = reporting(own, period_us);
+        let build = BuildIdentity {
+            digest: Some(crate::failover::rollout::tests::NEW),
+            ..build
+        };
         let agent = Agent::new(
             (&HostGate::qualified(), &Source::INITIAL),
             (own, boot_of(own), 1_000),
             watch_bounds(),
             keys(own),
-            reporting(own, period_us),
+            (writer, build, instance),
         )
         .unwrap();
         Self {
@@ -46,11 +85,16 @@ impl Watcher {
             records: [shard_now(&world.store)],
             now: 0,
             reports: Vec::new(),
+            took: Vec::new(),
             unhealthy_at: None,
+            standby: None,
+            nominated: None,
         }
     }
 
     fn turn(&mut self, statuses: &[Status]) {
+        let taken = statuses.iter().map(|status| (self.now, status.phase));
+        self.took.extend(taken);
         let records = self.records;
         let synced = Synced {
             records: &records,
@@ -68,12 +112,19 @@ impl Watcher {
         if !self.agent.healthy(self.now) {
             self.unhealthy_at.get_or_insert(self.now);
         }
-        if let Some(report) = out.report {
-            let report = Reader::default().accept(&report, reader_key).unwrap();
+        if let Some(standby) = &mut self.standby {
+            (standby.inbound.borrow_mut()).extend(beats_to(&out, c_host()));
+            standby.turn(self.now);
+            if let Some(witness) = standby.link.inbox.nomination() {
+                self.nominated.get_or_insert((self.now, witness));
+            }
+        }
+        if let Some(bytes) = out.report {
+            let report = Reader::default().accept(&bytes, reader_key).unwrap();
             self.reports.push(Sealed {
                 at_us: self.now,
-                host: report.host,
-                entries: report.entries.clone(),
+                bytes,
+                report,
             });
         }
     }
@@ -85,6 +136,17 @@ impl Watcher {
             self.turn(&[]);
         }
         self.now = end;
+    }
+
+    /// Gives both agents the shard record that the store holds. An agent that refuses it fails the case, and so does a
+    /// message that C's agent sends at this turn of its own, which no link takes.
+    fn resync(&mut self) {
+        self.records = [shard_now(&self.store)];
+        self.turn(&[]);
+        if let Some(standby) = &mut self.standby {
+            let sent = resync(&mut standby.agent, &self.store, self.now).messages;
+            assert!(sent.is_empty(), "C's agent sends at a sync: {sent:?}");
+        }
     }
 }
 
@@ -99,24 +161,9 @@ fn policy() -> Policy {
     Policy::new(terms, None).unwrap()
 }
 
+/// Each report row that fires over `reports`, read as the agent sealed them, with its count of firings.
 fn fired(reports: &[Sealed]) -> Vec<(String, usize)> {
-    let steps: Vec<controls::Step> = (reports.iter())
-        .map(|report| controls::Step::Report {
-            host: 1,
-            state: Box::new(report.host),
-            entries: report.entries.clone(),
-        })
-        .collect();
-    let (inputs, refused) = controls::sealed(&steps);
-    assert_eq!(refused, []);
-    let catalog = catalog();
-    (catalog["rows"].as_array().unwrap().iter())
-        .filter(|row| row["source"] == "report")
-        .filter_map(|row| {
-            let count = evaluate(row, &inputs, Deltas::ResetAware).len();
-            (count > 0).then(|| (row["id"].as_str().unwrap().to_owned(), count))
-        })
-        .collect()
+    report_rows_over(reports.iter().map(|sealed| (sealed.at_us, &sealed.report)))
 }
 
 #[derive(Clone)]
@@ -187,6 +234,20 @@ fn faults() -> Vec<Fault> {
     ]
 }
 
+/// The calls of one view period of a park, each one status period. A park ends behind its second period, at 90 s.
+const PERIOD_CALLS: u32 = 45;
+
+/// What a run left.
+struct End {
+    open: Opening,
+    /// How the run's park ended, where it parked.
+    left: Option<Exit>,
+    /// The run's [`Ran::events`].
+    events: Vec<&'static str>,
+    /// The watcher's time as the run returned.
+    at_us: u64,
+}
+
 struct Sequence {
     watcher: Rc<RefCell<Watcher>>,
     link: &'static Link,
@@ -197,6 +258,13 @@ struct Sequence {
     refused: u32,
     sours: bool,
     moves: bool,
+    /// What each run reads in place of its host-local record.
+    refusal: Option<Local>,
+    /// The watcher's time at which a run that serves is stopped. Each serving turn ahead of it is one status period
+    /// long and gives both agents the store's record. `None` stops a run at its first one.
+    serves_to_us: Option<u64>,
+    /// The last run's end.
+    end: Option<End>,
 }
 
 impl Sequence {
@@ -211,6 +279,9 @@ impl Sequence {
             refused: 0,
             sours: false,
             moves: false,
+            refusal: None,
+            serves_to_us: None,
+            end: None,
         }
     }
 
@@ -228,7 +299,24 @@ impl Sequence {
             }
         };
         let (connecting, reading) = (take.clone(), take.clone());
+        let parking = Rc::clone(&self.watcher);
+        let mut park = move || {
+            take();
+            parking.borrow_mut().pass(STATUS_US);
+        };
         let mut connecting = Some(connecting);
+        let (stop, serving) = (AtomicBool::new(false), Rc::clone(&self.watcher));
+        let stopping = &stop;
+        let serves = self.serves_to_us.map(|until| {
+            Box::new(move |_| {
+                let mut watcher = serving.borrow_mut();
+                watcher.resync();
+                watcher.pass(STATUS_US);
+                stopping.store(watcher.now >= until, Ordering::Release);
+                None
+            }) as Box<dyn FnMut(Open) -> Option<Exit>>
+        });
+        let status_us = serves.as_ref().map_or(STATUS_US, |_| 1);
         let (store, moves) = (world.store.clone(), self.moves);
         let drive = Drive {
             short: Box::new(move || {
@@ -246,6 +334,15 @@ impl Sequence {
             }),
             reading: Box::new(move |_, _, _| reading()),
             recovery: self.recovery,
+            records: self.refusal.map(refusing),
+            hooked: serves,
+            word: Some(&stop),
+            serving: Serving {
+                status_us: Some(status_us),
+                ..linked()
+            },
+            park: &mut park,
+            park_calls: PERIOD_CALLS,
             entered: fault.is_none(),
             clock: match self.sours {
                 true => Box::new(SourClock),
@@ -261,6 +358,12 @@ impl Sequence {
             assert_eq!(part.check, Some(fault.check), "run {}", self.runs);
         }
         self.recovery = ran.status;
+        self.end = Some(End {
+            open: ending.open,
+            left: ending.left,
+            events: ran.events,
+            at_us: self.watcher.borrow().now,
+        });
         self.label = Some(Label::from(&ending.exit));
         let last: Vec<Status> = link.status.take().into_iter().collect();
         let mut watcher = self.watcher.borrow_mut();
@@ -292,6 +395,37 @@ fn held_by_c() -> World {
     World {
         registry: shared_table(held),
         ..World::warm(false)
+    }
+}
+
+/// The warm volume behind a full registrant table: C holds the reservation, each other row stands under the key of
+/// an attach that ended, and no row is the owner's.
+fn full_without_the_own_pair() -> World {
+    use crate::failover::identity::Exhid;
+    use crate::failover::records::{AttachmentEvent, attachment_key};
+    let world = World::warm(false);
+    let mut rows = vec![registrant(c_pair(), 1, true)];
+    rewrite_volume(&world.store, |volume| {
+        for at in 1..8 {
+            let seq = volume.next;
+            volume.next += 1;
+            volume.events.push(AttachmentEvent {
+                seq,
+                kind: EventKind::Ended,
+                host: host(500 + u64::from(at)),
+                era: ERA,
+                instance: Some(instance_of(host(500 + u64::from(at)))),
+            });
+            let pair = Pair {
+                exhid: Exhid::new([0x70 + at; 16]).unwrap(),
+                key: attachment_key(seq).unwrap(),
+            };
+            rows.push(registrant(pair, 1 + u16::from(at), false));
+        }
+    });
+    World {
+        registry: shared_table(rows),
+        ..world
     }
 }
 
@@ -353,7 +487,7 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                     );
                     let mut attempts = Vec::new();
                     for report in &watcher.reports[first..] {
-                        let own: Vec<_> = (report.entries.iter())
+                        let own: Vec<_> = (report.report.entries.iter())
                             .filter(|entry| entry.shard == shard())
                             .collect();
                         assert_eq!(own.len(), 1, "{tag}: one entry of the shard a report");
@@ -361,7 +495,8 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
                         assert_eq!(entry.held_shape(), Some(fault.shape), "{tag}");
                         assert_eq!(entry.recovery.check, Some(fault.check), "{tag}");
                         let missing = Members::Known { used: 1, limit: 1 };
-                        assert_eq!(report.host.producer_missing, missing, "{tag}");
+                        let read = report.report.host.producer_missing;
+                        assert_eq!(read, missing, "{tag}");
                         attempts.push(entry.recovery.attempts.unwrap());
                     }
                     assert!(attempts.is_sorted(), "{tag}: {attempts:?}");
@@ -382,6 +517,121 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
             }
         }
     });
+}
+
+/// A restart that the lineage arm refuses at a full registrant table, ahead of its bump, from the restart to each
+/// reader of its reports. Two runs of the incarnation refuse with no Register among the device's commands and no
+/// bump, the hand-over gives the agent each run's last status, and the agent seals each: the report behind the
+/// first run counts one attempt and the one behind the second counts two. Each such report holds one entry of the
+/// shard, at the tenure `(3, 8)` of the record at `E = 4`, and counts the host's one owned role missing.
+///
+/// Every reader below takes the reports that the agent sealed. The alarm evaluator reads each decoded report, and
+/// the page `hold-recorded-holder` fires once, on route `device`. The planner takes the sealed bytes through the
+/// loop's own intake, one loop over the whole stream: each tick behind a refusal names the blocker
+/// `DeviceFailureHold` and the status class `blocked`. A loop whose first report of the host is the first refusal names
+/// both as well. The grader reads the last decoded report in the place of the zone fixture's for that host, and a
+/// restart that a rollout admitted over the record, to the build that the reports name, grades `RestartRefused`. The
+/// reports of the same agent from ahead of the first refusal, which hold no entry of the shard, give no blocker, the
+/// class `silent` and an inconclusive grade.
+#[test]
+fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_report() {
+    use crate::failover::report::Recovery;
+    use crate::failover::report::status::Class;
+    use crate::failover::rollout::{ActionKind, Grade, Reason, grade, tests as zone};
+    use crate::failover::zone_loop::status::{Blocker, ShardState};
+    use crate::failover::zone_loop::tests::deploy::ticked_behind;
+    let full = Fault {
+        name: "a full table",
+        arm: no_fault,
+        refused: None,
+        check: RecoveryCheck::RecordedHolder,
+        shape: HeldShape::Lineage,
+        page: "hold-recorded-holder",
+    };
+    let world = full_without_the_own_pair();
+    let read = shard_now(&world.store);
+    let mut sequence = Sequence::over(&world, SECOND_US);
+    for attempts in [1, 2] {
+        let exit = sequence.run(&world, Some(&full), SECOND_US);
+        assert!(matches!(exit, Exit::Held { .. }), "{exit:?}");
+        let watcher = sequence.watcher.borrow();
+        let report = &watcher.reports.last().expect("a sealed report").report;
+        let [entry] = report.entries[..] else {
+            panic!("run {attempts}: one entry: {:?}", report.entries);
+        };
+        let (generation, epoch) = entry.tenure.expect("the entry's tenure");
+        assert_eq!((generation.get(), epoch.get()), (3, 8), "run {attempts}");
+        let part = Recovery {
+            kind: Some(RecoveryKind::Lineage),
+            outcome: Some(RecoveryOutcome::Refused),
+            check: Some(RecoveryCheck::RecordedHolder),
+            next: Some(RecoveryNext::Hold),
+            store: None,
+            attempts: Some(attempts),
+            age_us: None,
+        };
+        let unaged = Recovery {
+            age_us: None,
+            ..entry.recovery
+        };
+        assert_eq!(unaged, part, "run {attempts}");
+        let missing = Members::Known { used: 1, limit: 1 };
+        assert_eq!(report.host.producer_missing, missing, "run {attempts}");
+    }
+    assert_eq!(commands(&world.registry), ["report", "report"]);
+    assert_eq!(shard_now(&world.store), read, "no bump");
+
+    let reports = sequence.done().reports;
+    let pages = [
+        ("hold-recorded-holder".to_owned(), 1),
+        ("producer-missing".to_owned(), 1),
+    ];
+    assert_eq!(fired(&reports), pages);
+    let catalog = catalog();
+    let mut rows = catalog["rows"].as_array().unwrap().iter();
+    let row = rows.find(|row| row["id"] == "hold-recorded-holder");
+    assert_eq!(row.unwrap()["route"], "device");
+
+    let first = reports.iter().position(|report| report.own().is_some());
+    let (ahead, behind) = reports.split_at(first.expect("a report holds the entry"));
+    let planned = |reports: &[Sealed]| -> Vec<_> {
+        let bytes: Vec<_> = reports.iter().map(|sealed| sealed.bytes.clone()).collect();
+        let ticks = ticked_behind(&read, &bytes);
+        let rows = ticks.iter().map(|tick| {
+            let rows = &tick.survey.status().shards;
+            let at = rows.iter().position(|row| row.shard == read.shard).unwrap();
+            (rows[at].state, rows[at].blocker, tick.classes[at])
+        });
+        rows.collect()
+    };
+    let silent = (ShardState::Protected, None, Class::Silent);
+    let blocker = Some(Blocker::DeviceFailureHold);
+    let held = (ShardState::Protected, blocker, Class::Blocked);
+    let expected = [vec![silent; ahead.len()], vec![held; behind.len()]].concat();
+    assert!(!ahead.is_empty(), "premise: a report ahead of the refusal");
+    assert_eq!(planned(&reports), expected, "one loop over the stream");
+    let fresh = planned(behind);
+    assert_eq!(fresh.last(), Some(&held), "a loop that starts at a refusal");
+
+    let (mut around, _, restart) = super::drop_record::restart_admitted(read);
+    let ActionKind::Restart { digest, .. } = restart.kind else {
+        panic!("a restart: {restart:?}");
+    };
+    let on_target = |sealed: &Sealed| sealed.report.host.build.digest == Some(digest);
+    assert!(reports.iter().all(on_target), "the admitted build reports");
+    around.later(20);
+    let mut graded = |sealed: &Sealed| {
+        let mut observation = around.observation();
+        let mut hosts = observation.hosts.iter_mut();
+        let own = hosts.find(|fact| fact.host == read.owner);
+        own.expect("the owner's host").report = Some(&sealed.report);
+        grade(&restart, &observation, &zone::bounds())
+    };
+    assert_eq!(
+        graded(behind.last().unwrap()),
+        Grade::Unhealthy(Reason::RestartRefused)
+    );
+    assert_eq!(graded(ahead.last().unwrap()), Grade::Inconclusive);
 }
 
 #[test]
@@ -591,4 +841,167 @@ fn a_bring_up_held_on_a_refused_warm_load_fires_load_refused_once_through_the_la
         ];
         assert_eq!(fired(&watcher.reports), expected, "{standby}");
     }
+}
+
+/// The host-local record of the warm volume's owner, whose read at the restart's second step returns `refusal`.
+fn refusing(refusal: Local) -> fresh_tests::Records {
+    let record = crate::failover::assignment_tests::record();
+    fresh_tests::refusing(&fresh_tests::Log::default(), record, refusal)
+}
+
+/// The warm volume and the runs of its owner, whose reads of its host-local record return `refusal` where one is
+/// given, beside the agent of C, the named standby.
+fn beside_its_standby(refusal: Option<Local>) -> (World, Sequence) {
+    let world = warm();
+    let record = shard_now(&world.store);
+    assert_eq!(record.standby, Some(c_host()), "premise: the warm world");
+    let mut sequence = Sequence::over(&world, SECOND_US);
+    sequence.refusal = refusal;
+    let mut standby = Standby::new(&world.store);
+    standby.agent = agent_turning_each(c_host(), &world.store);
+    standby.reading = DECLARED;
+    sequence.watcher.borrow_mut().standby = Some(standby);
+    (world, sequence)
+}
+
+fn assert_untouched(world: &World) {
+    assert_eq!(
+        (shard_now(&world.store).attempts, commands(&world.registry)),
+        (4, vec![]),
+        "no bump and no reservation command"
+    );
+}
+
+/// C's agent sent its first nomination at `at_us`, for this shard's tenure `read`, and it had not expired then.
+fn assert_nominated(watcher: &Watcher, at_us: u64, read: Target) {
+    let (at, witness) = watcher.nominated.expect("C's agent nominates C");
+    assert_eq!((at, witness.shard, witness.target), (at_us, shard(), read));
+    assert!(witness.until_us > at, "{witness:?} sent at {at}");
+}
+
+/// A restart that reads its host-local record unreadable ends `Rerun(Records)`: it neither parks, bumps the shard
+/// record nor issues a reservation command, so its caller can start it again. The case starts it eleven times on the
+/// schedule of the product's backoff. No start serves, so the host reads healthy until the first start that comes
+/// more than one restart grace behind the first. That is the eleventh, at 63 s; the tenth comes at 55 s.
+/// `under_the_supervisor_s_backoff_the_bit_turns_at_the_first_start_more_than_one_grace_behind_the_first` drives the
+/// supervisor's core over the same schedule.
+///
+/// C's agent nominates C at 63.5 s. The first heartbeat that reports the host unhealthy is of the step behind that
+/// start, at 63.1 s. The windows that close at 63.2, 63.3 and 63.4 s hold such heartbeats alone, which makes the
+/// failure declared at the last. The answers to that window's probe arrive in the next step, from two partitions.
+#[test]
+fn a_restart_whose_local_record_is_unreadable_reruns_and_its_standby_is_nominated_past_the_grace() {
+    let (world, mut sequence) = beside_its_standby(Some(Local::Unreadable));
+    let read = Target::of(&shard_now(&world.store));
+    let mut starts = Vec::new();
+    for at in 0..11 {
+        starts.push(sequence.watcher.borrow().now);
+        let exit = sequence.run(&world, None, 0);
+        let end = sequence.end.take().expect("the run's end");
+        assert_eq!(
+            (exit, end.left),
+            (Exit::Rerun(Rerun::Records), None),
+            "start {at} reruns with no park"
+        );
+    }
+    assert_untouched(&world);
+    let watcher = sequence.done();
+    let expected = [0, 1, 3, 7, 15, 23, 31, 39, 47, 55, 63].map(|at| at * SECOND_US);
+    assert_eq!(starts, expected, "the backoffs of 1, 2, 4 and then 8 s");
+    assert_eq!(watcher.unhealthy_at, Some(63_000_000));
+    assert_nominated(&watcher, 63_500_000, read);
+}
+
+/// One restart refused by `refusal` that ends with `exit` at the tenure it read, and parks to its stop at 90 s. It
+/// bumps nothing, issues no reservation command, and publishes nothing behind the `Starting` status that the agent
+/// takes at 0. The host therefore reads unhealthy at the first step past the restart grace, 60.1 s. The heartbeat of
+/// that step reports it, the windows that close at 60.2, 60.3 and 60.4 s make the failure declared, and C's agent
+/// nominates C in the step that brings the probers' answers, 60.5 s.
+fn parks_silent(refusal: Local, exit: impl Fn(Target) -> Exit) {
+    let (world, mut sequence) = beside_its_standby(Some(refusal));
+    let read = Target::of(&shard_now(&world.store));
+    let ended = sequence.run(&world, None, 0);
+    let end = sequence.end.take().expect("the run's end");
+    assert_eq!((ended, end.left), (exit(read), Some(Exit::Stopped)));
+    assert_untouched(&world);
+    let watcher = sequence.done();
+    assert_eq!(
+        (&watcher.took[..], end.at_us),
+        (&[(0, Phase::Starting)][..], 90_000_000),
+        "one status at 0, none behind it, and a park to its stop"
+    );
+    assert_eq!(watcher.unhealthy_at, Some(60_100_000));
+    assert_nominated(&watcher, 60_500_000, read);
+}
+
+/// The cases' control that the scene can nominate a standby: an absent record parks the restart as refused.
+#[test]
+fn a_restart_whose_local_record_is_absent_parks_silent_and_its_standby_is_nominated() {
+    let check = restart::Check::Local(Local::Absent);
+    let exit = |_| Exit::Refused(Refusal::Restart(check.clone()));
+    parks_silent(Local::Absent, exit);
+}
+
+/// A retained refusal parks the restart on its request to retire, for which the park publishes no status. The named
+/// standby is nominated for the volume whose owner asked to retire.
+#[test]
+fn a_restart_whose_local_record_is_retained_parks_silent_and_its_standby_is_nominated() {
+    parks_silent(Local::Retained, Exit::Retire);
+}
+
+/// The restart beside its standby with no refusal, which is stopped at `serves_to_us`, or at its first serving turn where
+/// none is given: it bumps to attempt 5, opens warm at epoch 10 and turns its serving loop between the report of its open
+/// and its stop. Returns the world and the watcher, whose time stands at the end of the backoff behind the stop.
+fn serves_beside_its_standby(serves_to_us: Option<u64>) -> (World, Watcher) {
+    let (world, mut sequence) = beside_its_standby(None);
+    sequence.serves_to_us = serves_to_us;
+    let exit = sequence.run(&world, None, 0);
+    let mut end = sequence.end.take().expect("the run's end");
+    let Opening::Warm(_, epoch) = end.open else {
+        panic!("the open ended {:?}", end.open);
+    };
+    assert_eq!((exit, end.left, epoch.get()), (Exit::Stopped, None, 10));
+    end.events.dedup();
+    assert_eq!(end.events, ["told", "turn", "stop", "lane"]);
+    assert_eq!(shard_now(&world.store).attempts, 5);
+    assert_eq!(
+        commands(&world.registry)[..3],
+        ["report", "preempt", "report"]
+    );
+    (world, sequence.done())
+}
+
+/// The cases' control that the record and the two agents serve: with no refusal the same restart bumps to attempt 5,
+/// opens warm at epoch 10 and turns its serving loop between the report of its open and its stop. The fixture would answer
+/// the probes of C's agent with a failure in both of its runs:
+///
+/// - Stopped at its first serving turn, with C's agent still on the record of attempt 4. In the second behind the stop
+///   the host reads healthy, and C's agent nominates nobody.
+/// - Served for 65 s, while both agents sync the bumped record, and its host's agent takes a serving status past the
+///   restart grace: the host reads healthy, and C's agent nominates nobody. Behind its stop the owner is silent, and C's
+///   agent nominates C for the tenure of attempt 5, so it took that target at a sync.
+#[test]
+fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() {
+    let (_, stopped) = serves_beside_its_standby(None);
+    assert_eq!((stopped.unhealthy_at, stopped.nominated), (None, None));
+
+    let (world, mut watcher) = serves_beside_its_standby(Some(65 * SECOND_US));
+    let served = |(_, phase): &&(u64, Phase)| *phase == Phase::Serving;
+    let last = watcher.took.iter().rfind(served);
+    assert!(
+        last.is_some_and(|(at, _)| *at > RESTART_GRACE_US),
+        "premise: the owner's agent takes a serving status past the grace: {last:?}"
+    );
+    assert_eq!((watcher.unhealthy_at, watcher.nominated), (None, None));
+    watcher.pass(2 * RESTART_GRACE_US);
+    let (_, witness) = watcher
+        .nominated
+        .expect("C's agent nominates C behind the stop");
+    let record = shard_now(&world.store);
+    let bumped = Target {
+        generation: record.generation,
+        owner: record.owner,
+        attempts: 5,
+    };
+    assert_eq!((witness.shard, witness.target), (shard(), bumped));
 }

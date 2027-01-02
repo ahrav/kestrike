@@ -19,14 +19,15 @@ use std::time::Duration;
 use super::binder::BindError;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_NETDEV, Fixture, INSTANCE, RELEASE, TRACER, VOLUME, held_at_opens,
-    hold_readers, hold_ring, inotify_premise, listened_behind_opens, make_fifo, mountinfo, release,
-    ring_info, temp_base, tmpfs_or_temp_dir,
+    hold_readers, hold_ring, inotify_premise, listened_behind_opens, make_fifo, mountinfo, not_run,
+    release, ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
 use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ, Try, walk_label};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
+use super::replay_control::ahead_of;
 use super::rings::Kernel;
 use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
@@ -7077,8 +7078,8 @@ fn export_bases() -> Vec<PathBuf> {
     }
 }
 
-/// What a case of the export fixture reports where no base holds the fixture.
-const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "not run: neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
+/// The reason a case of the export fixture gives [`not_run`] where no base holds the fixture.
+const NO_BASE_HOLDS_THE_EXPORT_FIXTURE: &str = "neither the scratch base nor `/dev/shm` lists its entries in an order the export fixture can be built on";
 
 /// Runs `check` under the first of `bases` that holds its fixture, up to five times there, and returns the first run that `placed` what the case needs placed. A run answers `None` where the file system under its base cannot hold the fixture, which is fixed for the base, so the first run under a base decides: the next base is then taken, and the answer is `None` where no base holds the fixture.
 ///
@@ -7141,7 +7142,7 @@ fn an_rnbd_export_that_moves_from_a_partition_to_the_namespace_during_the_check_
         |check| check.moved_inside && check.namespace_at.is_some_and(|at| at < 100),
         "premise: in five tries each change to the namespace fell inside a reading, the namespace's export before its position, and the change back fell between the walk's start and the next reading",
     ) else {
-        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        not_run(NO_BASE_HOLDS_THE_EXPORT_FIXTURE);
         return;
     };
     assert_eq!(
@@ -7160,7 +7161,7 @@ fn an_rnbd_export_of_a_partition_that_stays_during_the_check_is_in_use() {
         |check| check.moved_inside,
         "premise: in five tries the marks fell where the changes fall",
     ) else {
-        eprintln!("{NO_BASE_HOLDS_THE_EXPORT_FIXTURE}");
+        not_run(NO_BASE_HOLDS_THE_EXPORT_FIXTURE);
         return;
     };
     assert_eq!(check.checked, Err(IdentityError::InUse(check.partition)),);
@@ -7495,6 +7496,42 @@ fn within_five_seconds<T: Send + 'static>(
     }
     reader.join().unwrap();
     answer.expect("the read returned within five seconds")
+}
+
+/// The look for a controller reads each attribute of its namespace and of its PCI function as a regular file, up to
+/// the bound of an attribute. A file one byte over the bound is unreadable, though it states the value ahead of
+/// blanks, and one at the bound reads. A plain read to the end of the file takes both.
+#[test]
+fn an_attribute_over_its_bound_is_unreadable_to_the_look_and_one_at_it_reads() {
+    let namespace = |attribute| ("class/nvme/nvme1/nvme1n1", attribute);
+    let function = |attribute| ("bus/pci/devices/0000:00:1f.0", attribute);
+    let unread = IdentityError::KindPci {
+        kind: DeviceKind::Ebs,
+        read: None,
+    };
+    for ((directory, attribute), refusal) in [
+        (namespace("nsid"), IdentityError::Attribute("nsid")),
+        (namespace("size"), IdentityError::Attribute("size")),
+        (
+            namespace("queue/logical_block_size"),
+            IdentityError::Attribute("queue/logical_block_size"),
+        ),
+        (function("vendor"), unread.clone()),
+        (function("device"), unread),
+    ] {
+        let fixture = Fixture::new(4096);
+        let file = fixture.host.sys.join(directory).join(attribute);
+        let stated = fs::read_to_string(&file).unwrap();
+        let stated = stated.trim();
+        let resolved = |bytes: usize| {
+            let blanks = " ".repeat(bytes - stated.len());
+            fs::write(&file, format!("{stated}{blanks}")).unwrap();
+            let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+            found.map(drop)
+        };
+        assert_eq!(resolved(65_537), Err(refusal), "{attribute} over the bound");
+        assert_eq!(resolved(65_536), Ok(()), "{attribute} at the bound");
+    }
 }
 
 #[test]
@@ -11339,37 +11376,28 @@ fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
     assert!(!Host::names_opened(&listing, &at_open), "another directory");
 }
 
-/// The FIFO lets the writer rename the listing after the scan opens the final serial but before it reads the
-/// mismatching value.
+/// The listing is renamed after the scan opens the final serial but before it reads the mismatching value.
 #[test]
 fn a_listing_moved_away_during_its_scan_is_unverifiable() {
     for moved in [false, true] {
         let fixture = Fixture::new(4096);
         let listing = fixture.host.sys.join("class/nvme");
         fs::remove_dir_all(listing.join("nvme0")).unwrap();
-        let serial = listing.join("nvme1/serial");
-        make_fifo(&serial);
-        let away = fixture.host.sys.join("class/nvme-away");
-        let unblock = serial.clone();
-        let writer = thread::spawn(move || {
-            for _ in 0..500 {
-                let mut open = OpenOptions::new();
-                open.write(true).custom_flags(libc::O_NONBLOCK);
-                if let Ok(mut sink) = open.open(&serial) {
-                    if moved {
-                        fs::rename(&listing, &away).unwrap();
-                    }
-                    return io::Write::write_all(&mut sink, b"vol0cccccccccccccccc\n").is_ok();
-                }
-                thread::sleep(Duration::from_millis(10));
+        fs::write(listing.join("nvme1/serial"), "vol0cccccccccccccccc\n").unwrap();
+        let (from, away) = (listing.clone(), fixture.host.sys.join("class/nvme-away"));
+        let opened = ahead_of("identityField", move || {
+            if moved {
+                fs::rename(&from, &away).unwrap();
             }
-            false
         });
-        let host = fixture.host.clone();
-        let found = within_five_seconds(&unblock, move || {
-            host.resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"))
-        });
-        assert!(writer.join().unwrap(), "the scan opened the serial");
+        let request = DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb");
+        let found = fixture.host.resolve(&request);
+        drop(opened);
+        assert_eq!(
+            listing.exists(),
+            !moved,
+            "premise: the scan opened the serial"
+        );
         let expected = match moved {
             true => IdentityError::Unverifiable("controllers"),
             false => IdentityError::NotFound,
@@ -11386,6 +11414,9 @@ fn a_listing_that_reads_and_denies_a_search_inside_it_answers_by_its_entries() {
     // Root can bypass the directory search permission that the test relies on.
     // SAFETY: `geteuid` has no caller-side preconditions.
     if unsafe { libc::geteuid() } == 0 {
+        not_run(
+            "root searches a directory whatever its mode, so no lookup inside the listing is denied",
+        );
         return;
     }
     let fixture = Fixture::new(4096);

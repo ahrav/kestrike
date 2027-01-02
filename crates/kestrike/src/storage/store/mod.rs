@@ -18,7 +18,7 @@ mod watermark;
 #[cfg(test)]
 mod watermark_presence_tests;
 #[cfg(test)]
-test_module! { mod watermark_tests; }
+mod watermark_tests;
 
 pub(crate) use client::Naming;
 #[cfg(test)]
@@ -41,8 +41,8 @@ pub(crate) use watermark::FORMAT as WATERMARK_FORMAT;
 pub(crate) use watermark::LOAD_LIMIT;
 pub(crate) use watermark::READS as WATERMARK_READS;
 #[cfg(test)]
-pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED};
+pub(crate) use watermark::{DECODED, OWNER_ERRNO, READ_ERRNO, SIZED, in_own_group};
 pub use watermark::{
     FileLog, LogReading, Regression, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
-pub(crate) use watermark::{Linked, unshared};
+pub(crate) use watermark::{Linked, private, unshared};

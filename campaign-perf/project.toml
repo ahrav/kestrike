@@ -16,7 +16,7 @@ env_pass = [
 ]
 
 [judge]
-version = 9
+version = 10
 isolation = "declared"
 
 [tools.cargo]

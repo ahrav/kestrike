@@ -8,6 +8,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::facts::bytes_within;
 use crate::fixtures::{close, drained};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths;
@@ -155,7 +156,9 @@ fn held(
 }
 
 /// The text by which one marker holds the host, or none for a marker of another boot or of a group that
-/// holds no memory, which is removed.
+/// holds no memory, which is removed. The marker is read through [`marker_bytes`], so its open waits
+/// for no writer of a FIFO; a marker that gives no bytes, or bytes that are no record, holds the host
+/// as unreadable.
 fn judged(
     marker: &Path,
     current: Option<&Text>,
@@ -163,7 +166,7 @@ fn judged(
     boot: &Path,
 ) -> Result<Option<Text>, CustodyError> {
     let text = &Text::from_os(marker.as_os_str());
-    let read = read_closed(marker).ok().and_then(|bytes| {
+    let read = marker_bytes(marker).and_then(|bytes| {
         let content = String::from_utf8(bytes).ok()?;
         let Value::Object(record) = json::parse(&content).ok()? else {
             return None;
@@ -260,8 +263,37 @@ pub(super) fn pure(path: &Path) -> PathBuf {
     )))
 }
 
+/// The most bytes of a custody marker that the lane's tools accept. The census's reader takes one
+/// byte more to decide, and a longer marker reads as one that cannot be read, which holds the
+/// host. A supervisor's sentinel has a bound of its own, below this one, in the marker's module.
+/// A marker is one JSON record: names of the lane's or the controller's for a case, a custody
+/// text, the boot identity, a process group and one member for each process of that group, a pid
+/// with its start time. The bound stands far above the markers of the lane's own cases: the
+/// names of a case and a custody text take some hundreds of bytes, and a member some twenty. No
+/// writer holds a record to the bound: the marker's writer holds a record to the depth its reader
+/// takes and to no length, and a group's marker lists every member recorded, so the marker of a
+/// group of tens of thousands of processes passes the bound and holds the host as one that
+/// cannot be read. The number is the lane's for its own listing of a case, and a guard of the
+/// census's memory, not a model of a marker: a case that runs as the lane's user can write a file
+/// of any length at a marker's name, and the census reads it while a sweep or the fault
+/// controller holds the host's reservation.
+pub(super) const MARKER_BYTES: usize = 1 << 20;
+
+/// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The read
+/// goes through the host module's bounded reader, [`bytes_within`], which opens by the crate's
+/// opener, reads one byte past [`MARKER_BYTES`] and checks its close: a case that runs as the
+/// lane's user can leave a FIFO at a marker's name, and a plain open of it would hold the census
+/// until a writer came. A sweep takes the census at its reservation and the fault controller at
+/// its admission, each under no deadline. A path that holds no entry, an entry that is no regular
+/// file, a marker longer than the bound, an error of the opener, a failed read and a failed
+/// close each give none.
+fn marker_bytes(path: &Path) -> Option<Vec<u8>> {
+    bytes_within(path, MARKER_BYTES).ok().flatten()
+}
+
 /// The whole file at `path`, read through one descriptor that is closed once before its bytes are
-/// given; a failed close fails the read.
+/// given; a failed close fails the read. The open is a plain one: the boot identity and the records
+/// of the process table are read through it, which a host's callers name under the kernel's `/proc`.
 fn read_closed(path: &Path) -> io::Result<Vec<u8>> {
     drained(File::open(path)?, close)
 }

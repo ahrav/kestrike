@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-ended-fill-keeps-its-accepted-writes",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-ended-fill-keeps-its-accepted-writes",
+      "--job",
+      "workspace",
+      "--record",
+      "fill-end-disposes-then-departs-under-revocation-and-loss"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/writable_tests.rs": "e5f85f2757bbcbbf88443fb446b2ea89dca9e292e5b3d7986159e5ca93c546cd",
+      "crates/kestrike/src/net/put.rs": "ab4713ee591f8f8d3ba2ff89ef84fe035ffb02f60b69f66683bf20b3462cea0c"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "net::put_tests::a_cancel_during_writes_keeps_the_fill_until_its_writes_end FAILED: the fill drains its writes"
+  },
+  "run": {
+    "started": "2027-01-02T00:26:12Z",
+    "seconds": 1062.516,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
+  }
+}

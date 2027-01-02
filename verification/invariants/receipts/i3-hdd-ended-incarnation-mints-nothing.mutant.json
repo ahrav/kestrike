@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i3-hdd-ended-incarnation-mints-nothing",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-hdd-ended-incarnation-mints-nothing",
+      "--job",
+      "quint",
+      "--record",
+      "mint-single-reach-tenure-model"
+    ],
+    "inputs": {
+      "quint/mint.qnt": "582ec3478b27329eb5048cf71932bfc3e12ef76ce2f87ff1f27217ce7420f4bf"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "control mint-mutant-late-reply-acknowledges: violation EndedMintsNothing"
+  },
+  "run": {
+    "started": "2027-01-02T05:12:22Z",
+    "seconds": 27.502,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "b6681a738a8d2a81e54f63cf5e8f2f6243d1c0e9b4d0a725a5a2f85580eabbd8"
+  }
+}

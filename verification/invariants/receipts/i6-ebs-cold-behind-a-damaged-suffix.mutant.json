@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i6-ebs-cold-behind-a-damaged-suffix",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-ebs-cold-behind-a-damaged-suffix",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "failover_unit",
+      "--test",
+      "host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold"
+    ],
+    "inputs": {
+      "crates/kestrike/src/host/fallback_tests.rs": "7eba394c1455902f1aed5dde1894cc05c8ea2a11678581d0766fcef19132d576"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "host::fallback::tests::a_shared_restart_over_a_damaged_suffix_drops_once_and_the_next_incarnation_opens_cold FAILED: the incarnation behind the drop opens cold, with no saved entry installed"
+  },
+  "run": {
+    "started": "2027-01-02T00:58:01Z",
+    "seconds": 422.633,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
+  }
+}

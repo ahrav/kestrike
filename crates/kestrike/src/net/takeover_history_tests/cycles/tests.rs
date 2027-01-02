@@ -1,7 +1,9 @@
 //! The pull-request fixtures of the cycle histories: short seeded runs that pass, each control failing through
 //! its declared rule, and the tape, ledger and census rules on their own inputs.
 
-use super::super::{Answer, CUT, answers_behind_damage, content, first, hold_replies, refusal};
+use super::super::{
+    Answer, CUT, Object, answers_behind_damage, content, first, hold_replies, live_only, refusal,
+};
 use super::census::{REQUIRED, Refused, Status, census};
 use super::ledger::{Accounted, Limits, Sample, UNPUBLISHED, crossing_floor, judge};
 use super::tape::{Arrival, Buckets, Kind, Mix, PhaseReport, Tape};
@@ -2179,6 +2181,139 @@ fn a_cycle_judgment_of_a_world_of_no_object_judges_one_key_group_of_no_key() {
     let failed = (judgment.other, judgment.retained, judgment.uncaptured);
     assert_eq!(failed, (None, None, None));
     assert!(!judgment.inconclusive && !judgment.unjudged);
+}
+
+/// A roster that lists one object number more than once is refused by the whole-history judgment and by the cycles'
+/// judgment, which read the same key groups. The second listing of object 1 stands in its first listing's group
+/// where the world lists one object, and in a second group where it lists `MAX_KEYS`. Without that listing each
+/// world passes both judgments with no account, since it holds no activation.
+#[test]
+fn a_roster_that_repeats_an_object_number_is_refused_by_both_judgments() {
+    use crate::oracle::MAX_KEYS;
+    for objects in [1, MAX_KEYS as u8] {
+        let mut world = World::new(objects, false);
+        assert_eq!(world.judged_history(), Ok(Vec::new()), "{objects} objects");
+        let clean = judged(&world);
+        assert!(clean.accounts.is_empty(), "{objects} objects");
+        let failed = (clean.other, clean.retained, clean.uncaptured);
+        assert_eq!(failed, (None, None, None), "{objects} objects");
+        let short = clean.inconclusive || clean.unjudged || clean.uncontained || clean.unexcused;
+        assert!(!short, "{objects} objects: a clean judgment");
+        world.objects.push(Object {
+            n: 1,
+            units: None,
+            later: None,
+        });
+        let whole = refusal(|| drop(world.judged_history()));
+        let cycles = refusal(|| drop(judged(&world)));
+        let repeated = "a history is judged with object 1 listed more than once";
+        assert_eq!([whole, cycles], [repeated; 2], "{objects} objects");
+    }
+}
+
+/// A run whose window fails by the live-only rule fails retention by that rule and passes containment: the oracle
+/// judges a cut's uncaptured-restore rule ahead of its live-only rule, so the failure shows that no restore named
+/// an entry the cut never captured. The world is that of the takeover whose planted load restores the live-only
+/// object ([`live_only::run`]).
+#[test]
+fn a_window_that_restores_a_live_only_entry_fails_retention_and_passes_containment() {
+    let world = live_only::run(true, true).world;
+    let config = small(1);
+    let report = Run::new(&config, &world).report(&world);
+    let rule = "a recovery restored a live-only entry";
+    let failed = Verdict::Fail(rule, "the history".to_owned());
+    assert_eq!(
+        (report.retention, report.containment),
+        (failed, Verdict::Pass)
+    );
+}
+
+/// The report of a run whose history is that of `world` with object `lost` neither restored nor served. The object's
+/// capture row names a unit that is neither its row unit nor its payload unit, and a fault damages that unit ahead of
+/// the successor's activation, so the oracle excuses the loss on it.
+fn excused_off_its_units(mut world: World, lost: u8) -> Report {
+    let payloads = world.objects.iter().map(|object| world.units(object.n).1);
+    let other = payloads.max().expect("premise: an object") + 1;
+    let restores = |event: &Event| matches!(event, Event::Restore { n, .. } if *n == lost);
+    world.events.retain(|event| !restores(event));
+    for event in &mut world.events {
+        match event {
+            Event::Captured { n, units, .. } if *n == lost => units.1 = other,
+            Event::Read { n, answer, .. } if *n == lost => *answer = Answer::Missing,
+            _ => {}
+        }
+    }
+    let activated = |event: &Event| matches!(event, Event::Activate { .. });
+    let activation = world.events.iter().position(activated);
+    let activation = activation.expect("premise: the successor's activation");
+    world
+        .events
+        .insert(activation, Event::Damaged { unit: other });
+    let config = small(1);
+    let mut run = Run::new(&config, &world);
+    run.injected.push(other);
+    run.report(&world)
+}
+
+/// Holds `report` of [`excused_off_its_units`] to what its key group gave. A group that failed by `rule` withholds its
+/// account, which leaves containment undecided, and a group that passed names object `lost` in it, which fails
+/// containment.
+fn assert_loss_not_hidden(report: &Report, lost: u8, rule: Option<&str>) {
+    let misplaced = "a loss was excused on a unit no fault was injected on";
+    let containment = match rule {
+        None => Verdict::Fail(misplaced, format!("object {lost}")),
+        Some(_) => Verdict::Inconclusive(
+            "a group of keys that a live-only restore or an unserved entry failed gave no account of its losses \
+             under damage",
+        ),
+    };
+    assert_eq!(report.containment, containment, "failed by {rule:?}");
+    assert_eq!(report.retention.rule(), rule);
+}
+
+/// A live-only restore hides no loss that was excused on a unit no fault was injected on. The companion of the
+/// live-only object in its key group is lost, and its capture row names a damaged unit that is neither its row unit
+/// nor its payload unit, so the oracle excuses the loss. Where the successor omits the live-only object, the
+/// group's account names the companion and containment fails. Where it restores the object, the group fails by the
+/// live-only rule and gives no account, and containment is inconclusive for want of it.
+#[test]
+fn a_live_only_restore_hides_no_loss_excused_on_a_unit_its_object_does_not_hold() {
+    for restored in [false, true] {
+        let world = live_only::run(true, restored).world;
+        let groups = world.key_groups();
+        let group = groups.iter().find(|g| g.contains(&live_only::LIVE_ONLY));
+        let companion = |n: &&u8| **n != live_only::LIVE_ONLY;
+        let companion = group.and_then(|g| g.iter().find(companion));
+        let companion = *companion.expect("premise: a companion in the key group");
+        let report = excused_off_its_units(world, companion);
+        let rule = restored.then_some("a recovery restored a live-only entry");
+        assert_loss_not_hidden(&report, companion, rule);
+    }
+}
+
+/// A restored entry that misses, as [`Plant::RestoredEntryMiss`] makes one of a tenure's miss, hides no such loss
+/// either. One object of a key group of two retained ones is lost under that excuse, and the successor restores the
+/// other. Where the other is served, the group's account names the lost object and containment fails. Where its read
+/// answers missing, the group fails by the rule on unserved entries and gives no account, and containment is
+/// inconclusive for want of it.
+#[test]
+fn a_restored_entry_that_misses_hides_no_loss_excused_on_a_unit_its_object_does_not_hold() {
+    for missed in [false, true] {
+        let mut world = live_only::run(true, false).world;
+        let &[lost, kept] = &world.key_groups()[0][..] else {
+            panic!("premise: a key group of two objects");
+        };
+        assert!(![lost, kept].contains(&live_only::LIVE_ONLY), "premise");
+        for event in &mut world.events {
+            match event {
+                Event::Read { n, answer, .. } if *n == kept && missed => *answer = Answer::Missing,
+                _ => {}
+            }
+        }
+        let report = excused_off_its_units(world, lost);
+        let rule = "a retained entry outside every damage set was never served after host loss";
+        assert_loss_not_hidden(&report, lost, missed.then_some(rule));
+    }
 }
 
 fn small(seed: u64) -> Config {

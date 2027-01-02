@@ -17,6 +17,7 @@ use super::*;
 use crate::bind::fixture::Live;
 use crate::host::config::tests::Scratch;
 use crate::native::hosted_tests::reaches;
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 /// The seed of every case, the cycle of its puts, and the limit of its steps, far above a case's own run time.
 const SEED: u32 = 7;
@@ -312,6 +313,89 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     );
 }
 
+/// An owner that no start can state is not read. A start states the endpoint whose reply decided a put, which is an index among a driver's clients and so 65,534 at the most, and it states a session only of an endpoint it read: of that endpoint's active session, the tenure that the session's READY named and the owner boot nonce of its CHALLENGE. That is a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292, and a nonce that is not zero, since a HELLO alone bears an owner nonce of zero. The owner `0:a0..a0:1.2` reads whole. Each other text is that owner with one value that no start states, which is an odd epoch, the first value beyond an end of a range, a generation of 2^32, the first that its type does not hold, or the largest number its place takes; or endpoint 65,535 or 65,536 with no session; or, last, that owner's session with no endpoint.
+///
+/// The case rejects a reader that takes the tenure as two numbers, the nonce as any 32 digits and the endpoint as any number, and that reads the endpoint and the session apart: under it a later tenure of `1.3` stands above `1.2`, and an event arm of the check passes a status that no run wrote.
+#[test]
+fn an_owner_that_no_start_can_state_is_not_read() {
+    let nonce = "a0".repeat(16);
+    let whole = Publisher {
+        endpoint: Some(0),
+        session: Some((0xa0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0_a0a0, (1, 2))),
+    };
+    assert_eq!(Publisher::read(&format!("0:{nonce}:1.2")), Some(whole));
+    let unstated = [
+        // An odd epoch is a candidate's, and 4,294,967,294 is even and above the largest.
+        format!("0:{nonce}:1.1"),
+        format!("0:{nonce}:1.3"),
+        format!("0:{nonce}:1.4294967293"),
+        format!("0:{nonce}:1.4294967294"),
+        format!("0:{nonce}:1.4294967295"),
+        // A generation of zero, of 4,294,967,295, at which no session is activated, of 2^32, and of the largest number its place takes.
+        format!("0:{nonce}:0.2"),
+        format!("0:{nonce}:4294967295.2"),
+        format!("0:{nonce}:4294967296.2"),
+        format!("0:{nonce}:18446744073709551615.2"),
+        // An owner boot nonce of zero.
+        format!("0:{}:1.2", "0".repeat(32)),
+        // An epoch of zero names a tenure whose attempt has not activated, and no READY names one.
+        format!("0:{nonce}:1.0"),
+        // The first index that no driver holds, with a session and with none, the first that sixteen bits do not hold, and the largest number its place takes.
+        format!("65535:{nonce}:1.2"),
+        "65535:-:-".to_owned(),
+        "65536:-:-".to_owned(),
+        format!("4294967295:{nonce}:1.2"),
+        // A session of no endpoint.
+        format!("-:{nonce}:1.2"),
+    ];
+    let read: Vec<&String> = (unstated.iter())
+        .filter(|text| Publisher::read(text).is_some())
+        .collect();
+    assert!(read.is_empty(), "read as an owner: {read:#?}");
+}
+
+/// The reader takes each form at the ends of its bounds: each text here reads back as the owner written beside it. The bounds are of the form, and no owner here was made by [`Publisher::of`]: an endpoint of 0 to 65,534, the last index among the most clients a driver takes, or none; and beside an endpoint a session or none, which is an owner boot nonce of 1 to the largest, a [`ShardGeneration`] of 1 to 4,294,967,294, the last at which a session is activated, and an [`ActivatedEpoch`] that an attempt activated, of 2 to 4,294,967,292. The owners here stand at both ends of each of those ranges and in each form of absence: neither an endpoint nor a session, and an endpoint with no session. Each text is written out beside its owner, so the case holds the writer to that text as well.
+///
+/// The case rejects a reader that is narrower than those bounds: one that takes the generation or the epoch into a shorter number, or holds the endpoint to the two of the program's own words, refuses a text here.
+#[test]
+fn each_owner_a_start_can_state_reads_back_from_its_text() {
+    // Each tenure is one its types admit: a generation, and an epoch that an attempt activated.
+    let tenure = |generation: u64, epoch: u32| {
+        let generation = ShardGeneration::new(generation).expect("premise: a generation");
+        let epoch = ActivatedEpoch::new(epoch).expect("premise: an epoch");
+        assert!(epoch.is_activated(), "premise: an activated epoch");
+        (generation.get(), epoch.get())
+    };
+    let stated = |endpoint, session| Publisher { endpoint, session };
+    let (low, high) = (tenure(1, 2), tenure(4_294_967_294, 4_294_967_292));
+    let (narrow, wide) = (tenure(4_294_967_294, 2), tenure(1, 4_294_967_292));
+    let owners = [
+        ("-:-:-", stated(None, None)),
+        ("0:-:-", stated(Some(0), None)),
+        ("65534:-:-", stated(Some(65_534), None)),
+        (
+            "0:00000000000000000000000000000001:1.2",
+            stated(Some(0), Some((1, low))),
+        ),
+        (
+            "1:ffffffffffffffffffffffffffffffff:4294967294.4294967292",
+            stated(Some(1), Some((u128::MAX, high))),
+        ),
+        (
+            "65534:00000000000000000000000000000001:4294967294.2",
+            stated(Some(65_534), Some((1, narrow))),
+        ),
+        (
+            "65534:ffffffffffffffffffffffffffffffff:1.4294967292",
+            stated(Some(65_534), Some((u128::MAX, wide))),
+        ),
+    ];
+    for (text, owner) in owners {
+        assert_eq!(owner.text(), text);
+        assert_eq!(Publisher::read(text), Some(owner), "{text}");
+    }
+}
+
 /// A runtime over the simulated link whose session serves, with a table and an owner's store that hold the fill set's largest object.
 fn roomy(gate: &Arc<Gate>) -> Runtime {
     let mut config = link_config();
@@ -319,6 +403,11 @@ fn roomy(gate: &Arc<Gate>) -> Runtime {
     // The client states a session slot cap of two, inside the share the link's owner gives one peer, so at most two requests are live at the owner at once and further requests wait in the runtime's entries.
     config.clients[0].caps.slots = 2;
     link_up_over(config, None, gate, Custody::Lent)
+}
+
+/// Drops `runtime` on a thread and waits for the drop's return inside the bound of [`stop_returned`]: the end of a case that left a request a turn had started without its owner's answer, by an owner that takes no turn or by a step's limit that cut the request. The case holds no completion there, and an entry of the table can still be in use. Where a wait ended the request at its limit behind the turn that started it, the table wrote the terminal, and the polling thread owes the terminal and the retirement until a turn behind the limit reports them; a request that expired in its entry, ahead of any turn that would start it, leaves the polling thread nothing to report. Where the driver ended the request, the retirement stands for a later turn while the engine keeps the request: a get until its CANCEL has left, and a put while the device holds one of its source slots. The drop joins the polling thread, so a stop that met such an entry and did not return would hang a case that dropped its runtime on its own thread, and with it the test program ahead of its report of the failed cases; on this thread it fails the case at the bound.
+fn dropped(gate: &Gate, runtime: Runtime) {
+    stop_returned(gate, thread::spawn(move || drop(runtime)));
 }
 
 /// The reply of `service` to the step `line` names.
@@ -744,7 +833,7 @@ fn a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_pub
     assert!(!pairs(&put).contains_key("refused"), "{put}");
     let told = step(&mut service, &handle, "status");
     assert_eq!(pairs(&told)["session"], format!("{before},101.10:0:-:-"));
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row, and the reply counts one attempt: the submits that the table refused stand inside it.
@@ -830,7 +919,9 @@ fn a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status() {
     let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
     assert!(attempts >= 2, "{put}");
     assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    // The limit can fall inside the word's last attempt, whose entry can then still be in use here, as `dropped` states, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// THE WORDS HOLD NO REQUEST LOGIC: the reply of a put that did not publish names as `refused` the owner's status of the latest attempt that ended `Failed`, also where an attempt behind it ended undecided. The case fences the put's version as the case above does and holds the polling thread between two turns, so the link moves by the case's steps alone. It steps until the link has taken the word's first put, then submits the same put itself and steps until the owner has refused that one with status 30: the word's put went out first on the same road, so its refusal has come back. With the thread still held the case has the owner take no further turn, and opens the gate. No attempt behind the refused ones draws an answer, and the word ends at its limit of 1,500 ms with an ending the owner did not decide. Its reply reads `failed` with `check:put`, a put fact that is no `Failed`, two attempts or more, and `refused=30`.
@@ -888,7 +979,7 @@ fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal
     let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
     assert!(attempts >= 2, "{put}");
     assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
@@ -1011,7 +1102,7 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
         check(Some(&status), SEED, CYCLE, (4, 100), Arm::Control),
         Some("check:fill")
     );
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The gets whose first frame the transport took, as the engine's counters of the last finished turn hold them.
@@ -1304,7 +1395,7 @@ fn a_concurrent_step_makes_no_get_behind_its_deadline() {
         made < 4000,
         "{made} gets were made under a limit of one millisecond"
     );
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The loaded stop's rule on its third count, with no runtime under it and every other fact passing: behind the release the count stands between the first less the end record's own share and the first, at each of the first count's page sizes. A third count one page short passes under a share of one page and fails under a share of none; one below that level, and one above the first, fail. A record with no share, a share that reads `unread`, `unasked` or a text that is no count, a share above the first, and a share or a third count that names one page size more or one less than the first, each fail. Every failure reads `check:freed`.
@@ -1454,7 +1545,8 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
         assert_eq!(last, Some("failed code=check:frame\n"));
         assert_eq!(status.as_deref(), Ok("failed code=check:frame"));
     });
-    drop(runtime);
+    // A put whose limit of one millisecond cut it behind the turn that started it can still hold its entry here.
+    dropped(&gate, runtime);
 }
 
 /// ONE LINE EACH WAY bounds what a start keeps: puts are answered until the fact that keeps them stands at the frame's length, and each put behind that is refused with `check:frame` ahead of its submit. The refused put, one the owner would publish, leaves the fact and the published objects at their size and its object out of the cache, and the status reads `check:frame`.
@@ -1953,6 +2045,7 @@ fn a_serial_get_starts_no_read_behind_its_deadline() {
         fact.starts_with("1.7:") && !fact.contains(','),
         "one get, of the first object: {fact}"
     );
+    // The gate stood shut from ahead of the get's submit until the step returned, so no turn started the get: its wait ended it in its entry and the step gave its completion back, and nothing is in use.
     drop(runtime);
 }
 

@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i5-hdd-served-where-written",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i5-hdd-served-where-written",
+      "--job",
+      "tlc",
+      "--module",
+      "pr",
+      "--record",
+      "saved-state-is-served-only-on-its-device-in-its-generation"
+    ],
+    "inputs": {
+      "tla/Device.tla": "857b35f9708c47a15a7e11ef63b56caa5a5f30f71d38222652710d8575e79ed5"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
+  },
+  "run": {
+    "started": "2027-01-02T02:12:35Z",
+    "seconds": 17.76,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "62a5128fef224338fba783030557c3491e392a9d90830698fe827d29485ca4ad"
+  }
+}

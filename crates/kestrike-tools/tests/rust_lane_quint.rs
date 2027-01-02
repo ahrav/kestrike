@@ -25,7 +25,10 @@ const PREFIX: &str = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc-dddddddddddd-eeeeee
 
 const DECLARATION: &str = concat!(
     "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"},\n",
-    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"},\n",
+    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "  \"url\": \"https://example.invalid/node-linux-x64.tar.xz\",\n",
+    "  \"aarch64\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "   \"url\": \"https://example.invalid/node-linux-arm64.tar.xz\"}},\n",
     " \"apalache\": {\"sha256\": \"cccccccccccc\", \"url\": \"https://example.invalid/apalache\",\n",
     "  \"version\": \"0.0.0\"},\n",
     " \"quint\": {\"sha256\": \"dddddddddddd\", \"url\": \"https://example.invalid/quint\",\n",
@@ -88,6 +91,7 @@ case "$1 $2 $3" in
   "scripts/tool.sh judge-tlc installed")
     [ -z "${STUB_JAR_DIFFERS:-}" ] || { echo "judge-tlc: the jar $7 differs" >&2; exit 2; }
     exit 0 ;;
+  "scripts/tool.sh quint-check compiled") echo "$*" >> "$STUB_CALLS.compiled"; exit "${STUB_COMPILED:-0}" ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
     echo quint-shard-1-42-1; exit 0 ;;
@@ -249,6 +253,69 @@ fn the_runner_takes_the_lanes_own_tools_build_and_declared_jar_over_inherited_on
             "{words:?}"
         );
         assert!(absent(&directory), "{words:?}: the lane removes its build");
+    }
+}
+
+/// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's,
+/// with the Quint that the runner gets and a directory of the lane's own tools build. The second shard starts
+/// no comparison. A text that differs ends its own run or shard ahead of the models.
+#[test]
+fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
+    let rows = [
+        (&["quint"][..], true),
+        (&["quint", "0"], true),
+        (&["quint", "1"], false),
+    ];
+    for (words, compares) in rows {
+        for differs in [false, true] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            let mut command = quint(&lane, &root, words);
+            command.env("STUB_COMPILED", if differs { "1" } else { "0" });
+            let step = lane.run(command);
+            let row = format!("{words:?}, differs: {differs}: {}", shown(&step));
+            let started = lane.path("calls.compiled");
+            let started = (!absent(&started)).then(|| read(&started));
+            assert_eq!(started.is_some(), compares, "{row}");
+            if let Some(started) = &started {
+                assert_eq!(started.lines().count(), 1, "{row}: {started}");
+            }
+            if compares && differs {
+                assert_eq!(step.code, Some(1), "{row}");
+                assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
+                let failure = "quint-compiled failed; see quint-compiled.txt in the evidence\n";
+                assert_eq!(lane.read("evidence/failure.txt"), failure, "{row}");
+            } else {
+                assert_eq!(step.code, Some(0), "{row}");
+                assert!(calls(&lane).starts_with(REACHED), "{row}");
+                if let Some(started) = started {
+                    let argv = lane.read("evidence/quint.argv");
+                    let quint = argv.lines().nth(4).expect("the runner's --quint");
+                    let (directory, _) = built(&lane, &root);
+                    let directory = directory.display();
+                    let expected = format!(
+                        "scripts/tool.sh quint-check compiled --quint {quint} --output {directory}/compiled\n"
+                    );
+                    assert_eq!(started, expected, "{row}");
+                }
+            }
+        }
+    }
+}
+
+/// The lane takes the words of its usage alone. The judge's reader takes a number in further spellings, so one
+/// of the first shard would run that shard's models with no comparison ahead of them.
+#[test]
+fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence() {
+    for word in ["00", "+0", " 0", "0_0", "2", "0\n"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&lane.path("evidence/results.json"), "earlier\n");
+        let step = lane.run(quint(&lane, &root, &["quint", word]));
+        assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
+        assert_eq!(step.stderr, "usage: rust-lane.sh quint [0|1|join]\n");
+        assert_eq!(calls(&lane), "", "{word:?}");
+        assert_eq!(lane.read("evidence/results.json"), "earlier\n");
     }
 }
 
@@ -633,10 +700,17 @@ fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
         let sha256 = hexdigest(format!("{archive}\n").as_bytes());
         names.push(sha256[..12].to_owned());
         plant(&lane.path("trees").join(archive), program, tool == unpacked);
-        format!(
-            r#""{tool}": {{"sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}"}}"#,
-            manifest(program, false)
-        )
+        let pin = |archive: &str| {
+            format!(
+                r#""sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}""#,
+                manifest(program, false)
+            )
+        };
+        if tool == "node" {
+            let [x64, arm64] = ["x64", "arm64"].map(|own| pin(&format!("node-linux-{own}.tar.xz")));
+            return format!(r#""{tool}": {{{x64}, "aarch64": {{{arm64}}}}}"#);
+        }
+        format!(r#""{tool}": {{{}}}"#, pin(archive))
     });
     names.push(manifest(".bin/quint", false)[..12].to_owned());
     let entry = lane
@@ -708,6 +782,30 @@ fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_noth
                 manifest(program, false)
             )
         );
+    }
+}
+
+/// The cached trees are as the registry declares them, and its Node.js archives are of a third architecture, so
+/// the host has no pin: the lane takes nothing of the cache and fetches nothing.
+#[test]
+fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone() {
+    let kept = cached(Some("none"), "none");
+    let path = kept.root.join("verification/quint/expected.json");
+    let declared = read(&path);
+    let foreign = declared.replace("-linux-x64.", "-linux-s390x.");
+    let foreign = foreign.replace("-linux-arm64.", "-linux-s390x.");
+    assert_ne!(foreign, declared);
+    fs::write(&path, foreign).expect("the declaration is written");
+    for word in ["quinttools", "quint"] {
+        let (step, starts) = kept.run(word);
+        assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
+        assert!(
+            shown(&step).contains("no whole Node.js pin for this host"),
+            "{word}: {}",
+            shown(&step)
+        );
+        assert_eq!(starts, None, "{word}");
+        assert_eq!(calls(&kept.lane), "", "{word}");
     }
 }
 

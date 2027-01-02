@@ -67,6 +67,8 @@ macro_rules! rule {
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod replay_trace;
 
+pub mod block_volume;
+mod carryless;
 pub mod storage;
 
 pub mod failover;

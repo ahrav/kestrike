@@ -18,8 +18,8 @@ use super::fake_routes::READ6;
 use super::fixture::{
     BDF, BOOT, CONFIG, ENI, ENI_BDF, ENI_MAC, FakeKernel, FakeMetadata, Fixture, INSTANCE,
     LOOPBACK_LOCAL, RELEASE, ROUTE_READ, SRCVERSION, StandInOverflow, VOLUME,
-    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, owner_dir, record_at,
-    release,
+    assert_exited_children_wait, group_of, make_fifo, neighbor_entry, not_run, owner_dir,
+    record_at, release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
 use super::host::{Host, Kernel};
@@ -2623,11 +2623,6 @@ fn a_bind_refuses_a_link_at_its_own_record_s_name_and_a_lookup_of_it_that_fails(
         "a directory without search permission",
     ] {
         if root && row == "a directory without search permission" {
-            use std::io::Write;
-            let _written = writeln!(
-                io::stderr(),
-                "not run: root looks an entry up in a directory of mode 0o600"
-            );
             continue;
         }
         let fixture = Fixture::new(4096);
@@ -2689,6 +2684,9 @@ fn a_bind_refuses_a_link_at_its_own_record_s_name_and_a_lookup_of_it_that_fails(
         shown, expected,
         "(row, (planted, the directory reopened), the mappings refusal's errno, a link at the record's name, no driver write): {seen:?}"
     );
+    if root {
+        not_run("root looks an entry up in a directory of mode 0o600");
+    }
 }
 
 #[test]
@@ -3082,11 +3080,7 @@ fn a_first_lookup_that_fails_otherwise_refuses_where_the_reader_finds_no_record(
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        use std::io::Write;
-        let _written = writeln!(
-            io::stderr(),
-            "not run: root searches a directory of mode 0o000, so no first lookup fails"
-        );
+        not_run("root searches a directory of mode 0o000, so no first lookup fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -3170,11 +3164,7 @@ fn a_confirming_lookup_that_fails_otherwise_refuses_where_the_reader_found_no_re
     // Root searches a directory of mode 0o000, so the case needs another user.
     // SAFETY: `geteuid` has no caller-side safety preconditions.
     if unsafe { libc::geteuid() } == 0 {
-        use std::io::Write;
-        let _written = writeln!(
-            io::stderr(),
-            "not run: root searches a directory of mode 0o000, so no confirming lookup fails"
-        );
+        not_run("root searches a directory of mode 0o000, so no confirming lookup fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -3807,6 +3797,7 @@ fn release_fails_when_the_restored_override_cannot_be_read_back() {
     // The readback failure below is a mode bit, which root reads through.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run("root reads a file whatever its mode, so no readback of the override fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -4299,6 +4290,7 @@ fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     // The read failure below is a mode bit, which root reads through.
     // SAFETY: reads the effective user ID.
     if unsafe { libc::geteuid() } == 0 {
+        not_run("root reads a file whatever its mode, so no read of the override fails");
         return;
     }
     let fixture = Fixture::new(4096);
@@ -7058,6 +7050,12 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         let mut outputs = binder.kernel.outputs.borrow_mut();
         outputs.insert(ROUTE_READ[1].into(), Some(host.to_owned()));
     }
+    processes_of_the_release(&binder)
+}
+
+/// Releases the record of `binder` and returns the commands each `ip`
+/// process of the release read, processes and commands in order.
+fn processes_of_the_release(binder: &Binder<FakeKernel>) -> Vec<Vec<String>> {
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
     binder.release(&[]).expect("the release");
@@ -7068,6 +7066,21 @@ fn released_processes_beside(routes: &str, host: &str) -> Vec<Vec<String>> {
         .iter()
         .zip(ends)
         .map(|(start, end)| runs[*start..end].to_vec())
+        .collect()
+}
+
+/// The route commands of each of `processes` that read one, a `route replace`
+/// or a `route append`, processes and commands in order.
+fn route_commands(processes: &[Vec<String>]) -> Vec<Vec<&String>> {
+    processes
+        .iter()
+        .map(|commands| {
+            let routes = commands.iter().filter(|command| {
+                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
+            });
+            routes.collect::<Vec<_>>()
+        })
+        .filter(|routes| !routes.is_empty())
         .collect()
 }
 
@@ -7101,28 +7114,39 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 /// while the kept name stays. So after a name, then a number, the same name
 /// again returns the number, until another name of that attribute is
 /// resolved. The state lasts for the process: every command of one
-/// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
-/// or hexadecimal after `0x`, and a type of service that no name matches
-/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
-/// reads a realm's word as a pair at its first `/` and resolves each side
-/// in turn, and resolves the word of every other attribute whole.
+/// `ip -batch` shares it. `ip` reads a realm's word as a pair at its first
+/// `/` and resolves each side in turn, and resolves the word of every other
+/// attribute whole.
+///
+/// The judge takes a word for a number where it is decimal digits, or `0x`
+/// or `0X` and hexadecimal digits, with or without one `+` or `-` ahead
+/// of either: the forms the names check lets no names file name. It
+/// takes every other word for a name, in each of the four attributes
+/// and whatever name the process keeps. `ip` reads a type of
+/// service that no name matches in base 16 whatever opens it, so `c`, `1a`
+/// and `EF` are numbers on a host whose files name none of them. The judge
+/// takes them for names all the same, on one premise: the file `ip` reads
+/// names each such word that a release hands it. A release holds a part of
+/// that premise: it refuses, ahead of its first command, the record whose
+/// word behind `tos` is hexadecimal digits that none of the host's
+/// `rt_dsfield` files names (`respells_tos`). So each such word a release
+/// hands over is a name in one of those files, and the judge takes it for
+/// one that the process keeps like any other. The release does not find out
+/// which of the files `ip` reads (`names::respells_number`): where that file
+/// does not name the word, the word is a number to `ip`, and the judge does
+/// not flag the third command of `blue`, `1a`, `blue`, which `ip` writes at
+/// the number of `1a`.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    /// The slots of the realm and of the type of service among the four
-    /// attributes.
+    /// The slot of the realm among the four attributes.
     const REALM: usize = 2;
-    const TOS: usize = 3;
-    let numbered = |slot: usize, word: &str| {
-        let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
-        word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok() || (slot == TOS && hexadecimal(word)),
-            hexadecimal,
-        )
-    };
-    // A type of service of hexadecimal digits that opens with a letter is a number where the host's
-    // table holds no such name and a name where it holds one, as `AF11` and `EF` are in the stock table.
-    let named = |slot: usize, word: &str| {
-        !numbered(slot, word)
-            || (slot == TOS && word.starts_with(|c: char| c.is_ascii_alphabetic()))
+    let numbered = |word: &str| {
+        let unsigned = word.strip_prefix(['+', '-']).unwrap_or(word);
+        match (unsigned.strip_prefix("0x")).or_else(|| unsigned.strip_prefix("0X")) {
+            Some(digits) => {
+                !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+            }
+            None => !unsigned.is_empty() && unsigned.bytes().all(|digit| digit.is_ascii_digit()),
+        }
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -7154,9 +7178,10 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
                         Some((name, stale)) if *name == word => misread |= *stale,
-                        Some((_, stale)) if numbered(slot, word) => *stale = true,
-                        _ if !named(slot, word) => {}
-                        entry => *entry = Some((word, false)),
+                        entry if !numbered(word) => *entry = Some((word, false)),
+                        Some((_, stale)) => *stale = true,
+                        // A number read while the process keeps no name makes no name stale.
+                        None => {}
                     }
                 }
             }
@@ -7218,18 +7243,8 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
         "10.0.2.0/24 dev ens7 proto static scope link \n\
          local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
     );
-    let written: Vec<Vec<&String>> = processes
-        .iter()
-        .map(|commands| {
-            let routes = commands.iter().filter(|command| {
-                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
-            });
-            routes.collect::<Vec<_>>()
-        })
-        .filter(|routes| !routes.is_empty())
-        .collect();
     assert_eq!(
-        written,
+        route_commands(&processes),
         [
             vec![
                 "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
@@ -7248,9 +7263,11 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
 
 /// A type of service that is hexadecimal digits alone, where the host's
 /// table holds no such name. `ip` reads `c` in base 16 there and never
-/// prints one so: it prints a name, or `0x` and two digits. A record that
-/// holds `tos c` between two routes at `tos bulk` therefore comes from no
-/// bind of this tool, and a release refuses it ahead of any command: it
+/// prints one so: it prints a name, or `0x` and two digits. For a record
+/// that holds `tos c` between two routes at `tos bulk`, the release cannot
+/// tell the word's value now: the host's table named `c` at the capture
+/// and no longer does, or another hand wrote the record. The release
+/// refuses the record ahead of any command: it
 /// starts no `ip` program, feeds none a command and writes no driver file,
 /// and the record stays byte for byte. The hazard of a number between two
 /// routes under one name stays with the case below, which replays `0x0c`
@@ -7308,6 +7325,53 @@ fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_nu
             "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
         );
     }
+}
+
+/// A host's table can name a type of service in hexadecimal digits that
+/// open with a digit: the names check takes the entry `16 1a`, and `ip`
+/// then reads `tos 1a` as the name of 16 where it reads the number 26 on a
+/// host without the entry. The record holds a route at `tos 1a`, a route
+/// at the number `0x0c` and a third at `tos 1a`. While the host's table
+/// holds no such entry the word is a number in another form than `0x` and
+/// its digits, and the release refuses the record, which stays for the
+/// release that follows. Beside the entry the three routes are a name, a
+/// number and the name read again, and one `ip` process would write the
+/// third at 12. So the release replays the recorded routes through two
+/// processes, and the second opens with the command of the second
+/// `tos 1a`. The case holds the route commands of each process whole and
+/// in order, so a replay that loses a route, or hands one to the other
+/// process, fails it, beside what the name judge says of the processes.
+#[test]
+fn a_type_of_service_named_in_hexadecimal_digits_replayed_after_a_number_opens_a_process() {
+    let [first, second] = TWO_PREFIX_ROUTES;
+    let (fixture, binder) = bound_beside_a_second_address(&format!(
+        "{first}\n10.0.2.0/24 tos 1a scope link\n10.0.4.0/24 tos 0x0c scope link\n\
+         10.0.5.0/24 tos 1a scope link\n{second}\n"
+    ));
+    let unnamed = binder.release(&[]).map_err(|error| error.to_string());
+    assert_eq!(unnamed, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
+    fixture.file("etc/iproute2/rt_dsfield", "16\t1a\n");
+    let processes = processes_of_the_release(&binder);
+    assert_eq!(
+        route_commands(&processes),
+        [
+            vec![
+                "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+                "ip route replace 10.0.2.0/24 tos 1a scope link dev if6",
+                "ip route replace 10.0.4.0/24 tos 0x0c scope link dev if6",
+            ],
+            vec![
+                "ip route replace 10.0.5.0/24 tos 1a scope link dev if6",
+                "ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6",
+            ],
+        ],
+        "the route commands of each process that ran one"
+    );
+    let misread = first_misread_name(&processes);
+    assert!(
+        misread.is_none(),
+        "ip writes {misread:?} at the number its process read before it\n{processes:#?}"
+    );
 }
 
 /// The same hazard through the scope: a link route at a scope number the
@@ -7424,9 +7488,14 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
     assert_eq!(first_misread_name(&numbers_alone), None);
     for (first, between) in [
         ("scope link", "scope 100"),
+        ("proto kernel scope link", "proto +250 scope link"),
+        ("proto kernel scope link", "proto -0 scope link"),
+        ("proto kernel scope link", "proto 0Xfa scope link"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
+        ("tos 1a scope link", "tos 0x0c scope link"),
         ("tos 0x0c/0x0c scope link", "tos 0x0c scope link"),
+        ("tos 0x+e scope link", "tos 0x0c scope link"),
         ("scope 7/7", "scope 7"),
         ("scope link realm red", "scope link realm 9"),
     ] {
@@ -7442,6 +7511,33 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
             "{first} after {between}"
         );
     }
+    // A type of service of hexadecimal digits is a name like any other, whatever name the process kept
+    // when it read the word, on the judge's premise that the file `ip` reads names it. The process
+    // keeps it in that name's place: a number behind it makes it stale, and the name kept before it is
+    // looked up anew when it is read again. Each command has a destination of its own, and `flagged`
+    // gives the place of the flagged command among them.
+    let flagged = |services: &[&str]| {
+        let process = [(services.iter().zip(1..))
+            .map(|(service, net)| {
+                format!("ip route replace 10.0.{net}.0/24 tos {service} scope link dev if6")
+            })
+            .collect::<Vec<_>>()];
+        let misread = first_misread_name(&process)?;
+        (process[0].iter().zip(1..))
+            .find(|(command, _)| *command == misread)
+            .map(|(_, place)| place)
+    };
+    assert_eq!(
+        [
+            flagged(&["blue", "1a", "0x0c", "1a"]),
+            flagged(&["CS1", "EF", "0x10", "EF"]),
+            flagged(&["blue", "1a", "blue"]),
+            flagged(&["1a", "EF", "1a"]),
+        ],
+        [Some(4), Some(4), None, None],
+        "the command flagged in `blue, 1a, 0x0c, 1a`, in `CS1, EF, 0x10, EF`, in `blue, 1a, blue` and \
+         in `1a, EF, 1a`"
+    );
     // A realm pair resolves its source realm, then its destination realm, through the one slot.
     let pairs = [vec![
         run("ip route replace 10.0.1.0/24 scope link realms red/blue dev if6"),

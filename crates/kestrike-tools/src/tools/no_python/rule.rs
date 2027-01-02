@@ -195,6 +195,34 @@ fn blank(rest: &[u8]) -> usize {
     }
 }
 
+/// `word` returns `true` for an ASCII letter, an ASCII digit, `_` and every byte at or above
+/// `0x80`, also one that valid UTF-8 never holds. It judges one byte alone: the bytes of white
+/// space outside ASCII pass it as well, and [`blank`] tells where that white space ends a word.
+fn word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
+}
+
+/// `word_end` returns the length of the word that opens the `length` bytes whose byte at an
+/// offset `byte` gives: the offset of the first byte that is no byte of a word by [`word`] or
+/// that opens white space outside ASCII by [`blank`], and `length` where none ends the word.
+/// `byte` is asked for the offsets in their order, for each once at the most, and for none
+/// behind the byte or the white space that ends the word.
+pub fn word_end(length: usize, mut byte: impl FnMut(usize) -> u8) -> usize {
+    let mut last = [0; 3];
+    for at in 0..length {
+        last = [last[1], last[2], byte(at)];
+        if !word(last[2]) {
+            return at;
+        }
+        // White space outside ASCII shows at its last byte, and the word ends ahead of its first.
+        let space = blank(&last).max(blank(&last[1..]));
+        if space > 0 {
+            return at + 1 - space;
+        }
+    }
+    length
+}
+
 /// `quoted` returns how many bytes the body of a raw literal holds, the bytes between its
 /// quotes: the offset of the first quote that `marks` marks `#` follow directly, in the
 /// `length` bytes behind the literal's opening quote, and `length` where no quote closes the
@@ -220,29 +248,13 @@ type Cut<'a> = (Vec<(usize, Piece<'a>)>, Vec<usize>);
 /// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
 /// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
 /// among it. A raw identifier is the word behind its `r#`. Beside the pieces `pieces` gives,
-/// for each piece that a char literal stands behind with no piece between, the count of the
-/// pieces up to that literal, each once and in the source's order: a comment and white space
-/// between the two are no piece. The pieces take `most` bytes at the
-/// most, and so do those counts, of which there is one a piece at the most: the room for
-/// each list is charged and reserved ahead of what it takes, and a spent limit or a
-/// refused reserve gives `None`.
+/// for each char literal, the count of the pieces ahead of it, each count once and in the
+/// source's order: 0 for a literal ahead of the first piece, and one count for literals with no
+/// piece between them, as a comment and white space are no piece. The pieces take `most` bytes
+/// at the most, and so do those counts, of which there is at the most one more than there are
+/// pieces: the room for each list is charged and reserved ahead of what it takes, and a spent
+/// limit or a refused reserve gives `None`.
 fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
-    let word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
-    // The length of the word that opens `text`, which ends at white space outside ASCII as well.
-    let run = |text: &[u8]| {
-        let mut wide = false;
-        let goes_on = |byte: &&u8| {
-            wide |= **byte >= 0x80;
-            word(**byte)
-        };
-        let length = text.iter().take_while(goes_on).count();
-        let ends = || (0..length).find(|&at| blank(&text[at..]) > 0);
-        if wide {
-            ends().unwrap_or(length)
-        } else {
-            length
-        }
-    };
     let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
     let (mut literals, mut left) = (Vec::new(), most);
     let mut at = 3 * usize::from(held.starts_with(b"\xef\xbb\xbf"));
@@ -283,7 +295,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
             at += literal.unwrap_or_else(|| {
                 // A lifetime or a label: its name is a word, and no prefix of a literal behind it.
                 found.push((at, Piece::Mark(byte)));
-                let name = run(&rest[1..]);
+                let name = word_end(rest.len() - 1, |at| rest[at + 1]);
                 if name > 0 {
                     found.push((at + 1, Piece::Word(&rest[1..=name])));
                 }
@@ -292,7 +304,7 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
         } else if byte >= 0x80 && blank(rest) > 0 {
             at += blank(rest);
         } else if word(byte) {
-            let length = run(rest);
+            let length = word_end(rest.len(), |at| rest[at]);
             let (name, behind) = rest.split_at(length);
             let marks = behind.iter().take_while(|&&byte| byte == b'#').count();
             if matches!(name, b"b" | b"c") && behind.first() == Some(&b'"') {
@@ -305,8 +317,11 @@ fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
                 let end = quoted(body.len(), marks, |at| body[at]);
                 found.push((at, Piece::Text(&body[..end], false)));
                 at += length + 2 * marks + end + 2;
-            } else if name == b"r" && marks == 1 && run(&behind[1..]) > 0 {
-                let length = run(&behind[1..]);
+            } else if name == b"r"
+                && marks == 1
+                && word_end(behind.len() - 1, |at| behind[at + 1]) > 0
+            {
+                let length = word_end(behind.len() - 1, |at| behind[at + 1]);
                 found.push((at, Piece::Word(&behind[1..=length])));
                 at += 2 + length;
             } else {
@@ -715,8 +730,9 @@ fn found(held: &[u8], byte: u8, mut take: impl FnMut(usize) -> bool) -> bool {
 /// `python` and its version directly behind a `"`, the first of the pair, or directly behind a
 /// `/`, the second, with a quote mark, a backslash, white space, a shell operator or the end of
 /// `held` behind the version. A name behind a backslash at a line's end and the white space
-/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it, and so does
-/// one behind a backslash and a lone carriage return, which [`spelled`] leaves apart.
+/// behind it stands behind the byte ahead of that backslash, as [`spelled`] joins it in a literal
+/// with escapes, and so does one behind the same bytes of a raw literal and one behind a backslash
+/// and a lone carriage return, which [`spelled`] leaves apart.
 fn spells(held: &[u8]) -> (bool, bool) {
     let (mut alone, mut path) = (false, false);
     found(held, b'y', |at| {
@@ -846,8 +862,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// gives for it. The function reads one source by its text, so these pass it: a name whose
 /// letters `python` the source spells in pieces alone, with an escape or builds at run time, a
 /// name in a literal of the first two forms with an escape or a backslash at a line's end
-/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a name in a script's
-/// text whose version holds another escape than [`spelled`] reads, a
+/// inside it or directly ahead of it, as in `Command::new("python\x33")`, a constant's absolute path
+/// whose first `/` the source spells with an escape, as `"\x2fusr/bin/python3"`, of which the
+/// second form takes no line, a name in a script's
+/// text with another escape than [`spelled`] reads inside it or directly ahead of or behind it, a
 /// name that a `let`, a parameter or
 /// a field holds, as in `let python = "python3"; Command::new(python)`, a constant of another
 /// source that no constant of this source shares its name with, a
@@ -856,7 +874,10 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// `host_program("python3")`, a line of a
 /// script's text that the shell itself joins with the next, a literal in parentheses, a
 /// `Command::new` in parentheses that close ahead of its call, as in
-/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. As cases
+/// `(Command::new)("python3")`, and the code of a doctest, which stands in a comment. A start by a
+/// name is refused by the first form all the same where a constant or static of this source under
+/// that name holds the interpreter's, whatever the name means at the start: a `let`, a parameter or
+/// a constant whose own value passes. A field behind a dot is no such name. As cases
 /// pin, three starts by the `new` of
 /// another type pass, `Pair::<Command, u8>::new("python3")`,
 /// `<Factory<Command>>::new("python3")` and `(<&Command>::new)("python3")`, and two draw their
@@ -890,8 +911,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// each harmless, and the reader draws no line for it.
 /// An `exec` of the bare name in a script's text, which
 /// the `PATH` resolves, and an `exec` in a text with no `#!` line are no form of this function,
-/// and the second form of [`invokes`] takes both where [`words`] finds the name in the source's
-/// spelling of the line with the `exec` and [`executed`] accepts the spelled bytes behind it.
+/// and the second form of [`invokes`] takes both where [`executed`] accepts the spelled bytes behind
+/// the `exec` on a line that [`invokes`] reads: the first line of each literal that [`heads`] or
+/// [`words`] takes, and each later line in whose spelling by the source [`words`] finds the name.
 ///
 /// The pieces of the source and the lists the reader makes of them, its constants, where the
 /// search for a constant's value ends from each piece, which [`valued`] records for a source
@@ -924,9 +946,9 @@ fn spells(held: &[u8]) -> (bool, bool) {
 pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     // The first form and its constant spell the bare name behind a literal's quote in a source
     // that names `Command`, and every other form spells the name behind a `/`. `spells` reads
-    // both with or without a backslash between the two. A source that spells neither, its
-    // comments among its bytes, is read no further, which spares each build the cutting of
-    // nearly every source.
+    // both with nothing between the two or with a backslash that a line feed or a carriage return
+    // follows. A source that spells neither, its comments among its bytes, is read no further,
+    // which spares each build the cutting of nearly every source.
     let (alone, path) = spells(held);
     let starts = || found(held, b'C', |at| held[at..].starts_with(b"Command"));
     if !(path || alone && starts()) {
@@ -1850,11 +1872,13 @@ fn calls(ahead: &[u8]) -> bool {
 /// alone, and a start added or rewritten on any of them is a line with no row. A line of the
 /// source that holds white space alone, which the backslash takes with the line feed, or only
 /// the backslash that carries the text on, holds no such byte. The first form stands on
-/// the line on which its literal opens, where its `#!` stands. So does an `exec` of an
-/// absolute path that the second form takes on a later line of a script's text, where
-/// [`executes`] takes that line, the test by which [`launches`] takes the line on
-/// which the literal opens: the form stays on that line, so the two readings give the one start
-/// one finding. A
+/// the line on which its literal opens, where its `#!` stands. So does each start by the second
+/// form on a later line of a script's text that [`executes`] takes, the test by which [`launches`]
+/// takes the line on which the literal opens: the `exec` of an absolute path and every other start
+/// of that line of the text stand on the literal's line alone. Where [`launches`] takes that line
+/// as well, the two readings give the one start one finding. Where [`spells`] stops it ahead of the
+/// source, as for a name behind two backslashes that each end a line, the line is a line of this
+/// function alone. A
 /// literal is read for a form only where its text holds the letters as the source spells them,
 /// by [`heads`] for the first form and by [`words`] for the second, so the verdict on a literal
 /// is that of its own bytes. The function reads one source by its text, so these pass it: a
@@ -1863,7 +1887,9 @@ fn calls(ahead: &[u8]) -> bool {
 /// file that the text calls by its name with neither `exec` nor `env` ahead of it, a name
 /// whose letters `python` the source spells in pieces alone, with another escape than
 /// [`spelled`] reads or builds at run
-/// time, and a name with such an escape in its version, as in `"exec python\x33"`.
+/// time, and a name with such an escape inside it or directly ahead of or behind it in the word
+/// behind an `exec` or an `env`, as in `"exec python\x33"`. The first form asks for the letters
+/// alone, so it takes `"#!/usr/bin/python\x33"`.
 ///
 /// The pieces of the source, the counts that [`pieces`] gives beside them and the two lists the
 /// reader makes of the pieces, the places of its findings and its lines, take `most` bytes at
@@ -1949,9 +1975,9 @@ pub fn invokes(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             }
                         }
                         if runs(&spelled) {
-                            // A later line of a script's text that `executes` takes is a
-                            // line of the class on a program's name, on the line on which
-                            // the literal opens.
+                            // A later line of a script's text that `executes` takes stands on
+                            // the line on which the literal opens, where `launches` puts such a
+                            // line where it takes one, with every start of that line of the text.
                             if scripted && lines.any(executes) {
                                 formed(&mut opened, open)?;
                             } else {

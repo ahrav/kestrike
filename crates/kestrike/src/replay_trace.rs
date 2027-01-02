@@ -2,8 +2,10 @@
 //! traces that `quint run --mbt` writes, and the check of the model's `step` declaration.
 //! [`fixtures!`] builds a replay's table of embedded traces, [`plain`] reads each number of a trace
 //! as one integer type, [`opened`] checks a trace's model digest and length ahead of its first
-//! state, and [`step_line`] holds a model's text to the choices that its replay drives. Each replay
-//! interprets its own model's steps.
+//! state, and [`step_line`] holds a model's text to the choices that its replay drives. [`Unique`]
+//! reads a JSON value and refuses an object that names a member twice; the replay of TLC's
+//! behaviors in `storage::recovery_replay_tests` takes it too. Each replay interprets its own
+//! model's steps.
 //!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
@@ -11,6 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::path::Path;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -41,6 +44,15 @@ macro_rules! fixtures {
     };
 }
 pub(crate) use fixtures;
+
+/// `written` returns the name of each ITF trace that a tool left in `directory`.
+pub(crate) fn written(directory: &Path) -> BTreeSet<String> {
+    let entries = std::fs::read_dir(directory).unwrap();
+    let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+    names
+        .filter_map(|name| Some(name.strip_suffix(".itf.json")?.to_owned()))
+        .collect()
+}
 
 /// `plain` converts ITF big integers in `v` to JSON integers representable by `N`.
 ///
@@ -80,6 +92,12 @@ pub(crate) struct Trace {
     pub(crate) meta: Value,
 }
 
+/// The lowercase hexadecimal SHA-256 of `bytes`.
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// `opened` parses the trace `json` of the model family `family` and requires
 /// `#meta.<family>.model_sha256` to be the lowercase hexadecimal SHA-256 of `model`. It then uses
 /// [`plain`] to convert `#bigint` objects and check JSON numbers for representability by `N`, and
@@ -96,11 +114,7 @@ pub(crate) struct Trace {
 /// For a duplicate member named `<name>`, the parser error includes `fixture member <name> repeated`.
 pub(crate) fn opened<N: Number>(json: &str, model: &[u8], family: &str) -> Result<Trace, String> {
     let mut trace = parsed(json)?;
-    let digest: String = Sha256::digest(model)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    if trace["#meta"][family]["model_sha256"] != digest {
+    if trace["#meta"][family]["model_sha256"] != digest(model) {
         return Err("fixture model digest".into());
     }
     plain::<N>(&mut trace)?;
@@ -568,7 +582,8 @@ fn parsed(json: &str) -> Result<Value, String> {
 }
 
 /// Each object in the JSON value has distinct member names.
-struct Unique(Value);
+#[derive(PartialEq)]
+pub(super) struct Unique(pub(super) Value);
 
 impl<'de> serde::Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

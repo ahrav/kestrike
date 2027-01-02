@@ -7,11 +7,12 @@
  *
  * The record passes every check a start makes ahead of a native step and
  * names a mappings' file that does not stand. So the start is refused
- * KESTRIKE_START_CONFIG_MAPPINGS on every host, ahead of any native step:
- * the answer of a host whose network device `kestrike-bind` has not bound.
- * A host whose polling thread is allowed no CPU below the native
- * environment's limit on a core's number answers
- * KESTRIKE_START_STAGE_THREAD ahead of that.
+ * KESTRIKE_START_CONFIG_MAPPINGS ahead of any native step: the answer of
+ * a host whose network device `kestrike-bind` has not bound. A start
+ * answers KESTRIKE_START_STAGE_THREAD ahead of it where the operating
+ * system refuses its polling thread, or refuses that thread the block of
+ * its three write signals, or that thread cannot be held to a CPU below
+ * the native environment's limit on a core's number.
  *
  * The program prints one line for the start: `start`, the number the start
  * returned and the number the header states for that refusal. A record
@@ -143,7 +144,16 @@ int main(void)
 	client.fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 	client.fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 	client.fetch_window = 64;
-	/* At least `fetch_window`, at most the receive buffers less `reserve`. */
+	/*
+	 * At least `fetch_window` as the library holds it, to 1 through 4096,
+	 * which leaves this 64 as written, and for the clients together at
+	 * most the receive buffers less `reserve`: the checks at load hold
+	 * both.
+	 * A get in flight holds one window of boxes, 32 toward an owner that
+	 * advertises 32, so these 64 carry two gets at once. A program that
+	 * keeps `slots` gets in flight states 32 boxes for each slot, as the
+	 * guide states under "The configuration record".
+	 */
 	client.fetch_boxes = 64;
 	client.upload_retry_us = 10000;
 	client.upload_attempts = 5;

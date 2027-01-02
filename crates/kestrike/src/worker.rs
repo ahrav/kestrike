@@ -21,9 +21,11 @@
 //! store lane a case starts run their jobs on the worker thread, so the
 //! process stays on one thread between stopped boundaries.
 //!
-//! The module tree's tests and their fixtures compile here without the
-//! harness that runs them, so the worker allows the dead code and unused
-//! imports and macros they leave; its own cases keep those lints.
+//! A module of the tree's tests compiles here without the harness that runs
+//! them, by its plain `mod` or, where `test_module!` declares it, because the
+//! worker's root macros pass its tokens through. So the worker allows the
+//! dead code and unused imports and macros that the fixtures leave; its own
+//! cases keep those lints.
 
 #![allow(
     dead_code,
@@ -152,7 +154,7 @@ mod cases {
 
     /// Every case the worker runs, in listing order; a build under
     /// `cfg(protocol_contract)` ends it with the protocol contract case.
-    pub(super) const CASES: [Case; 68 + cfg!(protocol_contract) as usize] = [
+    pub(super) const CASES: [Case; 69 + cfg!(protocol_contract) as usize] = [
         (
             "choice::derivation_vectors_match_in_a_fresh_process",
             vectors_hold,
@@ -371,6 +373,10 @@ mod cases {
             COLLISION,
             a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16,
         ),
+        (
+            OTHER_SEEDS,
+            traces_of_sixteen_other_seeds_replay_against_the_grace_words,
+        ),
         #[cfg(protocol_contract)]
         (contract::NAME, contract::every_form_parses),
     ];
@@ -460,12 +466,15 @@ mod cases {
     const COLLISION: &str =
         "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16";
 
+    /// The long-run lane selects `OTHER_SEEDS` with `--ignored`.
+    const OTHER_SEEDS: &str = "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words";
+
     /// The cases of [`CASES`] a run reports ignored unless `--ignored` or
     /// `--include-ignored` selects them, as libtest treats an ignore
     /// attribute. Each names, after its last `::`, a function of this
     /// file whose ignore attribute carries the registry's cause text; the
     /// run reads this list, and the attribute only states the cause.
-    pub(super) const IGNORED: [&str; 24] = [
+    pub(super) const IGNORED: [&str; 25] = [
         LONG_RUN,
         SEEDS,
         GEOMETRIES,
@@ -490,6 +499,7 @@ mod cases {
         ATTACHED_CUTS,
         ATTACHED_REPLACEMENTS,
         COLLISION,
+        OTHER_SEEDS,
     ];
 
     /// The case a fresh worker process runs to report its identity.
@@ -559,7 +569,12 @@ name, every observed count when the bundle holds no stop event naming a
 mixed or cluster world, a recovery run's, a cluster run's whose setup
 draw was refused and one the record cap or a panic cut short included,
 operations and witnesses for a scripted history, whose steps record no
-action, and always `incarnations` and `retained_depth`. A cluster
+action, and always `incarnations` and `retained_depth`. One live
+profile, `warm-covered-entry`, also runs a script that records no action,
+and beside a stop event naming a mixed or cluster world it prints 0 for
+operations and witnesses. Those zeros do not tell whether the run passed;
+`counts` does, and is true only when every step of the script ran and no
+check failed. A cluster
 profile's bundle adds its drawn `topology` (`owners`, `keys`, and `hot`,
 the hot key's index below `keys`), its `coverage` (what its generated
 operations reached: publications, exact reads, misses, GETs that ended
@@ -649,9 +664,11 @@ exit 2.
 --rules prints the rule catalog: its format, then one `rule: SCOPE TEXT`
 line for each violation rule a check can raise, where SCOPE names the
 check: boundary for the stopped-boundary observer, world for the
-single-owner world, cluster for the cluster checker, history for a
-scripted history and oracle for the oracle over recorded rows. It exits
-0; followed by any other argument it is refused with exit 2.
+single-owner world, cluster for the cluster checker, fleet for a fleet
+profile's judgment of the fleet's report, history for a scripted history
+and oracle for the oracle over recorded rows and the two rules of the
+takeover harness's report match. It exits 0; followed by any other
+argument it is refused with exit 2.
 
 The replay forms read BUNDLE once, refuse a bundle whose recorded manifest
 pins another executable or platform, and write into the new directory DIR.
@@ -2974,7 +2991,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// Observed counts print only beside a stop event naming a mixed or
     /// cluster world: a bundle without one may hold only a prefix of its
     /// events. A scripted history's steps record no action, so its
-    /// operations and witnesses print `unavailable`. The profile prints only
+    /// operations and witnesses print `unavailable`. The profile
+    /// `warm-covered-entry` also runs a script that records no action, but
+    /// is of the class `Live`, so beside such a stop event both print 0.
+    /// Those zeros do not tell whether the run passed; the summary's
+    /// `counts` line does. The profile prints only
     /// as a listed name, so recorded text never forges a summary line. A
     /// listed cluster profile's summary prints `topology` and `coverage`
     /// from its coverage event beside its stop event, and `unavailable` for
@@ -6253,6 +6274,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     #[ignore = "the fingerprint-collision scenario on 16 roots, each with a run behind a warm restart, and root 1 with the keys apart; the long-run lane runs it with --ignored"]
     fn a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16() -> Result<(), String> {
         for line in crate::net::world_tests::boundary::tests::collision_lines()? {
+            println!("{line}");
+        }
+        Ok(())
+    }
+
+    /// The pinned Quint makes one trace of the grace model under each of sixteen seeds that no committed trace
+    /// records, and each replays against the `grace` module; one of them then fails under a driver whose unpin
+    /// runs nothing. The case starts the trace writer and `quint` as child processes and reads of the host
+    /// `KESTRIKE_REPLAY_TOOLS`, `PATH`, `TMPDIR` and `HOME`, which select those tools and the scratch place.
+    #[ignore = "sixteen traces of the grace model under seeds no committed trace records, made with the pinned Quint and replayed; the long-run lane runs it with --ignored"]
+    fn traces_of_sixteen_other_seeds_replay_against_the_grace_words() -> Result<(), String> {
+        for line in crate::storage::grace_replay_tests::traces_of_other_seeds()? {
             println!("{line}");
         }
         Ok(())

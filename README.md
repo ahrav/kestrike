@@ -15,8 +15,10 @@ Kestrike is a hardware-oriented cache that stores objects on a block device.
 | learn why a rule or a design stands | [docs/DECISIONS.md](docs/DECISIONS.md) |
 | report a vulnerability | [SECURITY.md](SECURITY.md) |
 | link the hosted client into a service | [docs/agents/hosted-client.md](docs/agents/hosted-client.md), which states what a service may rely on |
+| call the cache from a C service | the header [crates/kestrike-c/include/kestrike.h](crates/kestrike-c/include/kestrike.h), which states the calls, and [docs/agents/c-interface.md](docs/agents/c-interface.md), which states what else a caller relies on |
 | write the contract of a deploy controller, or build one | [docs/agents/deploy-controller.md](docs/agents/deploy-controller.md), which states what a controller has to show and the rules that the rollout runbooks hold for it |
 | say how many owners, volumes and hosts a workload needs | [docs/sizing.md](docs/sizing.md), which states what one owner holds, what each owner and standby takes and what a zone cannot do |
+| know what is known to fail today, before you run anything | [docs/known-failures.md](docs/known-failures.md), which says who must not run what |
 
 The comment at the head of each program's source file states what the program
 takes. `crates/kestrike/src/bin/` holds the files of `kestrike-bind`,
@@ -38,10 +40,7 @@ clock, and every other word ends 2, except `--version` and `-V`, which answer
 the version at any place among the words.
 Run the same way, `kestrike-client`, `kestrike-end-to-end`, `kestrike-inspect`,
 `kestrike-measure` and
-`kestrike-owner` each print one line or their usage and exit 2. The header
-`crates/kestrike-c/include/kestrike.h` states the C interface's calls, and
-[docs/agents/c-interface.md](docs/agents/c-interface.md) states what else a
-caller relies on.
+`kestrike-owner` each print one line or their usage and exit 2.
 
 ## Build
 
@@ -64,14 +63,15 @@ A build needs Linux on x86-64 or AArch64 and, on the host:
   from the host, and a host that built the install holds them.
 
 `crates/spdk-sys/native/install.sh build PREFIX` makes that install: it clones
-SPDK and builds it, and it starts through `scripts/tool.sh`, which needs Bash
-4.4 or later. Before the command, the host needs the programs and libraries
+SPDK and builds it, and it uses `scripts/tool.sh`, which needs Bash 4.4 or
+later. Before the command, the host needs the programs and libraries
 SPDK's own build needs, which `scripts/pkgdep.sh` of an SPDK tree at the pinned
 tag installs. One of them is the Python module `elftools` (the package
-`pyelftools`): `build` reads ahead of its clone whether the host holds it where
-a Python reads it with no variable set, and where it tells the module absent
-the command ends there with a line that names the module. Run the command as
-the user who owns the checkout. `PREFIX` is an
+`pyelftools`): ahead of its clone `build` looks for it in the usual places of a
+Python and in the host's package database, without an import. Where one of
+these answers and none holds the module, the command ends there with a line
+that names it; where none answers, the build goes on. Run the
+command as the user who owns the checkout. `PREFIX` is an
 absolute path to an empty directory that this user owns, or to an absent name
 in a directory that this user owns;
 [docs/agents/tools.md](docs/agents/tools.md#the-tool-native-install) states
@@ -141,7 +141,7 @@ in one line on the error stream and exits 2.
 The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
 takes its source revision from. Run with `--version`, each of the six
 programs of the second command then prints on standard output
-`<program> unrecorded` and one line for each format it reads or writes, names
+`<program> unrecorded` and one line for each format it declares for `--version`, names
 the variable on the error stream and exits 1. The text on `--version` in
 `crates/kestrike/help/kestrike-bind.md` gives the command that sets the
 variable to the checkout's commit and builds `kestrike-bind`. Set the same
@@ -155,9 +155,10 @@ is loaded or started on a CPU without one of the features its CPU check
 compares, as a Graviton4 build is on Graviton2, writes one line that names the
 missing features on the error stream and ends its process with status 126,
 ahead of any other act; `crates/spdk-sys/src/lib.rs` states the check, the
-features it compares and the line under "CPU check". It then runs on a host
-whose CPU has those features, or from a build made for that host's CPU. An
-x86-64 build makes no such comparison at its start; the
+features it compares and the line under "CPU check". A pass shows those
+features alone: SPDK's own sources can use another feature of the build host's
+core, and a CPU without it stops the process at that instruction. An x86-64
+build makes no such comparison at its start; the
 portable install that the same file states under "Prerequisite install"
 targets x86-64-v2.
 
@@ -187,6 +188,13 @@ cc first.c -o first -I crates/kestrike-c/include -L target/release -Wl,-rpath,'$
 ./first    # one number twice: the generation of the library it loaded and of the header it was compiled against
 ```
 
+A C caller goes on from here to
+[A first program](docs/agents/c-interface.md#a-first-program) in the C
+interface's guide, where a program calls `kestrike_start` with a whole
+configuration record. That program's file is named `first.c` as well,
+`crates/kestrike-c/tests/header/first.c`, and its command writes `first` in
+the repository's root, over the binary of the program above.
+
 `kestrike-client check --state DIR` reads the `end` record of a client's state
 directory and prints one `RESULT` line. `DIR` is an absolute path to a
 directory that exists. The calling user owns `DIR`, root or the calling user
@@ -206,7 +214,9 @@ target/release/kestrike-client check --state "$DIR"
 
 `check:record` says that `check` found no whole `end` record it accepts in the
 directory. A start publishes that record there as it ends, with its own
-verdict, and two steps are starts: `kestrike-client serve` and
+verdict; one that is refused early, or whose publication fails, publishes none,
+and the record of an earlier start can still stand there.
+Two steps are starts: `kestrike-client serve` and
 `kestrike-client start-fail`. `check` prints `"ok": true` only where it
 admitted the directory and found its lock free, the host's free hugepage
 counts equal the first count the record holds, and the record reads a release

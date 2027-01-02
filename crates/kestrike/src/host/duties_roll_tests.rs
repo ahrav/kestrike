@@ -180,6 +180,11 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether a plant of the roll driver is set on the calling thread, whichever [`Plant`] it is.
+pub(super) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+}
+
 pub(super) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = f();
@@ -1361,7 +1366,7 @@ fn late_tenure(
     (rolled, volume)
 }
 
-fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
+pub(super) fn own_suffix(record: &ShardRecord, session: u64) -> Option<Suffix> {
     let mut suffixes = record.ancestry.as_slice().iter();
     suffixes.find(|suffix| suffix.session == session).copied()
 }

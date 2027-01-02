@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i4-ebs-checkpoint-chunk-damage-is-local",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i4-ebs-checkpoint-chunk-damage-is-local",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/recovery/checkpoint_tests.rs": "ecb95da4a2c30ae90c63b80137d2e1dd898fc61db7546589eb84385cc4732742"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it FAILED: a row changed under its unit's chunk crc loads with its unit"
+  },
+  "run": {
+    "started": "2027-01-02T00:52:12Z",
+    "seconds": 340.583,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
+  }
+}

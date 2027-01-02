@@ -19,7 +19,7 @@ use crate::measure::tape;
 use crate::measure::workload::Workload;
 use crate::tools::measure_drive::{
     Admission, Bound, Cause, Client, Counters, Decided, Decision, Pair, Patches, Phase, Plan, Poll,
-    Port, StandIn, Stop, Tape, drive,
+    Port, Readings, StandIn, Stop, Tape, drive,
 };
 
 /// 30 requests a second for 2 seconds, a tenth of them misses, over 64 keys of four small
@@ -60,7 +60,10 @@ pub(super) fn taped() -> (Workload, Tape) {
 /// The stand-in behind a port and a runtime that count. At its answer `k`, counted from 0,
 /// the six counts of its port are `k`, `2k`, `3k`, a missing count, `5k` and `6k`; it has
 /// retried `10k^2` GETs, so the retries rise by another amount between each two answers; and
-/// a thread of its runtime has turned its poll `100k` times. Where `named` holds a name, its
+/// a thread of its runtime has turned its poll `100k` times. Where `timed` is set, that thread
+/// has run `1000 + 10k^2` microseconds of CPU time and its longest turn is of `20 + k`
+/// microseconds, at every answer; a client that sets it not answers neither time. Where
+/// `named` holds a name, its
 /// answer `at`, the answer 0 of a client that sets none, states one counter more under that
 /// name, at 7, and where `member` holds one, its header states one member under that name,
 /// at 7.
@@ -71,6 +74,7 @@ struct Counting {
     named: String,
     at: u64,
     member: String,
+    timed: bool,
 }
 
 impl Client for Counting {
@@ -119,7 +123,11 @@ impl Client for Counting {
                 rx_missed_frames: Some(6 * k),
             },
             handle,
-            poll: Poll::Runtime(Some(100 * k)),
+            poll: Poll::Runtime(Readings {
+                turns: Some(100 * k),
+                cpu_us: self.timed.then_some(1_000 + 10 * k * k),
+                longest_us: self.timed.then_some(20 + k),
+            }),
         }
     }
 }
@@ -174,7 +182,7 @@ fn retries_noted(ended: &Ended, rise: &str) {
 /// difference: a missing count is never 0. Each latency line's note states the rise of the
 /// client's GET retries as unknown. The driver's thread turns the stand-in's poll, so each of
 /// the file's eight opening and closing lines states the driver's count of its turns, which
-/// the reader takes and keeps for nothing.
+/// the reader keeps for the record's `poll`.
 #[test]
 fn a_file_the_measuring_driver_writes_on_its_stand_in_is_read_at_exit_0() {
     let (workload, tape) = taped();
@@ -298,6 +306,55 @@ fn a_client_s_answers_at_each_bound_reach_the_record_and_the_notes_through_the_d
     );
     assert_eq!(held(&record, &["counters"]), counters);
     retries_noted(&ended, "is 50");
+}
+
+/// The polling thread's two times reach the record through the driver's own writer and the
+/// command's reader, with no byte of the file changed between them. [`Counting`] with its
+/// times answers, at each of the eight bounds, a CPU time of 1,000 microseconds and ten more
+/// for each square of the answer's place, and a longest turn of 20 and one more for each
+/// answer ahead of it, at the opening bounds as well. The writer leaves the longest turn off
+/// each opening line, where the reader takes none, and the record's `poll` states for the
+/// load, the steady phase and the saturation the CPU time's rise over the phase's two
+/// answers, 10, 50 and 130, the hundred turns between them, and the closing answer's longest
+/// turn, 21, 23 and 27; the read-back's answers 4 and 5 enter no member. A writer and a
+/// reader that differ on a member's name or place, a reader that takes another bound's
+/// reading and a writer that states a longest turn on an opening line fail here, which lines
+/// made by hand do not show.
+#[test]
+fn the_polling_thread_s_two_times_reach_the_record_through_the_driver() {
+    let (_, tape) = taped();
+    let mut samples = Vec::new();
+    let mut client = Counting {
+        timed: true,
+        ..Counting::default()
+    };
+    let driven = drive(&mut client, &tape, false, None, &mut samples);
+    assert!(driven.is_ok(), "the run closes: {driven:?}");
+    assert_eq!(client.answers, 8);
+    let samples = String::from_utf8(samples).expect("the samples file is UTF-8");
+    let lines: Vec<String> = samples.lines().map(str::to_owned).collect();
+    let bounds = lines.iter().filter(|line| line.starts_with("{\"phase\":"));
+    for (k, line) in (0u64..).zip(bounds) {
+        let cpu_us = 1_000 + 10 * k * k;
+        let cpu = format!(",\"poll_turns\":{},\"poll_cpu_us\":{cpu_us}", 100 * k);
+        let times = match k % 2 {
+            1 => format!("{cpu},\"poll_longest_us\":{}}}", 20 + k),
+            _ => format!("{cpu}}}"),
+        };
+        assert!(line.ends_with(&times), "{line}");
+    }
+
+    let desk = Desk::new();
+    desk.put("workload.json", WORKLOAD);
+    assert_eq!(text(&lines), samples, "the driver's bytes");
+    let (_, record) = recorded(&desk, &lines, "record.json");
+    let poll = concat!(
+        r#"{"load": {"cpu_us": 10, "turns": 100, "longest_us": 21}, "#,
+        r#""steady": {"cpu_us": 50, "turns": 100, "longest_us": 23}, "#,
+        r#""saturation": {"cpu_us": 130, "turns": 100, "longest_us": 27}, "#,
+        r#""longest_span": "turn-call"}"#,
+    );
+    assert_eq!(held(&record, &["poll"]), poll);
 }
 
 /// The command's reader refuses no line of the client's names that the driver's writer

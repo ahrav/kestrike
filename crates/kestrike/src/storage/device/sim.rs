@@ -64,7 +64,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::slice;
 
 use sha2::{Digest, Sha256};
@@ -72,8 +72,8 @@ use sha2::{Digest, Sha256};
 use super::super::seeded::SplitMix64;
 use super::config::SECTOR;
 use super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, FOLLOWING, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 use super::geometry::{DeviceGeometry, DeviceRange};
 use super::identify::AttachFacts;
@@ -553,6 +553,8 @@ struct Command {
     unrung: bool,
     /// Applied when the command executes.
     fault: Option<Fault>,
+    /// The command ended ahead of its execution ([`SimControl::try_end`]), so a power cut lands none of it.
+    ended: bool,
     /// The device's count of commands it accepted before this one.
     ordinal: u64,
     /// A gray delay the command still serves; its execution ends it.
@@ -723,6 +725,8 @@ struct Core {
     refused: [usize; 2],
     /// Commands accepted over the device's life, the next command's ordinal.
     ordinals: u64,
+    /// Commands accepted since the device was built, which [`SimControl::rebase`] does not restart.
+    since_built: u64,
     /// The device clock, which only the control moves, and only forward.
     now: u64,
     /// Reserved at construction for a misdirected command's snapshot of the intended media, the maximum transfer long; shared with the guard that restores it.
@@ -811,6 +815,22 @@ pub(crate) struct SimDisk(Rc<RefCell<Core>>, Option<AttachFacts>);
 /// The control half, kept by the test.
 #[derive(Debug, Clone)]
 pub(crate) struct SimControl(Rc<RefCell<Core>>);
+
+/// A handle on a simulated device that keeps nothing of it alive.
+#[derive(Debug, Clone)]
+pub(crate) struct WeakControl(Weak<RefCell<Core>>);
+
+impl WeakControl {
+    /// The device's control half, while a half of the device lives.
+    pub(crate) fn upgrade(&self) -> Option<SimControl> {
+        self.0.upgrade().map(SimControl)
+    }
+
+    /// Whether the handle names `device`.
+    pub(crate) fn names(&self, device: &SimControl) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&device.0))
+    }
+}
 
 /// Media bytes one or more simulated devices share: each incarnation's device
 /// queues its own commands, and every executed write lands in the one store.
@@ -1174,6 +1194,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         delivered_injections: 0,
         refused: [0; 2],
         ordinals: 0,
+        since_built: 0,
         now: 0,
         scratch: Rc::new(RefCell::new(vec![0; scratch])),
         damage: Vec::with_capacity(config.script.damage as usize),
@@ -1635,6 +1656,7 @@ impl Core {
             held: false,
             unrung: false,
             fault: None,
+            ended: false,
             ordinal: self.ordinals,
             delay: None,
             awaits_cover: None,
@@ -1649,6 +1671,7 @@ impl Core {
             ordinal: self.ordinals,
         });
         self.ordinals += 1;
+        self.since_built += 1;
         self.accepted[slot(op)] += 1;
         if std::mem::take(&mut self.latch) {
             self.turn_gone();
@@ -1700,6 +1723,12 @@ impl Core {
                 origin: Origin::Model,
             });
             return Err(SubmitRefusal { reason, code: None });
+        }
+        // A scripted unwind of a later part comes ahead of the first one, so it leaves no part pending.
+        if self.unwind == Some(Unwind::Submit) && self.unwind_skips < count as usize {
+            self.calls += 1;
+            self.unwind_skips = 0;
+            self.unwind_at(Unwind::Submit);
         }
         let mut taken = Vec::with_capacity(count as usize);
         let mut refused = None;
@@ -2082,7 +2111,7 @@ impl Core {
         command.memory = DmaRange::new(addr, command.memory.offset(), command.memory.byte_len());
     }
 
-    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
+    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone. A pending write that [`SimControl::try_end`] ended lands no byte.
     fn cut(&mut self, seed: u64) -> Cut {
         for at in 0..self.pending.len() {
             self.gather(at);
@@ -2093,7 +2122,9 @@ impl Core {
         };
         let mut waiting: Vec<&Command> = (self.pending.iter())
             .filter(|command| {
-                command.op == Operation::Write && command.progress == Progress::Waiting
+                command.op == Operation::Write
+                    && command.progress == Progress::Waiting
+                    && !command.ended
             })
             .collect();
         waiting.sort_by_key(|command| std::cmp::Reverse(command.ordinal));
@@ -2415,7 +2446,7 @@ impl Core {
     }
 }
 
-// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command, so an unwound submit never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion. I13 `pick_arrived` is the same pick, and the device runs a command at a tick or a selection of its control half and inside no pick, so neither pick releases one.
+// SAFETY: I1 refused submits log no transfer and are never queued. I2 each accepted command is posted at most once and never after a reset; a held, delayed or halted command waits, a completion behind a closed gate waits for its admission, `DropCommand` and `DropCompletion` lose it on purpose, and an omission or an unqualified landing withholds its completion while the command stays pending, so a caller facing a missing completion keeps the memory owned until a proven stop. I3 every transfer and landing stays inside the command's range; a misdirection moves media against another device range and never another memory range. I4 in `Direct` mode the copy happens before the post, on the same thread. I5 delivery stops at the first refused push and keeps the completion in its place. I6 `Stopped` is returned only after the reset emptied both queues and marked the device gone, except under the hostile `FalseStopped` control, which `set_quiesce` admits only on a `Modeled` device, whose executions touch the host shadow and no memory; there late completions are still picked and later submits accepted, and a table sees them as stale or as new commands. I7 status and geometry pass through unchanged. I8 no bytes move outside an accepted command's range, except under a scripted misdirection, which moves media against one other device range that admission bounded inside the device and apart from the intended range, touches no memory beyond the command's own (I3), and restores the intended range through its guard before the post or an unwind. I9 only this disk half implements `Disk` and picks completions. I10 a scripted submit unwind happens before the submit queues its command or the first part of it, so a submit that it unwinds never touches its memory; the misdirection unwind fires inside a control-half execution (`execute`, `post`, `tick`, `execute_tick` or `select`), never inside a `Disk` method. I11 `single_reach` returns a statement only while a scripted one stands: after the control half's `state_single_reach`, before the next `quiesce` that gets past its scripted unwind, on a device that is not gone; the statement names the scripted pair, the pair whose gate value `admit_medium` opens the medium for, and the test that scripts it answers for the one host's reach. I12 a scripted pick unwind happens before the pick takes a completion or after its delivery loop, and the loop removes each completion from the posted queue right behind its push, so a pushed completion is its token's one report and every other one stays posted for a later pick. A scripted quiesce or service unwind fires behind the call's count and before the call changes the device, and a scripted `drained` unwind changes nothing but its own script. The submit assert enforces the caller's token uniqueness against every pending command and posted completion. The control half's `inject` posts a completion the device did not produce, bypassing I2; it refuses a token the device still holds pending and a gone device, and a submit of an injected token panics while the injection is posted, so no execution touches memory a table returned on an injected completion. I13 `pick_arrived` is the same pick, and the device runs a command at a tick or a selection of its control half and inside no pick, so neither pick releases one.
 unsafe impl Disk for SimDisk {
     fn geometry(&self) -> DeviceGeometry {
         let core = self.0.borrow();
@@ -2436,7 +2467,9 @@ unsafe impl Disk for SimDisk {
         let mut core = self.0.borrow_mut();
         let len = device.byte_len();
         core.named_reads += usize::from(core.lane.is_some());
-        if len > core.read_part && len <= core.long_read.max(core.config.max_transfer) {
+        let transfer = core.config.max_transfer;
+        let follows = core.lane == Some(FOLLOWING) && len <= transfer;
+        if len > core.read_part && !follows && len <= core.long_read.max(transfer) {
             return core.submit_long(Operation::Read, token, device, memory);
         }
         core.submit(Operation::Read, token, device, memory)
@@ -2551,14 +2584,15 @@ unsafe impl Disk for SimDisk {
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
+    /// A posted completion behind a closed delivery gate is the simulated device's own hold: the device has not handed it to a pick, so it stands for an answer that the device still owes and for none that a driver took and kept.
     fn drained(&self) -> bool {
         let mut core = self.0.borrow_mut();
         core.unwind_at(Unwind::Drained);
         core.drained
     }
 
-    /// The device runs its commands at the control half's ticks and inside no pick, so its pick releases
-    /// nothing (I13); the count is the completions this pick took out of the posted queue.
+    /// Neither pick of the simulated device dispatches a command, so its pick releases nothing (I13). The count
+    /// is the posted entries this pick consumed, among them the end of a part whose command stays open.
     fn pick_arrived(&mut self, sink: &mut CompletionSink<'_>) -> usize {
         let posted = self.0.borrow().posted.len();
         self.pick_completions(sink);
@@ -2695,6 +2729,11 @@ impl SimDisk {
         Outer(Rc::clone(&self.0))
     }
 
+    /// The control half of this disk's device, for a driver double that scripts a status on a command it passed on.
+    pub(crate) fn control(&self) -> SimControl {
+        SimControl(Rc::clone(&self.0))
+    }
+
     pub(crate) fn leave_unrung(&mut self, token: CommandToken) {
         let mut core = self.0.borrow_mut();
         let at = core
@@ -2779,6 +2818,10 @@ impl SimDisk {
 }
 
 impl SimControl {
+    pub(crate) fn downgrade(&self) -> WeakControl {
+        WeakControl(Rc::downgrade(&self.0))
+    }
+
     /// The seed and the event ring, for assertion messages.
     pub(crate) fn describe(&self) -> String {
         self.0.borrow().describe()
@@ -2862,7 +2905,7 @@ impl SimControl {
         core.lost_at = None;
     }
 
-    /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock continues.
+    /// Restarts the device's event log, capture, command counts and acceptance ordinals as for a device whose life begins now, for a test that observes only the commands after a volume's bootstrap; the clock and the count of [`accepted_since_built`](Self::accepted_since_built) continue.
     ///
     /// # Panics
     ///
@@ -2906,6 +2949,11 @@ impl SimControl {
     /// Commands of `op` the device accepted, over its life.
     pub(crate) fn accepted(&self, op: Operation) -> usize {
         self.0.borrow().accepted[slot(op)]
+    }
+
+    /// Commands the device accepted since it was built, those ahead of a [`rebase`](Self::rebase) among them. A capture that holds fewer submits lost some.
+    pub(crate) fn accepted_since_built(&self) -> u64 {
+        self.0.borrow().since_built
     }
 
     /// The count of accepted writes at each doorbell ring, in ring order.
@@ -3241,6 +3289,23 @@ impl SimControl {
             .unwrap_or_else(|refusal| self.panic(refusal));
     }
 
+    /// Ends pending `token` with the error `status`, as a controller does that refuses or aborts the command ahead of its media step: the command completes with `status` in its own turn and moves no byte, at its execution or at a power cut. On a device that [`set_read_only`](Self::set_read_only) made read-only, a write completes with the device's failure status in the place of `status`. A [`Fault::Status`] alone leaves a waiting write to the cut, which can land it.
+    ///
+    /// # Errors
+    ///
+    /// As [`try_fault`](Self::try_fault) for that `Status`.
+    pub(crate) fn try_end(
+        &self,
+        token: CommandToken,
+        status: DeviceStatus,
+    ) -> Result<(), ScriptRefusal> {
+        self.try_fault(token, Fault::Status(status))?;
+        let mut core = self.0.borrow_mut();
+        let at = core.pending_at(ScriptKind::Fault, token)?;
+        core.pending[at].ended = true;
+        Ok(())
+    }
+
     /// Keeps pending `token` out of every ready set until the device clock reaches `until`, then lets it execute and terminate as any other command; the command holds its queue room meanwhile.
     /// The clock only moves forward and a command takes one delay, so once the command is eligible it stays eligible.
     ///
@@ -3500,7 +3565,8 @@ impl SimControl {
     }
 
     /// Makes a driver call of kind `at` unwind once `skips` calls of that kind passed; `None` disarms a scripted
-    /// unwind.
+    /// unwind. A submit that the device splits makes one call a part, and where one of them is to unwind the submit
+    /// unwinds ahead of its first part.
     pub(crate) fn unwind_after(&self, skips: usize, at: Option<Unwind>) {
         let mut core = self.0.borrow_mut();
         (core.unwind, core.unwind_skips) = (at, skips);

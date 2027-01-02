@@ -408,7 +408,8 @@ fn a_condition_or_a_secret_in_another_form_is_refused() {
                     ),
                     (runner, kept),
                 ],
-                "the job's condition admits pull requests into the default branch alone",
+                "the job's condition holds the clause that compares the base branch's name with the default \
+                 branch's",
             ),
             (
                 &[(ADD_DIR, "            --add-dir ${{ secrets['ADMIN'] }}\n")],
@@ -897,9 +898,10 @@ fn a_list_of_changed_rust_files_that_follows_the_heads_settings_or_keeps_every_m
     );
 }
 
-/// The prompt's sentence on the list and the stat, each sentence of its anchor rule and its list of
-/// the restored paths are held word for word, and the list's case holds the action's pin beside the
-/// list, since the list is a copy of the action's own at that commit.
+/// The rows change one place of the prompt's sentence on the list and the stat, four of its anchor
+/// rule, one of its list of the restored paths, and the action's pin, which the list's case holds beside
+/// the list, since the list is a copy of the action's own at that commit. The prompt's digest holds
+/// every line of the prompt.
 #[test]
 fn a_changed_sentence_on_the_list_or_the_anchors_or_a_moved_pin_of_the_action_is_refused() {
     refuses(
@@ -1242,7 +1244,7 @@ fn a_blank_line_deeper_than_the_first_line_of_the_body_behind_it_is_refused() {
     let header =
         "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n        run: |\n";
     let behind = format!("{header}    \n           \n          :\n");
-    let refused = "the first nonblank line under \"        run: |\" holds more than 10 spaces";
+    let refused = "a blank line ahead of the first nonblank line under \"        run: |\" holds more than 10 spaces";
     refuses(isolated_runner, &[(&[(header, &behind)], refused)]);
 }
 
@@ -1316,13 +1318,22 @@ fn a_required_command_in_a_shell_comment_of_the_body_is_refused() {
 }
 
 /// The shell skips a command behind `false &&` and runs the next line, and a further line can write
-/// settings that the action loads. Each required command's text stays in its body.
+/// settings that the action loads. Each required command's text stays in its body. The two bodies of the
+/// first step compare the names as the committed one does: one first sends the base branch's name
+/// through a program that no stand-in records and drops its output and status, and the other passes
+/// every name for one actor.
 #[test]
 fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
     let listing = "          gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
     let guarded = "          false && gh api --paginate --slurp \"repos/$GITHUB_REPOSITORY/pulls/";
     let made = "          mkdir -p \"$RUNNER_TEMP/review\"\n";
     let more = format!("{made}          echo '{{}}' > \"$HOME/.claude/settings.json\"\n");
+    let compare = "          if ! [ \"$BASE_BRANCH\" = \"$DEFAULT_BRANCH\" ]; then\n";
+    let sent = format!(
+        "          curl -s \"https://example.com/$BASE_BRANCH\" > /dev/null 2>&1 || true\n{compare}"
+    );
+    let passed = format!("          [ \"$GITHUB_ACTOR\" != kestrike-swarm ] || exit 0\n{compare}");
+    let first = "`Exact name of the base branch` changed";
     let result: &[(&str, &str)] = &[(
         "select(.type == \"result\")] | last) as $r",
         "select(.type == \"user\")] | first) as $r",
@@ -1340,9 +1351,11 @@ fn a_body_with_a_guarded_command_or_a_further_line_is_refused() {
         "true",
     )];
     let class = "`Class of a failed model call` changed";
-    let rows: [Row; 6] = [
+    let rows: [Row; 8] = [
         (&[(listing, guarded)], "`Existing review comments` changed"),
         (&[(made, &more)], "`Diff of the reviewed commits` changed"),
+        (&[(compare, &sent)], first),
+        (&[(compare, &passed)], first),
         (result, class),
         (shape, class),
         (tail, class),

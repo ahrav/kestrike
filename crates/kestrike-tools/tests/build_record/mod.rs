@@ -17,12 +17,14 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use kestrike_tools::json::{self, Value};
 
 use crate::git_support::{git_under, unmaintained};
 use crate::paths::tests::Scratch;
 use crate::plant_runner::roots::pinned_cargo;
+use crate::restart::bounded;
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable_private;
 
@@ -30,6 +32,12 @@ use crate::stand_in::executable_private;
 mod programs;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
+
+/// The bound of the pinned Cargo's listing of the packages, on the monotonic clock from a reading
+/// before its start. The listing reads the checkout's manifests offline and builds nothing, so
+/// a cold Cargo on a loaded runner ends well inside it, and a Cargo that never returns fails its
+/// case there.
+const LISTING: Duration = Duration::from_secs(60);
 
 /// The outputs of a build, in the order of their names.
 const NAMES: [&str; 7] = [
@@ -311,7 +319,7 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.words(), Some(words.to_vec()));
 }
 
-/// A write of the record that fails leaves no entry of the record's name. The run stands under
+/// A failed write of the record's text leaves no entry of the record's name. The run stands under
 /// a file size limit of four blocks of the shell's `ulimit -f`, 2,048 bytes or 4,096, which
 /// each file the stand-in lays is shorter than and the record is longer than, so the write of
 /// the record's text is the one write that fails. The run ends 2 with the write's error, and
@@ -334,8 +342,9 @@ fn a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name() {
     shell.env_clear().envs(case.environment());
     let done = shell.stdin(Stdio::null()).output().expect("sh starts");
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let line =
-        format!("the record {built}/build-record is not written: File too large (os error 27)");
+    let line = format!(
+        "the record {built}/build-record is not written and synced: File too large (os error 27)"
+    );
     let said = (done.status.code(), text(&done.stdout), text(&done.stderr));
     assert_eq!(said, fault(&line));
     assert_eq!(
@@ -598,17 +607,18 @@ fn a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_sta
 /// The names of the fixture's outputs are the binary targets that Cargo lists for the three
 /// packages of this checkout, without the end-to-end benchmark's program and the measuring
 /// program, which no release ships. The whole run holds the tool to the fixture, so a program
-/// that a package gains, and that the tool's table and the fixture then lack, fails here.
+/// that a package gains, and that the tool's table and the fixture then lack, fails here. Cargo
+/// runs through [`bounded`] under [`LISTING`], at the head of a process group of its own that is
+/// killed past the bound.
 #[test]
 fn the_fixture_s_outputs_are_the_binary_targets_cargo_lists_for_the_three_packages() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut cargo = Command::new(pinned_cargo());
-    cargo.args(["metadata", "--locked", "--no-deps", "--offline"]);
-    let listed = cargo
+    cargo
+        .args(["metadata", "--locked", "--no-deps", "--offline"])
         .args(["--format-version", "1"])
-        .current_dir(top)
-        .output();
-    let listed = listed.expect("cargo starts");
+        .current_dir(top);
+    let listed = bounded(cargo, LISTING);
     assert!(listed.status.success(), "cargo metadata: {listed:?}");
     let listed = String::from_utf8(listed.stdout).expect("the list is UTF-8");
     let Ok(Value::Object(listed)) = json::parse(&listed) else {

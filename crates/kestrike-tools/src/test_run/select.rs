@@ -6,6 +6,15 @@ use super::{REJECTED, Stop};
 use crate::json::Value;
 use crate::text::{Text, text};
 
+/// The most bytes of a listing that a reader of this crate takes. A listing is what the test
+/// executable prints for `--list --exact <id>`: one line of the id and seven bytes more for each
+/// test of that name, and libtest's count line. The whole listing of the longest id of the
+/// committed hardware manifest is under 200 bytes. 1 MiB stands some five thousand times above
+/// that, so no listing of such a case meets it, and it holds a read of a listing to that size
+/// whatever the executable prints. [`select`] reads its two listings within it, and the
+/// hardware lane its listing of a case (`hardware_run/case.rs`).
+pub(crate) const LISTING_BYTES: usize = 1 << 20;
+
 /// `select` lists the requested test twice with `executable`, in the run's package root and with no
 /// time limit: `<executable> --list --exact <id>` into `list.stdout` and `list.stderr`, then
 /// `<executable> --list --exact --ignored <id>` into `list-ignored.stdout` and `list-ignored.stderr`.
@@ -21,7 +30,8 @@ use crate::text::{Text, text};
 /// command's words joined by spaces, before the next listing. After both listings, a first listing
 /// with other than one match or a second with more than one refuses with `<repr of id> matched <n>
 /// listed and <m> ignored tests` ([`REJECTED`]). A call ahead of [`Run::open`] or [`Run::resolve`], a
-/// test ID or a package root that cannot be encoded, an executable that cannot start, a failed read
+/// test ID or a package root that cannot be encoded, an executable that cannot start, a failed read,
+/// a listing that is no regular file or is longer than [`LISTING_BYTES`],
 /// and a failed save are faults. Each listing runs as [`supervise()`](super::supervise()) runs a child,
 /// and `select` returns its refusals as they stand, with `ignored` as it stood and the record
 /// unsaved: a refused output file ([`REJECTED`]) and a recorded signal
@@ -51,7 +61,7 @@ pub fn select(run: &mut Run<'_>, executable: &Path) -> Result<bool, Stop> {
                 text!(Text::join(" ", &words), " exited ", status),
             ));
         }
-        *count = counted(&decoded(&read(name, &out)?), &wanted);
+        *count = counted(&decoded(&read(name, &out, LISTING_BYTES)?), &wanted);
     }
     let [listed, ignored] = counts;
     if listed != 1 || ignored > 1 {

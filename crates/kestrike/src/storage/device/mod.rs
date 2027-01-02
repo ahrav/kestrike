@@ -152,6 +152,8 @@ test_module! { mod table_driver_refusal_tests; }
 #[cfg(test)]
 mod table_long_write_tests;
 #[cfg(test)]
+test_module! { mod table_owed_tests; }
+#[cfg(test)]
 test_module! { mod table_stopped_drain_tests; }
 #[cfg(test)]
 mod table_tests;
@@ -188,6 +190,7 @@ pub use config::{
     BufferConfig, BufferConfigError, IO_UNIT, PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig,
 };
 pub(crate) use custody::{source_frees, source_writable};
+pub(crate) use disk::FOLLOWING;
 pub use disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
     RefusalReason, SubmitRefusal,
@@ -252,11 +255,12 @@ pub(crate) use spdk::{
     AbortOnUnwind, Call, Live, Medium, NextOwner, Scripted, ScriptedAdmin, bind_driver, calls,
     cell_cpus_of, grant_transfer, granted_transfer, isolated, on_detach, pause, recorded_attach,
     recorded_serving_attach, refuse_submit_as_gone, scripted_answers, scripted_attached,
-    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_freed,
-    scripted_loss, scripted_medium, scripted_park, scripted_qpair_requests, scripted_range,
-    scripted_registers, scripted_registrants, scripted_reservations, scripted_reserving,
-    scripted_silent, scripted_silent_over, scripted_table, scripted_writes, scripted_written,
-    statistics_page, withdraw_with,
+    scripted_connect_host_id, scripted_device_commanded, scripted_drive, scripted_finished,
+    scripted_finishes_by_address, scripted_freed, scripted_hdd_over, scripted_loss,
+    scripted_medium, scripted_park, scripted_qpair_requests, scripted_range, scripted_registers,
+    scripted_registrants, scripted_reservations, scripted_reserving, scripted_silent,
+    scripted_silent_over, scripted_table, scripted_writes, scripted_written, statistics_page,
+    withdraw_with,
 };
 pub use spdk::{
     DRAIN_BOUND_US, DeviceClaim, DeviceNotes, Drive, EbsCounters, EbsStatistics, Grown, HeadRead,

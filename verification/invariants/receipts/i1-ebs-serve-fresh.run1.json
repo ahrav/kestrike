@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i1-ebs-serve-fresh",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-serve-fresh",
+      "--job",
+      "tlc",
+      "--module",
+      "pr",
+      "--record",
+      "recovered-binding-is-authorized-and-fresh"
+    ],
+    "inputs": {
+      "tla/Recovery.tla": "38dcc4939488f6123339b9df879e71a03f9ff856bf81651d447c94dd78e74c4e"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "credited",
+    "detail": "recovered-binding-is-authorized-and-fresh: tlc credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; recovery: ok; recovery-two-invalidations: ok; NoRecovered: Error: Invariant NoRecovered is violated.; NoRecoveryPastFloor: Error: Invariant NoRecoveryPastFloor is violated.; NoInvalidationWithheld: Error: Invariant NoInvalidationWithheld is violated.; NoReplayAboveFloor: Error: Invariant NoReplayAboveFloor is violated.; control recover-unpublished: Error: Invariant AdmitAuthorized is violated.; control recover-unpublished-successor: Error: Invariant XBeforeV is violated.; control recover-late-landing: Error: Invariant AdmitAuthorized is violated.; control recover-invalidated: Error: Invariant ServeFresh is violated.; control recover-unobserved-invalidated: Error: Invariant ReplayHonored is violated.; control feed-trims-acknowledged: Error: Invariant ServeFresh is violated."
+  },
+  "run": {
+    "started": "2027-01-02T02:10:54Z",
+    "seconds": 17.99,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "62a5128fef224338fba783030557c3491e392a9d90830698fe827d29485ca4ad"
+  }
+}
