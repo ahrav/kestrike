@@ -4872,9 +4872,11 @@ stands in DIR, which the judge names by its last component and opens following n
                              admits only one whose time is later than the abort mark's plus that difference, unless the
                              abort mark's detail opens with `no stop request was sent` and `; `: then it asks no fresh launch.
                              So `time` is the bound computed from the last launch and these marks, not a measurement of
-                             the first return: a launch ahead of the last one does not enter it, under a stopped report a
-                             last launch ahead of a later abort mark is dated at that mark, and behind a request that was
-                             never sent `time` may date no start at all.
+                             the first return. A launch ahead of the last one does not enter it. `time` is the abort
+                             mark's own where a stopped report stands, where the abort mark is the latest of the three
+                             marks, and where the last launch's time less that difference is no later than the abort
+                             mark, all three together. And behind a request that was never sent `time` may date no start
+                             at all.
                              Where it ends observation, the cut lies at `time` less `clock_error_seconds`, whichever of
                              these times it is. The witness rows of a staging run date when the client sent each
                              GET, and this mark does not. Optional.
@@ -4918,8 +4920,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              package calls it the send round of the sweep's first GET; the fleet's host loop sends that
                              GET in that round or, where it was sweeping another recovery in that round, once that sweep
                              has ended. That is a fault of the export and lowers no demand: the first sentence stands
-                             whole for every package, and what a judgment reads from a row of this export it shows for
-                             that round, not for the GET's own send time and not for a GET that the export leaves out.
+                             whole for every package. Of a GET that the export lists, its stamp shows only that the GET
+                             was sent no earlier than that round. So a judgment takes nothing from a row of this export
+                             for the GET's own send time, and nothing for a GET that the export leaves out.
                              For a pin and a hit, both `sha256`s must cover exactly `metadata || body`, payload
                              `[0, M+B)` in offset order, `M` and `B` as specified by the reference outside the
                              cache or, when hashing the bytes received, by the GET's bound manifest; no headers
@@ -5432,7 +5435,8 @@ of a second run over the earlier export and `run` leaves it unrefused.
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the
-target may have run again, so a target started inside the run window ends the
+target may have run again, but for the two cases named further down, in which the
+mark lies behind a start or dates none, so a target started inside the run window ends the
 judge's observation there, and a start less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
