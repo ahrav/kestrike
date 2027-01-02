@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 
 use super::fixture::{
     EXPIRED, LIVE, Live, QUIET, REQUIRE_BODY, body_ran, data_opened, executable_beside,
-    inotify_premise, noexec_mount, not_run, output_quiet, quiet_noting, quiet_within, run_body,
-    spawn_quiet, status_quiet, tools_from, written_by_a_child,
+    inotify_premise, not_run, output_quiet, quiet_noting, quiet_within, run_body, spawn_quiet,
+    status_quiet, tools_from, written_by_a_child,
 };
 use super::lock_state_path_tests::Sleeper;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -532,6 +532,36 @@ fn no_membership_begins_until_executed(id: &str, spawn: HeldSpawn) {
         );
         assert!(late, "no membership began while the child ran");
     });
+}
+
+/// The mount point of the mount that `dir` stands on, where that mount carries the option `noexec`, and `None`
+/// where it carries none. The kernel starts no file of a `noexec` mount, whoever wrote the file and whatever its
+/// mode. A case that starts a file it wrote under `dir` therefore asks this first and ends through [`not_run`]
+/// with a line that names the mount: there a refused start says nothing of the file or of its writer.
+///
+/// The mount is the one whose ID `statx` reports for `dir`, and its point and options are the fifth and sixth
+/// fields of that ID's line in the calling thread's `mountinfo`.
+///
+/// # Panics
+///
+/// If `dir` cannot be opened, `statx` reports no mount ID for it, or the thread's `mountinfo` cannot be read or
+/// holds no line of that ID.
+fn noexec_mount(dir: &Path) -> Option<String> {
+    use std::os::fd::AsFd;
+    const PREMISE: &str =
+        "premise: /proc/thread-self/mountinfo holds a line of the mount ID statx reports";
+    let held = fs::File::open(dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+    let id = crate::scratch::mount_of(held.as_fd()).expect(PREMISE);
+    let table = fs::read_to_string("/proc/thread-self/mountinfo").expect(PREMISE);
+    let line = (table.lines())
+        .find(|line| {
+            let first = line.split(' ').next();
+            first.is_some_and(|first| first.parse() == Ok(id))
+        })
+        .expect(PREMISE);
+    let mut fields = line.split(' ');
+    let (point, options) = (fields.nth(4).expect(PREMISE), fields.next().expect(PREMISE));
+    (options.split(',').any(|option| option == "noexec")).then(|| point.to_owned())
 }
 
 /// A copy forked while this process has a file open for writing keeps that descriptor past this process's
