@@ -1643,6 +1643,50 @@ fn a_failure_group_s_signal_is_followed_to_its_own_group_alone() {
     }
 }
 
+/// One job has two findings whose replays diverged, and a third finding names
+/// another job. The signal of the second is selected, or a search leaves it for
+/// the third, and then that finding is disposed `resolved`. Rejects the signal
+/// of the first finding as its successor, which names the same job and another
+/// finding: the row counts, where the third stands now.
+#[test]
+fn a_triage_signal_that_is_gone_is_not_followed_to_another_finding_of_its_job() {
+    let first = format!("{}-0001-a", id(1));
+    let second = format!("{}-0001-b", id(1));
+    let other = format!("{}-0001", id(2));
+    let shown = |resolved: bool| {
+        let finding = |id: &String, profile: &str, resolved: bool| {
+            json!({"id": id, "resolved": resolved,
+                   "verified": {"kind": "violation",
+                                "admission": {"job": {"experiment": {"profile": profile}}}},
+                   "triage": {"latest": {"state": "complete", "status": "diverged"},
+                              "stalled": false, "limit_hit": null}})
+        };
+        parsed(json!({
+            "jobs": [settled(1, "p", "violation"), settled(2, "q", "violation")],
+            "findings": [finding(&first, "p", false), finding(&second, "p", resolved),
+                         finding(&other, "q", false)],
+        }))
+    };
+    for searching in [false, true] {
+        let mut app = Monitor::new();
+        app.feed(shown(false), Duration::ZERO);
+        app.tab = Tab::Signals;
+        app.select(1);
+        assert_eq!(app.signals()[1].subjects, std::slice::from_ref(&second));
+        if searching {
+            press(&mut app, KeyCode::Char('/'));
+            keys(&mut app, "for q");
+            assert_eq!(app.selected(), 2);
+        }
+        app.feed(shown(true), Duration::ZERO);
+        if searching {
+            press(&mut app, KeyCode::Esc);
+        }
+        let selected = &app.signals()[app.selected()];
+        assert_eq!(&selected.subjects[0], &other, "searching: {searching}");
+    }
+}
+
 #[test]
 fn n_on_the_last_matching_row_wraps_to_the_first_match() {
     let mut app = profiles(5);

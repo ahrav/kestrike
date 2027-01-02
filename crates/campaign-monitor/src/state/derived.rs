@@ -320,7 +320,8 @@ impl Derived {
     /// changes with the subjects of its signal, so it is the first row of the
     /// same `detector` that names one of its `jobs`. A job can have findings in
     /// several failure groups, and a finding stands in one, so the signal of a
-    /// group is found by its `subjects`, the findings of the group, alone.
+    /// group is found by its `subjects`, the findings of the group, alone. So is
+    /// a triage signal: it names one finding, and nothing follows it.
     pub(crate) fn successor<'a>(
         &self,
         detector: &str,
@@ -329,7 +330,7 @@ impl Derived {
     ) -> Option<usize> {
         let jobs = self.job_mask(jobs);
         let findings: Option<BTreeSet<&String>> =
-            (detector == "failure-group").then(|| subjects.iter().collect());
+            matches!(detector, "failure-group" | "triage").then(|| subjects.iter().collect());
         self.signals
             .iter()
             .zip(&self.named)
