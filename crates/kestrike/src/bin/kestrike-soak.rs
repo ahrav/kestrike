@@ -11,7 +11,7 @@ use kestrike::failover::rollout::Family;
 use kestrike::soak::{
     BoundConfig, Given, InForce, SMOKE, SMOKE_BOUND, Selected, SoakConfig, complain,
     device_acceptance, environment_refusal, exit_status, helped, names_mappings, no_iommu,
-    owner_clock_reading, selected, soak_bound, soak_status, startup_notice,
+    none_given, owner_clock_reading, selected, soak_bound, soak_status, startup_notice,
 };
 use kestrike::version::{self, Access, Format};
 
@@ -147,19 +147,40 @@ fn ran(run: Run<'_>) -> Ran {
     soak_status(outcome, receipt)
 }
 
+fn inputs(
+    read: &impl Fn(&'static str) -> Option<OsString>,
+) -> Result<(OsString, OsString, Given<u64>, Given<u64>), String> {
+    let path = |name| read(name).ok_or_else(|| format!("missing {name}"));
+    let count = |name, default, least, bound| {
+        number(read(name), default)
+            .filter(|number| number.value >= least)
+            .ok_or_else(|| format!("invalid {name}: {bound}"))
+    };
+    let seconds = "1 to 18446744073709551615 seconds";
+    let seed = "a number of 0 to 18446744073709551615";
+    Ok((
+        path("KESTRIKE_MAPPINGS")?,
+        path("KESTRIKE_SOAK_RECEIPT")?,
+        count("KESTRIKE_SOAK_SECONDS", 60, 1, seconds)?,
+        count("KESTRIKE_SOAK_SEED", 1, 0, seed)?,
+    ))
+}
+
 fn soak(
     read: impl Fn(&'static str) -> Option<OsString>,
     revision: Option<&'static str>,
     ran: impl FnOnce(Run<'_>) -> Ran,
 ) -> u8 {
-    let (Some(mappings), Some(receipt), Some(seconds), Some(seed)) = (
-        read("KESTRIKE_MAPPINGS"),
-        read("KESTRIKE_SOAK_RECEIPT"),
-        number(read("KESTRIKE_SOAK_SECONDS"), 60).filter(|seconds| seconds.value > 0),
-        number(read("KESTRIKE_SOAK_SEED"), 1),
-    ) else {
+    if none_given(&read) {
         complain(USAGE);
         return 2;
+    }
+    let (mappings, receipt, seconds, seed) = match inputs(&read) {
+        Ok(inputs) => inputs,
+        Err(refused) => {
+            complain(format_args!("kestrike-soak: soak inputs: {refused}"));
+            return 2;
+        }
     };
     let mappings = Path::new(&mappings);
     if !names_mappings(mappings) {

@@ -137,6 +137,11 @@ where
     ))
 }
 
+/// Whether the environment holds no input of the program.
+pub fn none_given(read: impl Fn(&'static str) -> Option<OsString>) -> bool {
+    INPUT_NAMES.into_iter().all(|name| read(name).is_none())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Given<T> {
     pub value: T,

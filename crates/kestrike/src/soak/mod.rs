@@ -92,7 +92,7 @@ pub use bound::{
 };
 pub(crate) use bound::{core_below, cpu_below, current_cpu};
 pub use failure::{FillCause, ReceiptError};
-pub use inputs::{Given, InForce, environment_refusal, no_iommu};
+pub use inputs::{Given, InForce, environment_refusal, no_iommu, none_given};
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 #[cfg(test)]

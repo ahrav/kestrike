@@ -204,6 +204,7 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
     let mappings = dir.join("mappings");
     let reservation = "kestrike-soak: reservation inputs: invalid";
     let serving = "kestrike-soak: serving inputs: invalid";
+    let soak = "kestrike-soak: soak inputs: invalid";
     let rows = [
         (
             "KESTRIKE_N_REG",
@@ -276,6 +277,16 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
                 "{serving} KESTRIKE_CLOCK_ERROR_US: 0 to 18446744073709551615 microseconds of the boot clock"
             ),
         ),
+        (
+            "KESTRIKE_SOAK_SECONDS",
+            "0",
+            format!("{soak} KESTRIKE_SOAK_SECONDS: 1 to 18446744073709551615 seconds"),
+        ),
+        (
+            "KESTRIKE_SOAK_SEED",
+            "-1",
+            format!("{soak} KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615"),
+        ),
     ];
     for (name, value, line) in rows {
         let output = soak_command(&mappings, &dir.join("receipt"), "1")
@@ -294,6 +305,31 @@ fn each_invalid_input_exits_2_on_a_line_that_names_its_bound_ahead_of_the_owner_
             entries(&dir).is_empty(),
             "{name}={value}: {:?}",
             entries(&dir)
+        );
+    }
+    for (absent, named) in [
+        (&["KESTRIKE_MAPPINGS"][..], "KESTRIKE_MAPPINGS"),
+        (&["KESTRIKE_SOAK_RECEIPT"], "KESTRIKE_SOAK_RECEIPT"),
+        (
+            &["KESTRIKE_MAPPINGS", "KESTRIKE_SOAK_RECEIPT"],
+            "KESTRIKE_MAPPINGS",
+        ),
+    ] {
+        let mut command = soak_command(&mappings, &dir.join("receipt"), "1");
+        for name in absent {
+            command.env_remove(name);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(
+            (
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            (
+                Some(2),
+                format!("kestrike-soak: soak inputs: missing {named}\n").into()
+            ),
+            "{absent:?}"
         );
     }
     let output = soak_command(&mappings, &dir.join("receipt"), "1")
@@ -477,9 +513,9 @@ fn a_numeric_override_that_is_not_utf_8_is_a_usage_error() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("[KESTRIKE_SOAK_SEED=<number; 1>]"),
-        "{stderr}"
+    assert_eq!(
+        stderr,
+        "kestrike-soak: soak inputs: invalid KESTRIKE_SOAK_SEED: a number of 0 to 18446744073709551615\n"
     );
 }
 
