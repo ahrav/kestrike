@@ -7144,11 +7144,14 @@ fn a_start_of_an_owner_and_its_standby_comes_up_where_its_pools_hold_both_client
 /// request slots, whose 64 fetch boxes are more than the 32 receive
 /// buffers the reserve leaves, and a
 /// reserve at the receive pool's count, which
-/// the bring-up's own view stage refused behind the first stages. Words
-/// that give the arena no valid configuration are no row here, and
-/// neither is a deadline word of zero: the parse refuses both, by the
-/// rows of [`named_by_word`] and of the deadline words' case, so neither
-/// reaches a check of the configuration.
+/// the bring-up's own view stage refused behind the first stages. A start
+/// whose arena has no valid configuration reads the arena's stage, as
+/// the bring-up names an invalid arena, with no stage called either. No
+/// command line gives that start, since the parse refuses its words by
+/// the rows of [`named_by_word`], so the case builds it: the cases' start
+/// with one pool of no buffer in the place of its pools. A
+/// deadline word of zero is no row here: the words' reader refuses it, so
+/// it reaches no check of the configuration.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -7164,14 +7167,15 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         }
     };
     type Words = Box<dyn Fn(&Path) -> (Kind, Start)>;
-    let rows: [(&str, Words, &str); 14] = [
-        ("two peers", Box::new(peers), "Config(Peers)"),
+    let rows: [(&str, Words, &str, &str); 15] = [
+        ("two peers", Box::new(peers), "unstarted", "Config(Peers)"),
         (
             "one peer with two identifiers",
             Box::new(|state| {
                 let second = ["--endpoint", STANDBY_ENDPOINT];
                 start_behind(words("serve", state, ROUTED), &second)
             }),
+            "unstarted",
             "Config(Peers)",
         ),
         (
@@ -7184,6 +7188,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                     &[more.as_slice(), &third].concat(),
                 )
             }),
+            "unstarted",
             "Config(Peers)",
         ),
         (
@@ -7193,11 +7198,13 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 let second = ["--peer", STANDBY, "--endpoint", STANDBY_ENDPOINT];
                 start_behind(words_over("serve", state, ROUTED, &pools), &second)
             }),
+            "unstarted",
             "Config(Sources)",
         ),
         (
             "two request slots, whose 64 fetch boxes pass the 32 receive buffers the reserve leaves",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--slots", "2")])),
+            "unstarted",
             "Config(Boxes)",
         ),
         (
@@ -7208,16 +7215,19 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 let budget = whole.expect("the configuration of two owners states its sum") - 1;
                 (kind, Start { budget, ..pair })
             }),
+            "unstarted",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded {",
         ),
         (
             "a shard number of zero",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--shard", "0")])),
+            "unstarted",
             "the start failed: --shard 0 is no shard number: Config(Slots)",
         ),
         (
             "a base port whose last source port is past the port numbers",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--port", "65529")])),
+            "unstarted",
             "Config(Port)",
         ),
         (
@@ -7230,16 +7240,19 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                     &[("--hugepage-dir", "dev/hugepages")],
                 )
             }),
+            "unstarted",
             "Config(HugepageDir)",
         ),
         (
             "a budget of one byte, which the entries' debit passes",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--engine-bytes", "1")])),
+            "unstarted",
             "Config(EngineBytes { exceeded: EngineBudgetExceeded { limit: 1, used: 0,",
         ),
         (
             "no read-response pool",
             Box::new(|state| start_over("serve", state, ROUTED, &POOLS[1..], &[])),
+            "unstarted",
             "Config(Sources)",
         ),
         (
@@ -7248,6 +7261,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 let pools = ["read-response:8x4096", POOLS[1], POOLS[2]];
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
+            "unstarted",
             "Config(Sources)",
         ),
         (
@@ -7256,15 +7270,32 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
                 let pools = [POOLS[0], "packet-receive:34x131072", POOLS[2]];
                 start_over("serve", state, ROUTED, &pools, &[])
             }),
+            "unstarted",
             "Config(PacketRoom(PacketReceive))",
         ),
         (
             "a reserve at the receive pool's count",
             Box::new(|state| start_with("serve", state, ROUTED, &[("--reserve", "34")])),
+            "unstarted",
             "Config(Endpoint(Receive(Reserve)))",
         ),
+        (
+            "no valid arena",
+            Box::new(|state| {
+                let (kind, start) = start_of("serve", state, ROUTED);
+                let unbuffered = PoolSpec {
+                    kind: PoolKind::PacketReceive,
+                    count: 0,
+                    buffer_len: 16_384,
+                };
+                let pools = vec![unbuffered];
+                (kind, Start { pools, ..start })
+            }),
+            "Arena",
+            "Config(Arena(",
+        ),
     ];
-    for (bound, words, refusal) in rows {
+    for (bound, words, failed, refusal) in rows {
         let state = scratch("refused");
         let (kind, start) = words(&state);
         // The words' own configuration is what the checks refuse, by the refusal the start then writes: the row's text from its `Config(` on, behind whatever the start's line says ahead of it.
@@ -7284,7 +7315,7 @@ fn words_the_hosted_configuration_refuses_end_a_start_ahead_of_every_stage() {
         let facts = ["ready", "failed", "held", "second", "ok"].map(|key| value(&end, key));
         assert_eq!(
             facts,
-            ["false", "unstarted", "none", "unasked", "false"],
+            ["false", failed, "none", "unasked", "false"],
             "{bound}"
         );
         let said = shown.said.iter().any(|line| line.contains(refusal));
