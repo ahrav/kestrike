@@ -300,6 +300,7 @@ fn planted_run(
         seconds: None,
         mismatched: None,
         no_verdict: None,
+        survived: None,
     };
     let ran = rows(
         &mut runner,
@@ -967,9 +968,10 @@ impl std::io::Write for Signalled<'_> {
 
 #[test]
 fn a_signal_recorded_as_the_result_line_is_written_ends_as_its_interruption() {
-    let report = json::parse(r#"{"mismatched": ["a"], "no verdict": []}"#).expect("parses");
+    let report = json::parse(r#"{"mismatched": ["a"], "no verdict": [], "survived": ["b"]}"#)
+        .expect("parses");
     let path = Path::new("/work/report.json");
-    let line = "{\"report\": \"/work/report.json\", \"mismatched\": [\"a\"], \"no verdict\": []}\n";
+    let line = "{\"report\": \"/work/report.json\", \"mismatched\": [\"a\"], \"no verdict\": [], \"survived\": [\"b\"]}\n";
     #[rustfmt::skip]
     let rows: [(At, At, Result<u8, i32>, &str); 7] = [
         (At::Never, At::Never, Ok(1), line),

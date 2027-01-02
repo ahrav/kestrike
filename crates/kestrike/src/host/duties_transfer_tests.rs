@@ -33,7 +33,7 @@ mod handoff_replay_tests;
 
 /// A driver defect a control plants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Plant {
+pub(crate) enum Plant {
     /// The transfer is submitted with the authority still serving and the owner open.
     EmitAfterTransfer,
     /// The withdrawal reopens admission and the transfer follows 40 turns later over the certified read, so FILLs and
@@ -210,7 +210,21 @@ pub(super) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
-fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
+/// Whether a transfer control of the serving duties is set on the calling thread: the plant, the held transfer,
+/// the withdrawal ahead of the planned one, the refused submit, the unread enrollment, a hook of the withdrawal's
+/// boundary, or a plant of the roll driver.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+        || HOLD_TRANSFER.with(Cell::get) > 0
+        || WITHDRAWN_FIRST.with(Cell::get).is_some()
+        || REFUSE_TRANSFER.with(Cell::get)
+        || ENROLLMENT_UNREAD.with(Cell::get)
+        || BOUNDARY.with(|hook| hook.borrow().is_some())
+        || AT_BOUNDARY.with(|hook| hook.borrow().is_some())
+        || super::roll_tests::armed()
+}
+
+pub(crate) fn with_plant<T>(plant: Plant, body: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = body();
     PLANTED.with(|cell| cell.set(None));
@@ -667,6 +681,46 @@ fn requested(
     )
 }
 
+/// What [`committed_transfer`] left.
+pub(crate) struct TransferLeft {
+    /// The shard record ahead of the owner's tenure.
+    pub(crate) before: ShardRecord,
+    /// The shard record the tenure left.
+    pub(crate) left: ShardRecord,
+    pub(crate) store: crate::storage::store::sim::Shared,
+    pub(crate) media: crate::storage::device::sim::Media,
+    /// The reservation table, in which the former owner's pair holds and the standby's is not registered.
+    pub(crate) registry: crate::storage::gate_fixture::Control,
+    pub(crate) exit: Exit,
+    /// The last status of the request the tenure tracked.
+    pub(crate) status: Option<crate::failover::report::ExitStatus>,
+}
+
+/// `volume`, the warm volume, behind a transfer to its named standby that the owner's duties committed, for a case
+/// that runs the hosts' next incarnations over it. The transfer runs with the recovery helpers inline, so no encode of
+/// the serving tenure waits on a host thread.
+pub(crate) fn committed_transfer(volume: Volume) -> TransferLeft {
+    let before = record_of(&volume.0);
+    let requested = crate::host::serve::tests::inline(|| {
+        requested(
+            (volume, transfer_request, at_open),
+            Answer::Commit,
+            super::roll_tests::deadline(),
+            |_| {},
+        )
+    });
+    let (store, media) = requested.volume;
+    TransferLeft {
+        before,
+        left: requested.record,
+        store,
+        media,
+        registry: requested.registry,
+        exit: requested.exit,
+        status: requested.status,
+    }
+}
+
 /// The duties the harness drives.
 type TestDuties<'l> = super::Duties<
     'l,
@@ -1063,15 +1117,16 @@ const LARGE: u8 = 78;
 
 type Due = fn(&TestDuties<'_>) -> bool;
 
-/// Runs the standby's tenure over what `requested` left, its restart and its serve of every warm object; `Err` names
-/// the first object or step that failed.
+/// [`standby_serves_exactly`] for the warm volume's objects.
 fn standby_serves(left: &Requested) -> Result<(), String> {
     standby_serves_exactly(left, super::step_tests::warm_objects())
 }
 
-/// [`standby_serves`] for the membership `held`, exact over the keys of [`KEYS`](super::step_tests::KEYS): each object
-/// of `held` is served with its bytes and each other of those keys answers missing. `Err` as well for an object of
-/// `held` outside those keys, and for a standby that ended before it answered for every one of them.
+/// Runs the standby's tenure over what `requested` left, its restart and its serve of exactly `held` over the keys of
+/// [`KEYS`](super::step_tests::KEYS): each object of `held` is served with its bytes and each other of those keys
+/// answers missing. `Err` names an object of `held` outside those keys, the first object or step of the serving tenure
+/// that failed, or the count of the answers where that tenure ended clean ahead of the last key. A refused restart and
+/// a bring-up that ends short of `Live` panic in the harness.
 fn standby_serves_exactly(
     left: &Requested,
     mut held: super::step_tests::Held,

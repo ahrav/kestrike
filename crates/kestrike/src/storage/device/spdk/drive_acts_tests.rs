@@ -476,9 +476,9 @@ impl Stand {
         let both = self.form == Form::OneWord;
         match act.kind {
             Kind::Stop => {
-                for at in 0..2 {
+                for (at, range) in self.ranges.iter().enumerate() {
                     if at == act.owner || both {
-                        self.ranges[at].lever.act(act, &self.ranges[at].stop);
+                        range.lever.act(act, &range.stop);
                     }
                 }
             }

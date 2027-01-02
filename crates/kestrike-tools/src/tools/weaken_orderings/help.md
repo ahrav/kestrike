@@ -1330,15 +1330,19 @@ sha256`, null where that path names no regular file it can read, a link included
 against the kernel package's own lock); `baseline` and, per row
 under `rows`, the plant, `expected`, `results`, `seconds` and `agrees`, or
 for a skipped row `result` and `reason`; `mismatched`; `no verdict`, the
-rows with a test that no entry judged `killed` or `survived`; and the
-run's `seconds`, from the command's start to its last row. Each result
+rows with a test that no entry judged `killed` or `survived`; `survived`, the
+`unrun` rows of which a test passed under the plant, which that test then did
+not notice; and the
+run's `seconds`, from entry to `run`, after the work and checkout checks, through
+completion of the selected rows. Each result
 holds the command (for a loom test with its `RUSTFLAGS`, unit count and LTO setting), `exit` (a GenMC
 case's own, an integer or null, with the lane's as `lane_exit`), its
 `seconds` (for a GenMC case, the whole lane run's), the output's path and
 sha256 digest, shared by the results of one run, and the result with its
 reason, and for a GenMC case the `executions` its accepted judgment
 counted. A `kill` row agrees when every result is `killed`, a `survives`
-row when every result is `survived`; an `unrun` row always agrees. Both
+row when every result is `survived`; an `unrun` row always agrees, whatever
+its tests gave, so read `survived` beside `mismatched`. Both
 JSON files get the mode a plain create gets under the umask.
 
 Exit 0: a completed run whose every row agrees; 1: a completed run with a
@@ -1349,7 +1353,8 @@ name, pin or file, a
 `--row` that names no row, or a usage error; 3: a red baseline; 4: a
 baseline test that left a scoped file changed, a changed plant, a failed
 restore or a restore that left a scoped file changed. A completed run writes `report.json` and
-prints its path, `mismatched` and `no verdict` as one JSON line. Exits 2,
+attempts to print its path, `mismatched`, `no verdict` and `survived` as one JSON line; a failed
+line write or flush leaves the report written and returns 120 unless interrupted. Exits 2,
 3 and 4 print `weaken-orderings:` and the reason on standard error, for
 exit 3 the baseline results as indented JSON. A handled signal before the
 report is written restores the plant and prints

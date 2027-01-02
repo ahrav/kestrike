@@ -792,6 +792,23 @@ impl super::Storage<TestPlatform> {
         (taken.ok()).map(|taken| taken.map(|at| at >> super::recovery::LSN_SHIFT))
     }
 
+    /// Sets the count of `slot` back by `back` where the next claim for `key` takes that slot, and returns whether it
+    /// does. With a `back` of 1 the claim issues the slot's last count a second time, which no store does.
+    #[cfg(test)]
+    pub(crate) fn sets_back_the_claim(
+        &self,
+        slot: usize,
+        key: &crate::index::Key,
+        back: u32,
+    ) -> bool {
+        let takes = super::writable_tests::next_slot(self, key) == slot;
+        if takes {
+            let pool = self.live_pool().expect("a live storage");
+            pool.set_incarnation(slot, pool.incarnation(slot) - back);
+        }
+        takes
+    }
+
     #[cfg(test)]
     pub(crate) fn probe_tails(
         &self,

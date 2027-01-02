@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger-what-the-identity-hashes",
+  "kind": "contract-change",
+  "changed": "The invariant of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger names each kind of line that the identity hashes, where it named the line of a judged cut alone. They are a header line for each sweep, a line for each tenure of the chain and a line for each judged cut of a sweep. The line of a chain's tenure leaves out some of the values of a cut's line and adds the run's seed, the tenure's step, its ending, its first serving round and the drawn round counted from it, the count of FILLs and INVALIDATEs that the suffix refused History, the turn of the first acknowledgment, the length of the record's ancestry and the record's attempts. The line of a cut is named with its seed, its regions, its floors, the checkpoint, the journal cut and the counts of publications, covers and released store writes. The invariant also says that the workspace case pins the identity of seed 1 in a run whose caller never maintains the storage, where a run of this record maintains it, so the two can read different identities for that seed. The clause that a seed replays its choices, its cuts and its printed lines stands as it stood.",
+  "property_action": {
+    "action": "none",
+    "reason": "These edits name the lines that the identity hashes and the scope of the workspace case's pin of seed 1. They add no property to judge, and the identity and its pins stay. The tests, the planted defects, the seed lists and the judged marks of the record stay unchanged."
+  }
+}

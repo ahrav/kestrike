@@ -350,6 +350,8 @@ fn a_replay_whose_choices_differ_is_refused_before_the_differing_choice_applies(
         b"fleet-v126-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
         b"fleet-v127-a-loss-flip-s-fence-dates-its-first-clean-listing-by-the-next-survey-s-time-where-it-dated-it-by-the-listing-s-own-and-a-loss-flip-comes-one-survey-later",
         b"fleet-v128-a-shard-s-report-names-the-checkpoint-slot-units-that-each-recovery-s-load-read",
+        b"fleet-v129-a-view-period-steps-the-target-of-a-handoff-that-waits-beside-the-standby-the-record-names",
+        b"fleet-v129-a-shard-s-report-names-the-units-of-each-recovery-s-reads-behind-a-write-that-covers-them",
     ] {
         let fenceless = Recording {
             identity: config.identity_tagged(tag),
@@ -4706,9 +4708,11 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
 /// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
-/// unsettled.
+/// unsettled. The history records the INVALIDATE of each excluded object once, as `T`'s acknowledged one, and that of no
+/// other object. Each row states the count of entries left unsettled and the excluded objects.
 #[test]
 fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed_row() {
+    use super::super::Event;
     use crate::failover::records::CoveragePage;
     use crate::storage::CacheVersion;
     use crate::storage::page_coverage::{Interval, encode_entries};
@@ -4736,14 +4740,21 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         cell.unsettled.push((1, page, held_by));
         let events = cell.world.events.len();
         cell.settle_held(T);
-        let invalidated = cell.invalidated.contains(&1);
-        let logged = cell.world.events.len() - events;
+        let logged = cell.world.events[events..].iter().map(|event| match event {
+            Event::Invalidate { n, tenure: Some(T) } => *n,
+            _ => panic!("{row}: an INVALIDATE that no later hit may pass"),
+        });
+        let mut logged: Vec<u8> = logged.collect();
+        logged.sort_unstable();
+        let excluded: Vec<u8> = cell.invalidated.iter().copied().collect();
+        assert_eq!(logged, excluded, "{row}: one row for each excluded object");
+        let of_another = (held_by != T).then_some((1, page, held_by));
+        let of_another: Vec<_> = of_another.into_iter().collect();
         assert_eq!(
-            usize::from(invalidated),
-            logged.min(1),
-            "{row}: an invalidation is logged"
+            cell.unsettled, of_another,
+            "{row}: another tenure's entry stays as held"
         );
-        (invalidated, cell.unsettled.len(), cell.invalidated.len())
+        (cell.unsettled.len(), excluded)
     };
     let fence = |tenure: Tenure| (tenure.g << 32) | tenure.a;
     let page = |tenure: Tenure, saturated, entries: Vec<u8>| CoveragePage {
@@ -4761,29 +4772,27 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
             )
         }
     };
+    let uncovered = (0, Vec::new());
     assert_eq!(
         settled("the key at version 0", &own_key(0), T),
-        (true, 0, 1)
+        (0, vec![1])
     );
     assert_eq!(
         settled("the key at versions 5 to 9", &own_key(5), T),
-        (true, 0, 1)
+        (0, vec![1])
     );
     let others = |cell: &Cell| {
         let key = other(cell).expect("a second object on object 1's page");
         page(T, false, encode_entries(&[(key, interval(0, 4))]))
     };
-    assert_eq!(settled("another key alone", &others, T), (false, 0, 0));
+    assert_eq!(settled("another key alone", &others, T), uncovered);
     let foreign = |_: &Cell| {
         let entries = encode_entries(&[(object_key(1), interval(0, 4))]);
         page(Tenure { g: 3, a: 14 }, false, entries)
     };
-    assert_eq!(
-        settled("another tenure's fence", &foreign, T),
-        (false, 0, 0)
-    );
+    assert_eq!(settled("another tenure's fence", &foreign, T), uncovered);
     let saturated = |_: &Cell| page(T, true, Vec::new());
-    let (credited, left, excluded) = settled("saturated", &saturated, T);
+    let (left, excluded) = settled("saturated", &saturated, T);
     // Every object on object 1's page, and no other, leaves the retained set.
     let on_page = {
         let config = Config::host_loss(1);
@@ -4795,7 +4804,9 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
             .filter(|object| cell.page_key(object.n) == page)
             .count()
     };
-    assert_eq!((credited, left, excluded), (true, 0, on_page));
+    assert_eq!((left, excluded.len()), (0, on_page));
+    // The objects are written out as well, since a routing that `Cell::page_key` gets wrong is wrong in that count too.
+    assert_eq!(excluded, [1, 2, 5, 7]);
     // A key of another page beside the object's key is a page the warm loader refuses.
     let off_page = |cell: &Cell| {
         let own = cell.page_key(1);
@@ -4804,17 +4815,229 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         let entries = encode_entries(&[(object_key(1), interval(0, 4)), (off, interval(0, 4))]);
         page(T, false, entries)
     };
-    assert_eq!(
-        settled("a key of another page", &off_page, T),
-        (false, 0, 0)
-    );
+    assert_eq!(settled("a key of another page", &off_page, T), uncovered);
     let torn = |_: &Cell| page(T, true, vec![0xAB; 7]);
-    assert_eq!(settled("undecodable entries", &torn, T), (false, 0, 0));
+    assert_eq!(settled("undecodable entries", &torn, T), uncovered);
     let held = Tenure { g: 3, a: 10 };
     assert_eq!(
         settled("another tenure's hold", &own_key(0), held),
-        (false, 1, 0)
+        (1, Vec::new())
     );
+}
+
+/// The directed rows of the read of a removal record, on a seeded cell whose shard record names one suffix of three
+/// blocks: whether [`removal`] gives the record of an object under tenure `T`, by the allocation that it names. It
+/// gives the record exactly where it stands in the run that it reads: the suffix's blocks from the record's cut, up to
+/// the first that does not read whole. So none behind an unwritten block or a valid pad, none in a block that opens or
+/// ends inside a record, none in one that repeats its predecessor's sequence, and none in one whose payload fails its
+/// checksum, also under a decoder that admits a block by its magic alone. None where the suffix is another tenure's,
+/// none of another entry of the object's key, and none of an object that the checkpoint did not capture.
+#[test]
+fn a_removal_record_is_read_exactly_where_its_suffix_reads_whole_up_to_it() {
+    use super::super::stale_owner::removal;
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::owner_fixture::{admit_by_magic, missummed, suffix_blocks, suffix_pad};
+    use crate::storage::warm_sim::{block_unit, invalidation_of, region};
+    const T: Tenure = Tenure { g: 3, a: 12 };
+    const EARLIER: Tenure = Tenure { g: 3, a: 10 };
+    // What lands of a run.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Landed {
+        // Its blocks as the suffix's writer packs them.
+        Whole,
+        // Its blocks with their payloads' checksums failed. `by_magic` arms the decoder that admits them all the same
+        // over the read.
+        Missummed { by_magic: bool },
+        // Records of the allocation behind the captured entry's.
+        OfLaterEntry,
+    }
+    // Each run is the removals of its objects, packed in order from the block and the sequence it names on. A long one
+    // takes two blocks, and one of no object is a pad.
+    type Run<'r> = (u64, u64, &'r [u8]);
+    let read_as = |landed: Landed, (cut, of): (u64, Tenure), runs: &[Run<'_>], n: u8| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a seeded fleet");
+        let (start, session) = (region(), super::degraded::fence_of(of));
+        let suffix = Suffix {
+            session,
+            start,
+            certified: start,
+            end: start + 3,
+        };
+        let record = ShardRecord {
+            attempts: 6,
+            cut: start + cut,
+            ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+            ..fleet.cells[0].record_read()
+        };
+        commit_shard(&fleet, &record);
+        let cell = &mut fleet.cells[0];
+        let captured = |cell: &Cell, n: u8| {
+            let mut entries = cell.world.a.entries.iter();
+            entries.find(|entry| entry.key == object_key(n)).cloned()
+        };
+        for &(at, seq, removed) in runs {
+            let removed_of = |&n: &u8| {
+                let mut entry = captured(cell, n).expect("a captured object");
+                entry.allocation += u64::from(landed == Landed::OfLaterEntry);
+                invalidation_of(&entry)
+            };
+            let records: Vec<_> = removed.iter().map(removed_of).collect();
+            let (shard, lsn) = (cell.placement.shard, start + at);
+            let blocks = match records.is_empty() {
+                true => vec![suffix_pad((shard, session, lsn))],
+                false => suffix_blocks((shard, session, lsn), seq, &records),
+            };
+            let long = removed.len() > 1;
+            assert_eq!(
+                blocks.len(),
+                1 + usize::from(long),
+                "premise: the run's blocks"
+            );
+            for (lsn, block) in (lsn..).zip(&blocks) {
+                let missummed = matches!(landed, Landed::Missummed { .. })
+                    .then(|| missummed((shard, session, lsn), &block[..]).expect("a whole block"));
+                let block = missummed.as_ref().unwrap_or(block);
+                cell.world.land(block_unit(lsn), &block[..]);
+            }
+        }
+        let wrong = (landed == Landed::Missummed { by_magic: true }).then(admit_by_magic);
+        let read = removal(&cell.world, T, n);
+        drop(wrong);
+        let named = captured(cell, n).map(|entry| entry.allocation);
+        assert!(read.is_none() || read == named, "{read:?} for {named:?}");
+        read.is_some()
+    };
+    let read = |cut, runs: &[Run<'_>], n| read_as(Landed::Whole, cut, runs, n);
+    let (own, above) = ((0, T), (1, T));
+    assert!(read(own, &[(0, 0, &[2])], 2), "in the first block");
+    let behind = [(0, 0, &[3][..]), (1, 1, &[2])];
+    assert!(read(own, &behind, 2), "behind a whole block");
+    let repeated = [(0, 0, &[3][..]), (1, 0, &[2])];
+    assert!(!read(own, &repeated, 2), "at a repeated sequence");
+    let unwritten = read(own, &[(1, 1, &[2])], 2);
+    assert!(!unwritten, "behind an unwritten block");
+    let padded = [(0, 0, &[3][..]), (1, 0, &[]), (2, 1, &[2])];
+    assert!(!read(own, &padded, 2), "behind a valid pad");
+    // The removal of 2 stands whole behind a hundred others, and then ahead of them.
+    let last = [&[3; 100][..], &[2]].concat();
+    let opens = read(above, &[(0, 0, &last)], 2);
+    assert!(!opens, "in a block that opens inside a record");
+    let first = [&[2][..], &[3; 100]].concat();
+    let ends = read(own, &[(0, 0, &first)], 2);
+    assert!(!ends, "in a block that ends inside a record");
+    let below = [(0, 0, &[2][..]), (1, 1, &[3])];
+    assert!(!read(above, &below, 2), "below the cut");
+    assert!(read(above, &[(1, 1, &[2])], 2), "at the cut");
+    let past = [(0, 0, &[3][..]), (1, 1, &[3]), (2, 2, &[3]), (3, 3, &[2])];
+    assert!(!read(own, &past, 2), "past the suffix's end");
+    assert!(!read(own, &[(0, 0, &[3])], 2), "of another object");
+    let later = read_as(Landed::OfLaterEntry, own, &[(0, 0, &[2])], 2);
+    assert!(!later, "of another entry of the object's key");
+    for by_magic in [false, true] {
+        let missummed = Landed::Missummed { by_magic };
+        let damaged = read_as(missummed, own, &[(0, 0, &[2])], 2);
+        assert!(!damaged, "in a damaged block, by its magic: {by_magic}");
+    }
+    let earlier = read((0, EARLIER), &[(0, 0, &[2])], 2);
+    assert!(!earlier, "of another tenure");
+    assert!(!read(own, &[(0, 0, &[2])], 9), "for no captured object");
+}
+
+/// The history oracle's verdict on object 1 of a cell whose tenure `T` restored and served it, held its INVALIDATE and
+/// was settled with the page of that INVALIDATE committed, or the rule that it breaks. A later tenure answers one GET
+/// of the object with `answer`.
+///
+/// - Not `late`: `T` closes first. The checkpoint that the record names was captured behind the INVALIDATE and lists no
+///   entry of the object, and the later tenure activates from it.
+/// - `late`: `T` is deposed and paused. The later tenure activates from the checkpoint that `T` loaded, restores the
+///   object where it answers with a hit, and answers, all ahead of the close of `T`.
+fn behind_a_cover(late: bool, answer: super::super::Answer) -> Result<(), Option<&'static str>> {
+    use super::super::{Answer, Event};
+    use crate::failover::records::{CoveragePage, NamedCheckpoint};
+    use crate::storage::page_coverage::encode_entries;
+    const T: Tenure = Tenure { g: 3, a: 12 };
+    const NEXT: Tenure = Tenure { g: 3, a: 14 };
+    let read = |tenure, answer| Event::Read {
+        n: 1,
+        tenure,
+        high_water: Some(tenure),
+        answer,
+    };
+    let restore = |tenure, cut| Event::Restore {
+        n: 1,
+        label: first(1),
+        tenure,
+        cut,
+    };
+    let activate = |tenure, cut| Event::Activate {
+        tenure,
+        cut: Some(cut),
+    };
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    let mut cell = fleet.cells.into_iter().next().expect("a cell");
+    let world = &mut cell.world;
+    let (seeded, source) = world.cuts[0];
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let served = [activate(T, source), restore(T, source), read(T, old)];
+    world.events.extend(served);
+    let session = super::degraded::fence_of(T);
+    let page = world.page_key(1);
+    let mut client = crate::storage::store_tests::client(&world.records);
+    let stored = client.read::<CoveragePage>(page).expect("a seeded page");
+    let value = CoveragePage {
+        fence: session,
+        entries: encode_entries(&[(object_key(1), super::super::interval())]),
+        ..CoveragePage::default()
+    };
+    client.replace(&stored, value).expect("the page commits");
+    cell.unsettled.push((1, page, T));
+    if late {
+        let hit = matches!(answer, Answer::Hit(..));
+        cell.world.events.push(activate(NEXT, source));
+        cell.world.events.extend(hit.then(|| restore(NEXT, source)));
+        cell.world.events.push(read(NEXT, answer));
+        cell.settle_held(T);
+    } else {
+        let named = NamedCheckpoint { session, ..seeded };
+        let cut = cell.world.cut_of(named);
+        cell.world.record_cut(named, cut);
+        cell.settle_held(T);
+        let later = [activate(NEXT, cut), read(NEXT, answer)];
+        cell.world.events.extend(later);
+    }
+    let judged = cell.world.judged_group(&[1]).map(drop);
+    judged.map_err(|verdict| verdict.violated().map(|(_, rule)| rule))
+}
+
+/// No tenure behind a committed cover may serve what stood ahead of it, also where its own checkpoint lists no entry of
+/// the object. So a GET that it answers with the old bytes fails, although it records no restore of them, and one that
+/// it answers with a miss passes.
+#[test]
+fn a_covered_invalidate_fails_a_later_hit_of_an_object_that_the_successor_s_checkpoint_does_not_list()
+ {
+    use super::super::Answer;
+    assert_eq!(behind_a_cover(false, Answer::Missing), Ok(()));
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let stale = "a hit of a version an acknowledged invalidation covered";
+    assert_eq!(behind_a_cover(false, old), Err(Some(stale)));
+}
+
+/// The cover binds a successor that took over ahead of the close of the tenure that held the INVALIDATE: the history
+/// records the INVALIDATE behind the successor's reads, and orders it in the tenure that held it. So a successor that
+/// restored and served the covered entry fails, and one that left it out passes.
+#[test]
+fn a_covered_invalidate_fails_a_successor_that_served_its_object_ahead_of_the_deposed_owner_s_close()
+ {
+    use super::super::Answer;
+    assert_eq!(behind_a_cover(true, Answer::Missing), Ok(()));
+    let old = Answer::Hit(first(1), content(1, first(1)));
+    let stale = "a recorded restore of a covered version";
+    assert_eq!(behind_a_cover(true, old), Err(Some(stale)));
 }
 
 #[test]
