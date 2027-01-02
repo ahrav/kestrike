@@ -14,7 +14,7 @@ User=root
 LimitMEMLOCK=infinity
 LimitCORE=1
 TimeoutStopSec=180
-ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:8x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
+ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/state --mappings /var/lib/kestrike/client/mappings --peer 10.0.2.7:7000 --shard 7 --principal 3089 --endpoint 14745601 --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 0 --pool packet-receive:1024x16384 --pool packet-header:508x4096 --pool read-response:32x16384 --page 2M --node 0 --reserve 600 --descriptors 256 --batch 8 --port 9000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 --recovery-ms 30000 --teardown-ms 60000 --no-iommu refused
 ```
 
 `serve` sends `READY=1` once the dataplane is up, so the unit is
@@ -150,25 +150,28 @@ the word changes nothing. A host with no guest IOMMU cannot start under
 
 The `--pool` and `--page` words above back the arena with ten pages of
 2 MiB: 1,024 receive buffers of 16,384 bytes, 508 header buffers of 4,096
-bytes and eight response buffers of 16,384 bytes are 18,989,056 bytes, and
+bytes and 32 response buffers of 16,384 bytes are 19,382,272 bytes, and
 ten times 2,097,152 are 20,971,520. A case of the crate reads the
 `ExecStart` line of this page and holds its pools and their ten pages.
 
 The response buffers are the client's source slots: a put copies each
-fragment into one and holds it until the owner receipts it. The unit lends
-eight for its one owner, 131,072 bytes. A unit of an owner and its standby
-divides the pool equally between its two clients, one for each owner, so it
-lends eight for each with
-`--pool read-response:16x16384` in the place of the unit's eight, which the ten
+fragment into one and holds it until the owner receipts it. The unit lends 32
+for its one owner, 524,288 bytes. The largest object is 31 full fragments, and 32
+where the owner asks a short first one, so a put that is alone never waits for a
+slot. All puts of a client share its slots: a service that keeps several large
+puts in flight can lend 32 for each, and then none waits for a slot of another's.
+How much of a put may be under way at once is a limit of its own. A unit of an
+owner and its standby divides the pool equally between
+its two clients, one for each owner, so it lends 32 for each with
+`--pool read-response:64x16384` in the place of the unit's 32, which the ten
 pages and the unit's `--engine-bytes` still hold. A pool of one buffer for
 two owners is refused ahead of every stage, as the other words the
 configuration's checks refuse are. Under four slots an endpoint
 the client sends no fragment ahead of READY; from four on, `k` puts of one
 fragment go ahead at once with `k + 1` slots. A put of two fragments or more
 toward an owner on `nvme` sends up to 16 ahead until it reads READY, and its
-count is at most what the client's other puts leave of half of its slots: 4 of
-the unit's eight. Lend 32 for an endpoint whose largest puts are to send up to
-16. With one slot the puts in flight leave one behind another:
+count is at most what the client's other puts leave of half of its slots: 16 of
+the unit's 32. With one slot the puts in flight leave one behind another:
 
 | Source slots a client | 1 | 2 | 4 | 6 | 8 | 16 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -227,7 +230,8 @@ volume of 98,304 slots the session holds 120, 24 of them a client's puts.
 Those are the slots of an owner with two clients. The one client of an owner
 at that rate gets 144 slots, 128 of them for gets, and reaches them all with
 `--slots 144`, which takes 4,608 receive buffers beside a `--reserve` of 2056:
-`--pool packet-receive:6664x16384`, 109,182,976 bytes. An owner
+`--pool packet-receive:6664x16384`, 109,182,976 bytes. That start charges more
+than 134217728 holds, and `--engine-bytes 268435456` holds it. An owner
 with more gives each client gets of its own and holds the others in common for
 whichever client asks: each of two clients gets 112 slots, 96 of them for
 gets, and each of five clients gets 82, 76 of them for gets, of which 13 are
@@ -398,13 +402,19 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
-A start that its registration or its port's attach refuses has its network
-function shown stopped ahead of everything its release gives back. Where
-that stop is not shown, the start parks with its arena mapped and its
+A start that its registration or its port's attach refuses, or whose
+environment a refused page hold left live and not ready, has its network
+function shown stopped, and then reset through its port with the reset read
+back, ahead of everything its release gives back. A clear of bus mastering
+alone returns no such start. Where
+that stop or that reset is not shown, and so where the function has no port
+in the start's environment, also where it reads quiet, the start parks with its arena mapped and its
 registration standing where one was made, and its `end` record names
 `PortStop` as held where the record was published: the reading of the two
 records below then refuses a later start in that state directory until the
-record is removed.
+record is removed. That start ends held, and the host then wants a reboot by
+a platform reset: the process stays until the host or the device is
+confirmed contained from outside.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
@@ -602,12 +612,19 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   coverage page holds 4 intervals of one key: a fifth that neither meets nor
   touches the four makes the page hold one interval from their lowest
   version to their highest, which keeps out the versions between them too.
-  A coverage page that is full keeps out every version of every key on it,
-  the keys that no INVALIDATE named among them
+  A coverage page is written saturated where one more entry would take it past
+  its largest size, or where the store refuses it for its size. Just that size does not
+  by itself saturate a page: an unsaturated page of it still takes PUTs of the keys
+  that no INVALIDATE named.
+  A saturated page holds for every key on it, those keys among them: from then on
+  the owner takes no PUT of any of
+  them, and from its next restart or a standby's takeover on each of them
+  reads missing. Until then an object of a key that no INVALIDATE named can
+  still be served
   ([Invalidated keys](sizing.md#invalidated-keys)).
 - **So a PUT of a version that no INVALIDATE named can be refused,** for the
   shard's life: it ends `Failed` with status 30, and with status 27 where the
-  owner knows the page full when the PUT begins
+  owner knows the page saturated when the PUT begins
   (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
   sent again is refused again. A version above every interval that was sent
-  for its key meets that refusal on a full page alone.
+  for its key meets that refusal on a saturated page alone.

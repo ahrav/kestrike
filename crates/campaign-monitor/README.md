@@ -45,6 +45,24 @@ counts and the worst signal.
 | `--color never\|16\|256\|truecolor` | override color detection |
 | `--ascii` | ASCII glyphs for consoles without Unicode |
 
+The warning that the state filesystem fills within a day needs a sample
+with free bytes that is at least an hour older than the snapshot. The
+detector sees the newest samples of a history, 10,000 at most, and the
+current observation normally takes one of the places. Where no sample is
+old enough, the monitor gives no forecast and no notice of that.
+
+While the snapshot's clock runs with the wall clock, a watch of one poll a
+second records at most 3,600 samples an hour. Watches that share a history
+record the same stamp only once; for three that each see stamps of their
+own, the most is 10,800. A source whose clock runs slower fills the hour
+sooner. The remedy is fewer samples in each history: a `--history` file
+for each watch, or fewer polls.
+
+Watches and `check` runs share one default history file when they have the
+same home directory and the same source (`--state`, `--ssh` and
+`--campaign`) and give neither `--history` nor `--no-history`. The critical
+signals for low space and for no free inodes need no history.
+
 ## Tabs
 
 | Key | Tab | Shows |

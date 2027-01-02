@@ -58,7 +58,8 @@ struct Carried {
 /// What the check of the start `ordinal` holds of its former. `arm` and `event` are the words that the check was given.
 /// `overtaken` is the former's pair with the whole record of that start's takeover. `own` is the ledger of that start's
 /// cycle, where one stands, and `connected` whether a fill of that cycle connected to the owner: it leaves the cycle's
-/// pattern record ahead of its first request.
+/// pattern record ahead of its first request. `marked` is the boundary record as the standing check read it, which the
+/// report states also where `carried` does not read.
 pub(super) struct Pairing {
     form: Form,
     arm: Arm,
@@ -66,6 +67,7 @@ pub(super) struct Pairing {
     overtaken: Result<(Issuer, overtaking::Record), String>,
     own: Option<Ledger>,
     connected: bool,
+    marked: Option<Record>,
     carried: Result<Carried, String>,
 }
 
@@ -95,9 +97,9 @@ pub(super) fn own_ledger(exercise: &Exercise) -> Option<Ledger> {
 }
 
 impl Carried {
-    fn read(exercise: &Exercise) -> Result<Self, String> {
+    fn read(exercise: &Exercise, marked: Option<Record>) -> Result<Self, String> {
         let absent = |short: &str| format!("{} is not set", Reader::name(short));
-        let boundary = boundary::read(exercise)?.ok_or_else(|| absent(boundary::BOUNDARY))?;
+        let boundary = marked.ok_or_else(|| absent(boundary::BOUNDARY))?;
         let Excluded::Preempt(preempt) = boundary.excluded.clone() else {
             return Err("the boundary record names no preempt".to_owned());
         };
@@ -206,7 +208,14 @@ impl Carried {
 }
 
 impl Pairing {
-    pub(super) fn of(exercise: &Exercise, ordinal: u64, form: Form) -> Self {
+    /// `of` reads the former's records beside `marked`, the boundary record as the standing check read it: the verdict of that
+    /// check, the rules here and the report rest on one reading of it.
+    pub(super) fn of(
+        exercise: &Exercise,
+        ordinal: u64,
+        form: Form,
+        marked: Option<Record>,
+    ) -> Self {
         let (base, own) = (&exercise.base, issuing(form));
         let open = opening(&base.state, ordinal, base).and_then(|open| {
             open.ok_or_else(|| format!("{} does not stand", record_name("open", ordinal)))
@@ -224,7 +233,8 @@ impl Pairing {
                 Ok(_) => true,
                 Err(error) => error.kind() != std::io::ErrorKind::NotFound,
             },
-            carried: Carried::read(exercise),
+            carried: Carried::read(exercise, marked.clone()),
+            marked,
         }
     }
 
@@ -262,6 +272,7 @@ impl Pairing {
         let Preempt {
             ordinal,
             started,
+            launch,
             beside,
             ..
         } = &carried.preempt;
@@ -276,7 +287,7 @@ impl Pairing {
                 "the successor's record",
             ),
             (
-                !beside.another(*ordinal, *session),
+                !beside.another(*ordinal, *session, launch.as_deref()),
                 "the peer's open record",
             ),
             (streamed.is_none_or(streams), "the former's pending record"),
@@ -460,11 +471,11 @@ impl Pairing {
         })
     }
 
-    /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record and the pending
-    /// record, each null where one of them did not read, and the word on the stream.
+    /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record that the standing
+    /// check read and the pending record, which is null where it did not read, and the word on the stream.
     pub(super) fn stated(&self, takeover: &mut Value) {
         let carried = self.carried.as_ref().ok();
-        let boundary = carried.map(|carried| carried.boundary.line());
+        let boundary = self.marked.as_ref().map(Record::line);
         let boundary = boundary.and_then(|line| serde_json::from_str::<Value>(&line).ok());
         let stream = carried.and_then(|carried| carried.pending.as_ref().ok());
         takeover["boundary"] = boundary.into();

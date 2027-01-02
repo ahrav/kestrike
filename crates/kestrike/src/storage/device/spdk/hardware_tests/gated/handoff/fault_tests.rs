@@ -12,7 +12,7 @@ use super::super::super::cell::commands::{PATTERN, lifecycle, stop_run};
 use super::super::super::cell::exercise::{
     Ended, caused_end_record, end_record, ended, pending_end_record, record_name, start_record,
 };
-use super::super::super::cell::inputs::{Base, Reader};
+use super::super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::super::cell::ledger::{LEDGER, Line};
 use super::super::super::cell::measure::{Stopped, UNSTOPPED, mark};
 use super::super::super::cell::ops::Op;
@@ -141,10 +141,10 @@ fn altered<T>(
     ran
 }
 
-/// `handoff` asked again over the records that it passed under `fault`, one of them at a time another: a cause, a clean end
-/// that is final or pending, no record of the fault or the other fault's, a device that was not returned, a mark of an
-/// unproven stop, and a shard record of the other form or of a third host. Each exits 1 with no line, and the records as
-/// they stood pass once more.
+/// `handoff` asked again over the records that it passed under `fault`, one of them at a time another: a cause, the fault's
+/// own cause under another launch than the open record's, a clean end that is final or pending, no record of the fault or
+/// the other fault's, a device that was not returned, a mark of an unproven stop, and a shard record of the other form or of
+/// a third host. Each exits 1 with no line, and the records as they stood pass once more.
 fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord) {
     let (base, dir) = (cycle.base(), cycle.dir());
     let end = std::fs::read_to_string(dir.join(record_name("end", 1))).unwrap();
@@ -161,6 +161,35 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
     let another = |text: &str| Some(text.replace(fault.word(), other.word()));
     assert!(altered(&taken, |_| None, || refused(&end)));
     assert!(altered(&taken, another, || refused(&end)));
+    let under = |id: Option<&str>| {
+        let launch = id.map(|id| Launch {
+            id: id.repeat(32),
+            state: (1, 1),
+        });
+        let base = Base {
+            launch,
+            ..base.clone()
+        };
+        let end = caused_end_record(&base, 1, fault.cause()).unwrap();
+        again(cycle, Some(&end), Some(fault), &|_| {
+            Ok((record, Box::new(())))
+        })
+    };
+    let launched = |text: &str| {
+        let mut open: Value = serde_json::from_str(text).unwrap();
+        open["launch"] = "a".repeat(32).into();
+        Some(format!("{open}\n"))
+    };
+    let unstated = [None, Some("b")].map(under);
+    let stated = altered(&dir.join(record_name("open", 1)), launched, || {
+        [None, Some("a"), Some("b")].map(under)
+    });
+    let (taken, other) = ((0, true), (1, false));
+    assert_eq!(
+        (unstated, stated),
+        ([taken, other], [taken, taken, other]),
+        "ends of no launch, of `a` and of `b`, beside an open of none and beside one of `a`"
+    );
 
     // The command holds the owner lock until its record states what the owner left.
     struct Held(Base, Rc<Cell<bool>>);
@@ -390,7 +419,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         assert_eq!(*exit, 0, "{fault:?}: {out} {:?}", former.tenured);
         let line: Value = tagged(out, "HANDOFF").expect("the command's line");
         assert_eq!(line["outcome"], word);
-        let (cause, _) = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap();
+        let cause = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap().0;
         assert_eq!(cause.as_deref(), Some(fault.cause()));
         assert_eq!(former.tenured.stopped, Stopped::Clean);
 
