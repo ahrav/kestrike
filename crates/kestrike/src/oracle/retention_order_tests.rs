@@ -220,6 +220,9 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unserved(3)),
         ("A1? 0<A A1 1<A x1? bA T<1 m", unserved(4)),
         ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
+        // B superseded A behind its capture, and the second attempt of A lands nowhere, since a
+        // label lands once. So the binding has nothing to hold.
+        ("A2? 0<A B1<5 A2? x1-2? bA T<0 m", members(0)),
     ] {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);
