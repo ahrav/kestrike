@@ -29,16 +29,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "kestrike lib: loom credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping ... ok; search loom v0.7.2: no LOOM_ variable in the lane's environment; Cargo's env table unread"
+    "detail": "kestrike lib: loom credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::lookup_model::a_hit_is_retained_under_protection_and_witnessed_on_a_visible_mapping ... ok; search loom v0.7.2: no LOOM_ variable in the lane's environment; Cargo's env table unread"
   },
   "run": {
-    "started": "2026-12-31T16:49:45Z",
-    "seconds": 19.697,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-01T21:16:10Z",
+    "seconds": 26.238,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "ac43f2f692ce6ff4afc26cd758d2cb1b8db402a6044a97ec25d1b15b8a36d1ac"
+    "lane_receipt_sha256": "80f13281fccb26a4cc101715fe82a21a5faa7c92f88c0ad40540d8a83276a85b"
   }
 }

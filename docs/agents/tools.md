@@ -2993,6 +2993,8 @@ readings of the checkout's list to the same rows.
 
 ### Where the rule runs
 
+The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
+
 | Entry | Tree | Started by |
 | --- | --- | --- |
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |

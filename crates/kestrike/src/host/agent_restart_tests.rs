@@ -581,13 +581,8 @@ fn no_shard_moves_from_three_owners_that_serve_again_behind_a_store_outage() {
                 let name = format!("outage {outage}, window {h}, holder grace {grace}");
                 let zone = Zone::out(b, outage, &refused(3, outage)).run();
                 assert!(zone.moved.is_empty(), "{name}: {:?}", zone.moved);
-                for owner in 0..3 {
-                    assert_eq!(
-                        zone.turned[owner],
-                        [FELL, serves],
-                        "{name}: host {}",
-                        owner + 1
-                    );
+                for (owner, turned) in zone.turned[..3].iter().enumerate() {
+                    assert_eq!(*turned, [FELL, serves], "{name}: host {}", owner + 1);
                 }
                 assert!(zone.turned[3..].iter().all(Vec::is_empty), "{name}");
             }
@@ -609,8 +604,8 @@ fn a_store_away_for_five_minutes_moves_each_shard_of_two_restarting_owners_once(
                 "window {h}: {m:?}"
             );
         }
-        for owner in 0..2 {
-            assert_eq!(zone.turned[owner].first(), Some(&FELL), "window {h}");
+        for turned in &zone.turned[..2] {
+            assert_eq!(turned.first(), Some(&FELL), "window {h}");
         }
         assert!(zone.turned[2..].iter().all(Vec::is_empty), "window {h}");
     }
@@ -640,8 +635,8 @@ fn an_unhealthy_heartbeat_that_arrives_in_the_publishing_turn_confirms_as_its_ow
     let outage = 125 * SECOND;
     let zone = Zone::out(bounds(SECOND, SECOND / 2), outage, &refused(3, outage)).run();
     let serves = 133 * SECOND + TURN;
-    for owner in 0..3 {
-        assert_eq!(zone.turned[owner], [FELL, serves], "host {}", owner + 1);
+    for (owner, turned) in zone.turned[..3].iter().enumerate() {
+        assert_eq!(*turned, [FELL, serves], "host {}", owner + 1);
     }
     let served = |shard| Move {
         shard,
