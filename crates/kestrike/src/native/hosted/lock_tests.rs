@@ -2145,7 +2145,7 @@ fn turn_behind(lock: &Shared<Probing>, probe: &Probe) -> (Found, (u64, bool), Ve
     (found, turned.expect("the turn returned"), work)
 }
 
-/// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Six such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, a cancel of a queued request, a publication that retires a request whose cancel no turn took, the return of a start whose request was cancelled meanwhile, which drops that cancel, and a discharge that drops such a cancel. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held. Behind the take and behind the wait the turn is probed while the case still holds the completion: the section that ended the request wrote the word, and a lock that wrote it only where the caller returns its completion leaves that turn its section.
+/// AN EMPTY TURN TAKES NO LOCK behind a section that took the table's last work away: the section writes the word false, so the turn behind it reads its time with no lock. Six such sections stand here, each over a table whose one piece of work it removes: a take and a wait that end a queued request at its deadline, the clock held at that deadline, a cancel of a queued request, a publication that retires a request whose cancel no turn took, the return of a start whose request was cancelled meanwhile, which drops that cancel, and a discharge that drops such a cancel. A section that left the word as it stood sends the next turn into its own section, where the probe finds the lock held. Behind the take and behind the wait the turn is probed while the case still holds the completion: the section that ended the request wrote the word, and a lock that wrote it only where the caller returns its completion leaves that turn its section. Behind the return of each of those two completions a turn of the same lock is probed once more, ahead of the next request: the return changes nothing of the table's answer, and a release that left the word true behind an expired completion sends that turn into its section, where the next submit would write the word true over it.
 #[test]
 fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     let probe = Arc::new(Probe::default());
@@ -2188,10 +2188,12 @@ fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     let expired = at(deadline_us, &|| lock.take(ticket));
     no_lock("a take that ended the one queued request");
     lock.release(expired).unwrap();
+    no_lock("the return of the completion that the take expired");
     let (ticket, deadline_us) = queued();
     let expired = at(deadline_us, &|| lock.wait(ticket));
     no_lock("a wait that ended the one queued request");
     lock.release(expired).unwrap();
+    no_lock("the return of the completion that the wait expired");
     let (ticket, _) = queued();
     assert!(lock.cancel(ticket), "the queued request is cancelled");
     no_lock("a cancel of the one queued request");
@@ -2215,8 +2217,8 @@ fn a_turn_behind_a_section_that_took_the_last_work_away_takes_no_lock() {
     no_lock("a discharge that dropped the cancel no turn took");
     assert_eq!(
         probe.found.lock().unwrap().len(),
-        6,
-        "each of the six turns was probed once"
+        8,
+        "each of the eight turns was probed once"
     );
 }
 
