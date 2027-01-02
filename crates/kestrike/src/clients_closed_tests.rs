@@ -177,7 +177,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::oracle::guard_tests::{
@@ -240,14 +240,27 @@ pub(crate) type Files = BTreeMap<String, String>;
 /// panics poisons the lock, and the next case takes it all the same.
 pub(crate) static ONE_TREE: Mutex<()> = Mutex::new(());
 
+/// The crate's directory in the checkout of the run: the one Cargo names to
+/// the test process it starts, and the one the tests were compiled in where
+/// the executable is started by hand. Checkouts that share one target
+/// directory can run a test executable that another of them built, since
+/// Cargo keys a workspace member by its path below the workspace, so the
+/// compile-time value alone could name another checkout, whose files a walk
+/// would then judge.
+pub(crate) fn package() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from)
+}
+
 /// Reads the root `Cargo.toml`, each `crates/*/Cargo.toml`, and every `.rs`
-/// file under each of those crates' `src/` directories.
+/// file under each of those crates' `src/` directories, in the checkout of
+/// the run ([`package`]).
 ///
 /// # Panics
 ///
 /// If a directory or file the guard reads cannot be read.
 pub(crate) fn workspace() -> Files {
-    files_within(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+    files_within(&package().join("../.."))
 }
 
 fn files_within(root: &Path) -> Files {
@@ -375,7 +388,8 @@ fn merged(mut files: Files, found: Vec<(String, String)>) -> Files {
 ///
 /// As [`workspace`], [`benches`], [`merged`] and [`lossless`] do.
 pub(crate) fn walk_files() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let package = package();
+    let root = package
         .ancestors()
         .nth(2)
         .expect("a crate stands two directories below its workspace's root");

@@ -30,10 +30,9 @@
 //! takes it.
 
 use std::fs;
-use std::path::Path;
 use std::sync::PoisonError;
 
-use crate::clients_closed_tests::{Files, ONE_TREE, workspace};
+use crate::clients_closed_tests::{Files, ONE_TREE, package, workspace};
 use crate::oracle::guard_tests::{sources, tokens};
 
 const LIBRARY: &str = "crates/kestrike/src/";
@@ -135,7 +134,8 @@ const ENTRIES: [Entry; 12] = [
 ];
 
 fn read() -> Files {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let package = package();
+    let root = package
         .ancestors()
         .nth(2)
         .expect("a crate stands two directories below its workspace's root");

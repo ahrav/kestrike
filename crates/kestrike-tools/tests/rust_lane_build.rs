@@ -1784,14 +1784,15 @@ fn the_lane_starts_the_owner_binary_that_cargo_built_and_no_file_left_at_the_hos
 }
 
 /// A stand-in for Cargo in the lab step's lines. Each call appends its subcommand, its target directory and
-/// its build directory to `calls.txt` in the working directory, and the subcommand `LAB_FAILS` names exits 1.
+/// its build directory to `calls.txt` in the working directory, each with a NUL behind it, the one byte that
+/// no path holds, and the subcommand `LAB_FAILS` names exits 1.
 /// The build of the owner binary writes the run's name, `LAB_RUN`, at the binary's place in its target
 /// directory, marks the run in the directory `LAB_BUILT` and polls there 3,000 times, 10 ms apart, for the mark
 /// of the run `LAB_OTHER`, so of two runs at once each has written its binary before either starts. The start
 /// of the binary copies the file at that place to `started.txt` in the working directory and exits 2, and
 /// every other build exits 101, as a build the guard refuses does.
 const LAB_CARGO: &str = r#"#!/usr/bin/env bash
-printf '%s\t%s\t%s\n' "$2" "${CARGO_TARGET_DIR-}" "${CARGO_BUILD_BUILD_DIR-}" >> calls.txt
+printf '%s\0%s\0%s\0' "$2" "${CARGO_TARGET_DIR-}" "${CARGO_BUILD_BUILD_DIR-}" >> calls.txt
 [ "$2" != "${LAB_FAILS-}" ] || exit 1
 place=${CARGO_TARGET_DIR-}/debug/kestrike-owner
 case " $* " in
@@ -1816,8 +1817,9 @@ const LAB_LAUNCHER: &str =
 /// do, each hand Cargo one directory as its target directory and as its build directory in all eight
 /// commands: another directory than the other run's and than the name the two would share, `CARGO_TARGET_DIR`
 /// with `-lab` behind it. Each run starts the file its own build wrote, though both builds have written before
-/// either start, and each leaves no directory behind it. A run whose `lab-test` fails leaves none either: the
-/// shell's exit removes it.
+/// either start, and each leaves no directory behind it. The second run's top holds a tab in its name, which
+/// the call log hands on as it hands on every byte of a path. A run whose `lab-test` fails leaves none
+/// either: the shell's exit removes it.
 #[test]
 fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_leave_none_behind() {
     let script = lane_script();
@@ -1856,12 +1858,11 @@ fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_le
     // The directory a run's first call names as its target directory.
     let named = |name: &str| {
         let calls = lane.read(&format!("{name}/calls.txt"));
-        let first = calls.lines().next().expect("a first call");
-        first.split('\t').nth(1).expect("a directory").to_owned()
+        calls.split('\0').nth(1).expect("a directory").to_owned()
     };
     let runs = [
-        ("first", started("first", "second", "")),
-        ("second", started("second", "first", "")),
+        ("first", started("first", "sec\tond", "")),
+        ("sec\tond", started("sec\tond", "first", "")),
     ];
     let mut directories = Vec::new();
     for (name, running) in runs {
@@ -1873,7 +1874,7 @@ fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_le
             "clippy", "test", "test", "build", "run", "build", "build", "build",
         ]
         .iter()
-        .map(|command| format!("{command}\t{directory}\t{directory}\n"))
+        .map(|command| format!("{command}\0{directory}\0{directory}\0"))
         .collect();
         assert_eq!(
             lane.read(&format!("{name}/calls.txt")),

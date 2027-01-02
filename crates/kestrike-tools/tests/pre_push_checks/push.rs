@@ -1037,12 +1037,20 @@ impl Fixture {
 /// preserves the program's path bytes.
 const DELEGATE: &str = r#""${0%/*}/../delegate/git""#;
 
-/// `top` is the checkout the executable was built from, two levels above the package.
+/// `top` is the checkout of the run, two levels above the package. The package is the directory that Cargo
+/// names to the test process it starts, and the one the executable was compiled in where it is started by
+/// hand. Checkouts that share one target directory can run a test executable that another of them built,
+/// since Cargo keys a workspace member by its path below the workspace, so the compile-time value alone
+/// could name another checkout, whose files a case would then judge.
 pub fn top() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("the package stands two levels below the checkout's top")
+    static TOP: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    TOP.get_or_init(|| {
+        let package = std::env::var_os("CARGO_MANIFEST_DIR")
+            .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
+        let top = package.parent().and_then(Path::parent);
+        top.expect("the package stands two levels below the checkout's top")
+            .to_path_buf()
+    })
 }
 
 /// A started tool that a case has not yet passed to [`finished`]. Dropping it, as a failing case does when
@@ -1162,6 +1170,52 @@ pub fn finished(mut tool: Tool) -> Run {
 pub fn which(program: &str) -> PathBuf {
     let path = std::env::var_os("PATH").expect("PATH is set");
     crate::scratch_support::executable_on(program, &path)
+}
+
+/// A case judges the checkout that Cargo names to the run. The test executable is started again for one
+/// case that reads the chaos project through [`top`] and prints each path it judges, once with Cargo's
+/// package directory in a copy whose `frozen_paths` hold one more entry and once as this run has it: the
+/// first start names the entry among the paths it judged, and the second, over the checkout's own file,
+/// does not. A `top` that takes the directory the executable was compiled in judges the checkout's file
+/// in both.
+#[test]
+fn a_case_started_with_cargo_s_directory_in_a_changed_copy_judges_the_copy() {
+    const CASE: &str =
+        "pre_push_checks::functions::each_shared_input_alone_selects_contract_and_judges";
+    const PLANTED: &str = "planted/by-the-case";
+    let scratch = fresh(probed_root(), "pre-push-copy-");
+    let project = fs::read_to_string(top().join("chaos/project.yaml")).expect("the project reads");
+    let opening = "\nfrozen_paths:\n";
+    let changed = project.replacen(opening, &format!("{opening}  - {PLANTED}/\n"), 1);
+    assert_ne!(
+        changed, project,
+        "premise: the project opens its frozen paths"
+    );
+    DirBuilder::new()
+        .mode(0o700)
+        .create(scratch.join("chaos"))
+        .expect("the copy's directory is made");
+    fs::write(scratch.join("chaos/project.yaml"), changed).expect("the copy is written");
+    let judged = |package: Option<PathBuf>| {
+        let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+        again.args(["--exact", CASE, "--nocapture", "--test-threads=1"]);
+        if let Some(package) = package {
+            again.env("CARGO_MANIFEST_DIR", package);
+        }
+        let output = again.output().expect("the test executable starts");
+        let printed = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(printed.contains("\nrunning 1 test\n"), "{printed}");
+        (output.status.success(), printed)
+    };
+    let (_, copy) = judged(Some(scratch.join("crates/kestrike-tools")));
+    assert!(copy.contains(&format!("{PLANTED}: [")), "{copy}");
+    let (passed, own) = judged(None);
+    assert!(passed && !own.contains(PLANTED), "{own}");
+    fs::remove_dir_all(&scratch).expect("the scratch directory is removed");
 }
 
 #[test]

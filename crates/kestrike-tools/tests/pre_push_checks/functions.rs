@@ -13,6 +13,11 @@ use kestrike_tools::text::Text;
 
 const CONTROLS: &str = "crates/campaign-supervisor/src/campaign/calibration/controls.rs";
 
+/// The package's directory in the checkout of the run, which [`super::push::top`] names.
+fn package() -> std::path::PathBuf {
+    super::push::top().join("crates/kestrike-tools")
+}
+
 /// `selected` is `checks_for` of one path with no Verus source, no links input and `held`.
 fn selected(path: &str, held: Held) -> Vec<Check> {
     let none = Members::default();
@@ -411,7 +416,7 @@ fn a_tlc_library_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/src/judge_tlc/registry_tests.rs",
         "crates/kestrike-tools/src/judge_tlc/registry_recorded.json",
     ];
-    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let top = super::push::top();
     let mut inputs: Vec<_> = fs::read_dir(top.join("tla"))
         .expect("the models list")
         .map(|entry| {
@@ -553,10 +558,8 @@ fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
         "crates/kestrike-tools/tests/cell_start_scan/scan.rs",
     ];
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
-    let cases = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cell_start_scan/mod.rs"),
-    )
-    .expect("the module of the scan's cases reads");
+    let cases = fs::read_to_string(package().join("tests/cell_start_scan/mod.rs"))
+        .expect("the module of the scan's cases reads");
     let joined = cell
         .strip_prefix("crates/")
         .expect("the cell's directory stands under crates/");
@@ -612,8 +615,7 @@ fn a_cell_start_scan_input_runs_its_cases_at_a_tip_that_holds_them() {
 fn fleet_bound_paths() -> Vec<String> {
     let path = "crates/kestrike-tools/src/gameday/constants.rs";
     let text =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gameday/constants.rs"))
-            .expect("the constants read");
+        fs::read_to_string(package().join("src/gameday/constants.rs")).expect("the constants read");
     let starts: Vec<usize> = text
         .match_indices("const FLEET_BOUNDS:")
         .map(|(at, _)| at)
@@ -642,7 +644,7 @@ fn fleet_bound_paths() -> Vec<String> {
 /// directory and every entry below that directory.
 #[cfg(target_os = "linux")]
 fn owning_paths() -> Vec<String> {
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let sources = package().join("src");
     let mut owning = Vec::new();
     for (key, module) in OWNING.judges {
         let directory = format!("crates/kestrike-tools/src/{module}");
@@ -839,7 +841,7 @@ fn a_host_stop_controller_input_runs_its_self_test_at_a_tip_that_holds_it() {
 /// directory, so a case directory added or renamed changes the row with it.
 #[test]
 fn each_host_stop_case_directory_has_its_filter_in_the_row() {
-    let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let tests = package().join("tests");
     let mut directories: Vec<String> = std::fs::read_dir(&tests)
         .expect("tests/ lists")
         .map(|entry| {
@@ -928,7 +930,7 @@ fn paths(rest: &str) -> Vec<Vec<String>> {
 /// where that file exists, else `<module>/mod.rs`, else `<module>.rs`. A reference that names no such
 /// file contributes no path. The text scan matches references inside comments and string literals.
 fn placed(text: &str, cases: &[&str]) -> std::collections::BTreeSet<String> {
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let tests = package().join("tests");
     let mut taken = std::collections::BTreeSet::new();
     for (at, _) in text.match_indices("crate::") {
         for path in paths(&text[at + "crate::".len()..]) {
@@ -967,7 +969,7 @@ fn taken_from(cases: &[&str]) -> std::collections::BTreeSet<String> {
             }
         }
     }
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let tests = package().join("tests");
     let mut files = Vec::new();
     for case in cases {
         sources(&tests.join(case), &mut files);
