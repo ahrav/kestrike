@@ -16,7 +16,8 @@
 //! [`judge`] holds a cycle to the retained set S, every captured object other than [`COVERED`], the object the
 //! fixture's INVALIDATE names; S is fixed by the workload whatever coverage copy a treatment builds. Each member of S
 //! is served its exact bytes, the covered object misses, the load omits exactly one entry and installs every member of
-//! S, and fill reservations occupy units disjoint from the served objects' units. A miss of a member of S fails
+//! S, and fill reservations occupy units disjoint from the served objects' units. The load reports the account of its
+//! slot and no cause of a refusal, and the storage takes a new reader behind it. A miss of a member of S fails
 //! retention whatever else served, so a cold attach, which serves nothing, fails.
 //!
 //! A [`Workload`] names what the tenures fill. That of the package cases captures every object and journals none; one
@@ -80,7 +81,9 @@ use super::super::super::writable::WritableFill;
 use super::super::super::{BufferArena, ExtentLease, ReadStatus, Storage};
 use super::super::super::{Disk, ReadEvent, ServingAuthority, Volume};
 #[cfg(test)]
-use super::super::super::{MetadataOutcome, QuiesceStatus, Quiesced, ReserveError, WorkBudget};
+use super::super::super::{
+    MetadataOutcome, QuiesceStatus, Quiesced, RegisterError, ReserveError, WorkBudget,
+};
 #[cfg(test)]
 use super::super::checkpoint::UnitDone;
 #[cfg(test)]
@@ -313,7 +316,7 @@ pub(crate) struct Wrote {
     pub(crate) certified_to: u64,
 }
 
-/// How tenure two treats the record: the warm load, or one of the three controls.
+/// How tenure two treats the record: the warm load, or one of the four controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(test)]
 pub(crate) enum Treatment {
@@ -326,6 +329,9 @@ pub(crate) enum Treatment {
     CoverageDropped,
     /// Control: the warm load, with the first fill reservation at `Live` held open across the residual inventory.
     HeldFill,
+    /// Control: the warm load, with every reader record but the cycle's first taken ahead of it, so that the storage
+    /// takes no new reader behind it.
+    ReadersTaken,
 }
 
 /// The recovered tenure's residual inventory: each measured quantity less what the cycle accounts for, so a leak
@@ -376,6 +382,10 @@ pub(crate) struct Retained {
     /// Objects whose read failed the exact-bytes check, each with the status its read ended with: `Complete` marks a
     /// read that completed with other bytes.
     pub(crate) wrong: Vec<(u8, ReadStatus)>,
+    /// Objects whose lookup gave no object, in key order.
+    pub(crate) missed: Vec<u8>,
+    /// How the storage answered the registration of one more reader behind the load.
+    pub(crate) reader: Result<(), RegisterError>,
     /// The bytes of every member of S in `served`.
     pub(crate) bytes: u64,
     /// The payload bytes of every member of S.
@@ -410,11 +420,14 @@ pub(crate) struct Load {
 
 #[cfg(test)]
 impl Load {
-    /// A load that opened and lost nothing.
+    /// A load that opened, lost nothing and recorded its slot's account.
     fn whole() -> Self {
         Self {
             outcome: MetadataOutcome::Open,
-            report: WarmReport::default(),
+            report: WarmReport {
+                slot_version: Some(0),
+                ..WarmReport::default()
+            },
         }
     }
 }
@@ -649,7 +662,12 @@ pub(crate) fn after<'a, R: Rig<'a>>(
 
 /// Tenure two: attaches a new storage over the same media under `authority`, as `treatment` builds it from `record`,
 /// loads, reaches `Live` where the load opens, and looks up and reads every object of `workload` whether it opened or
-/// refused.
+/// refused. One reader is registered ahead of the load and one more behind it, which looks the objects up where the
+/// storage takes it; a refused load closes the storage to new readers, and there the first one does.
+///
+/// # Panics
+///
+/// When `record` gives no warm source for a treatment that loads warm.
 #[cfg(test)]
 pub(crate) fn recovered<'a, R: Rig<'a>>(
     rig: &mut R,
@@ -665,20 +683,31 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
         "the recovered tenure's session is above the checkpoint's"
     );
     let coverage = match treatment {
-        Treatment::Warm | Treatment::HeldFill => Some(fenced(&[key(workload.covered)])),
+        Treatment::Warm | Treatment::HeldFill | Treatment::ReadersTaken => {
+            Some(fenced(&[key(workload.covered)]))
+        }
         Treatment::CoverageDropped => Some(fenced(&[])),
         Treatment::Cold => None,
     };
     if let Some(coverage) = &coverage {
         let source = WarmSource::new(record, layout(), authority.session(), coverage);
         authority.warm = source.map(Box::new);
+        assert!(
+            authority.warm.is_some(),
+            "the record gives a warm source of its checkpoint"
+        );
     }
     let eligible = workload.eligible();
     let eligible_bytes = eligible.iter().map(|&n| payload(n).len() as u64).sum();
     let started = Instant::now();
     let mut volume = rig.attach(&storage, authority);
-    // A refused load closes the storage, which then registers no reader.
-    let mut reader = storage.register().unwrap();
+    let mut early = storage.register().unwrap();
+    let taken: Vec<_> = match treatment {
+        Treatment::ReadersTaken => std::iter::from_fn(|| storage.register().ok()).collect(),
+        Treatment::Warm | Treatment::Cold | Treatment::CoverageDropped | Treatment::HeldFill => {
+            Vec::new()
+        }
+    };
     let mut out = Vec::with_capacity(16);
     match coverage {
         None => open(rig, &mut volume, &mut out),
@@ -699,12 +728,19 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
         outcome: volume.metadata_outcome(),
         report: volume.recovery_report().warm,
     };
+    let (mut late, answer) = match storage.register() {
+        Ok(reader) => (Some(reader), Ok(())),
+        Err(refused) => (None, Err(refused)),
+    };
+    let reader = late.as_mut().unwrap_or(&mut early);
     let warm = &load.report;
     let damaged_units = warm.failed_units + warm.unread_units;
     let mut retained = Retained {
         eligible_bytes,
         served: Vec::new(),
         wrong: Vec::new(),
+        missed: Vec::new(),
+        reader: answer,
         bytes: 0,
         damaged_units,
         reserved: 0,
@@ -721,7 +757,7 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
     let open = load.outcome == MetadataOutcome::Open;
     let mut held = Vec::new();
     for n in workload.objects() {
-        match lookup(&mut reader, &key(n), 4) {
+        match lookup(reader, &key(n), 4) {
             Ok(lease) => {
                 let locator =
                     storage.live_pool().unwrap().records()[lease.id().slot_index()].locator();
@@ -737,8 +773,8 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
                     retained.wrong.push((n, status));
                 }
             }
-            Err(LookupError::Missing) => {}
-            Err(LookupError::Closed) if !open => {}
+            Err(LookupError::Missing) => retained.missed.push(n),
+            Err(LookupError::Closed) if !open => retained.missed.push(n),
             Err(other) => panic!("object {n}: {other:?}"),
         }
     }
@@ -769,12 +805,15 @@ pub(crate) fn recovered<'a, R: Rig<'a>>(
     retained.reserved = reservations.len();
     let held_fill = match treatment {
         Treatment::HeldFill => reservations.drain(..1).next(),
-        Treatment::Warm | Treatment::Cold | Treatment::CoverageDropped => None,
+        Treatment::Warm
+        | Treatment::Cold
+        | Treatment::CoverageDropped
+        | Treatment::ReadersTaken => None,
     };
     let dropped = reservations.len() as u64;
     drop(reservations);
     (retained.residuals, retained.retirement) = inventory(&storage, retained.installed, dropped);
-    drop((held_fill, reader, out));
+    drop((held_fill, early, late, taken, out));
     rig.close(volume);
     retained
 }
@@ -889,17 +928,20 @@ pub(crate) fn judge(retained: &Retained) -> Result<(), &'static str> {
 /// Where the load owes a refusal, an open names the wrong recovery by what it installed: `OpensWithNothingInstalled`,
 /// `DamageTakenAsWhole` when it installed every member of S, and `DamageTakenAsTail` when it installed some. Then
 /// `RefusalClass` stands for another refusal or cause, `RefusedLoadServes` for an object served behind it,
-/// `RefusedLoadInstalls` for an entry, and `AccountStands` for a load that recorded no account.
+/// `RefusedLoadInstalls` for an entry, and `RefusedLoadAdmits` for a storage that took a new reader or a fill
+/// reservation behind it.
 ///
-/// Where the load owes an open, `LoadOpens` stands for any other end, `CoveredObjectMisses` when the covered object
-/// served, `ExactBytes` when a read returned other bytes, `FailedUnitEntryInstalled` when an object with a row on the
-/// failed unit served, `RetainedSetServed` when any other member of S missed, and `LoadCounts` when the load omitted
-/// or installed other than `owed` leaves. The load's counts show how many entries it omitted; the covered object's
-/// miss shows which. `DisjointAllocation` stands for a reservation that overlapped a served object's units and for
-/// zero reservations; a load that lost a unit takes no fill before its first Publish, so the rule reads none there.
+/// Where the load owes an open, `LoadOpens` stands for any other end, `LiveTakesNewReader` for a storage that took no
+/// new reader behind it, `CoveredObjectMisses` when the covered object served, `ExactBytes` when a read returned
+/// other bytes, `FailedUnitEntryInstalled` when an object with a row on the failed unit served, `RetainedSetServed`
+/// when any other member of S missed, `LoadCounts` when the load omitted or installed other than `owed` leaves, and
+/// `OpenReportsNoCause` when it reported a refusal's cause. The load's counts show how many entries it omitted; the
+/// covered object's miss shows which. `DisjointAllocation` stands for a reservation that overlapped a served object's
+/// units and for zero reservations. A load that lost a unit writes no fill before its first Publish, so the rule asks
+/// nothing of the reservations that the cycle takes there.
 ///
-/// Both ends owe the account of the loss, `FailedUnits`, `DamagedSuffixes` and `NothingWithheld`, and every residual
-/// at zero, `ResidualsZero`.
+/// Both ends owe the account of the loaded slot, `AccountStands`, and of the loss, `FailedUnits`, `DamagedSuffixes`
+/// and `NothingWithheld`, and every residual at zero, `ResidualsZero`.
 #[cfg(test)]
 pub(crate) fn judged(
     retained: &Retained,
@@ -927,13 +969,15 @@ pub(crate) fn judged(
         if retained.installed != 0 {
             return Err("RefusedLoadInstalls");
         }
-        // The slot's version is recorded with the account alone, so its absence tells an unrecorded count from a zero.
-        if report.slot_version.is_none() {
-            return Err("AccountStands");
+        if retained.reader != Err(RegisterError::Closed) || retained.reserved != 0 {
+            return Err("RefusedLoadAdmits");
         }
     } else {
         if *outcome != MetadataOutcome::Open {
             return Err("LoadOpens");
+        }
+        if retained.reader.is_err() {
+            return Err("LiveTakesNewReader");
         }
         if retained.served.contains(&workload.covered) {
             return Err("CoveredObjectMisses");
@@ -951,6 +995,13 @@ pub(crate) fn judged(
         if retained.omitted != owed.omitted(workload) || retained.installed != hits.len() as u64 {
             return Err("LoadCounts");
         }
+        if report.cause.is_some() {
+            return Err("OpenReportsNoCause");
+        }
+    }
+    // The slot's version is recorded with the account alone, so its absence tells an unrecorded count from a zero.
+    if report.slot_version.is_none() {
+        return Err("AccountStands");
     }
     let failed = owed.failed_unit.map(|unit| UnitDamage::Chunk { unit });
     if report.failed_units != u32::from(failed.is_some()) || report.first_damage != failed {
@@ -1199,6 +1250,8 @@ pub(crate) struct Simulated<'a> {
     control: Option<SimControl>,
     fault: Fault,
     damage: Option<Damage>,
+    /// A prefix unit of which each write at rest also turns one byte.
+    stray: Option<u64>,
     grant: u32,
 }
 
@@ -1211,6 +1264,7 @@ impl<'a> Simulated<'a> {
             control: None,
             fault,
             damage: None,
+            stray: None,
             grant: BUFFER,
         }
     }
@@ -1354,6 +1408,8 @@ fn passing() -> Retained {
     Retained {
         served: eligible(),
         wrong: Vec::new(),
+        missed: vec![COVERED],
+        reader: Ok(()),
         bytes: 44 * eligible().len() as u64,
         eligible_bytes: 44 * eligible().len() as u64,
         damaged_units: 0,
@@ -1455,6 +1511,16 @@ fn control_a_fill_held_past_the_boundary_leaves_a_signed_residual() {
     );
     assert!(residuals(&retained).starts_with("residual filling +1 reserved-bytes +"));
     assert_eq!(judge(&retained), Err("ResidualsZero"));
+}
+
+/// Control: every other reader record is taken ahead of the load, so the storage takes no new reader behind it. The
+/// reader registered ahead of the load still serves every member of S, and the cycle fails by name.
+#[test]
+fn control_a_storage_that_takes_no_new_reader_behind_its_load_fails_by_name() {
+    let (_, retained) = cycle(Fault::ControllerReset, Treatment::ReadersTaken, None);
+    assert_eq!(retained.served, eligible(), "{}", witness(&retained, "sim"));
+    assert_eq!(retained.reader, Err(RegisterError::ReaderLimit));
+    assert_eq!(judge(&retained), Err("LiveTakesNewReader"));
 }
 
 /// Control: tenure two attaches with no warm source, so its index starts empty, every member of S misses, and
@@ -1564,6 +1630,18 @@ fn the_judge_names_each_rule_an_account_breaks() {
     assert_eq!(short(|r| r.omitted = 2), Err("LoadCounts"));
     assert_eq!(short(|r| r.installed -= 1), Err("LoadCounts"));
     assert_eq!(short(|r| r.installed += 1), Err("LoadCounts"));
+    assert_eq!(
+        short(|r| r.reader = Err(RegisterError::Closed)),
+        Err("LiveTakesNewReader")
+    );
+    assert_eq!(
+        short(|r| r.load.report.cause = Some(LoadCause::Saved)),
+        Err("OpenReportsNoCause")
+    );
+    assert_eq!(
+        short(|r| r.load.report.slot_version = None),
+        Err("AccountStands")
+    );
     assert_eq!(short(|r| r.overlapping = 1), Err("DisjointAllocation"));
     assert_eq!(short(|r| r.reserved = 0), Err("DisjointAllocation"));
     assert_eq!(short(|r| r.residuals.filling = 1), Err("ResidualsZero"));
@@ -1660,6 +1738,8 @@ fn the_witness_prints_each_field_in_its_own_place() {
     let retained = Retained {
         served: vec![1, 2, 3],
         wrong: vec![(6, ReadStatus::Complete), (7, ReadStatus::Short)],
+        missed: vec![4, 5],
+        reader: Ok(()),
         bytes: 132,
         eligible_bytes: 1012,
         damaged_units: 0,

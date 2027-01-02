@@ -3,46 +3,61 @@
 //!
 //! Four [`Arm`]s fix the workload and the unit. Two damage a journal block, below the suffix's certified end and above
 //! it with a later command's whole block behind it, and the load refuses whole. Two damage a data unit of the named
-//! checkpoint slot: with a whole entry left on another unit the load installs the rest and reports the unit, and with
-//! none left it refuses whole. Each damaged [`Cycle`] inverts bytes 128 to 131 of its unit, behind the unit's record
-//! header, which stays whole; its control takes the same steps over the same unit and writes the same bytes back.
+//! checkpoint slot: with a whole entry left on another unit the load installs the rest, but the covered object's
+//! entry, and reports the unit, and with none left it refuses whole. Each damaged [`Cycle`] inverts bytes 128 to 131
+//! of its unit, behind the unit's record header, which stays whole; its control takes the same steps over the same
+//! unit and writes the same bytes back.
 //!
-//! A cycle fixes what its load owes before tenure two attaches: [`Ahead`] reads the named slot and the journal from
-//! the cut back from the volume by commands of their own, holds them to the workload and to what tenure one's writers
-//! report, picks the unit by the arm's rule, and derives [`Owed`], and with it every object that may miss, from the
-//! workload, the seed and the order of the checkpoint's rows. Nothing that tenure two served enters it.
-//! [`judged`] then holds the load to it, and behind a refusal [`Found`] holds each unit to its bytes ahead of the load.
+//! What a cycle's load owes, [`Owed`], and with it every object that may miss, follows from the arm, the seed and the
+//! fixed lists [`ROWS`] and [`ONE_OF_TWO_UNITS`] alone: no count read from the volume and nothing that tenure two
+//! served enters it. Ahead of the damage [`Ahead`] reads the named slot and the journal from the cut back from the
+//! volume by commands of their own and picks the unit by the arm's rule. It holds every row of the slot, as the
+//! product's slot reader lists them, and every record of the journal's commands to the workload and to what tenure
+//! one's writers report. Behind the overwrite the cycle holds the same units to their bytes ahead of it, but for the
+//! four. [`judged`] then holds the load to what it owes, and behind a refusal [`Found`] holds each unit to its bytes
+//! ahead of the load.
 //!
-//! Who wrote what: tenure one's unit commands wrote the slot and the product's journal writer the blocks, each group
-//! of four INSERT records in one command. The harness, in a store's place, set the cut, the suffix's certified end and
-//! the volume's, and it built the shard record and the coverage copy, as for every warm cycle. The rows stand in the
-//! order of the product's capture pass.
+//! Who wrote what: tenure one's unit commands wrote the slot and the product's journal writer the blocks from the cut
+//! to the head, each group of four INSERT records in one command. The harness, in a store's place, set the cut, the
+//! suffix's certified end and the volume's, and it built the shard record and the coverage copy, as for every warm
+//! cycle. The rows stand in the order of the product's capture pass.
 //!
 //! The cases here run over the simulated device. A pass shows the load alone: no clear of the record, no start behind
-//! a refusal, no restart sequence and no reservation, and neither an unread unit nor a torn write.
+//! a refusal, no restart sequence and no reservation, and neither an unread unit nor a torn write. Behind a refusal
+//! the storage is closed, so each lookup gives no object for that reason: no hit there shows that no byte is handed
+//! out and nothing of the load's own judgement, which its refusal, its cause, its count of installed entries and its
+//! account show. The refusal's class is held to what the arm owes, and no cycle shows the rule by which the load
+//! chose it. The cut lies at LSN 0, so no cycle shows what a load does with a block below the cut.
 //!
 //! [`AtRest`] is what a rig adds to run a cycle, so the cycles name no device. The controls plant five wrong
-//! recoveries in what the simulated rig gives tenure two, and each fails by the rule of its own name.
+//! recoveries in what the simulated rig gives tenure two, and each serves the objects that its control states and
+//! fails by the rule of its own name.
 
 use std::rc::Rc;
 
 use super::super::sim_tests::{block_unit, layout, suffix_block_on};
 use super::{
-    Fault, Load, Owed, Retained, Rig, Simulated, Treatment, Workload, Wrote, arena_on, judged,
-    recorded, recovered, wait, wrote,
+    Damage, Fault, Load, Owed, Retained, Rig, Simulated, Treatment, Workload, Wrote, arena_on,
+    judged, recorded, recovered, wait, wrote,
 };
-use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, Suffix, UNIT_ENTRIES};
+use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, Suffix};
+use crate::storage::checkpoint::tests::Inline;
+use crate::storage::checkpoint::{SlotReader, WINDOWS};
 use crate::storage::device::sim::{SimDisk, sim_attached};
 use crate::storage::device::{
-    CommandTable, CommandToken, DeviceRange, PoolKind, Rejected, Terminal,
+    BlockWrite, CommandTable, CommandToken, DeviceRange, PoolKind, Rejected, Terminal,
 };
+use crate::storage::geometry::EXTENT_LIMIT;
 use crate::storage::ledger::EngineBudget;
+use crate::storage::portable::recovery::{absent, malformed};
 use crate::storage::publish_tests::key;
 use crate::storage::record::Crc32c;
-use crate::storage::recovery::checkpoint::UnitDamage;
-use crate::storage::recovery::delta::{self, Block, BlockHole, Cause, Record, identity_of};
+use crate::storage::recovery::checkpoint::{Checkpoint, Loaded, UnitDamage, encode};
+use crate::storage::recovery::delta::{
+    self, Block, BlockHole, Cause, Identity, Record, identity_of,
+};
 use crate::storage::recovery::delta_replay::replayed;
-use crate::storage::recovery::{LoadCause, LoadRefusal, session_at};
+use crate::storage::recovery::{CaptureEntry, LoadCause, LoadLimits, LoadRefusal, session_at};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{BUFFER, DEPTH, config_for, facts};
 use crate::storage::{BufferArena, IO_UNIT, MetadataOutcome, ServingAuthority};
@@ -50,7 +65,12 @@ use crate::storage::{BufferArena, IO_UNIT, MetadataOutcome, ServingAuthority};
 /// The bytes of a unit that a damaged cycle inverts.
 const DAMAGED: std::ops::Range<usize> = 128..132;
 
-/// A [`Rig`] whose media a cycle also reaches while no volume is attached.
+fn invert(unit: &mut [u8]) {
+    unit[DAMAGED].iter_mut().for_each(|byte| *byte ^= 0xFF);
+}
+
+/// A [`Rig`] whose media a cycle also reaches while no volume is attached. Its fault ends tenure one by a close that
+/// returned every command, so no command of that tenure lands behind the overwrite.
 pub(crate) trait AtRest<'a>: Rig<'a> {
     fn arena(&self) -> &'a BufferArena<TestPlatform>;
 
@@ -80,6 +100,10 @@ impl<'a> AtRest<'a> for Simulated<'a> {
     fn poll(&mut self, table: &mut CommandTable<'a, SimDisk>, out: &mut Vec<Terminal<'a>>) {
         self.control.as_ref().expect("an attached disk").tick(64);
         table.poll(out);
+        let wrote = |ended: &Terminal<'a>| matches!(ended, Terminal::Written { .. });
+        if let Some(unit) = self.stray.filter(|_| out.iter().any(wrote)) {
+            self.media.borrow_mut()[unit as usize * IO_UNIT + DAMAGED.start] ^= 0xFF;
+        }
     }
 
     fn end(&mut self, table: CommandTable<'a, SimDisk>) {
@@ -302,6 +326,15 @@ impl Arm {
         }
     }
 
+    /// The rows of each data unit of the named slot. A volume whose slot is laid otherwise fails its cycle ahead of the
+    /// damage and turns nothing of what the load owes.
+    const fn data_units(self) -> &'static [usize] {
+        match self {
+            Self::OneOfTwoUnits => &[41, 13],
+            Self::CertifiedBlock | Self::OnlyUnit | Self::UncertifiedBlock => &[24],
+        }
+    }
+
     const fn damaged_cycles(self) -> u8 {
         match self {
             Self::CertifiedBlock | Self::OneOfTwoUnits | Self::OnlyUnit => 12,
@@ -312,15 +345,18 @@ impl Arm {
     /// The arm's cycles in their fixed order: a control ahead of each damaged cycle under the same seed, the seeds
     /// ascending from 1, and one more control of seed 1 behind the last.
     pub(crate) fn order(self) -> Vec<Cycle> {
-        let cycle = move |seed, damages| Cycle {
+        (1..=self.damaged_cycles())
+            .flat_map(|seed| [self.cycle(seed, false), self.cycle(seed, true)])
+            .chain([self.cycle(1, false)])
+            .collect()
+    }
+
+    const fn cycle(self, seed: u8, damages: bool) -> Cycle {
+        Cycle {
             arm: self,
             seed,
             damages,
-        };
-        (1..=self.damaged_cycles())
-            .flat_map(|seed| [cycle(seed, false), cycle(seed, true)])
-            .chain([cycle(1, false)])
-            .collect()
+        }
     }
 
     /// The workload of seed `seed`, which sets the covered object and the object of the first fill and, in
@@ -379,22 +415,63 @@ impl Image {
     }
 
     fn at(&self, place: Place) -> &[u8] {
-        let at = self.places.iter().position(|&(of, _)| of == place);
-        &self.units[at.unwrap_or_else(|| panic!("the load reads no {place}"))]
+        &self.units[self.position(place)]
     }
 
-    /// What a whole INSERT of each record of journal block `lsn` names, or the check that refuses the block.
-    fn inserts(&self, record: &ShardRecord, lsn: u64) -> Result<Vec<u8>, BlockHole> {
+    fn position(&self, place: Place) -> usize {
+        let at = self.places.iter().position(|&(of, _)| of == place);
+        at.unwrap_or_else(|| panic!("the load reads no {place}"))
+    }
+
+    /// The bytes of prefix unit `unit`.
+    fn unit(&self, unit: u64) -> &[u8] {
+        let place = self.places.iter().find(|&&(_, of)| of == unit);
+        self.at(place.expect("a unit that the load reads").0)
+    }
+
+    /// Lays `bytes` over the unit at `place`.
+    fn lay(&mut self, place: Place, bytes: &[u8]) {
+        let at = self.position(place);
+        self.units[at].copy_from_slice(bytes);
+    }
+
+    /// The units as the overwrite owes them: with the four bytes of `damaged` inverted, or as they are for `None`.
+    fn overwritten(&self, damaged: Option<Place>) -> Vec<Vec<u8>> {
+        let mut units = self.units.clone();
+        if let Some(place) = damaged {
+            invert(&mut units[self.position(place)]);
+        }
+        units
+    }
+
+    /// The places whose bytes in `is` differ from those in `was`, each in the order of the places.
+    fn changed(&self, was: &[Vec<u8>], is: &[Vec<u8>]) -> Vec<Place> {
+        let both = self.places.iter().zip(was.iter().zip(is));
+        let changed = both.filter(|(_, (was, is))| was != is);
+        changed.map(|(&(place, _), _)| place).collect()
+    }
+
+    /// What each record of journal block `lsn` inserts, as [`inserts`] states it.
+    fn inserts(
+        &self,
+        record: &ShardRecord,
+        lsn: u64,
+    ) -> Result<Vec<Option<CaptureEntry>>, BlockHole> {
         inserts(record, lsn, self.at(Place::Block(lsn)))
     }
 }
 
-/// The objects whose INSERT `bytes` holds whole as journal block `lsn` of `record`'s one suffix.
+/// The entry that each record of `bytes` inserts, with `bytes` read as journal block `lsn` of `record`'s one suffix, or
+/// `None` for a record that is anything but one whole INSERT.
 ///
 /// # Errors
 ///
 /// The check that refuses the block.
-fn inserts(record: &ShardRecord, lsn: u64, bytes: &[u8]) -> Result<Vec<u8>, BlockHole> {
+fn inserts(
+    record: &ShardRecord,
+    lsn: u64,
+    bytes: &[u8],
+) -> Result<Vec<Option<CaptureEntry>>, BlockHole> {
     let session = record.ancestry.as_slice()[0].session;
     let block = Block {
         shard: record.shard,
@@ -402,15 +479,32 @@ fn inserts(record: &ShardRecord, lsn: u64, bytes: &[u8]) -> Result<Vec<u8>, Bloc
         lsn,
     };
     let parts = delta::decode(Crc32c::detect(), block, session, bytes, Vec::new())?;
-    let whole = parts.iter().filter(|(head, _)| head.count == 1);
-    let inserted = whole.filter_map(|(head, body)| delta::halves(head.kind, body, session)?.1);
-    Ok(inserted.map(|new| object(&new.identity.key)).collect())
+    let inserted = parts.iter().map(|(head, body)| {
+        let halves = delta::halves(head.kind, body, session).filter(|_| head.count == 1);
+        match halves? {
+            (None, Some(new)) if new.place.is_none() => Some(new.entry()),
+            _ => None,
+        }
+    });
+    Ok(inserted.collect())
 }
 
 /// The object whose [`key`] is `of`.
 fn object(of: &[u8; 32]) -> u8 {
     assert_eq!(*of, key(of[0]), "a key of the workload");
     of[0]
+}
+
+/// The object of `entry`, which lies in one extent and has a well-formed pair of expiry times: a load leaves an entry
+/// with no pair out and counts it beside those that the INVALIDATE names.
+fn stored(entry: &CaptureEntry) -> u8 {
+    let object = object(&entry.key);
+    let pair = (entry.deadline_ns, entry.lifetime_ms);
+    assert!(
+        entry.extents.len() == 1 && !absent(pair) && !malformed(pair),
+        "object {object} lies in one extent with a pair of expiry times: {entry:?}"
+    );
+    object
 }
 
 /// What a cycle fixed before tenure two attached.
@@ -425,13 +519,15 @@ pub(crate) struct Ahead {
     place: Place,
     unit: u64,
     bytes: [Vec<u8>; 2],
+    /// How many units the load reads behind its root probes.
+    reads: usize,
     /// The later block whose passed checks make a hole at or above the certified end damage.
     witness: Option<u64>,
     pub(crate) owed: Owed,
 }
 
 impl Ahead {
-    /// Picks the cycle's place and derives what its load owes, from `image`, the volume ahead of the overwrite.
+    /// Picks the cycle's place on `image`, the volume ahead of the overwrite, and states what its load owes.
     ///
     /// # Panics
     ///
@@ -443,15 +539,8 @@ impl Ahead {
         record: &ShardRecord,
         image: &Image,
     ) -> Self {
-        let rows = rows_read(record, &workload, image);
-        let pass: Vec<u8> = (wrote.entries.iter())
-            .map(|entry| object(&entry.key))
-            .collect();
-        let units: Vec<&[u8]> = pass.chunks(UNIT_ENTRIES as usize).collect();
-        assert_eq!(
-            rows, units,
-            "the units hold the pass's entries in its order"
-        );
+        let rows = cycle.slot_holds(&rows_read(record, image), &wrote.entries);
+        let pass = rows.concat();
         let suffix = record.ancestry.as_slice().first();
         assert_eq!(
             suffix,
@@ -462,11 +551,15 @@ impl Ahead {
             journal_stands(record, suffix, (&workload, &wrote), image);
         }
         let (place, witness) = cycle.picks(record, image);
-        let owed = cycle.owes(place, &rows);
+        let owed = cycle.owes();
         if let Some(suffix) = suffix {
             assert!(
-                workload.objects().iter().any(|n| !pass.contains(n)),
-                "an object has its entry in the journal alone"
+                workload
+                    .journaled
+                    .iter()
+                    .flatten()
+                    .all(|n| !pass.contains(n)),
+                "each journaled object has its entry in the journal alone"
             );
             let (first, last) = (&wrote.commands[0], &wrote.commands[2]);
             let ruled = match cycle.arm {
@@ -482,7 +575,6 @@ impl Ahead {
         if cycle.arm == Arm::OneOfTwoUnits {
             let seed = usize::from(cycle.seed) - 1;
             let (unit, covered, row, omitted, hits, misses) = ONE_OF_TWO_UNITS[seed];
-            assert_eq!(rows.concat(), ROWS[seed], "{cycle}: the order of the rows");
             assert_eq!((workload.covered, pass[row]), (covered, covered));
             for data in &rows {
                 assert!(
@@ -506,13 +598,16 @@ impl Ahead {
             place,
             unit: unit.expect("the load reads the picked place").1,
             bytes: Default::default(),
+            reads: image.places.len(),
             witness,
             owed,
         }
     }
 
     /// The two lines a cycle prints before tenure two attaches: what it fixed, with who wrote or set each part, and
-    /// the overwritten unit's bytes ahead of the overwrite and behind it.
+    /// the overwritten unit's bytes ahead of the overwrite and behind it. Of the journal blocks that the load reads,
+    /// tenure one's journal writer wrote those from the cut to the head, and the line calls the others blocks of no
+    /// writer of this tenure.
     fn lines(&self) -> [String; 2] {
         let Self { cycle, wrote, .. } = self;
         let named = wrote.captured.named;
@@ -527,15 +622,19 @@ impl Ahead {
             self.unit,
         );
         match wrote.suffix {
-            Some(suffix) => line.push_str(&format!(
-                " witness {} journal-writer product cut {} harness certified {} harness volume-certified {} harness head {} tenure-one end {} harness",
-                self.witness.map_or_else(|| "-".to_owned(), |lsn| format!("block-{lsn}")),
-                suffix.start,
-                suffix.certified,
-                wrote.certified_to,
-                wrote.commands.last().map_or(suffix.start, |last| last.end),
-                suffix.end,
-            )),
+            Some(suffix) => {
+                let head = wrote.commands.last().map_or(suffix.start, |last| last.end);
+                line.push_str(&format!(
+                    " witness {} blocks {}..{head} journal-writer product blocks {head}..{} journal-writer none-of-this-tenure cut {} harness certified {} harness volume-certified {} harness head {head} tenure-one end {} harness",
+                    self.witness.map_or_else(|| "-".to_owned(), |lsn| format!("block-{lsn}")),
+                    suffix.start,
+                    suffix.end,
+                    suffix.start,
+                    suffix.certified,
+                    wrote.certified_to,
+                    suffix.end,
+                ));
+            }
             None => line.push_str(" journal-writer none cut 0 harness"),
         }
         for (data, rows) in self.rows.iter().enumerate() {
@@ -575,23 +674,65 @@ fn list(objects: &[u8]) -> String {
     }
 }
 
-/// The captured objects whose keys stand on each data unit of the named slot, in the order of their places there, as
-/// `image` holds them.
-fn rows_read(record: &ShardRecord, workload: &Workload, image: &Image) -> Vec<Vec<u8>> {
-    let on = |unit: u32| {
-        let bytes = image.at(Place::Slot(unit));
-        let at = |n: u8| bytes.windows(32).position(|window| *window == key(n));
-        let held = workload.captured.iter().filter_map(|&n| Some((at(n)?, n)));
-        let mut rows: Vec<(usize, u8)> = held.collect();
-        rows.sort_unstable();
-        rows.into_iter().map(|(_, n)| n).collect()
+/// The rows of each data unit of the named slot as `image` holds them, each in its place and whatever its key, once
+/// every unit of the slot passed its checks. The product's slot reader checks and lists them, one unit a read.
+fn rows_read(record: &ShardRecord, image: &Image) -> Vec<Vec<CaptureEntry>> {
+    let (storage, layout, named) = (super::storage(1), layout(), named(record));
+    let pool = storage.pool().descriptor();
+    let limits = LoadLimits {
+        payload_start: 0,
+        payload_end: pool.geometry.payload_units(),
+        reserve_units: 0,
+        slot_count: pool.slot_count,
+        n_max: layout.entries as usize,
+        record_chunk_len: storage.record.chunk_len(),
+        extents: EXTENT_LIMIT as usize,
+        tails: false,
     };
-    (1..named(record).units).map(on).collect()
+    // One destination takes every row, so each chunk of the load holds the rows of one read in their order.
+    let hasher = storage.index().expect("an indexed storage").hasher.clone();
+    let reader = SlotReader::with_read_len(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        &layout,
+        record.shard,
+        (named, 0, &[]),
+        named.session,
+        (limits, &EngineBudget::unlimited()),
+        (hasher, 1),
+        (IO_UNIT as u64, WINDOWS),
+    );
+    let mut reader = reader.expect("a reader of the named slot");
+    while !reader.done() {
+        let range = reader.next_read().expect("the next unit of the slot");
+        reader.complete(range, image.unit(range.start() / IO_UNIT as u64));
+    }
+    let load = reader.load();
+    assert_eq!(
+        (load.damage, load.verdict, load.cause),
+        (None, Ok(()), None),
+        "each unit of the named slot passes its checks"
+    );
+    let row = |(_, row, extents): (usize, &Loaded, &[u64])| CaptureEntry {
+        key: row.identity.key,
+        allocation: row.identity.allocation,
+        session: row.identity.session,
+        version: row.identity.version,
+        deadline_ns: row.deadline_ns,
+        lifetime_ms: row.lifetime_ms,
+        tail: row.tail(),
+        extents: extents.to_vec(),
+    };
+    let units = load.shards.iter().flatten();
+    let rows: Vec<Vec<_>> = units.map(|unit| unit.placed().map(row).collect()).collect();
+    let listed = rows.iter().map(Vec::len).sum::<usize>();
+    assert_eq!(listed as u64, load.slot_found, "the list holds every row");
+    rows
 }
 
-/// Holds the journal on the volume to `suffix` and to the writer: each group's INSERTs stand whole in the blocks of
-/// one command, which names its own start, the first at the cut; the record's and the volume's certified ends lie
-/// where the last certified group ends; and the load reads past the last command.
+/// Holds the journal on the volume to `suffix` and to the writer: the blocks of one command, which names its own
+/// start, hold one whole INSERT of each object of its group, in the group's order, and no other record; the first
+/// command begins at the cut; the record's and the volume's certified ends lie where the last certified command ends
+/// and the next one begins; and the load reads past the last command.
 fn journal_stands(
     record: &ShardRecord,
     suffix: &Suffix,
@@ -615,13 +756,21 @@ fn journal_stands(
             assert_eq!(names, command.start, "block {lsn} names its command");
             held.extend(image.inserts(record, lsn).expect("a whole block"));
         }
+        let held: Vec<Option<u8>> = held.iter().map(|new| new.as_ref().map(stored)).collect();
+        let owed: Vec<Option<u8>> = group.iter().copied().map(Some).collect();
         assert_eq!(
-            held, *group,
-            "the command from {} holds its group",
+            held, owed,
+            "the command from {} holds one whole INSERT of each object of its group alone",
             command.start
         );
     }
     let certified = commands[workload.certified - 1].end;
+    let next = commands.get(workload.certified);
+    assert_eq!(
+        next.map_or(certified, |next| next.start),
+        certified,
+        "the command behind the last certified one begins where it ends"
+    );
     assert_eq!(
         (suffix.certified, wrote.certified_to),
         (certified, certified)
@@ -657,7 +806,7 @@ impl Cycle {
                 let holds = |lsn: &u64| {
                     image
                         .inserts(record, *lsn)
-                        .is_ok_and(|held| !held.is_empty())
+                        .is_ok_and(|held| held.iter().any(Option::is_some))
                 };
                 let lowest = (record.cut..suffix.certified).find(holds);
                 (
@@ -674,23 +823,64 @@ impl Cycle {
         }
     }
 
-    /// What the load owes once `place` is damaged, with the checkpoint's `rows` by data unit. A control owes a whole
-    /// load.
-    fn owes(self, place: Place, rows: &[Vec<u8>]) -> Owed {
-        match place {
-            _ if !self.damages => Owed::default(),
-            Place::Block(_) => Owed {
+    /// The objects with a row on each data unit of the named slot, once `rows`, as [`rows_read`] lists them, hold what
+    /// the arm's workload and seed put there: the captured objects and no other, in the order of [`ROWS`] where the
+    /// slot has two data units, on the units of [`Arm::data_units`], each row whole as `pass` gave it to tenure one's
+    /// writer.
+    ///
+    /// # Panics
+    ///
+    /// When a row differs.
+    fn slot_holds(self, rows: &[Vec<CaptureEntry>], pass: &[CaptureEntry]) -> Vec<Vec<u8>> {
+        let units: Vec<Vec<u8>> = (rows.iter())
+            .map(|unit| unit.iter().map(stored).collect())
+            .collect();
+        let mut held = units.concat();
+        let owed: Vec<u8> = match self.arm {
+            Arm::OneOfTwoUnits => ROWS[usize::from(self.seed) - 1].to_vec(),
+            Arm::CertifiedBlock | Arm::OnlyUnit | Arm::UncertifiedBlock => {
+                held.sort_unstable();
+                (1..=24).collect()
+            }
+        };
+        assert_eq!(
+            held, owed,
+            "{self}: the slot holds a row of each captured object and no other"
+        );
+        assert_eq!(
+            units.iter().map(Vec::len).collect::<Vec<_>>(),
+            self.arm.data_units(),
+            "{self}: the rows of each data unit"
+        );
+        assert_eq!(
+            rows.concat(),
+            pass,
+            "{self}: the rows are the pass's entries in its order"
+        );
+        units
+    }
+
+    /// What the load owes, by the arm, the seed and the fixed lists alone. A control owes a whole load.
+    fn owes(self) -> Owed {
+        if !self.damages {
+            return Owed::default();
+        }
+        match self.arm {
+            Arm::CertifiedBlock | Arm::UncertifiedBlock => Owed {
                 refuses: true,
                 damaged_suffixes: 1,
                 ..Owed::default()
             },
-            Place::Slot(unit) if rows.len() == 1 => Owed {
+            Arm::OnlyUnit => Owed {
                 refuses: true,
-                failed_unit: Some(unit),
+                failed_unit: Some(1),
                 ..Owed::default()
             },
-            Place::Slot(unit) => {
-                let mut lost = rows[unit as usize - 1].clone();
+            Arm::OneOfTwoUnits => {
+                let seed = usize::from(self.seed) - 1;
+                let (unit, ..) = ONE_OF_TWO_UNITS[seed];
+                let (first, second) = ROWS[seed].split_at(self.arm.data_units()[0]);
+                let mut lost = if unit == 1 { first } else { second }.to_vec();
                 lost.sort_unstable();
                 Owed {
                     failed_unit: Some(unit),
@@ -708,7 +898,8 @@ impl Cycle {
     ///
     /// # Panics
     ///
-    /// When the volume ahead of the overwrite differs from the workload, or a command over the media at rest fails.
+    /// When the volume ahead of the overwrite differs from the workload, when the overwrite changed a byte beside its
+    /// four, or a control's any byte, or when a command over the media at rest fails.
     pub(crate) fn run<'a, R: AtRest<'a>>(
         self,
         rig: &mut R,
@@ -724,7 +915,7 @@ impl Cycle {
         let read = resting.read(ahead.unit);
         let mut bytes = read.clone();
         if self.damages {
-            bytes[DAMAGED].iter_mut().for_each(|byte| *byte ^= 0xFF);
+            invert(&mut bytes);
         }
         resting.write(ahead.unit, &bytes);
         let second_read = resting.read(ahead.unit);
@@ -743,6 +934,12 @@ impl Cycle {
         ahead.bytes = [read, second_read];
         let saved = resting.image(&image.places);
         resting.end();
+        let owed = image.overwritten(self.damages.then_some(ahead.place));
+        assert_eq!(
+            image.changed(&owed, &saved),
+            [],
+            "{self}: the overwrite changes its four bytes alone"
+        );
         for line in ahead.lines() {
             eprintln!("{line}");
         }
@@ -752,13 +949,9 @@ impl Cycle {
             let mut resting = Resting::over(rig);
             let units = resting.image(&image.places);
             resting.end();
-            let changed = image.places.iter().zip(saved.iter().zip(&units));
             Behind {
                 units: units.len(),
-                changed: changed
-                    .filter(|(_, (was, is))| was != is)
-                    .map(|(&(place, _), _)| place)
-                    .collect(),
+                changed: image.changed(&saved, &units),
                 named: record.checkpoint == Some(ahead.wrote.captured.named),
             }
         });
@@ -789,18 +982,25 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    /// The rule of [`judged`] the cycle broke; behind a refusal also `RefusalKeepsTheVolume` for a unit the load
-    /// changed and `RecordNamesTheCheckpoint` for a record that lost it.
+    /// The rule of [`judged`] the cycle broke; behind a refusal that is owed also `RefusalReadsAgain` where the case
+    /// did not read each unit of the load again, `RefusalKeepsTheVolume` for a unit the load changed and
+    /// `RecordNamesTheCheckpoint` for a record that lost it.
     pub(crate) fn verdict(&self) -> Result<(), &'static str> {
         judged(&self.retained, &self.ahead.workload, &self.ahead.owed)?;
-        match &self.behind {
+        if !self.ahead.owed.refuses {
+            return Ok(());
+        }
+        let again = self.behind.as_ref();
+        match again.filter(|behind| behind.units == self.ahead.reads) {
+            None => Err("RefusalReadsAgain"),
             Some(behind) if !behind.changed.is_empty() => Err("RefusalKeepsTheVolume"),
             Some(behind) if !behind.named => Err("RecordNamesTheCheckpoint"),
-            _ => Ok(()),
+            Some(_) => Ok(()),
         }
     }
 
-    /// The cycle's one line. A field the cycle does not ask reads `-`.
+    /// The cycle's one line. A field the cycle does not ask reads `-`. An object whose read returned other bytes stands
+    /// under `wrong` alone, and one whose lookup gave no object under `no-hit`.
     pub(crate) fn line(&self) -> String {
         let Self {
             ahead,
@@ -819,8 +1019,6 @@ impl Found {
             Some(UnitDamage::Chunk { unit }) => format!("chunk@{unit}"),
             Some(_) => "other".to_owned(),
         };
-        let mut missed = ahead.workload.objects();
-        missed.retain(|n| !retained.served.contains(n));
         let wrong: Vec<u8> = retained.wrong.iter().map(|&(n, _)| n).collect();
         format!(
             "damage-cycle {} session {:#x} over {:#x} place {} unit {} end {end} refusal {refusal} cause {} installed {} omitted {} failed-units {} first-damage {damage} damaged-suffixes {} unread-units {} unread-blocks {} withheld {} hits {} no-hit {} wrong {} unchanged {} record {} rule {}",
@@ -844,7 +1042,7 @@ impl Found {
             report.suffix_unread,
             report.slot_withheld,
             list(&retained.served),
-            list(&missed),
+            list(&retained.missed),
             list(&wrong),
             behind.as_ref().map_or_else(
                 || "-".to_owned(),
@@ -897,9 +1095,12 @@ pub(crate) fn orders<'a, R: AtRest<'a>>(
         let mut resting = Resting::over(rig);
         let image = Image::of(&record, &mut resting);
         resting.end();
-        let rows = rows_read(&record, &workload, &image);
-        let stands = rows.concat() == fixed;
-        let units: Vec<String> = rows.iter().map(|rows| list(rows)).collect();
+        let held: Vec<Vec<u8>> = (rows_read(&record, &image).iter())
+            .map(|rows| rows.iter().map(stored).collect())
+            .collect();
+        let lens: Vec<usize> = held.iter().map(Vec::len).collect();
+        let stands = held.concat() == fixed && lens == Arm::OneOfTwoUnits.data_units();
+        let units: Vec<String> = held.iter().map(|rows| list(rows)).collect();
         let word = if stands { "fixed" } else { "differs" };
         eprintln!(
             "damage-rows seed {seed} order {word} rows {}",
@@ -935,8 +1136,8 @@ fn a_damaged_block_below_the_certified_end_refuses_the_whole_load() {
     assert_eq!(simulated(0), 25);
 }
 
-/// A load over a damaged data unit installs what the other unit holds and reports the one unit; where the slot has no
-/// other data unit it refuses whole.
+/// A load over a damaged data unit installs every entry of the other unit but the covered object's and reports the one
+/// unit; where the slot has no other data unit it refuses whole.
 #[test]
 fn a_damaged_data_unit_costs_its_rows_alone_or_the_load_where_no_whole_entry_is_left() {
     assert_eq!(simulated(1), 50);
@@ -958,7 +1159,9 @@ fn the_capture_pass_orders_the_rows_of_each_seed_as_fixed() {
 }
 
 /// A cycle's line states each quantity in its own place, for the damaged cycle of two data units under seed 2: unit 2
-/// of slot 0 is prefix unit 11, and the objects without a hit are that unit's rows and the covered object, 11.
+/// of slot 0 is prefix unit 11, and the objects without a hit are that unit's rows and the covered object, 11. An
+/// object whose read returns other bytes stands under `wrong` and is no object without a hit, for a control of the
+/// slot's only data unit in which object 7's record was replaced between the tenures.
 #[test]
 fn a_cycle_prints_one_line_in_a_fixed_form() {
     let found = planted(Arm::OneOfTwoUnits, 2, |_, _, _| Treatment::Warm);
@@ -966,6 +1169,31 @@ fn a_cycle_prints_one_line_in_a_fixed_form() {
         found.line(),
         "damage-cycle arm B1 kind damaged seed 2 session 0x300000008 over 0x300000006 place slot-unit-2 unit 11 end live refusal - cause - installed 40 omitted 1 failed-units 1 first-damage chunk@2 damaged-suffixes 0 unread-units 0 unread-blocks 0 withheld 0 hits 1,2,3,4,5,6,8,10,12,13,14,15,17,20,21,22,23,24,25,26,27,28,30,31,33,35,37,40,42,43,44,45,47,48,49,50,51,52,53,54 no-hit 7,9,11,16,18,19,29,32,34,36,38,39,41,46 wrong - unchanged - record - rule held"
     );
+    let arena = arena_on(TestPlatform::heap(4096));
+    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+    rig.damage = Some(Damage::Body(7));
+    let found = ran(&mut rig, Arm::OnlyUnit.cycle(1, false), |_, _, _| {
+        Treatment::Warm
+    });
+    assert!(
+        found
+            .line()
+            .contains(" no-hit 6 wrong 7 unchanged - record - rule ExactBytes"),
+        "{}",
+        found.line()
+    );
+}
+
+/// One cycle over `rig`'s medium whose tenure two is given what `plant` leaves.
+fn ran<'a>(
+    rig: &mut Simulated<'a>,
+    cycle: Cycle,
+    plant: impl FnOnce(&mut Simulated<'a>, &Ahead, &mut ShardRecord) -> Treatment,
+) -> Found {
+    let mut authority = authorities();
+    let found = cycle.run(rig, (authority(), authority()), plant);
+    eprintln!("{}", found.line());
+    found
 }
 
 /// One damaged cycle of `arm` whose tenure two is given what `plant` leaves, over a medium of its own.
@@ -976,15 +1204,210 @@ fn planted(
 ) -> Found {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+    ran(&mut rig, arm.cycle(seed, true), plant)
+}
+
+/// The message with which `run` fails.
+///
+/// # Panics
+///
+/// When `run` passes.
+fn failure<T>(run: impl FnOnce() -> T) -> String {
+    let run = std::panic::AssertUnwindSafe(run);
+    let caught = std::panic::catch_unwind(run).map(|_| ());
+    let caught = caught.expect_err("the case lets a wrong state pass");
+    let message = caught.downcast::<String>().map(|message| *message);
+    message.unwrap_or_else(|other| other.downcast::<&str>().unwrap().to_string())
+}
+
+/// What the damaged cycle of `arm` under seed 1 fixes ahead of its overwrite, over the image of its tenure one's
+/// volume as `edit` leaves it.
+fn fixed_over(arm: Arm, edit: impl FnOnce(&ShardRecord, &Wrote, &mut Image)) -> Ahead {
+    let arena = arena_on(TestPlatform::heap(4096));
+    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
     let mut authority = authorities();
-    let cycle = Cycle {
-        arm,
-        seed,
-        damages: true,
+    let workload = arm.workload(1);
+    let wrote = wrote(&mut rig, authority(), &workload);
+    let record = recorded(authority().session(), wrote.captured, wrote.suffix);
+    let mut resting = Resting::over(&mut rig);
+    let mut image = Image::of(&record, &mut resting);
+    resting.end();
+    edit(&record, &wrote, &mut image);
+    Ahead::of(arm.cycle(1, true), workload, wrote, &record, &image)
+}
+
+/// The entries that the whole INSERTs of journal block `lsn` name.
+fn journaled(record: &ShardRecord, image: &Image, lsn: u64) -> Vec<CaptureEntry> {
+    let entries = image.inserts(record, lsn).expect("a whole block");
+    entries.into_iter().flatten().collect()
+}
+
+/// A checkpoint that also holds the journaled objects fails its cycle ahead of the damage: a control over it would
+/// serve each of them from the slot and show nothing of the journal.
+#[test]
+fn a_slot_with_a_row_beside_the_captured_objects_fails_ahead_of_the_damage() {
+    let message = failure(|| {
+        fixed_over(Arm::CertifiedBlock, |record, wrote, image| {
+            let mut entries = wrote.entries.clone();
+            entries.extend((0..3).flat_map(|lsn| journaled(record, image, lsn)));
+            let NamedCheckpoint {
+                session, capture, ..
+            } = named(record);
+            let checkpoint = Checkpoint {
+                shard: record.shard,
+                session,
+                capture,
+            };
+            let units = encode(Crc32c::detect(), checkpoint, &entries, layout().slot_units);
+            for (unit, bytes) in (0..).zip(units.expect("the slot holds 36 rows")) {
+                image.lay(Place::Slot(unit), &bytes[..]);
+            }
+        })
+    });
+    assert!(
+        message.contains("the slot holds a row of each captured object and no other"),
+        "{message}"
+    );
+}
+
+/// A data unit that fails its checks ahead of the damage fails its cycle there: the load would lose that unit's rows
+/// whether or not the overwrite damaged it. The changed byte is the unit's last, behind its rows, so each key still
+/// stands on the unit.
+#[test]
+fn a_data_unit_that_fails_its_checks_already_fails_ahead_of_the_damage() {
+    let message = failure(|| {
+        fixed_over(Arm::OneOfTwoUnits, |_, _, image| {
+            let at = image.position(Place::Slot(1));
+            image.units[at][IO_UNIT - 1] ^= 0xFF;
+        })
+    });
+    assert!(
+        message.contains("each unit of the named slot passes its checks"),
+        "{message}"
+    );
+}
+
+/// A command whose block holds anything beside one whole INSERT of each object of its group fails its cycle ahead of
+/// the damage: four REPLACEs that insert the group's own entries, or a REMOVE behind the four INSERTs.
+#[test]
+fn a_journal_block_with_another_record_than_its_group_s_inserts_fails_ahead_of_the_damage() {
+    let absent = |entry: &CaptureEntry| Identity {
+        allocation: entry.allocation + 1,
+        ..identity_of(entry)
     };
-    let found = cycle.run(&mut rig, (authority(), authority()), plant);
-    eprintln!("{}", found.line());
-    found
+    let replaces = |new: CaptureEntry| Record::Replace {
+        old: absent(&new),
+        cause: Cause::Evict,
+        new,
+    };
+    type Wrong<'f> = &'f dyn Fn(Vec<CaptureEntry>) -> Vec<Record>;
+    let wrong: [Wrong<'_>; 2] = [
+        &|entries| entries.into_iter().map(replaces).collect(),
+        &|entries| {
+            let remove = Record::Remove {
+                identity: absent(&entries[3]),
+                cause: Cause::Evict,
+            };
+            let inserts = entries.into_iter().map(Record::Insert);
+            inserts.chain([remove]).collect()
+        },
+    ];
+    for records in wrong {
+        let message = failure(|| {
+            fixed_over(Arm::CertifiedBlock, |record, _, image| {
+                let records = records(journaled(record, image, 0));
+                let session = named(record).session;
+                let block = suffix_block_on(record.shard, session, 0, &records);
+                image.lay(Place::Block(0), &block);
+            })
+        });
+        assert!(
+            message.contains("holds one whole INSERT of each object of its group alone"),
+            "{message}"
+        );
+    }
+}
+
+/// The rows of the one-unit slot's only data unit, and the entries that the pass gave.
+fn only_unit() -> (Vec<Vec<CaptureEntry>>, Vec<CaptureEntry>) {
+    let mut listed = Default::default();
+    fixed_over(Arm::OnlyUnit, |record, wrote, image| {
+        listed = (rows_read(record, image), wrote.entries.clone());
+    });
+    listed
+}
+
+/// A slot whose rows stand on other data units than the arm fixes fails its cycle, and the load's outcome follows the
+/// arm and not the units that were read: the captured objects of the one-unit slot on two units would otherwise owe an
+/// open that loses half of them.
+#[test]
+fn a_slot_of_other_data_units_than_its_arm_s_fails_ahead_of_the_damage() {
+    let cycle = Arm::OnlyUnit.cycle(1, true);
+    assert!(cycle.owes().refuses);
+    let (mut rows, pass) = only_unit();
+    let behind = rows[0].split_off(12);
+    rows.push(behind);
+    let message = failure(|| cycle.slot_holds(&rows, &pass));
+    assert!(message.contains("the rows of each data unit"), "{message}");
+}
+
+/// A captured entry with no pair of expiry times fails its cycle ahead of the damage: the load leaves it out, and the
+/// covered object's would give the count that the INVALIDATE owes with no INVALIDATE applied.
+#[test]
+fn a_captured_entry_with_no_expiry_times_fails_ahead_of_the_damage() {
+    let cycle = Arm::OnlyUnit.cycle(1, false);
+    let (mut rows, mut pass) = only_unit();
+    for entry in rows[0].iter_mut().chain(&mut pass) {
+        if entry.key == key(6) {
+            (entry.deadline_ns, entry.lifetime_ms) = (0, 0);
+        }
+    }
+    let message = failure(|| cycle.slot_holds(&rows, &pass));
+    assert!(
+        message.contains("object 6 lies in one extent with a pair of expiry times"),
+        "{message}"
+    );
+}
+
+/// An overwrite that changes a unit beside the picked one fails its cycle, a control's among them. The other unit is
+/// a blank block behind the journal's head, which turns nothing of what the load serves.
+#[test]
+fn an_overwrite_that_changes_another_unit_fails_ahead_of_tenure_two() {
+    for damages in [false, true] {
+        let arena = arena_on(TestPlatform::heap(4096));
+        let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+        rig.stray = Some(u64::from(block_unit(10)));
+        let cycle = Arm::CertifiedBlock.cycle(1, damages);
+        let message = failure(|| ran(&mut rig, cycle, |_, _, _| Treatment::Warm));
+        assert!(
+            message.contains("the overwrite changes its four bytes alone"),
+            "{message}"
+        );
+    }
+}
+
+/// Each open that a cycle owes, a control's of each arm and the damaged one of two data units, breaks a rule by name
+/// once it reports a refusal's cause or lacks the account of its slot.
+#[test]
+fn an_open_that_reports_a_cause_or_lacks_its_slot_s_account_fails_in_each_arm() {
+    for (arm, damages) in [
+        (Arm::CertifiedBlock, false),
+        (Arm::OneOfTwoUnits, false),
+        (Arm::OneOfTwoUnits, true),
+        (Arm::OnlyUnit, false),
+        (Arm::UncertifiedBlock, false),
+    ] {
+        let arena = arena_on(TestPlatform::heap(4096));
+        let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+        let cycle = arm.cycle(1, damages);
+        let mut found = ran(&mut rig, cycle, |_, _, _| Treatment::Warm);
+        assert_eq!(found.verdict(), Ok(()), "{cycle}");
+        found.retained.load.report.cause = Some(LoadCause::Saved);
+        assert_eq!(found.verdict(), Err("OpenReportsNoCause"), "{cycle}");
+        found.retained.load.report.cause = None;
+        found.retained.load.report.slot_version = None;
+        assert_eq!(found.verdict(), Err("AccountStands"), "{cycle}");
+    }
 }
 
 /// A cycle that held breaks each rule by that rule's name once its account differs in that rule's quantity alone.
@@ -992,7 +1415,7 @@ fn planted(
 fn the_verdict_names_each_rule_an_account_behind_damage_breaks() {
     use MetadataOutcome::Unloadable;
     type Edit = fn(&mut Found);
-    let broken: [(Arm, &str, Edit); 15] = [
+    let broken: [(Arm, &str, Edit); 19] = [
         (Arm::OnlyUnit, "RefusalClass", |found| {
             found.retained.load.outcome = Unloadable(LoadRefusal::Unreadable);
         }),
@@ -1004,6 +1427,12 @@ fn the_verdict_names_each_rule_an_account_behind_damage_breaks() {
         }),
         (Arm::OnlyUnit, "RefusedLoadInstalls", |found| {
             found.retained.installed = 1;
+        }),
+        (Arm::OnlyUnit, "RefusedLoadAdmits", |found| {
+            found.retained.reader = Ok(());
+        }),
+        (Arm::OnlyUnit, "RefusedLoadAdmits", |found| {
+            found.retained.reserved = 1;
         }),
         (Arm::OnlyUnit, "AccountStands", |found| {
             found.retained.load.report.slot_version = None;
@@ -1025,6 +1454,12 @@ fn the_verdict_names_each_rule_an_account_behind_damage_breaks() {
         }),
         (Arm::OnlyUnit, "ResidualsZero", |found| {
             found.retained.residuals.resident_slots = 1;
+        }),
+        (Arm::OnlyUnit, "RefusalReadsAgain", |found| {
+            found.behind = None;
+        }),
+        (Arm::CertifiedBlock, "RefusalReadsAgain", |found| {
+            found.behind.as_mut().unwrap().units -= 1;
         }),
         (Arm::OnlyUnit, "RefusalKeepsTheVolume", |found| {
             found.behind.as_mut().unwrap().changed.push(Place::Slot(0));
@@ -1079,15 +1514,35 @@ fn replays(
     Treatment::Warm
 }
 
-/// Control: a recovery that takes the damaged certified block as whole opens with every entry.
+/// Holds `found`, a cycle with a planted recovery, to the objects that the recovery serves, `serves` in key order, a
+/// miss of every other one and no wrong byte, and then to `rule`, the name by which the cycle fails.
+fn fails_by(found: &Found, serves: &[u8], rule: &str) {
+    let mut misses = found.ahead.workload.objects();
+    misses.retain(|n| !serves.contains(n));
+    let retained = &found.retained;
+    assert_eq!(
+        (&retained.served[..], &retained.missed, &retained.wrong[..]),
+        (serves, &misses, &[][..]),
+        "{rule}: the objects that the planted recovery serves, misses and serves wrong"
+    );
+    assert_eq!(found.verdict(), Err(rule));
+}
+
+/// The objects `of` but the covered one of seed 1, object 6.
+fn but_covered(of: impl Iterator<Item = u8>) -> Vec<u8> {
+    of.filter(|&n| n != 6).collect()
+}
+
+/// Control: a recovery that takes the damaged certified block as whole opens with every entry that the workload leaves
+/// it, each object's but the covered one's.
 #[test]
 fn control_a_recovery_that_takes_a_damaged_certified_block_as_whole_fails_by_name() {
     let found = planted(Arm::CertifiedBlock, 1, takes_as_whole);
-    assert_eq!(found.verdict(), Err("DamageTakenAsWhole"));
+    fails_by(&found, &but_covered(1..=36), "DamageTakenAsWhole");
 }
 
 /// Control: a recovery that installs one entry of the failed unit, and reports the unit as failed, serves an object
-/// that owes a miss.
+/// that owes a miss, 13, beside the 13 of the other unit.
 #[test]
 fn control_a_recovery_that_installs_an_entry_of_the_failed_unit_fails_by_name() {
     let found = planted(Arm::OneOfTwoUnits, 1, |rig, ahead, record| {
@@ -1096,10 +1551,12 @@ fn control_a_recovery_that_installs_an_entry_of_the_failed_unit_fails_by_name() 
         replays(rig, ahead, record, Record::Insert(lost.clone()))
     });
     assert_eq!(found.retained.load.report.failed_units, 1);
-    assert_eq!(found.verdict(), Err("FailedUnitEntryInstalled"));
+    let serves = [7, 9, 13, 16, 18, 19, 29, 32, 34, 36, 38, 39, 41, 46];
+    fails_by(&found, &serves, "FailedUnitEntryInstalled");
 }
 
-/// Control: a recovery that leaves one untouched entry out and names it in no count of its report fails retention.
+/// Control: a recovery that leaves one untouched entry out, object 46's, and names it in no count of its report fails
+/// retention.
 #[test]
 fn control_a_recovery_that_leaves_an_untouched_entry_out_unreported_fails_by_name() {
     let found = planted(Arm::OneOfTwoUnits, 1, |rig, ahead, record| {
@@ -1123,40 +1580,74 @@ fn control_a_recovery_that_leaves_an_untouched_entry_out_unreported_fails_by_nam
         (1, 0, 0),
         "the report names the failed unit and no other loss"
     );
-    assert_eq!(found.verdict(), Err("RetainedSetServed"));
+    let serves = [7, 9, 16, 18, 19, 29, 32, 34, 36, 38, 39, 41];
+    fails_by(&found, &serves, "RetainedSetServed");
 }
 
-/// Control: a recovery that takes the slot's only data unit as whole opens with every entry.
+/// Control: a recovery that takes the slot's only data unit as whole opens with every entry that the workload leaves
+/// it, each object's but the covered one's.
 #[test]
 fn control_a_recovery_that_takes_the_only_data_unit_as_whole_fails_by_name() {
     let found = planted(Arm::OnlyUnit, 1, takes_as_whole);
-    assert_eq!(found.verdict(), Err("DamageTakenAsWhole"));
+    fails_by(&found, &but_covered(1..=24), "DamageTakenAsWhole");
 }
 
 /// Control: a recovery that opens cold where the load owes a refusal serves nothing, as a refusal does, and fails.
 #[test]
 fn control_a_recovery_that_opens_with_nothing_installed_fails_by_name() {
     let found = planted(Arm::OnlyUnit, 1, |_, _, _| Treatment::Cold);
-    assert!(found.retained.served.is_empty());
-    assert_eq!(found.verdict(), Err("OpensWithNothingInstalled"));
+    fails_by(&found, &[], "OpensWithNothingInstalled");
 }
 
-/// Control: a recovery that takes the damaged uncertified block as whole opens with every entry.
+/// Control: a recovery that takes the damaged uncertified block as whole opens with every entry that the workload
+/// leaves it, each object's but the covered one's.
 #[test]
 fn control_a_recovery_that_takes_a_damaged_uncertified_block_as_whole_fails_by_name() {
     let found = planted(Arm::UncertifiedBlock, 1, takes_as_whole);
-    assert_eq!(found.verdict(), Err("DamageTakenAsWhole"));
+    fails_by(&found, &but_covered(1..=36), "DamageTakenAsWhole");
+}
+
+/// A recovery that reads no block behind the damaged one: the later command's block, its witness, reads blank.
+fn reads_no_witness(rig: &Simulated<'_>, ahead: &Ahead) {
+    let witness = ahead.witness.expect("a later command's block");
+    lay(rig, u64::from(block_unit(witness)), &[0; IO_UNIT]);
 }
 
 /// Control: a recovery that reads no block behind the damaged one takes it as the unflushed tail, and opens with the
-/// checkpoint's entries and those of the command ahead of it.
+/// checkpoint's entries, but the covered object's, and those of the command ahead of it, objects 25 to 28.
 #[test]
 fn control_a_recovery_that_takes_the_damaged_block_as_the_tail_fails_by_name() {
     let found = planted(Arm::UncertifiedBlock, 1, |rig, ahead, _| {
-        let witness = ahead.witness.expect("a later command's block");
-        lay(rig, u64::from(block_unit(witness)), &[0; IO_UNIT]);
+        reads_no_witness(rig, ahead);
+        Treatment::Warm
+    });
+    assert_eq!(found.retained.installed, 23 + 4);
+    fails_by(&found, &but_covered(1..=28), "DamageTakenAsTail");
+}
+
+/// A planted recovery earns its rule's name by the objects it serves and not by their count: one that installs the
+/// damaged command's four entries in the place of the command ahead of it installs as many as the control of the tail
+/// and breaks the same rule, and fails as that control.
+#[test]
+fn a_planted_recovery_that_serves_as_many_other_objects_earns_no_name() {
+    let found = planted(Arm::UncertifiedBlock, 1, |rig, ahead, record| {
+        reads_no_witness(rig, ahead);
+        let Place::Block(damaged) = ahead.place else {
+            panic!("the arm damages a block");
+        };
+        let entries = inserts(record, damaged, &ahead.bytes[0]).expect("a whole block");
+        let entries = entries.into_iter().flatten();
+        let records: Vec<Record> = entries.map(Record::Insert).collect();
+        let session = named(record).session;
+        let block = suffix_block_on(record.shard, session, 0, &records);
+        lay(rig, u64::from(block_unit(0)), &block);
         Treatment::Warm
     });
     assert_eq!(found.retained.installed, 23 + 4);
     assert_eq!(found.verdict(), Err("DamageTakenAsTail"));
+    let message = failure(|| fails_by(&found, &but_covered(1..=28), "DamageTakenAsTail"));
+    assert!(
+        message.contains("the objects that the planted recovery serves"),
+        "{message}"
+    );
 }
