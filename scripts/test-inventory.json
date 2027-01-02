@@ -5258,6 +5258,7 @@
             "host::agent::tests::a_new_agent_and_a_refusal_of_an_earlier_attempt_seal_no_age_and_a_running_attempt_keeps_its_own",
             "host::agent::tests::a_seal_past_the_last_status_s_life_holds_no_entry_and_a_fresh_refusal_ages_to_the_seal",
             "host::agent_composed_tests::a_stopped_unheld_park_reads_silent_past_the_grace_and_its_standby_is_nominated",
+            "host::agent_composed_tests::a_fence_whose_last_pass_takes_most_of_a_span_and_whose_key_one_past_the_count_answers_late_keeps_its_host_healthy",
             "host::agent_composed_tests::rollout_grade_tests::a_cold_restart_in_a_process_of_its_own_behind_a_cleared_checkpoint_halts_the_wave_as_load_damage",
             "host::agent_composed_tests::rollout_grade_tests::a_restart_that_reads_one_damaged_saved_object_halts_the_wave_as_load_damage",
             "host::agent_composed_tests::rollout_grade_tests::a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_damage",

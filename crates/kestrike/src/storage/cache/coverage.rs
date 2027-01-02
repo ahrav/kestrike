@@ -2486,16 +2486,26 @@ impl Fencing {
             if passed.past_unread {
                 return Err(FenceRefused::Unresolved { page: past });
             }
+            // One reading of the clock ends a pass that fenced a page, and the client's watch is told of that gain
+            // here, ahead of the asks of the key one past the count: the host then hears of the last pass and of
+            // those asks as two silences and never as one. An ask of that key is no gain, and one that returned no
+            // value tells the watch nothing.
+            let ended = match fencing.fenced > before {
+                true => client.pause(0),
+                false => None,
+            };
+            if let (Some(begun), Some(now)) = (started, ended) {
+                gained = Some(now);
+                client.gained(begun, now);
+            }
             if fencing.complete() {
-                // The span of these asks counts from this instant, the end of the pass that fenced the last page,
+                // The span of these asks counts from that instant, the end of the pass that fenced the last page,
                 // which is the fence's last gain. A store with a clock that returns no instant here gives the asks
                 // no bound to go on under, so the key is asked once.
-                let behind = match started {
-                    None => Asks::Rounds(rounds),
-                    Some(started) => match client.pause(0) {
-                        Some(gained) => Asks::Within { started, gained },
-                        None => Asks::Once,
-                    },
+                let behind = match (started, ended) {
+                    (None, _) => Asks::Rounds(rounds),
+                    (Some(started), Some(gained)) => Asks::Within { started, gained },
+                    (Some(_), None) => Asks::Once,
                 };
                 let asked = fencing.past_count(client, behind);
                 return match asked.map_err(FenceRefused::Fence)? {
@@ -2511,12 +2521,6 @@ impl Fencing {
             // where no write of the start was held, the first pass that writes under `whole` offers every page.
             if rose && !pressed {
                 most = fencing.known.len();
-            }
-            if fencing.fenced > before
-                && let (Some(begun), Some(now)) = (started, client.pause(0))
-            {
-                gained = Some(now);
-                client.gained(begun, now);
             }
             let stalled = match started {
                 Some(_) => passed.throttled + passed.outpaced,

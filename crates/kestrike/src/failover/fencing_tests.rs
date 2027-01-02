@@ -3366,3 +3366,23 @@ pub(crate) fn watched_start(pages: u16, table: (u64, u64), watch: Watch) -> (boo
     let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
     (ended, metered.now.get())
 }
+
+/// A start over `pages` pages at a double with a clock whose every store call takes `call_us`, with `watch` as
+/// its client's watch. One pass fences every page; the store then returns no value for `dark` reads of the key
+/// one past the count and answers the next. Whether the fence ended fenced, and the double's clock at its end.
+pub(crate) fn watched_late_key(pages: u16, call_us: u64, dark: usize, watch: Watch) -> (bool, u64) {
+    let record = record_of(pages);
+    let store = seeded_with(record);
+    let mut arms = vec![Arm::Pass; 2 * usize::from(pages)];
+    arms.extend(vec![Arm::Unavailable; dark]);
+    schedule(&store, &arms);
+    let wide = Wide {
+        call_us,
+        ..Wide::over(&store, 16, 16)
+    };
+    let mut client = Client::open(wide.clone(), MemLog::default()).unwrap();
+    client.watch(Some(watch));
+    let session = session_at(record.generation.get(), 0);
+    let ended = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS).is_ok();
+    (ended, wide.now.get())
+}
