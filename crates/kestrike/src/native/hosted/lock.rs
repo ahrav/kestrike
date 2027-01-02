@@ -22,7 +22,9 @@ use std::sync::atomic::{
 use std::sync::{Arc, PoisonError};
 #[cfg(not(all(test, loom)))]
 use std::sync::{Condvar, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(all(test, loom)))]
+use std::time::Instant;
 
 #[cfg(all(test, loom))]
 use loom::sync::atomic::AtomicU64;
@@ -79,22 +81,16 @@ pub(crate) trait Timer: Send + Sync + 'static {
     ) -> MutexGuard<'a, Table>;
 }
 
-/// The production timer: the microseconds since its start, over the condition's own timed wait. In a Loom build each reading is zero and reads no clock of the host: the model leaves the production timer out, and a kernel that builds a production shell starts this timer with it, whose readings are then one value under every schedule.
-pub(crate) struct Monotonic(
-    #[cfg_attr(
-        all(test, loom),
-        expect(
-            dead_code,
-            reason = "a Loom build's readings are zero and read no start"
-        )
-    )]
-    Instant,
-);
+/// The production timer: the microseconds since its start, over the condition's own timed wait. In a Loom build it holds no start and each reading is zero, so it reads no clock of the host: the model leaves the production timer out, and a kernel that builds a production shell starts this timer with it, whose readings are then one value under every schedule.
+pub(crate) struct Monotonic(#[cfg(not(all(test, loom)))] Instant);
 
 impl Monotonic {
     /// A clock that reads zero now.
     pub(crate) fn start() -> Self {
-        Self(Instant::now())
+        Self(
+            #[cfg(not(all(test, loom)))]
+            Instant::now(),
+        )
     }
 
     /// A clock that read zero `ago` before now, for a case that needs the production timer far from zero; `None` on a host whose own clock has not run that long.
@@ -202,6 +198,9 @@ struct Said<W> {
     word: Option<W>,
     /// Whether the thread's closure has ended.
     ended: bool,
+    /// The count of the words written here, a word that a later write replaced among them, for a case to read: the word that a read takes says nothing of a word written under it.
+    #[cfg(test)]
+    sent: usize,
 }
 
 /// A started thread's one word to its starter, and the starter's wait for it: THE START'S WORD. The thread and its starter share one: the starter waits on it, and the thread's closure owns its [`Ending`] and tells through that.
@@ -219,6 +218,8 @@ impl<W> Tell<W> {
         let said = Said {
             word: None,
             ended: false,
+            #[cfg(test)]
+            sent: 0,
         };
         Self {
             said: Mutex::new(said),
@@ -242,9 +243,21 @@ impl<W> Tell<W> {
                 gate();
             }
         }
-        let replaced = self.locked().word.replace(word);
+        let mut said = self.locked();
+        #[cfg(test)]
+        {
+            said.sent += 1;
+        }
+        let replaced = said.word.replace(word);
+        drop(said);
         self.wake.notify_one();
         drop(replaced);
+    }
+
+    /// The count of the words written here, read under the word's lock.
+    #[cfg(test)]
+    pub(crate) fn sent(&self) -> usize {
+        self.locked().sent
     }
 
     /// The thread's half of this word, for the thread's closure to own.

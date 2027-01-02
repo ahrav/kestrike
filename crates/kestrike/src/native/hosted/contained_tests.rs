@@ -42,7 +42,7 @@ impl Supervisor for Noting {
 
 /// A second asker enters the supervisor the start was given behind the first asker's notice. The first asker is held in its send, behind its take of the list and ahead of the word's write, and a second asker then asks through the same supervisor on a thread of its own. Each entry of the given supervisor reads the word as a stop's wait does: the first entry takes the notice with the two stages, the second takes nothing, and no word stands behind both.
 ///
-/// Where the first asker holds the list's lock at its send, the second asker waits at that lock, and the case opens the gate. Where that lock stands free there, the second asker passes it, and the case waits for its entry of the supervisor ahead of opening the gate. So the case rejects a containment that releases the list's lock ahead of its notice: the second asker's entry then finds no notice. It rejects a second asker that tells a notice of its own, which an entry or the last read finds, and an asker that allocates on its way to the supervisor, as one that copies the list does: each asker's thread counts its allocations across its call.
+/// Where the first asker holds the list's lock at its send, the second asker waits at that lock, and the case opens the gate. Where that lock stands free there, the second asker passes it, and the case waits for its entry of the supervisor ahead of opening the gate. So the case rejects a containment that releases the list's lock ahead of its notice: the second asker's entry then finds no notice. It rejects a second asker that tells a notice of its own, which an entry or the last read finds, and an asker that allocates on its way to the supervisor, as one that copies the list does: each asker's thread counts its allocations across its call. It rejects a taker that posts twice inside its section, whose second post replaces the first ahead of every read: the word counts its publications under its own lock, and the count reads one.
 #[test]
 fn a_second_asker_enters_the_given_supervisor_behind_the_first_asker_s_notice() {
     let shell = Shell::new(Table::new(1, LIMITS), 1);
@@ -112,4 +112,9 @@ fn a_second_asker_enters_the_given_supervisor_behind_the_first_asker_s_notice() 
     assert_eq!(found[1..], [None], "a second entry alone, with no notice");
     assert_eq!(shell.tell.told(), None, "a second notice was told");
     assert_eq!(allocated, [0, 0], "an asker allocated on its way");
+    assert_eq!(
+        shell.tell.sent(),
+        1,
+        "the word was published more than once, or not at all"
+    );
 }
