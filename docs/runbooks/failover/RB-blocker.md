@@ -4577,7 +4577,9 @@ and step 3 routes it by its labels. A fresh acquisition that refuses with no fli
   The record stays at `E = 0`, no device command and no host-local record precede the park, and the park is
   entered again at every start over that record, so `fresh-refused` fires on the third consecutive report of
   that entry. The act is the repair of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`; escalate to
-  `{escalation_owner}` with the entry and the record's `page_cap`.
+  `{escalation_owner}` with the entry and the record's `page_cap`. The `page_cap` that the repair writes is
+  the one that [A record that no host can complete on](#a-record-that-no-host-can-complete-on) states for a
+  rewritten `page_cap`.
 - Every other check ends the incarnation `Rerun::Unactivated`, and the next incarnation reads its role at the
   record's current `E`. A `retention` refusal takes the exit of the check it wraps.
 
@@ -5090,7 +5092,8 @@ Read the two records ahead of any act ([reading a store record](README.md#readin
 The act is the rewrite of the named checkpoint or of `page_cap` in the shard record: `TBD - BLOCKS EXECUTION`;
 escalate to `{escalation_owner}` with the entry, the shard record, and the volume record's shard, state and
 layout. A rewritten `page_cap` is at or above what a creation asks, 3,091 bytes for a shard of one page and
-20,467 for a shard of two pages or more. A rewrite of
+20,467 for a shard of two pages or more, and at or above the encoded length of each stored page; it is the
+size that the creation asked, where that size is known. A rewrite of
 the name that keeps its session and capture under another slot or unit count is refused by
 the parked process's own store client, which holds the checkpoint it last read (`Regression::Checkpoint` in
 `storage/store/watermark.rs`): that role read fails, the client withdraws, and the park ends `Rerun::Records`

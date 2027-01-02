@@ -104,4 +104,7 @@ Not taken:
 
 Limits: the 64 is chosen and not measured. No service's count of
 invalidated keys is measured. No case creates a shard of one page through
-the act on a production store, and no build creates a production shard.
+the act on a production store, and no build creates a production shard. A
+build older than this one that runs beside it still creates a shard of one
+page of 211 bytes through the act, and this build opens that shard as it
+stands.

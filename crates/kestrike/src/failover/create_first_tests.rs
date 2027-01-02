@@ -409,7 +409,9 @@ fn a_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_any_request() {
 
 /// The store client's own create asks no least of a page, so it plants the standing shard of one page of 211 bytes
 /// over which the act is repeated. The recorder stands at the client's edge with no principal between them, so its
-/// empty record holds for a read of a volume record as for the read of the shard record.
+/// empty record holds for a read of a volume record as for the read of the shard record. Two calls more ask one
+/// page of 3,091 bytes over that record: each passes the check, reads the shard record once and ends `Conflict`,
+/// and the store takes no write.
 #[test]
 fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_is_refused_ahead_of_its_read() {
     let store = Shared::new();
@@ -421,7 +423,14 @@ fn a_repeat_over_a_standing_shard_of_one_page_under_3091_bytes_is_refused_ahead_
     assert_eq!(planted.map(|read| *read.value()), Ok(record));
     let refused = Err(under_the_floor(211));
     assert_eq!((first.map(drop), shard.map(drop)), (refused, refused));
-    assert_eq!((trace.take(), held(&store)), (vec![], stood));
+    assert_eq!((trace.take(), &held(&store)), (vec![], &stood));
+    let least = one_page(3_091);
+    let first = unfiltered(trace.clone()).create_first(least, layout(), ERA, None);
+    let shard = unfiltered(trace.clone()).create_shard_witnessed(least);
+    let conflict = Err(ReconcileError::Conflict);
+    assert_eq!((first.map(drop), shard.map(drop)), (conflict, conflict));
+    let read = || Request::Read(Key::Shard(record.shard));
+    assert_eq!((trace.take(), held(&store)), (vec![read(), read()], stood));
 }
 
 #[test]

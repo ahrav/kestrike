@@ -1032,13 +1032,14 @@ fn a_drive_whose_served_ranges_lost_their_shard_records_and_the_log_gets_no_firs
 /// ahead of the least of a creation left it. The case takes away the shard records and the log that the first
 /// records made, and the store client's own creation, which asks no least, plants the first range's record with
 /// that page. No open asks the least: the start creates no first record over the standing one, both owners come to
-/// live, and the record keeps its page.
+/// live, the first range's owner takes one PUT over that page and gives its bytes back, and the record keeps its
+/// page.
 #[test]
 fn two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_with_one_page_of_211_bytes()
  {
     let name = "two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_with_one_page_of_211_bytes";
     in_a_child(name, || {
-        let world = World::stated(21, None, false);
+        let (world, errands) = World::stated(21, None, false).called();
         let small = NonZeroU32::new(211).unwrap();
         let stored = |plant: Option<ShardRecord>| {
             let lock = OwnerLock::acquire(&world.setup.state).unwrap();
@@ -1066,7 +1067,9 @@ fn two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_wit
             ..made
         }));
         assert_eq!((made.page_cap.get(), planted.page_cap), (3_091, small));
-        let seen = run(&world, |now| now.served(0) > 0 && now.served(1) > 0);
+        let read = |_: &Now<'_>| errands.iter().all(|errand| errand.got().read.is_some());
+        let live = |now: &Now<'_>| now.served(0) > 0 && now.served(1) > 0;
+        let seen = run(&world, until(|now| live(now) && read(now)));
         assert_eq!(
             (seen.over, &seen.held[..], seen.proven()),
             (Over::Requested, &[][..], Some(Way::Asked)),
@@ -1074,6 +1077,14 @@ fn two_owners_of_one_drive_come_to_live_where_the_first_range_s_shard_stands_wit
             seen.said
         );
         assert!(seen.served(0) && seen.served(1), "{:#?}", seen.said);
+        let got = errands[0].got();
+        assert_eq!(
+            (got.filled, got.read),
+            (Some(UploadOutcome::Published), Some(Outcome::Complete)),
+            "the PUT over the standing page and its read back: {:#?}",
+            seen.said
+        );
+        assert!(got.bytes == errands[0].object, "the PUT's own bytes");
         assert_eq!(stored(None).page_cap, small, "the standing record's page");
     });
 }
