@@ -611,6 +611,11 @@ fn successor(
         assert!(d.fill(world, *n), "premise: D publishes fill {n}");
     }
     if let Some((n, last)) = row.invalidate {
+        let served = &tenured.sweeps[0].hits;
+        assert!(
+            served.contains(&(n, first(n).0)),
+            "premise: D's load holds object {n} and D serves it ahead of its INVALIDATE: {served:?}"
+        );
         let held = hold_to(d, n, last);
         assert!(held.is_ok(), "premise: D holds the INVALIDATE: {held:?}");
         let mut client = store_client(&world.records);

@@ -909,6 +909,11 @@ fn run(case: Case, ahead: Ahead) -> Ran {
                 Left::Covered,
                 "{name}: D's fenced page covers C's entry"
             );
+            assert_eq!(
+                c.control.accepted(Operation::Write),
+                0,
+                "{name}: C's device accepted no write, since C fills no object and its removal's record stays in the suffix's open block, which no capture pass seals and no flush takes while the storage's clock stands still"
+            );
             assert!(
                 reads_suffix(world, tenure, n),
                 "{name}: the last suffix is C's own, no block of it below the cut, and A captured the object"
