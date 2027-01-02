@@ -969,6 +969,130 @@ fn route_commands(batch: &[String]) -> Vec<String> {
         .collect()
 }
 
+/// One round of the fixture's ENI over `stood`, the printed route lines
+/// of a host whose names files name a value of a route: the bind, whose
+/// capture reads the tool's JSON under `-N`, the record read back from
+/// its file, and the release. The answer is the record's routes and the
+/// release's route commands, each in its order.
+fn round_by_number(stood: &[&str]) -> (Vec<String>, Vec<String>) {
+    let listed: String = stood.iter().map(|line| format!("{line}\n")).collect();
+    let (fixture, binder) = bound_beside(&primary(), &listed, "").expect("the bind");
+    let record = Mappings::read(&mappings_path(&fixture.state_dir())).expect("the record reads");
+    let recorded = record.eni.expect("the record of the ENI").net.routes;
+    binder.kernel.runs.borrow_mut().clear();
+    binder.release(&[]).expect("the release");
+    let replayed = route_commands(&binder.kernel.runs.borrow());
+    (recorded, replayed)
+}
+
+/// The routes of `lines` on the fixture's ENI as the tool lists them
+/// under `-N`, each as its JSON, sorted: two lists of lines that give the
+/// same answer name the same routes by their numbers, whatever name the
+/// host's files give a value.
+fn by_number(lines: &[impl AsRef<str>]) -> Vec<String> {
+    let mut listed: Vec<String> = (lines.iter())
+        .map(|line| fake_routes4::listed_by("ens6", &format!("{}\n", line.as_ref())))
+        .collect();
+    listed.sort();
+    listed
+}
+
+/// A route of the device under a protocol that the host's `rt_protos`
+/// names `my#proto`, the number 226 on the fixture's host. A capture of
+/// printed words refused the name, which a release's batch cannot take.
+/// Under `-N` the capture reads 226: the bind takes the route, the record
+/// holds `proto 226`, the release replays that word behind the link
+/// route that reaches the gateway, and the routes its commands write are,
+/// by their numbers, the routes that stood. A capture that recorded the
+/// listing's name would hand a release a word that opens a comment.
+#[test]
+fn a_route_under_a_protocol_the_host_names_round_trips_by_the_protocol_s_number() {
+    let stood = [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+        "10.9.0.0/16 via 10.0.1.1 proto my#proto",
+    ];
+    let numbered = [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+        "10.9.0.0/16 via 10.0.1.1 proto 226",
+    ];
+    let (recorded, replayed) = round_by_number(&stood);
+    assert_eq!(recorded, numbered, "the record");
+    assert_eq!(replayed, numbered, "the release's commands");
+    assert_eq!(
+        by_number(&replayed),
+        by_number(&stood),
+        "the routes read back"
+    );
+}
+
+/// Two routes of the device at two scopes: the link route, and a route
+/// through a gateway at the scope 100, which the host's `rt_scopes` names
+/// `lan` and `ip` holds no name for. A capture of printed words refused a
+/// scope under a host's name, whose number a release could not order by.
+/// Under `-N` the capture reads 100 and the record holds `scope 100`. The
+/// kernel takes a gateway only through a route of a nearer scope, and the
+/// listing holds the route through the gateway first: the release brings
+/// the link route back ahead of it, by the number. A release that took a
+/// scope it has no name for as a link's would replay the two as listed,
+/// and the kernel would refuse the first.
+#[test]
+fn a_route_at_a_scope_the_host_names_round_trips_by_its_number_behind_the_link_route() {
+    let stood = [
+        "10.8.0.0/16 via 10.0.1.1 scope lan",
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+    ];
+    let (recorded, replayed) = round_by_number(&stood);
+    assert_eq!(
+        recorded,
+        [
+            "10.8.0.0/16 via 10.0.1.1 scope 100",
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+        ],
+        "the record, in listed order"
+    );
+    assert_eq!(
+        replayed,
+        [
+            "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+            "10.8.0.0/16 via 10.0.1.1 scope 100",
+        ],
+        "the release's commands, the nearer scope first"
+    );
+    assert_eq!(
+        by_number(&replayed),
+        by_number(&stood),
+        "the routes read back"
+    );
+}
+
+/// A route of the device with both realms, which the host's `rt_realms`
+/// names `inner` and `outer`, the numbers 5 and 6. A capture of printed
+/// words refused a realm under a name, which one `ip` process can read
+/// back as another realm. Under `-N` the capture reads the two numbers:
+/// the record holds `realms 5/6`, the release replays that word, and the
+/// routes its commands write are, by their numbers, the routes that
+/// stood. A capture that kept one half would record `realm 6`, a route
+/// with no source realm.
+#[test]
+fn a_route_with_both_realms_under_names_of_the_host_round_trips_by_their_numbers() {
+    let stood = [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+        "10.8.0.0/16 via 10.0.1.1 realms inner/outer",
+    ];
+    let numbered = [
+        "10.0.1.0/24 proto kernel scope link src 10.0.1.5",
+        "10.8.0.0/16 via 10.0.1.1 realms 5/6",
+    ];
+    let (recorded, replayed) = round_by_number(&stood);
+    assert_eq!(recorded, numbered, "the record");
+    assert_eq!(replayed, numbered, "the release's commands");
+    assert_eq!(
+        by_number(&replayed),
+        by_number(&stood),
+        "the routes read back"
+    );
+}
+
 /// Release replays host-scope routes, then link-scope routes, then the
 /// others, each group in listed order, because the kernel resolves a
 /// gateway only through a route of a nearer scope. The listing puts every

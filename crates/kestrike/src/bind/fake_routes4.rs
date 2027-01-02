@@ -184,6 +184,13 @@ const BUILTIN_SCOPES: [(&str, u32); 5] = [
     ("host", 254),
     ("nowhere", 255),
 ];
+/// The scope and the realms the host of a case names in its `rt_scopes`
+/// and its `rt_realms`, each with its number: `ip` holds no built-in name
+/// for them, and `-N` prints the number. Every other name of a scope or
+/// a realm stands in the member as the listing spells it, which the tool
+/// prints under `-N` for no value.
+const HOST_SCOPES: [(&str, u32); 1] = [("lan", 100)];
+const HOST_REALMS: [(&str, u32); 2] = [("inner", 5), ("outer", 6)];
 
 /// The number of `word` in `names`, and the name of `number` there.
 fn number_of(names: &[(&str, u32)], word: &str) -> Option<u32> {
@@ -205,6 +212,13 @@ fn protocol(word: &str) -> Option<u32> {
         .or_else(|| number_of(&PROTOCOLS, word))
         .or(host)
         .or_else(|| word.parse().ok())
+}
+
+/// The realm `-N` prints for `word`, a realm as a printed line names it:
+/// the number of a name of [`HOST_REALMS`], and every other word as it
+/// stands.
+fn realm(word: &str) -> String {
+    number_of(&HOST_REALMS, word).map_or(word.to_owned(), |number| number.to_string())
 }
 
 /// The number of `word`, a type of service as a printed line names it:
@@ -425,11 +439,12 @@ fn printed(line: &str, device: Option<&str>) -> Option<Printed> {
                 route.table = table?;
             }
             "proto" => route.protocol = small(protocol(value!()))?,
-            // A scope under a name `ip` holds built in stands as its number, and every other
-            // word as the listing spells it.
+            // A scope under a name `ip` holds built in, or under the name of the host's file,
+            // stands as its number, and every other word as the listing spells it.
             "scope" => {
                 let scope = value!();
-                let number = number_of(&BUILTIN_SCOPES, scope);
+                let number =
+                    number_of(&BUILTIN_SCOPES, scope).or_else(|| number_of(&HOST_SCOPES, scope));
                 route.scope = number.map_or(scope.to_owned(), |number| number.to_string());
             }
             "src" => route.src = Some(value!().to_owned()),
@@ -448,12 +463,12 @@ fn printed(line: &str, device: Option<&str>) -> Option<Printed> {
             "mark" | "uid" => {
                 let _ = write!(route.marks, ",\"{word}\":{}", number(value!())?);
             }
-            "realm" => route.realms = Some((None, value!().to_owned())),
+            "realm" => route.realms = Some((None, realm(value!()))),
             // A pair of realms with no slash names no first realm: the member holds an empty one.
             "realms" => {
                 let realms = value!();
                 let (from, to) = realms.split_once('/').unwrap_or(("", realms));
-                route.realms = Some((Some(from.to_owned()), to.to_owned()));
+                route.realms = Some((Some(realm(from)), realm(to)));
             }
             "expires" => {
                 let seconds = value!().strip_suffix("sec");
