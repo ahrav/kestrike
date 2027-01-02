@@ -64,10 +64,19 @@ each take themselves for the named one can still start twice, since
 the program holds no claim on its zone. An old copy of the record does
 not show that it is old. Where the named person is gone without those
 words, the paragraph names no second one: nothing is started, and the
-matter goes to whoever owns the deployment's record. A takeover that
-stops the host that serves and then cannot start, where a third unit
-cannot be read, stands as it stood: no sentence of this change cures
-it. A run on a host that the
+matter goes to whoever owns the deployment's record. A clause adds a
+refusal and changes no act of its place. So where a place has stopped
+the unit ahead of a start or an enable, or found it stopped, a refusal
+there leaves the unit stopped where the main branch's went on. A
+takeover shows it. The main branch's order stops the former
+host ahead of its later steps, so a later step that fails can leave
+that host stopped; and its takeover reads the former host and the new
+one, and no third. This change adds a refusal at the enable that ends
+a takeover: where the read of each other unit of the zone does not
+pass, as where a third unit cannot be read, the enable is refused, and
+the takeover ends there, with the former host stopped, where the main
+branch's went on. No sentence of this change cures that. A run on a
+host that the
 deployment's record does not name is found by nothing here. The word
 tables `crates/kestrike-tools/tests/readiness_words/tables/` hold the
 paragraph and each clause ahead of its act. No case and no run started
