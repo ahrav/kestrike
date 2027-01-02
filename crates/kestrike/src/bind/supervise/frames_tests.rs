@@ -541,14 +541,16 @@ fn a_message_sent_to_the_inbox_pipe_reaches_the_link_s_inbox_in_the_order_of_the
         });
         assert_eq!(drained(&link), [peer, request, nomination(far)]);
         send(&nomination(far), &mut messages).unwrap();
-        let taken = until("the nomination", || link.inbox.nomination());
-        assert_eq!(Inbound::Nominate(taken), nomination(far));
-        let arrived = link.inbox.arrived().expect("the take's road");
+        let arrived = until("the nomination", || link.inbox.arrival());
         assert_eq!(
-            (arrived.witness, arrived.road),
-            (taken, Road::SupervisorPipe)
+            (Inbound::Nominate(arrived.witness), arrived.road),
+            (nomination(far), Road::SupervisorPipe)
         );
-        assert_eq!(link.inbox.arrived(), None, "a take is said once");
+        assert_eq!(
+            link.inbox.arrival(),
+            None,
+            "the inbox keeps nothing of a take"
+        );
     });
     assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(0));
 }

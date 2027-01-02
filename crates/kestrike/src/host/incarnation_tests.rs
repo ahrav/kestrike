@@ -777,6 +777,12 @@ impl std::io::Write for Opens {
     }
 }
 
+thread_local! {
+    /// What the harness's sinks took on the calling thread, which a case whose incarnation unwinds reads in
+    /// the place of the lines that incarnation would have returned.
+    static SUNK: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
 /// The record writer and the sink of the harness. Each takes what it is given whole and adds its name to the
 /// incarnation's trace at each `write` call, so the trace orders a call of either among the open's offer and
 /// the caller's report.
@@ -800,6 +806,9 @@ impl std::io::Write for Traced {
     fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
         self.order.borrow_mut().push(self.name);
         self.bytes.extend_from_slice(line);
+        if self.name == "sink" {
+            SUNK.with_borrow_mut(|sunk| sunk.extend_from_slice(line));
+        }
         Ok(line.len())
     }
 

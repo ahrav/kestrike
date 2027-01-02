@@ -17,7 +17,9 @@ use crate::failover::takeover::tests::{
 use crate::host::Inbound;
 use crate::host::fencer::Release;
 use crate::host::fencer_tests::{host as driver_of, stop as stop_table};
+use crate::host::incarnation::Period;
 use crate::host::incarnation::{Early, Parking};
+use crate::host::link::Arrival;
 use crate::host::recover_tests::{class_of, two_reads};
 use crate::host::standby_tests::{d_record, record_d};
 use crate::host::time_namespace::Source;
@@ -57,17 +59,45 @@ fn standing_on(link: &Link) -> Option<(Phase, Run)> {
 }
 
 /// The recorder of a call's store requests, which notes what the link's cell held when the call's first read
-/// reached the store.
+/// reached the store, and delivers the message a case left for a read to find ([`DELIVERS`]).
 struct Noting<'n> {
     inner: Recorder,
     link: &'n Link,
     first: &'n Cell<Option<Option<(Phase, Run)>>>,
 }
 
+thread_local! {
+    /// The message the harness's store delivers to the link's inbox at its next read, by the door of every
+    /// other road: a delivery that stands between two steps of a wait which call nothing of the case's.
+    static DELIVERS: Cell<Option<Inbound>> = const { Cell::new(None) };
+}
+
+/// The view period of [`paced`]: the case's script, and a note of each take the wait told it, with the
+/// count of the period's calls ahead of that take.
+struct Noted<'n, P> {
+    period: P,
+    calls: usize,
+    took: &'n RefCell<Vec<(usize, Arrival)>>,
+}
+
+impl<P: FnMut(u64) -> bool> Period for Noted<'_, P> {
+    fn pass(&mut self, bound_us: u64) -> bool {
+        self.calls += 1;
+        (self.period)(bound_us)
+    }
+
+    fn took(&mut self, arrival: Arrival) {
+        self.took.borrow_mut().push((self.calls, arrival));
+    }
+}
+
 impl Store for Noting<'_> {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         if self.first.get().is_none() {
             self.first.set(Some(standing_on(self.link)));
+        }
+        if let Some(message) = DELIVERS.take() {
+            assert!(self.link.inbox.deliver(message), "the inbox takes it");
         }
         self.inner.read(key)
     }
@@ -111,6 +141,9 @@ struct Left {
     persists: Vec<ReservationKey>,
     /// The part the volume's recovery status reads [`AGE_US`] after the witness clock's reading.
     recovery: Part,
+    /// Each nomination the wait told its view period it took, with the count of the period's calls ahead of
+    /// the take.
+    took: Vec<(usize, Arrival)>,
 }
 
 /// One call of [`begin`] for `host`, whose local record is `local`, over `records` and `registry`, announced on
@@ -187,14 +220,19 @@ fn paced(
     };
     let stop = AtomicBool::new(false);
     let (periods, persists) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let took = RefCell::new(Vec::new());
     let waiting = Waiting {
         stop: &stop,
-        period: |bound_us| {
-            assert_eq!(bound_us, STATUS_US / 2, "half the window the wait was told");
-            periods.borrow_mut().push((issued(), standing_on(link)));
-            let period = periods.borrow().len() as u32;
-            assert!(period < 100, "the wait never ended");
-            script(period, link, &stop)
+        period: Noted {
+            period: |bound_us| {
+                assert_eq!(bound_us, STATUS_US / 2, "half the window the wait was told");
+                periods.borrow_mut().push((issued(), standing_on(link)));
+                let period = periods.borrow().len() as u32;
+                assert!(period < 100, "the wait never ended");
+                script(period, link, &stop)
+            },
+            calls: 0,
+            took: &took,
         },
         now: || now.get(),
         window_us: STATUS_US,
@@ -242,6 +280,7 @@ fn paced(
         periods: periods.take(),
         persists: persists.take(),
         recovery: status.recovery(now.get() + AGE_US),
+        took: took.take(),
     };
     match begun {
         Begun::Tenure { tenure, role } => {
@@ -417,7 +456,8 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
 /// of the owner's process reads the frame and puts the message into the link's inbox, the wait's next view
 /// period takes it from there, and it starts one takeover. The records name the nominated target and hold
 /// no fence mark of its owner, so that takeover stops at its fence check, with no write and no device
-/// command, and the wait goes on to its stop. The take is said by the pipe's road. The relay runs for the
+/// command, and the wait goes on to its stop. The wait tells its view period the take with the pipe's
+/// road. The relay runs for the
 /// length of the one view period that delivers, so no take of its thread stands beside a publication of the
 /// wait. A relay that read no inbox pipe would leave the wait with no attempt, and an inbox that said the
 /// road of `deliver` would say `other`.
@@ -425,7 +465,7 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
 fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeover_stops_at_its_fence_check()
  {
     use crate::bind::supervise::frames::{Ends, Inlet, pipe, relay, send};
-    use crate::host::link::{Arrival, Road};
+    use crate::host::link::Road;
     use crate::storage::{BootClock, ServingClock};
     let records = store(shard_record(), with_c());
     let registry = own_holds();
@@ -492,7 +532,11 @@ fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeo
         witness,
         road: Road::SupervisorPipe,
     };
-    assert_eq!(link.inbox.arrived(), Some(by_pipe));
+    assert_eq!(
+        left.took,
+        [(2, by_pipe)],
+        "one take, behind the period that delivered"
+    );
 }
 
 /// `entry_on` samples the standing entry and leaves the published status available to `take`.
@@ -1271,12 +1315,39 @@ fn a_standby_s_takeover_through_the_driver_opens_warm_and_serves_to_the_stop() {
 const LEAKED: [u8; KEY_LEN] = [0x51; KEY_LEN];
 const ISSUED: [u8; KEY_LEN] = [0x52; KEY_LEN];
 
+/// The line the driver writes for a nomination that a wait of `run` over the holder C took by `road`, whole
+/// and with its line feed, from the fixture's own values.
+fn nomination_line(witness: &Revalidated, run: Run, road: &str) -> String {
+    let (target, volume) = (witness.target, c_holder().volume);
+    format!(
+        "line=nomination shard={} volume={} pid={} incarnation={} generation={} owner={} attempts={} until_us={} road={road}\n",
+        witness.shard.get(),
+        volume.as_str(),
+        run.0,
+        run.1.get(),
+        target.generation.get(),
+        target.owner.get(),
+        target.attempts,
+        witness.until_us
+    )
+}
+
+/// The lines of `sunk`, a sink's bytes, that say a nomination, each with its line feed.
+fn nomination_lines(sunk: &[u8]) -> Vec<String> {
+    let lines = std::str::from_utf8(sunk).expect("the sink's lines are text");
+    let said = lines.split_inclusive('\n');
+    said.filter(|line| line.starts_with("line=nomination "))
+        .map(str::to_owned)
+        .collect()
+}
+
 /// ROAD-SAID through the driver: for the nomination a standby's wait took, the driver writes one line to
-/// the caller's sink, with the nomination's shard, target and expiry and the road it came by. A nomination
+/// the caller's sink, with the nomination's shard, its volume, the process and the incarnation of the run
+/// that took it, the target, the expiry and the road it came by. The line is compared whole. A nomination
 /// that the pipe's door queued is said as `supervisor-pipe`, and the same nomination through `deliver`,
 /// the door of every other road, as `other`: no line gives the pipe's word for another road. A driver that
-/// said nothing would leave no such line, and one that said the pipe's road for every take would fail the
-/// first row.
+/// said nothing would leave no such line, one that said the pipe's road for every take would fail the
+/// first row, and one that left the process or the incarnation out would fail both.
 #[test]
 fn the_driver_says_the_nomination_a_wait_took_in_one_line_with_its_expiry_and_the_road_it_came_by()
 {
@@ -1290,37 +1361,153 @@ fn the_driver_says_the_nomination_a_wait_took_in_one_line_with_its_expiry_and_th
                 false => link.inbox.deliver(nominate),
             };
         };
-        let ran = incarnation(&world, &link, nominated(&mut deliver));
+        let drive = nominated(&mut deliver);
+        let run = drive.run;
+        let ran = incarnation(&world, &link, drive);
         assert!(
             ran.ending.is_some(),
             "{road}: the takeover's tenure ends at the stop"
         );
-        let lines = String::from_utf8(ran.lines.1).expect("the sink's lines are text");
-        let said: Vec<&str> = (lines.lines())
-            .filter(|line| line.starts_with("line=nomination "))
-            .collect();
-        let [line] = said[..] else {
-            panic!("{road}: one line for the one take: {lines:?}");
-        };
-        let (target, volume) = (witness.target, c_holder().volume);
-        let opens = format!(
-            "line=nomination shard={} volume={} pid=",
-            witness.shard.get(),
-            volume.as_str()
+        assert_eq!(
+            nomination_lines(&ran.lines.1),
+            [nomination_line(&witness, run, road)],
+            "{road}: one whole line for the one take"
         );
-        let closes = format!(
-            " generation={} owner={} attempts={} until_us={} road={road}",
-            target.generation.get(),
-            target.owner.get(),
-            target.attempts,
-            witness.until_us
-        );
-        assert!(
-            line.starts_with(&opens) && line.ends_with(&closes),
-            "{line}"
-        );
-        assert_eq!(link.inbox.arrived(), None, "{road}: the take is said once");
+        assert_eq!(link.inbox.arrival(), None, "{road}: the link keeps no take");
     }
+}
+
+/// Two takes with no view period between them are each told, at their take. The first call of the view
+/// period delivers a nomination and answers that the period goes on, so the wait takes that nomination and
+/// ends its sleep; a second nomination of a later expiry arrives inside the role read that follows, and the
+/// arm's own take finds it with no call of the view period between the two. The wait tells the period it
+/// was lent both, in the order it took them, each behind the one call of the period. A wait that left its
+/// last take for the next view period to say would tell of the second alone.
+#[test]
+fn two_takes_with_no_view_period_between_them_are_each_said_at_their_take() {
+    let records = store(shard_record(), with_c());
+    let registry = own_holds();
+    let (link, now) = (Link::default(), Cell::new(0));
+    let first = witness_of(&records);
+    let second = Revalidated {
+        until_us: first.until_us + 1,
+        ..first
+    };
+    let left = paced(
+        (c_host(), c_record()),
+        (&records, &registry),
+        &link,
+        &now,
+        &mut |period, link, stop| match period {
+            1 => {
+                assert!(link.inbox.deliver(Inbound::Nominate(first)));
+                DELIVERS.set(Some(Inbound::Nominate(second)));
+                false
+            }
+            _ => {
+                stop.store(true, Ordering::Release);
+                true
+            }
+        },
+    );
+    assert_eq!(DELIVERS.take(), None, "the role read delivered the second");
+    let other = |witness| Arrival {
+        witness,
+        road: crate::host::link::Road::Other,
+    };
+    assert_eq!(left.took, [(1, other(first)), (1, other(second))]);
+    assert_eq!(link.inbox.arrival(), None, "the link keeps no take");
+}
+
+/// A take is said at the take, so an unwind directly behind it loses no line. The standby's wait takes the
+/// nomination its view period delivered, and the next thing the arm calls unwinds: the witness clock, which
+/// it reads for the takeover it kept, or the lookup of a peer's instance. The unwind leaves through the
+/// driver as it is, and the sink holds the take's one whole line, of this run. A driver that said a take
+/// behind the wait's return would have written nothing.
+#[test]
+fn a_take_is_said_ahead_of_an_unwind_directly_behind_it() {
+    for (unwinding, text) in [
+        ("lookup", "the lookup unwound"),
+        ("witness clock", "the witness clock unwound"),
+    ] {
+        let (world, link) = (World::standby(), Link::default());
+        let witness = witness_of(&world.store);
+        let mut deliver = || {
+            let _ = link.inbox.deliver(Inbound::Nominate(witness));
+        };
+        let drive = Drive {
+            lookup_unwinds: unwinding == "lookup",
+            ..nominated(&mut deliver)
+        };
+        let drive = match unwinding {
+            "lookup" => drive,
+            _ => Drive {
+                witness_us: Box::new(move || std::panic::resume_unwind(Box::new(text))),
+                ..drive
+            },
+        };
+        let run = drive.run;
+        SUNK.take();
+        let ran = std::panic::AssertUnwindSafe(|| incarnation(&world, &link, drive));
+        let Err(payload) = std::panic::catch_unwind(ran) else {
+            panic!("{unwinding}: the incarnation returned");
+        };
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&text),
+            "{unwinding}: the unwind leaves as it is"
+        );
+        assert_eq!(
+            nomination_lines(&SUNK.take()),
+            [nomination_line(&witness, run, "other")],
+            "{unwinding}: the take's line stands ahead of the unwind"
+        );
+    }
+}
+
+/// A link keeps nothing of a take for a later run. A first call of `begin` over the link takes a nomination
+/// and is told of it by the view period it lent, which writes no line. The same link is then lent to a run
+/// of the driver under another process and incarnation, whose wait takes nothing and ends at its stop: its
+/// sink holds no line of a nomination. A link that kept its last take for the next reader would have that
+/// run say the first call's nomination as its own, under its own process and incarnation.
+#[test]
+fn a_link_lent_to_a_second_run_says_nothing_of_the_first_run_s_take() {
+    let records = store(shard_record(), with_c());
+    let registry = own_holds();
+    let (link, now) = (Link::default(), Cell::new(0));
+    let witness = witness_of(&records);
+    let left = begun(
+        (c_host(), c_record()),
+        (&records, &registry),
+        &link,
+        &now,
+        &mut |period, link, stop| match period {
+            1 => assert!(link.inbox.deliver(Inbound::Nominate(witness))),
+            _ => stop.store(true, Ordering::Release),
+        },
+    );
+    let taken: Vec<Arrival> = left.took.iter().map(|(_, arrival)| *arrival).collect();
+    assert_eq!(
+        taken.len(),
+        1,
+        "premise: the first call took the nomination"
+    );
+    assert_eq!(taken[0].witness, witness);
+    let world = World::standby();
+    let mut nothing = || ();
+    let drive = Drive {
+        run: run(9),
+        ..nominated(&mut nothing)
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a standby's wait ends");
+    assert_eq!(
+        (ending.exit.clone(), ending.left),
+        (Exit::Stopped, None),
+        "the second run's wait took nothing and ended at its stop"
+    );
+    assert_eq!(ending.open, Opening::Refused(Cause::Exit(Exit::Stopped)));
+    assert_eq!(nomination_lines(&ran.lines.1), Vec::<String>::new());
 }
 
 fn keyed_end(waited: bool, held: [u8; KEY_LEN]) -> Option<(SessionState, Option<Fetched>)> {

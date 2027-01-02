@@ -439,71 +439,61 @@ fn a_nomination_replaces_the_queued_one_so_a_full_inbox_takes_the_newest() {
     assert_eq!(drained, expected);
 }
 
-/// ROAD-SAID: a take leaves the nomination it gave with the road that nomination was queued by, once. A
+/// ROAD-SAID: a nomination leaves the queue with the road it was queued by, in one value, and the inbox
+/// keeps nothing of the take. A
 /// nomination that `deliver` queued is said as `other`, whatever came by the pipe's door ahead of it, and
 /// only one that the pipe's door queued is said as `supervisor-pipe`: where a later nomination of one road
 /// replaces a queued one of the other, the road is the later one's, and where a queued nomination of a
 /// later expiry keeps its place against a delivery of the other road, the road stays its own. A take that
-/// gave nothing leaves what an earlier take left. An inbox that marked every nomination by the pipe's
-/// road, or by the road of the last delivery of any kind, fails a row here.
+/// finds no nomination gives nothing, whatever an earlier take gave. An inbox that marked every nomination
+/// by the pipe's road, or by the road of the last delivery of any kind, fails a row here, and so does one
+/// that kept a take for a later reader.
 #[test]
-fn a_taken_nomination_is_said_once_by_the_road_that_queued_it_and_only_the_pipe_s_door_says_the_pipe()
+fn a_nomination_leaves_the_queue_with_the_road_that_queued_it_and_only_the_pipe_s_door_says_the_pipe()
  {
     let link = Link::default();
     let [older, newer] = [messages()[0], messages()[1]];
     let (Inbound::Nominate(first), Inbound::Nominate(latest)) = (older, newer) else {
         unreachable!()
     };
-    let said = |road| {
-        let taken = link.inbox.nomination().expect("a queued nomination");
-        let arrived = link.inbox.arrived().expect("the take's road");
+    let taken = |witness, road| {
+        let arrival = link.inbox.arrival();
+        assert_eq!(arrival, Some(Arrival { witness, road }));
         assert_eq!(
-            arrived,
-            Arrival {
-                witness: taken,
-                road
-            }
+            link.inbox.arrival(),
+            None,
+            "the inbox keeps nothing of a take"
         );
-        assert_eq!(link.inbox.arrived(), None, "a take is said once");
-        taken
     };
-    assert_eq!(
-        link.inbox.arrived(),
-        None,
-        "nothing is said ahead of a take"
-    );
+    assert_eq!(link.inbox.arrival(), None, "nothing leaves an empty queue");
     assert_eq!(
         (Road::SupervisorPipe.to_string(), Road::Other.to_string()),
         ("supervisor-pipe".to_owned(), "other".to_owned())
     );
 
     assert!(link.inbox.deliver(older));
-    assert_eq!(said(Road::Other), first);
+    taken(first, Road::Other);
     assert!(link.inbox.piped(older));
-    assert_eq!(said(Road::SupervisorPipe), first);
+    taken(first, Road::SupervisorPipe);
 
     // A later nomination replaces the queued one, and the road is the later one's.
     assert!(link.inbox.piped(older) && link.inbox.deliver(newer));
-    assert_eq!(said(Road::Other), latest);
+    taken(latest, Road::Other);
     assert!(link.inbox.deliver(older) && link.inbox.piped(newer));
-    assert_eq!(said(Road::SupervisorPipe), latest);
+    taken(latest, Road::SupervisorPipe);
 
     // A queued nomination of a later expiry keeps its place and its road.
     assert!(link.inbox.deliver(newer) && link.inbox.piped(older));
-    assert_eq!(said(Road::Other), latest);
+    taken(latest, Road::Other);
     assert!(link.inbox.piped(newer) && link.inbox.deliver(older));
-    assert_eq!(said(Road::SupervisorPipe), latest);
+    taken(latest, Road::SupervisorPipe);
 
-    // A message of another kind changes no road, and a take that gave nothing leaves the last one's.
+    // A message of another kind changes no road, and the take that main's callers make gives the witness
+    // alone.
     assert!(link.inbox.deliver(older) && link.inbox.piped(Inbound::Peer { read_at: None }));
     assert_eq!(link.inbox.nomination(), Some(first));
     assert!(link.inbox.piped(Inbound::Peer { read_at: None }));
-    assert_eq!(link.inbox.nomination(), None);
-    let kept = Arrival {
-        witness: first,
-        road: Road::Other,
-    };
-    assert_eq!(link.inbox.arrived(), Some(kept));
+    assert_eq!(link.inbox.arrival(), None);
 }
 
 /// The longest a concurrent test waits for its other thread before it reports what arrived.

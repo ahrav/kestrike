@@ -7620,15 +7620,15 @@ fn owned_child() -> bool {
         if act == "standby" {
             let bound = Instant::now() + INBOX_WAIT;
             let taken = loop {
-                match link.inbox.nomination() {
+                match link.inbox.arrival() {
                     Some(taken) => break Some(taken),
                     None if Instant::now() >= bound => break None,
                     None => std::thread::sleep(Duration::from_millis(5)),
                 }
             };
-            match taken.zip(link.inbox.arrived()) {
-                Some((taken, arrived)) => {
-                    println!("{}", held_line(&taken, &arrived.road.to_string()))
+            match taken {
+                Some(arrival) => {
+                    println!("{}", held_line(&arrival.witness, &arrival.road.to_string()))
                 }
                 None => println!("inbox empty"),
             }

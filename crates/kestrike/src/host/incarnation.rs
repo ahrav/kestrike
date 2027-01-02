@@ -344,7 +344,8 @@ pub struct Waiting<'w, W, T, F> {
     /// Ends the wait [`Exit::Stopped`] when set ([`Signals::stop`]).
     pub stop: &'w AtomicBool,
     /// Waits until the view period passed or the bound it is given passed, whichever comes first, and returns
-    /// whether the period passed ([`Signals::period`]).
+    /// whether the period passed ([`Signals::period`]). The wait tells it each nomination it takes
+    /// ([`Period`]).
     pub period: W,
     /// The observer's `CLOCK_BOOTTIME` in microseconds ([`Signals::now`]). The arm reads a nomination's expiry
     /// against it, paces the wait's publications on it and dates each takeover's attempt on the volume's
@@ -360,6 +361,46 @@ pub struct Waiting<'w, W, T, F> {
     pub persist: F,
     /// [`Composition::attached`].
     pub attached: &'w mut dyn FnMut() -> bool,
+}
+
+/// The view period a run lends a standby's wait ([`Waiting::period`]), through which the wait tells that run
+/// what it took from the link's inbox (ROAD-SAID of [`link`](super::link)). Every `FnMut(u64) -> bool` is
+/// a period that is told nothing: a caller of [`begin`] or [`standby`] that lends a closure hears of no
+/// take, and nothing is kept for it.
+pub trait Period {
+    /// Waits until the view period passed or `bound_us` microseconds of it passed, whichever comes first,
+    /// and returns whether the period passed.
+    fn pass(&mut self, bound_us: u64) -> bool;
+
+    /// Told at each take of a nomination from the link's inbox, with the road it came by: behind the
+    /// queue's hold, and ahead of the wait's next take, clock reading, role read or lookup. The wait calls
+    /// it outside its unwind boundary, as it calls [`Period::pass`].
+    fn took(&mut self, arrival: Arrival) {
+        let _ = arrival;
+    }
+}
+
+impl<W: FnMut(u64) -> bool> Period for W {
+    fn pass(&mut self, bound_us: u64) -> bool {
+        self(bound_us)
+    }
+}
+
+/// The view period the driver lends a standby's wait: its caller's `park`, and what it says of each take
+/// ([`Period`]).
+struct Told<'l> {
+    park: &'l mut dyn FnMut(u64) -> bool,
+    said: &'l mut dyn FnMut(Arrival),
+}
+
+impl Period for Told<'_> {
+    fn pass(&mut self, bound_us: u64) -> bool {
+        (self.park)(bound_us)
+    }
+
+    fn took(&mut self, arrival: Arrival) {
+        (self.said)(arrival);
+    }
 }
 
 /// Where [`begin`] left an incarnation.
@@ -567,7 +608,7 @@ where
     L: WatermarkLog,
     R: HoldSource + HoldRecords,
     K: ControlPlane,
-    W: FnMut(u64) -> bool,
+    W: Period,
     T: FnMut() -> u64,
     F: FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
 {
@@ -960,7 +1001,7 @@ where
     L: WatermarkLog,
     R: LocalSource,
     K: ControlPlane,
-    W: FnMut(u64) -> bool,
+    W: Period,
     T: FnMut() -> u64,
     F: FnMut(ReservationKey) -> Result<LocalRecord, AdmissionError>,
 {
@@ -985,10 +1026,19 @@ where
         persist,
         attached,
     } = waiting;
+    // The view period and the take both call the period the run lent, one behind the other: the wait calls
+    // neither inside the other.
+    let period = std::cell::RefCell::new(period);
     let signals = Signals {
         stop,
-        period,
-        nominations: || link.inbox.nomination(),
+        period: |bound_us: u64| period.borrow_mut().pass(bound_us),
+        // The witness and its road leave the queue in one value, and the run that lent the period is told
+        // here, behind the queue's hold and ahead of what the wait does with the witness (ROAD-SAID).
+        nominations: || {
+            let arrival = link.inbox.arrival()?;
+            period.borrow_mut().took(arrival);
+            Some(arrival.witness)
+        },
         now,
         status: &link.status,
         run,
@@ -1535,10 +1585,11 @@ pub struct Composition<'r, 's, 'a, 'm, 'l, P: Platform, C, T, S: Store, L: Water
     /// ```
     ///
     /// For each nomination a standby's or an unnamed role's wait of this incarnation took from its link's
-    /// inbox, [`incarnate`] calls `write` once, ahead of the wait's next view period or behind [`begin`]'s
-    /// return, with the nomination's shard, target and expiry and the road it came by (ROAD-SAID of
+    /// inbox, [`incarnate`] calls `write` once, at that take and ahead of what the wait does with the
+    /// nomination, with the nomination's shard, target and expiry and the road it came by (ROAD-SAID of
     /// [`link`](super::link)): `supervisor-pipe` for the pipe from the process's supervisor, and `other`
-    /// for every other road.
+    /// for every other road. The line names the run that took the nomination: a take of another run over
+    /// the same link is that run's to say.
     ///
     /// ```text
     /// line=nomination shard=<s> volume=<id> pid=<pid> incarnation=<n> generation=<g> owner=<host> attempts=<E> until_us=<microseconds> road=<supervisor-pipe|other>
@@ -2098,30 +2149,26 @@ where
             let _ = contain(|| drop(sink.write(line.as_bytes())));
         }
         // A standby role's wait is told through the stop flag and the caller's `park`, its view period, which
-        // the driver lends here and keeps for a park. Ahead of each view period the driver says the
-        // nomination the wait took since the last one (ROAD-SAID of `link`).
-        let inbox = &announce.link.inbox;
-        let arrived = |sink: &mut dyn std::io::Write| {
-            if let Some(arrival) = inbox.arrived() {
-                let (pid, started, volume) = (run.0, run.1.get(), holder.volume.as_str());
-                let Arrival { witness, road } = arrival;
-                let (shard, target, until_us) =
-                    (witness.shard.get(), witness.target, witness.until_us);
-                let (generation, owner) = (target.generation.get(), target.owner.get());
-                let attempts = target.attempts;
-                let line = format!(
-                    "line=nomination shard={shard} volume={volume} pid={pid} incarnation={started} generation={generation} owner={owner} attempts={attempts} until_us={until_us} road={road}\n"
-                );
-                let _ = contain(|| drop(sink.write(line.as_bytes())));
-            }
-        };
-        let mut period = |bound_us: u64| {
-            arrived(&mut *sink);
-            park(bound_us)
+        // the driver lends here and keeps for a park. The wait tells the lent period each nomination it took
+        // from the link's inbox, at that take, and the driver says it there (ROAD-SAID of `link`): the line
+        // names this run, and nothing of a take stands in the link for a later run.
+        let mut said = |arrival: Arrival| {
+            let (pid, started, volume) = (run.0, run.1.get(), holder.volume.as_str());
+            let Arrival { witness, road } = arrival;
+            let (shard, target, until_us) = (witness.shard.get(), witness.target, witness.until_us);
+            let (generation, owner) = (target.generation.get(), target.owner.get());
+            let attempts = target.attempts;
+            let line = format!(
+                "line=nomination shard={shard} volume={volume} pid={pid} incarnation={started} generation={generation} owner={owner} attempts={attempts} until_us={until_us} road={road}\n"
+            );
+            let _ = contain(|| drop(sink.write(line.as_bytes())));
         };
         let waiting = Waiting {
             stop: stopping,
-            period: &mut period,
+            period: Told {
+                park: &mut park,
+                said: &mut said,
+            },
             now: witness_us,
             window_us,
             persist,
@@ -2145,8 +2192,6 @@ where
                 resume_unwind(payload)
             }
         };
-        // The nomination of the wait's last take, which no view period followed.
-        arrived(&mut *sink);
         // A standby retains the vetting step until the driver drops it.
         let burst = unvetted(&mut vet);
         let began = recovery.recovery(0).attempts != attempts;

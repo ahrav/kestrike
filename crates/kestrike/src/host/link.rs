@@ -58,8 +58,10 @@
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
 //!   sequences and the serving table.
 //! - ROAD-SAID: the inbox keeps, beside the one nomination it queues, the [`Road`] that nomination came by, and
-//!   [`Inbox::nomination`] leaves the nomination it gives with that road for [`Inbox::arrived`], which the
-//!   incarnation's driver takes and says. [`Road::SupervisorPipe`] is marked by one door, `Inbox::piped`, which
+//!   [`Inbox::arrival`] gives the two as one [`Arrival`]: they leave the queue together, under the queue's
+//!   lock, and the inbox keeps nothing of a take behind it. The wait that took the arrival tells the run
+//!   that lent its view period at that take (`Period::took` of `host::incarnation`), and that run's driver
+//!   says it. [`Road::SupervisorPipe`] is marked by one door, `Inbox::piped`, which
 //!   this crate alone can call and which the reader of the supervisor's pipe calls (`bind::supervise::frames`);
 //!   [`Inbox::deliver`], the door of every other road, marks [`Road::Other`]. The road is a word of a line: no
 //!   check of the wait or of a takeover reads it.
@@ -982,9 +984,6 @@ pub struct Inbox {
     /// Whether the nomination `queue` holds came by the supervisor's pipe (ROAD-SAID). Each side writes and
     /// reads it while it holds `queue`, so the relaxed orderings carry no order of their own.
     piped: std::sync::atomic::AtomicBool,
-    /// The nomination the last [`Inbox::nomination`] gave, with its road, until [`Inbox::arrived`] takes it.
-    /// The owner's thread alone holds it.
-    taken: Mutex<Option<Arrival>>,
 }
 
 /// The road a nomination took into an inbox (ROAD-SAID).
@@ -1018,7 +1017,6 @@ impl Default for Inbox {
             waiting: AtomicBool::new(false),
             queue: Mutex::new(VecDeque::with_capacity(INBOX)),
             piped: std::sync::atomic::AtomicBool::new(false),
-            taken: Mutex::new(None),
         }
     }
 }
@@ -1092,9 +1090,14 @@ impl Inbox {
     }
 
     /// `nomination` returns the latest queued nomination and discards the other queued messages; a waiting standby
-    /// takes its nominations through it and has no use for a `Peer` or a `Request`. The nomination it returns
-    /// stands with its road for [`Inbox::arrived`] (ROAD-SAID), in the place of one no call took.
+    /// takes its nominations through it and has no use for a `Peer` or a `Request`.
     pub fn nomination(&self) -> Option<Revalidated> {
+        self.arrival().map(|arrival| arrival.witness)
+    }
+
+    /// [`Inbox::nomination`] with the road the nomination came by (ROAD-SAID). The witness and its road are
+    /// read under the queue's one hold and returned behind it: the inbox keeps neither.
+    pub fn arrival(&self) -> Option<Arrival> {
         let mut latest = None;
         self.drain(|message| {
             if let Inbound::Nominate(witness) = message {
@@ -1106,17 +1109,7 @@ impl Inbox {
                 latest = Some(Arrival { witness, road });
             }
         });
-        let arrival = latest?;
-        if let Some(mut taken) = try_hold(&self.taken) {
-            *taken = Some(arrival);
-        }
-        Some(arrival.witness)
-    }
-
-    /// Takes the nomination the last [`Inbox::nomination`] gave, with the road it came by, once (ROAD-SAID).
-    /// The owner's thread calls both, so neither call finds the other inside.
-    pub fn arrived(&self) -> Option<Arrival> {
-        try_hold(&self.taken)?.take()
+        latest
     }
 }
 
