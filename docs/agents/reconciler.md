@@ -2517,8 +2517,7 @@ behind a pass with no held page, goes to one page behind a pass with a
 held write whose writes answered none, and to every page behind one where
 a write answered. A pass kept from writing by a page neither fenced nor
 read in it, whether or not it carried that page, and a read that returned
-no value change it in no case. Behind each such pass with no held page
-the fence tests its 600 s, also behind the pass that ends this. A pass that read every page still
+no value change it in no case. A pass that read every page still
 unfenced and left none stored in page format 1 unfenced ends this, and
 the fence carries by the page limit again.
 Behind a pass that held a page in one of those ways the
@@ -2529,12 +2528,13 @@ passed since its first (`FENCE_LIMIT_US`). So beside a writer that commits
 a page inside every pass, a fence of one page ends refused 30 s behind
 its first pass, and a fence of 1,024 pages that still fences a page
 inside each 30 s ends refused 600 s behind its first. A pass that held no
-page, outside the reading of every unfenced page, is
+page is
 followed by the next whatever the time, within the fence's count of store
 calls, which is four passes over every page at two calls for each sixteen
-pages (`fence_calls`). Behind a pass under that reading with no held
-page, the pass that ends the reading among them, the fence tests its
-600 s first, as above, and ends refused where they have passed. A store class with no clock has that count alone:
+pages (`fence_calls`). That holds over a shard with a page stored in page
+format 1 as well: a pass that held no page fenced a page or was charged,
+so the shard's pages and that count bound the passes that follow one
+another with no wait. A store class with no clock has that count alone:
 there a read that returned no value and a write refused on its version
 condition spend it, four passes for one page of a shard of up to sixteen
 pages, and a throttled write ends the fence. So a fence that the table admits a page inside

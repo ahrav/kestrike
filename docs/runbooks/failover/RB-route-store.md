@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. A log failure escalated alongside a restore, or a disagreeing document escalated without opening a log step, has its own source on the escalation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -311,9 +311,9 @@ shard record's `pages:`.
 - **A damaged page.** A stored page that reads saturated beside entries is a damaged page and no saturated one.
   It never passes as a valid page. The coverage fence tests a page it reads in one order, and the first test that
   fails names the refusal (`Fencing::checked` in `storage/cache/coverage.rs`): a fence above the tenure's session
-  withdraws the tenure as a newer fence, whatever else the page holds; a page stored in page format 1 in a shard
-  of more than one page is refused for its placement (`Placement`), ahead of its form; every other such page
-  fails the form check (`Malformed`). That order holds among the checks of a page once the store client has
+  withdraws the tenure as a newer fence, whatever else the page holds; every other such page fails the form
+  check (`Malformed`), whatever page format it is stored in and ahead of the table of the page formats. That
+  order holds among the checks of a page once the store client has
   recorded the marks its reads raised: a failed write of the client's watermark log answers ahead of them as a
   store error, and the host takes a store hold. A re-read of a page the tenure fenced first answers a fence below the
   tenure's as a store regression, and then tests the page in the same order. Each way the tenure withdraws from

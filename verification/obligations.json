@@ -1979,7 +1979,7 @@
         "failover::fencing_tests::a_start_whose_first_pass_is_throttled_whole_returns_to_every_page_once_a_call_commits_its_first_page",
         "failover::fencing_tests::a_start_whose_store_calls_pay_its_read_and_one_write_call_writes_the_pages_of_that_call",
         "failover::fencing_tests::a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_sent",
-        "failover::fencing_tests::a_start_under_the_whole_read_begins_no_pass_behind_its_limit",
+        "failover::fencing_tests::a_start_under_the_whole_read_goes_on_behind_its_limit_while_its_passes_hold_nothing",
         "failover::fencing_tests::a_pass_that_its_width_cuts_writes_the_format_1_pages_it_read_ahead_of_the_others",
         "failover::fencing_tests::the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_none_of_format_1",
         "failover::fencing_tests::a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narrow",

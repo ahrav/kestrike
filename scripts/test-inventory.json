@@ -808,7 +808,7 @@
             "failover::fencing_tests::a_start_over_format_1_pages_reads_every_unfenced_page_and_writes_one_behind_throttled_writes",
             "failover::fencing_tests::a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_ends_unresolved",
             "failover::fencing_tests::a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_limit_again",
-            "failover::fencing_tests::a_start_under_the_whole_read_begins_no_pass_behind_its_limit",
+            "failover::fencing_tests::a_start_under_the_whole_read_goes_on_behind_its_limit_while_its_passes_hold_nothing",
             "failover::fencing_tests::a_start_whose_first_pass_is_throttled_whole_returns_to_every_page_once_a_call_commits_its_first_page",
             "failover::fencing_tests::a_start_whose_first_reads_fail_offers_every_format_1_page_it_read_at_its_first_write",
             "failover::fencing_tests::a_start_whose_store_calls_pay_its_read_and_one_write_call_writes_the_pages_of_that_call",

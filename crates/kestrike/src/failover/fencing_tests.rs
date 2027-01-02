@@ -1959,35 +1959,44 @@ fn a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_
     }
 }
 
-/// A start under the whole read begins no pass at or behind `FENCE_LIMIT_US`. The shard holds 2,400 empty format-1
-/// pages, a call takes 50 ms, and the store takes single writes alone until 599 s and every write from then on.
-/// The first pass, 300 calls, is throttled whole. Each pair of passes behind it fences one page: a pass that reads
-/// every unfenced page and commits one, followed at once, and one that reads them again and has its call of two
-/// throttled, followed by a pace. The pairs take 302 calls each while 2,386 pages or more are unfenced, then 301,
-/// fifteen of 300, 299, and 298 from the 33rd: the 39th begins at 585.939 s. Its first pass ends at 593.389 s, in
-/// time; its second reads until 600.789 s and its call of two is taken, at 600.839 s, with 41 pages fenced. Nothing
-/// was held, so the pass is followed at once, and the limit, which stands ahead of the next pass, ends the start
-/// unresolved at page 41. A loop that went on as it does behind any pass with nothing held would double its width
-/// through ten passes more, each a read of the whole shard, and return fenced thirteen seconds behind the limit
-/// the host holds its progress window to.
+/// A pass under the whole read that held nothing is followed by the next whatever the clock reads, inside the
+/// start's store calls. The shard holds 2,400 empty format-1 pages, a call takes 50 ms, and the store takes single
+/// writes alone until 599 s and every write from then on. The first pass, 300 calls, is throttled whole. Each pair
+/// of passes behind it fences one page: a pass that reads every unfenced page and commits one, followed at once,
+/// and one that reads them again and has its call of two throttled, followed by a pace. The pairs take 302 calls
+/// each while 2,386 pages or more are unfenced, then 301, fifteen of 300, 299, and 298 from the 33rd: the 39th
+/// begins at 585.939 s. Its first pass ends at 593.389 s; its second reads until 600.789 s and its call of two is
+/// taken, at 600.839 s, with 41 pages fenced. Nothing was held, so the pass is followed at once, behind the limit,
+/// and so is each of the ten passes behind it, which read every unfenced page and write 4, 8, 16 pages and so on
+/// as the width doubles: 1,225 read calls and 149 write calls, and the start ends fenced at 669.539 s. A pass
+/// that held nothing fenced a page or was charged to the start's store calls, so those calls bound such passes,
+/// and a pass that held a page is followed only inside the limit. A loop that tested the limit behind a pass with
+/// nothing held would end this start unresolved at page 41 while the store takes every write.
 ///
 /// The second row holds the same history over a shard whose pages 0 to 40 alone stand in format 1. The passes are
-/// the same, since each writes the format-1 pages it read first, and the call of two at 600.789 s fences the last
-/// two of them: that pass read every unfenced page and left none of format 1, so the whole read ends with it. It
-/// began under the whole read and paid its price, so the limit is tested behind it all the same, and the start
-/// ends unresolved at page 41. A loop that tested the limit only where the whole read still holds behind the
-/// pass would carry on by its page limit through ten passes begun behind the limit.
+/// the same up to 600.839 s, since each writes the format-1 pages it read first, and the call of two there fences
+/// the last two of them: that pass read every unfenced page and left none of format 1, so the whole read ends
+/// with it. The ten passes behind it carry by the page limit, 149 read calls and 149 write calls, and the start
+/// ends fenced at 615.739 s.
 #[test]
-fn a_start_under_the_whole_read_begins_no_pass_behind_its_limit() {
+fn a_start_under_the_whole_read_goes_on_behind_its_limit_while_its_passes_hold_nothing() {
     const PAGES: u16 = 2_400;
     const SINGLE_UNTIL_US: u64 = 599_000_000;
     let mut mixed = vec![2; usize::from(PAGES)];
     mixed[..41].fill(1);
     let rows = [
-        ("every page in format 1", blank_in_format_1(PAGES)),
-        ("pages 0 to 40 in format 1", blank_in(&mixed)),
+        (
+            "every page in format 1",
+            blank_in_format_1(PAGES),
+            (1_225, 669_539_000),
+        ),
+        (
+            "pages 0 to 40 in format 1",
+            blank_in(&mixed),
+            (149, 615_739_000),
+        ),
     ];
-    for (row, store) in rows {
+    for (row, store, (last_reads, ended_us)) in rows {
         let single_until = |asked: Asked| {
             let held = asked.write && asked.pages.len() > 1 && asked.now < SINGLE_UNTIL_US;
             let say = match held {
@@ -2003,23 +2012,21 @@ fn a_start_under_the_whole_read_begins_no_pass_behind_its_limit() {
         let run = started_over(wide, &record_of(PAGES), 0);
         assert_eq!(
             run.held(),
-            Err(FenceRefused::Unresolved { page: 41 }),
+            Ok(all_fenced(run.session, PAGES.into())),
             "{row}"
         );
-        assert_eq!(
-            run.under(run.session),
-            (0..41).collect::<Vec<u16>>(),
-            "{row}"
-        );
-        assert_eq!(run.elapsed_us, 600_839_000, "{row}");
-        // The last pass read 2,361 pages in 148 calls; its first read call is the instant it began.
-        let began = run.read_at[run.read_at.len() - 148];
-        assert_eq!(began, 593_389_000, "{row}");
+        assert_eq!(run.elapsed_us, ended_us, "{row}");
+        // The pass that fenced the 41st page read 2,361 pages in 148 calls and began inside the limit; the first
+        // read call of the ten passes behind it is the instant that pass ended.
+        let reads = run.read_at.len();
+        let began = run.read_at[reads - last_reads - 148];
+        let followed = run.read_at[reads - last_reads];
+        assert_eq!((began, followed), (593_389_000, 600_839_000), "{row}");
         assert!(
-            began < FENCE_LIMIT_US && run.elapsed_us >= FENCE_LIMIT_US,
+            began < FENCE_LIMIT_US && followed >= FENCE_LIMIT_US,
             "{row}"
         );
-        assert_eq!(run.writes.len(), 150 + 2 * 39, "{row}");
+        assert_eq!(run.writes.len(), 150 + 2 * 39 + 149, "{row}");
         assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 39], "{row}");
     }
 }

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -591,10 +591,8 @@
   the format-1 pages first. Such a start asks the table the reads of every unfenced page in each pass, offers
   every page it read again where a write of the pass before answered, and one page where none did. A pass kept
   from writing by a page neither fenced nor read in it, whether or not it carried that page, does not narrow
-  the limit. Over such a shard the fence also tests its 600 s behind each pass with no refusal while it reads
-  every unfenced page, the pass that fences the shard's last format-1 page among them: where they have passed,
-  the start ends refused with a page unfenced, with the same entry as behind a refusal, `coverage` or
-  `unresolved-page`.
+  the limit. Over such a shard too a pass with no refusal is followed by the next within the fence's count of
+  store calls, whatever the time.
   The next start fences
   every page again. So a start ends once the table admits it a page inside each 30 s and the shard's pages
   inside 600 s, and it ends inside 30 s at two

@@ -53,8 +53,10 @@
 //!   states.
 //! - PLACEMENT: a page's format states the page of the shard a key lies on ([`page_of`]), and a tenure places
 //!   every key by format 2. It takes a read page only where the page means under format 2 what it means under the
-//!   format it is stored in ([`keeps_meaning`]): the check of every read page asks that table ahead of the page's
-//!   form and answers [`Withdraw::Placement`] for any other page. A pass that read a page of format 1 writes no
+//!   format it is stored in ([`keeps_meaning`]): the check of every read page asks that table and answers
+//!   [`Withdraw::Placement`] for any other page. One test of the page's form stands ahead of the table: a page
+//!   that reads saturated beside entries is damaged in either format and answers [`Withdraw::Malformed`]. The rest
+//!   of the form is asked behind the table. A pass that read a page of format 1 writes no
 //!   page until every page of the shard is fenced or was read in that pass, and a fence write is the one write that
 //!   stores in format 2 a page the tenure read in format 1 (PAGE-WRITES in the store client). So where a shard
 //!   stored in format 1 holds a page the table refuses, the tenure withdraws before it writes any page of the
@@ -1892,7 +1894,8 @@ pub enum Withdraw {
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
-    /// saturated. PLACEMENT states which pages the tenure can have written by then.
+    /// saturated, and not both, which is [`Withdraw::Malformed`]. PLACEMENT states which pages the tenure can have
+    /// written by then.
     Placement { page: u16 },
     /// The caller named page `page`, at or past the shard's page count `B`.
     NoPage { page: u16 },
@@ -2382,8 +2385,6 @@ impl Fencing {
             if fencing.complete() {
                 return Ok(fencing);
             }
-            // `whole` as the pass began it: the pass then paid a read of every unfenced page.
-            let began = whole;
             let rose = passed.prefixed && !whole;
             whole = passed.prefixed || (whole && !passed.every);
             // Failed reads narrow `most` while it bounds a pass's reads. They say nothing of the store's writes, so
@@ -2412,16 +2413,9 @@ impl Fencing {
                 calls -= pass;
             }
             if held == 0 {
+                // A pass that held nothing fenced a page or was charged, so the store calls bound the passes that
+                // follow one another with no wait, and the clock is not asked between them.
                 most = most.saturating_mul(2);
-                // A pass under `whole` paid a read of every unfenced page, and so does the next where `whole` still
-                // holds: the limit stands behind the one and ahead of the other, with no wait. The pass that
-                // lowered `whole` is such a pass too.
-                if (began || whole)
-                    && let (Some(begun), Some(now)) = (started, client.pause(0))
-                    && now.saturating_sub(begun) >= FENCE_LIMIT_US
-                {
-                    break;
-                }
                 continue;
             }
             match whole {
@@ -2548,13 +2542,14 @@ impl Fencing {
     ///
     /// # Errors
     ///
-    /// [`Withdraw::NewerFence`] when the page's fence is above the tenure's session; [`Withdraw::Placement`] when
-    /// the page is stored in format 1 and the table of the formats does not take it ([`keeps_meaning`]), which is
-    /// asked ahead of the page's form; [`Withdraw::Malformed`] when
+    /// In this order: [`Withdraw::NewerFence`] when the page's fence is above the tenure's session;
+    /// [`Withdraw::Malformed`] when it reads saturated and holds entries, which no coverage write produces;
+    /// [`Withdraw::Placement`] when the page is stored in format 1 and the table of the formats does not take it
+    /// ([`keeps_meaning`]); [`Withdraw::Malformed`] when
     /// its encoding exceeds `C_page`, which is compared ahead of the pass that collects and sorts the page's keys,
-    /// its entries do not decode or hold a key of another page, it holds more intervals per key than
-    /// `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can, or it reads saturated
-    /// and holds entries, which no coverage write produces; [`Withdraw::Store`] for any other client error.
+    /// its entries do not decode or hold a key of another page, or it holds more intervals per key than
+    /// `self.coverage.limits.intervals.max(1)`, as a page written under a larger bound can. [`Withdraw::Store`]
+    /// answers for any client error other than an unavailable read.
     fn checked<P: ReadPage>(
         &self,
         page: u16,
@@ -2569,7 +2564,13 @@ impl Fencing {
         if fence > self.own {
             return Err(Withdraw::NewerFence { page, fence });
         }
-        // The format is asked ahead of the form, which asks it too, so that its refusal has a name of its own.
+        // A page that reads saturated beside entries is damaged in either format, so its form answers for it ahead
+        // of the table of the formats.
+        if read.value().saturated && !read.value().entries.is_empty() {
+            return Err(Withdraw::Malformed { page });
+        }
+        // The table is asked ahead of the rest of the form, which asks it too, so that its refusal has a name of
+        // its own.
         if !keeps_meaning(read.value(), self.coverage.pages) {
             return Err(Withdraw::Placement { page });
         }

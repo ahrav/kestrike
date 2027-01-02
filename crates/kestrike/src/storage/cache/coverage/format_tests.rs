@@ -218,8 +218,8 @@ fn mixed_formats_are_taken_where_each_format_1_page_is_empty_and_refused_otherwi
 /// A shard of one page places every key on page 0 under either format, so its format-1 page is taken whatever
 /// blocked set it holds: an entry keeps its versions out, a saturation keeps every version out, and the fence write
 /// stores the page in format 2 with what it held. The table answers for the page's placement alone: a format-1 page
-/// that reads saturated beside an entry is refused for its form, as malformed, with one read and no write, where
-/// the same page in a shard of two answers the table's refusal (the third part).
+/// that reads saturated beside an entry is refused for its form, as malformed, with one read and no write, as the
+/// same page is in a shard of two (the third part).
 #[test]
 fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let held_entry = [entry(MOVES, 3, 5)];
@@ -538,4 +538,180 @@ fn a_late_format_1_write_fails_the_converting_write_and_keeps_its_entry() {
     assert_eq!(fencing.fence_all(&mut client), refused);
     assert!(fencing.coverage().is_none(), "the tenure serves nothing");
     assert_eq!(held(&store, 1), (late, 2));
+}
+
+/// A page that reads saturated beside an entry is damaged in either format, and the fence answers for its form
+/// ahead of the table of the formats. Page 0 of a shard of two stands so in format 1 beside an empty page: the
+/// fence refuses the shard as malformed at page 0, with the read of one group and no write (the first part). A
+/// check that asked the table first would answer for the page's placement, which no format accounts for. Under
+/// the fence of a later tenure the same page deposes the tenure: the newer fence is answered ahead of the page's
+/// form (the second part).
+#[test]
+fn a_format_1_page_that_reads_saturated_beside_an_entry_is_malformed_ahead_of_the_table() {
+    let damaged = |fence| stored(1, fence, true, &[entry(STAYS, 3, 5)]);
+    let empty = stored(1, earlier().get(), false, &[]);
+    let pages = [damaged(earlier().get()), empty.clone()];
+    let (store, record) = planted(&pages);
+    let (fenced, sent) = fence(&store, &record);
+    let malformed = FenceRefused::Fence(Withdraw::Malformed { page: 0 });
+    assert_eq!(fenced.err(), Some(malformed));
+    assert_eq!(sent, (2, 0), "the fence read one group and wrote nothing");
+    assert_as_planted(&store, &pages, "saturated beside an entry");
+
+    let newer = session_at(3, 2).get();
+    let pages = [damaged(newer), empty];
+    let (store, record) = planted(&pages);
+    let (fenced, sent) = fence(&store, &record);
+    let deposed = Withdraw::NewerFence {
+        page: 0,
+        fence: newer,
+    };
+    assert_eq!(fenced.err(), Some(FenceRefused::Fence(deposed)));
+    assert_eq!(sent.1, 0, "the fence wrote nothing");
+    assert_as_planted(&store, &pages, "a damaged page under a newer fence");
+}
+
+/// A store with a clock whose answers to a start's first pass a case states, and that applies every parked write
+/// at each wait: a write that an earlier writer sent and whose reply was unknown commits between a start's first
+/// pass and its second.
+struct LateBehindAPass {
+    store: Shared,
+    /// The first read of page 1 returns no value.
+    unread: bool,
+    /// The page writes still to throttle, which commit nothing.
+    throttled: usize,
+    now: u64,
+}
+
+impl Store for LateBehindAPass {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if *key == Key::Page(shard(), 1) && std::mem::take(&mut self.unread) {
+            return Err(Unavailable);
+        }
+        self.store.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        if let Some(left) = self.throttled.checked_sub(1) {
+            self.throttled = left;
+            return Outcome::Throttled;
+        }
+        self.store.write(key, write)
+    }
+
+    fn pause(&mut self, us: u64) -> Option<u64> {
+        if us > 0 {
+            self.store.release();
+        }
+        self.now += us;
+        Some(self.now)
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.store.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.store.request_us()
+    }
+}
+
+/// The hold of a pass against a late write of format 1, in two histories over a shard of two empty format-1
+/// pages. In each, a write with an entry that an earlier tenure of format 1 sent is outstanding, and it commits
+/// between the start's first pass and its second, on a page that the first pass read and took. The second pass
+/// reads every unfenced page again ahead of any write, so it reads that page, the table refuses the shard, and
+/// the start ends with no page written: the late entry stands, the other page stands as stored, in format 1, and
+/// the tenure serves nothing. A later tenure's start is refused at the same page by its first pass and writes
+/// nothing either, so both pages stand behind it as behind the first.
+///
+/// In the first history the first pass reads both pages and both its fence writes are throttled, and the late
+/// write commits on page 1. In the second page 1 reads no value, so the first pass writes nothing, and the late
+/// write commits on page 0. A start that wrote a page on the strength of an earlier pass's read would carry the
+/// other page alone in its second pass, in either history, and store it in format 2 beside a page that refuses
+/// the shard.
+#[test]
+fn a_late_format_1_write_behind_a_pass_that_fenced_no_page_refuses_the_shard_ahead_of_any_write() {
+    let rows = [
+        ("both writes throttled", 1, LAST, false, 2),
+        ("page 1 unread", 0, MOVES, true, 0),
+    ];
+    for (row, at, key, unread, throttled) in rows {
+        let pages = [
+            stored(1, earlier().get(), false, &[]),
+            stored(1, earlier().get(), false, &[]),
+        ];
+        let (store, record) = planted(&pages);
+        let page = Key::Page(shard(), at);
+        let late = stored(1, earlier().get(), false, &[entry(key, 3, 5)]);
+        let write = Write::Exact {
+            expect: store.0.borrow().current(&page).unwrap().version,
+            value: late.clone(),
+        };
+        store.schedule(Arm::Hold);
+        let sent = store.clone().write(&page, &write);
+        assert_eq!(sent, Outcome::Unknown, "{row}: the earlier write waits");
+
+        let double = LateBehindAPass {
+            store: store.clone(),
+            unread,
+            throttled,
+            now: 0,
+        };
+        let other = 1 - at;
+        let left = [
+            (at, (late, 2)),
+            (other, (pages[usize::from(other)].clone(), 1)),
+        ];
+        let mut client = Client::open(double, MemLog::default()).unwrap();
+        let first = Fencing::fenced(&mut client, &record, &later(), INTERVALS, ROUNDS);
+        assert_eq!(first.err(), placement(at), "{row}: the first start");
+        for (page, stands) in &left {
+            assert_eq!(&held(&store, *page), stands, "{row}: page {page}");
+        }
+
+        let mut client = Client::open(store.clone(), MemLog::default()).unwrap();
+        let second = Fencing::fenced(&mut client, &record, &session_at(3, 2), INTERVALS, ROUNDS);
+        assert_eq!(second.err(), placement(at), "{row}: a later tenure's start");
+        for (page, stands) in &left {
+            assert_eq!(&held(&store, *page), stands, "{row}: page {page} again");
+        }
+    }
+}
+
+/// A late write that the table takes does not end the start. Both pages of a shard stand empty in format 1, page 0
+/// under no fence, and an earlier tenure's fence write of page 0, which leaves it empty in format 1 under that
+/// tenure's session, is outstanding. The first pass reads page 0, and page 1 reads no value, so it writes
+/// nothing; the late write commits behind it. The second pass reads both pages again, page 0 as the late write
+/// left it, and fences both: page 0 holds three commits, the plant, the late write and the fence write, which is
+/// conditioned on the version of the pass's own read. A fence that took a page it read twice at two versions
+/// for a store regression, as it takes a fenced page that a re-read shows under an older fence, would withdraw
+/// the tenure here.
+#[test]
+fn a_late_format_1_write_that_the_table_takes_is_read_again_and_fenced() {
+    let pages = [
+        stored(1, 0, false, &[]),
+        stored(1, earlier().get(), false, &[]),
+    ];
+    let (store, record) = planted(&pages);
+    let page = Key::Page(shard(), 0);
+    let write = Write::Exact {
+        expect: store.0.borrow().current(&page).unwrap().version,
+        value: stored(1, earlier().get(), false, &[]),
+    };
+    store.schedule(Arm::Hold);
+    let sent = store.clone().write(&page, &write);
+    assert_eq!(sent, Outcome::Unknown, "the earlier write waits");
+
+    let double = LateBehindAPass {
+        store: store.clone(),
+        unread: true,
+        throttled: 0,
+        now: 0,
+    };
+    let mut client = Client::open(double, MemLog::default()).unwrap();
+    let fenced = Fencing::fenced(&mut client, &record, &later(), INTERVALS, ROUNDS);
+    assert!(fenced.is_ok_and(|fencing| fencing.coverage().is_some()));
+    let written = stored(2, later().get(), false, &[]);
+    assert_eq!(held(&store, 0), (written.clone(), 3));
+    assert_eq!(held(&store, 1), (written, 2));
 }
