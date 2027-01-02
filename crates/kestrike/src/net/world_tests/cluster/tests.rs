@@ -452,22 +452,34 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// cluster checker's named checks. A wrong-owner control plants through
 /// the key function the drivers are given, which sends key 0's operations
 /// to the next owner. The case runs each control's roots in their order
-/// and takes the first whose run ends in a violation, and that violation
-/// is the routing rule's. Of the rule's two comparisons, the owner an
-/// upload was sent to against the contract's owner stands first where a
-/// publication is collected and where a complete read is judged, and the
-/// endpoint a terminal names against that owner second, and the checker
-/// keeps which of them raised a run's first failure. For a wrong-owner
-/// control it is the recorded owner, at its first violating root and at
-/// each later root whose run ends in a violation: every upload of key 0,
-/// a generated one and a healthy phase's probe's alike, records the owner
-/// the drivers send it to, which the contract does not name. A checker
-/// that held a publication to its terminal's endpoint alone, or a probe
-/// whose upload recorded the probed owner, would raise the violation on
-/// the endpoint. The case holds nothing of the turn at which a violation
-/// fell. Other cases hold the second comparison apart: a
-/// publication and an acknowledged invalidate fail the rule by the
-/// endpoint their terminal names, and
+/// and selects a run by the end that a bundle's judge gives it: the first
+/// root whose run ends as a violation. Of that run it asks the first
+/// failure, which is the named rule's violation of the history, and, for
+/// a wrong-owner control, the comparison of the routing rule that raised
+/// it. A scan that read a run's first failure alone would take a root
+/// that recorded the violation and then ended in a defect, which the
+/// judge ends as infrastructure, and would pass over a root whose audit
+/// failed with no failure of the checker. A root where the plant did what
+/// a rule forbids and no check failed ends the case by its name: the scan
+/// passes over no miss of the judge for a later root. Of the rule's two
+/// comparisons, the owner an upload was sent to against the contract's
+/// owner stands first where a publication is collected and where a
+/// complete read is judged, and the endpoint a terminal names against
+/// that owner second, and the checker keeps which of them raised a run's
+/// first failure. At a wrong-owner control's first violating root it is
+/// the recorded owner: every upload of key 0, a generated one and a
+/// healthy phase's probe's alike, records the owner the drivers send it
+/// to, which the contract does not name. A checker that held a
+/// publication to its terminal's endpoint alone, or a probe whose upload
+/// recorded the probed owner, would raise the violation on the endpoint.
+/// A later root whose run ends as a violation is asked for the recorded
+/// owner only where its first failure is the routing rule's at a
+/// publication: a get sent off its route can expose bytes ahead of the
+/// upload's collected outcome, and the run's first failure is then
+/// another rule's, which is no fault of the judge. The case holds nothing
+/// of the turn at which a violation fell. Other cases hold the second
+/// comparison apart: a publication and an acknowledged invalidate fail
+/// the rule by the endpoint their terminal names, and
 /// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
 /// holds the rule for a read whose upload names the contract's owner.
 #[test]
@@ -484,32 +496,50 @@ fn wrong_owner_and_stale_read_controls_fail_their_checks() {
             None,
         ),
     ] {
-        // The violation each root's run ends in, in the roots' order, with
-        // the comparison of the routing rule that raised it.
-        let mut violations = roots.into_iter().filter_map(|root| {
+        let violation = super::Failure::Violation(Obligation::History, cataloged(rule));
+        let mut first = None;
+        for root in roots {
             let shape = super::shape_at(name, root).expect("a cluster control");
             assert_ne!(shape.plant, Plant::None);
             let ran = run_root(shape, root);
-            let raised = ran.raised.map(|(comparison, _)| comparison);
-            ran.failure
-                .filter(|failure| matches!(failure, super::Failure::Violation(..)))
-                .map(|failure| (failure, raised))
-        });
-        let violation = || {
-            let rule = cataloged(rule);
-            let history = crate::oracle::Obligation::History;
-            (super::Failure::Violation(history, rule), compared)
-        };
-        assert_eq!(
-            violations.next(),
-            Some(violation()),
-            "{name}: the first violation among its roots, and the comparison of the routing rule that raised it"
-        );
-        if compared.is_some() {
-            for later in violations {
-                assert_eq!(later, violation(), "{name}: a later root's violation");
+            assert_ne!(
+                ran.failure,
+                Some(super::Failure::Unsuccessful(super::UNSEEN)),
+                "{name} root {root}: the plant acted and no check caught it"
+            );
+            let end = ended_as(&ran);
+            assert!(
+                end.is_some(),
+                "{name} root {root}: the run ended as infrastructure: {:?}",
+                ran.judged()
+            );
+            if end != Some(Outcome::Violation) {
+                continue;
+            }
+            let comparison = ran.raised.map(|(comparison, _)| comparison);
+            if first.is_none() {
+                assert_eq!(
+                    (ran.failure.as_ref(), comparison),
+                    (Some(&violation), compared),
+                    "{name} root {root}: the first root whose run ends as a violation, its first failure and the comparison of the routing rule that raised it"
+                );
+                first = Some(root);
+                if compared.is_none() {
+                    break;
+                }
+            } else if ran.failure.as_ref() == Some(&violation)
+                && matches!(ran.raised, Some((_, super::Judgment::Publication)))
+            {
+                assert_eq!(
+                    comparison, compared,
+                    "{name} root {root}: a later root whose first failure is a publication off its route"
+                );
             }
         }
+        assert!(
+            first.is_some(),
+            "{name}: no root of its range ends as a violation"
+        );
     }
 }
 
@@ -5053,12 +5083,15 @@ fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check(
         "swarm root {root}: the engine's `Failed` reaches the record of turn {first}"
     );
     assert_eq!(
-        ran.failure,
-        Some(super::Failure::Violation(
-            Obligation::Bytes,
-            rule!("a GET exposed bytes under an outcome that hands none out")
-        )),
-        "swarm root {root}"
+        (ended_as(&ran), ran.failure),
+        (
+            Some(Outcome::Violation),
+            Some(super::Failure::Violation(
+                Obligation::Bytes,
+                rule!("a GET exposed bytes under an outcome that hands none out")
+            ))
+        ),
+        "swarm root {root}: the end that a bundle's judge gives the planted run, and its first failure"
     );
     assert_eq!(
         (&plain.failure, plain.report.end),
@@ -5076,8 +5109,12 @@ fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check(
         "swarm root {root}: a plant armed behind the run changed a turn's observation"
     );
     assert_eq!(
-        (unarmed.acted, unarmed.failure),
-        (false, Some(super::Failure::Unsuccessful(super::NO_EFFECT))),
+        (unarmed.acted, ended_as(&unarmed), unarmed.failure),
+        (
+            false,
+            Some(Outcome::Unsuccessful),
+            Some(super::Failure::Unsuccessful(super::NO_EFFECT))
+        ),
         "swarm root {root}: the plant stays off until its windows closed"
     );
 }
@@ -5248,7 +5285,15 @@ fn a_driver_that_never_ends_an_accepted_invalidate_does_not_heal() {
         );
         assert!(ran.reached.healthy < phases, "{named:?}: {:?}", ran.reached);
         assert_eq!(ran.reached.invalidated, 0, "{named:?}");
-        assert!(!ran.judged().counts(), "{named:?}: {:?}", ran.judged());
+        // A run that the no-progress limit ended with a failed audit counts
+        // as no pass too, and is no inconclusive bundle: the end is asked by
+        // its name.
+        assert_eq!(
+            ended_as(&ran),
+            Some(Outcome::Inconclusive),
+            "{named:?}: {:?}",
+            ran.judged()
+        );
         let mut seen = ProbesBehindAnInvalidate::default();
         let plain = run_for(shape, root, RAISED.total, &mut seen);
         assert!(
@@ -6134,9 +6179,12 @@ fn an_engine_request_kept_behind_a_released_entry_fails_the_resource_rule() {
             "root {root}: premise: a healed probe judged the owner whose engine keeps the request"
         );
         assert_eq!(
-            ran.failure,
-            Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES)),
-            "root {root}"
+            (ended_as(&ran), ran.failure),
+            (
+                Some(Outcome::Unsuccessful),
+                Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES))
+            ),
+            "root {root}: the end that a bundle's judge gives the run, and its first failure"
         );
         let plain = run_root(&PLAIN, root);
         assert_eq!(
@@ -6190,9 +6238,12 @@ fn a_fragment_lease_kept_behind_a_retired_request_fails_the_resource_rule() {
         "root {root}: no live request, one reservation, and its room back behind the drop"
     );
     assert_eq!(
-        ran.failure,
-        Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES)),
-        "root {root}"
+        (ended_as(&ran), ran.failure),
+        (
+            Some(Outcome::Unsuccessful),
+            Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES))
+        ),
+        "root {root}: the end that a bundle's judge gives the run, and its first failure"
     );
     let plain = run_root(&PLAIN, root);
     assert_eq!(
