@@ -27,8 +27,9 @@ use super::fixture::{
 };
 use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
-use super::lock::LOCK_NAME;
+use super::lock::{DeviceLock, LOCK_NAME};
 use super::mappings::{Mappings, MappingsError, Unconfirmed};
+use super::record_step::{RecordStep, Scripted, scripted_run};
 use super::release_identity_tests::{OTHER_BDF, OTHER_SERIAL, OTHER_VOLUME, on_nvme_as_another};
 use super::replay_control::ahead_of;
 
@@ -824,4 +825,37 @@ fn a_trust_refusal_names_the_entry_that_was_judged() {
             "{name}: a read with no lock: {read:?}"
         );
     }
+}
+
+/// A lock that moves a record back from the removal's own name and syncs its directory settles what the thread's
+/// kept device locks waited for. The first release's removal unlinks the record and fails at the directory's
+/// sync, so its thread keeps the device's lock. A record then stands at the removal's own name, as a removal
+/// that ended there leaves it. The same thread's next release moves it back, syncs, and restores and removes it.
+///
+/// A release that leaves the kept locks behind that move meets its own thread's lock at the record's device.
+#[test]
+fn a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept() {
+    let (fixture, binder, record, text) = interface();
+    let aside = record.with_file_name(REMOVING);
+    let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (unsynced, _) = scripted_run(&fault, |_| {}, || binder.release(&[]));
+    assert!(
+        matches!(
+            &unsynced,
+            Err(BindError::Step { step: "mappings", error: Some(error), .. })
+                if error.raw_os_error() == Some(libc::EIO)
+        ),
+        "premise: a removal whose sync fails: {unsynced:?}"
+    );
+    assert_eq!(text_at(&record), None, "premise: the unlink ran");
+    let kept = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF).map(drop);
+    assert!(kept.is_err(), "premise: the thread keeps the device's lock");
+    record_at(&aside, &text).unwrap();
+    let released = binder.release_found(&[]).0;
+    assert!(
+        matches!(released, Ok(Some(Released::Restored))),
+        "a release behind a record that its lock moved back: {released:?}"
+    );
+    assert_eq!([text_at(&record), text_at(&aside)], [None, None]);
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }

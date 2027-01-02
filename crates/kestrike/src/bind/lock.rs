@@ -567,6 +567,8 @@ pub struct OwnerLock {
     state_dir: PathBuf,
     named: PathBuf,
     kept: Vec<KeptStaging>,
+    /// Whether this acquisition moved a record back from the removal's own name and synced the directory.
+    returned: bool,
     lent: std::cell::OnceCell<NvmeBinding>,
     _one_thread: std::marker::PhantomData<std::cell::Cell<()>>,
 }
@@ -820,12 +822,17 @@ impl OwnerLock {
         let [mappings, authority] = OWNER_RECORDS;
         // REMOVES-READ: a record that an ended removal set aside is the witness of a staged record as it is at its
         // own name, so it goes back there ahead of the sweep, and every look under this lock finds it at its name.
-        if make
-            && let Err(error) = Mappings::returned_in(&directory, given, OsStr::new(MAPPINGS_NAME))
-        {
-            let _ = file.unlock();
-            return Err(error);
-        }
+        let returned = match make {
+            true => Mappings::returned_in(&directory, given, OsStr::new(MAPPINGS_NAME)),
+            false => Ok(false),
+        };
+        let returned = match returned {
+            Ok(returned) => returned,
+            Err(error) => {
+                let _ = file.unlock();
+                return Err(error);
+            }
+        };
         let kept = match make {
             true => sweep(
                 &directory,
@@ -846,6 +853,7 @@ impl OwnerLock {
             state_dir: canonical,
             named,
             kept,
+            returned,
             lent: std::cell::OnceCell::new(),
             _one_thread: std::marker::PhantomData,
         })
@@ -1063,6 +1071,13 @@ impl OwnerLock {
     /// `take_kept` returns the staging entries the acquisition sweep retained, and leaves the lock holding none.
     pub fn take_kept(&mut self) -> Vec<KeptStaging> {
         std::mem::take(&mut self.kept)
+    }
+
+    /// Whether this acquisition moved a record that an ended removal set aside back to `mappings` and synced
+    /// the directory ([`Mappings::returned_in`]). An unlink of that directory that waited for a sync is durable
+    /// with it.
+    pub(crate) fn returned(&self) -> bool {
+        self.returned
     }
 
     /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that

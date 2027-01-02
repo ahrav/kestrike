@@ -1995,6 +1995,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
+                self.settled(&lock);
                 let unmarked = self.unmarked(&lock);
                 let bound = unmarked.and_then(|()| self.bound(request, &lock, None, &read, &asked));
                 drop(lock);
@@ -2022,6 +2023,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
+                self.settled(&lock);
                 let unmarked = self.unmarked(&lock);
                 let bound = unmarked.and_then(|()| self.bound_over(request, &lock, &read, &asked));
                 drop(lock);
@@ -3492,6 +3494,7 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", acquired) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
+                self.settled(&lock);
                 if let Err(marked) = self.unmarked(&lock) {
                     return (Err(marked), kept);
                 }
@@ -3525,8 +3528,23 @@ impl<K: Kernel> Binder<K> {
             let text = format!("the record is absent and its directory's sync failed: {error}");
             BindError::Mappings(MappingsError::Io(io::Error::other(text)))
         })?;
-        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(state_dir, _)| state_dir != &self.state_dir));
+        self.unkept();
         Ok(())
+    }
+
+    /// Drops the device locks that this thread kept for the binder's state directory.
+    fn unkept(&self) {
+        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(state_dir, _)| state_dir != &self.state_dir));
+    }
+
+    /// A lock whose acquisition moved a record back from the removal's own name synced the directory behind the
+    /// move ([`OwnerLock::returned`]). That sync settles what this thread's kept device locks of the directory
+    /// waited for, as the sync of [`absent_synced`](Self::absent_synced) does, so they are dropped here. An
+    /// unlink that still waits for a sync keeps them.
+    fn settled(&self, lock: &OwnerLock) {
+        if lock.returned() {
+            self.unkept();
+        }
     }
 
     /// The `mappings` step of a release that ends ahead of its removal's own call, with the state of the record's
