@@ -17,7 +17,7 @@ use super::super::session::{
     HISTORY_MOST, Inputs, REGION_MOST, SLOTS_A_RUN, SLOTS_A_TRIAL, TRIAL_AS_SLOTS, history, hold,
     holding, pair, settle, take,
 };
-use super::super::stamp::{BLOCK, Stamp, UNIT};
+use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::super::writer::Writer;
 use super::{MS, PLAN, Rig, drained, status};
 use crate::failover::evidence::{PREEMPT_ABORTED, Pair, Registrant};
@@ -772,8 +772,8 @@ fn the_results_digest_names_the_bytes_the_side_wrote_whatever_stands_at_the_reco
 #[test]
 fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     let (rig, [holder, _]) = Rig::new();
-    let mut side = rig.side(1, 9, PLAN);
-    side.inputs.trials = 2;
+    // The plan stands ahead of the side's opening, so the record's header states the two trials the run takes.
+    let mut side = rig.side_planned(1, 9, (Form::OtherKeys, 2));
     let mut table = rig.table(holder, 2);
     let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
     let word = Handoff {
@@ -819,11 +819,16 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
     );
     assert!(side.end(), "two counted trials end the side at status 0");
     let (_, lines) = rig.record("holder");
-    let [_, first, admitted, second, found, _] = lines.as_slice() else {
+    let [header, first, admitted, second, found, _] = lines.as_slice() else {
         panic!(
             "a header, a trial, an admitted line, a trial, the word ahead of the stop and an end: {lines:?}"
         );
     };
+    assert_eq!(
+        (&header["form"], &header["trials"]),
+        (&json!("other-keys"), &json!(2)),
+        "the header states the form and the plan of the run it opens"
+    );
     assert_eq!(admitted["admitted"]["word"], json!(word.line()));
     let found = &found["word_ahead_of_stop"];
     assert_eq!(
@@ -869,8 +874,8 @@ fn the_next_trial_starts_by_the_hand_back_behind_the_window_and_five_seconds() {
 #[test]
 fn a_trial_behind_the_first_that_meets_a_table_nobody_holds_is_refused_at_its_first_report() {
     let (rig, [holder, _]) = Rig::new();
-    let mut side = rig.side(1, 9, PLAN);
-    side.inputs.trials = 2;
+    // The plan stands ahead of the side's opening, so the record's header states the two trials the run takes.
+    let mut side = rig.side_planned(1, 9, (Form::OtherKeys, 2));
     let mut table = rig.table(holder, 2);
     let (device, registry) = (rig.pace.devices[0].clone(), Rc::clone(&rig.registry));
     let filed = |trial: u32| {
@@ -905,9 +910,14 @@ fn a_trial_behind_the_first_that_meets_a_table_nobody_holds_is_refused_at_its_fi
     assert!(owed.is_none(), "no command of either trial is owed");
     assert!(!side.end(), "a refused trial ends the side unclean");
     let (_, lines) = rig.record("holder");
-    let [_, first, admitted, second, end] = lines.as_slice() else {
+    let [header, first, admitted, second, end] = lines.as_slice() else {
         panic!("a header, a trial, an admitted line, the refused trial and an end: {lines:?}");
     };
+    assert_eq!(
+        (&header["form"], &header["trials"]),
+        (&json!("other-keys"), &json!(2)),
+        "the header states the form and the plan of the run it opens"
+    );
     assert_eq!(
         (&first["word"], &admitted["admitted"]["trial"]),
         (&json!("counted"), &json!(1))
@@ -949,8 +959,8 @@ fn a_trial_behind_the_first_that_meets_a_table_nobody_holds_is_refused_at_its_fi
 #[test]
 fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
     let (rig, [holder, _]) = Rig::new();
-    let mut side = rig.side(1, 9, PLAN);
-    side.inputs.trials = 2;
+    // The plan stands ahead of the side's opening, so the record's header states the two trials the run takes.
+    let mut side = rig.side_planned(1, 9, (Form::OtherKeys, 2));
     let mut table = rig.table(holder, 2);
     let (device, mut fenced) = (rig.pace.devices[0].clone(), false);
     *rig.pace.script.borrow_mut() = Box::new(move |now| {
@@ -971,9 +981,14 @@ fn a_holder_whose_trial_read_landing_starts_no_further_trial() {
         "a landing ends the side at a status other than 0"
     );
     let (_, lines) = rig.record("holder");
-    let [_, line, end] = lines.as_slice() else {
+    let [header, line, end] = lines.as_slice() else {
         panic!("a header, one trial and an end: {lines:?}");
     };
+    assert_eq!(
+        (&header["form"], &header["trials"]),
+        (&json!("other-keys"), &json!(2)),
+        "the header states the form and the plan of the run it opens"
+    );
     assert_eq!(
         (&line["trial"], &line["word"]),
         (&json!(0), &json!("landing"))

@@ -185,12 +185,32 @@ impl Rig {
         self.side_saying(role, seed, plan, Box::new(self.lines.clone()))
     }
 
+    /// The side that [`side`](Self::side) opens on [`PLAN`], of `form` and for `trials` trials. Both stand in
+    /// the side's inputs ahead of its opening, so the record's header states the form and the plan the side
+    /// runs: a form or a count of trials set behind the opening leaves a header of another run.
+    fn side_planned(&self, role: u8, seed: u64, planned: (Form, u32)) -> Side<'_> {
+        self.opened(role, seed, PLAN, planned, Box::new(self.lines.clone()))
+    }
+
     /// The side that [`side`](Self::side) opens, with its lines on `lines`.
     fn side_saying(
         &self,
         role: u8,
         seed: u64,
+        plan: (u64, u64),
+        lines: Box<dyn std::io::Write>,
+    ) -> Side<'_> {
+        self.opened(role, seed, plan, (Form::OtherKeys, 1), lines)
+    }
+
+    /// Opens the side of `role` with its scans on a window and an interval, of `form` and for `trials` trials,
+    /// with its lines on `lines`.
+    fn opened(
+        &self,
+        role: u8,
+        seed: u64,
         (window, interval): (u64, u64),
+        (form, trials): (Form, u32),
         lines: Box<dyn std::io::Write>,
     ) -> Side<'_> {
         let name = ["holder", "issuer"][usize::from(role) - 1];
@@ -199,14 +219,14 @@ impl Rig {
             region: u64::from(UNIT),
             seed,
             region_bytes: 4 * u64::from(UNIT),
-            trials: 1,
+            trials,
             window,
             interval,
             word: 60_000 * MS,
         };
         let steps = Steps::new(pair(role), limits(), &self.pace);
         let about = ("boot", &[(name, pair(role))][..]);
-        Side::open((Form::OtherKeys, name), inputs, steps, about, lines)
+        Side::open((form, name), inputs, steps, about, lines)
     }
 
     /// The holder's table over its host double, with room for `writes` writes beside the reservation commands.

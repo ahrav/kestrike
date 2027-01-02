@@ -396,8 +396,8 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
             let registration = registration_tests::ready(&env, &arena);
             let (registration, mut table) = scripted_table(&arena, registration, address);
             let (rig, _) = Rig::new();
-            let mut side = rig.side(1, 9, PLAN);
-            side.form = Form::Restart;
+            // The form stands ahead of the side's opening, so the record's header states it.
+            let mut side = rig.side_planned(1, 9, (Form::Restart, 1));
             let mut trial = Trial::new(0, side.inputs.region_of(0));
             let mut writer = side.writer(0, 2);
             writer.start(&mut table, &arena, &rig.pace);
@@ -421,9 +421,14 @@ fn the_earlier_incarnations_stop_returns_a_refused_detach_as_the_trials_fault() 
             let word = side.record.trial(&trial);
             let clean = side.end();
             let (_, lines) = rig.record("holder");
-            let [_, line, end] = lines.as_slice() else {
+            let [header, line, end] = lines.as_slice() else {
                 panic!("a header, the trial's line and the end: {lines:?}");
             };
+            assert_eq!(
+                (&header["form"], &header["trials"]),
+                (&json!("restart"), &json!(1)),
+                "{address}: the header states the form of the run it opens"
+            );
             let notes = line["notes"].as_array().expect("the trial's notes");
             let noted = |text: &str| {
                 let held =
