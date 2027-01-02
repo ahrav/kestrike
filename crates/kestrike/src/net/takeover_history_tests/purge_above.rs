@@ -1,10 +1,15 @@
-//! An acknowledged INVALIDATE for versions 3 to 5 preserves the same key's version 7 object across a warm restart or
-//! takeover.
+//! An INVALIDATE for versions 3 to 5 of one key, judged by what the next tenure serves of that key.
+//!
+//! An acknowledged one preserves the key's version 7 object across a warm restart or takeover. One whose coverage page
+//! write committed and whose owner was lost with no answer given leaves versions 3, 4 and 5 out of the next tenure and
+//! preserves version 6, the first above its range.
 
 use super::hold_order::{acknowledge, covered};
 use super::readmitted::restart_of;
 use super::*;
-use crate::storage::page_coverage::Interval;
+use crate::failover::records::CoveragePage;
+use crate::storage::page_coverage::{Interval, encode_entries};
+use crate::storage::store::sim::Arm;
 use crate::storage::{CacheVersion, WorkBudget};
 
 const MEMBER: u8 = 9;
@@ -130,4 +135,151 @@ fn a_takeover_behind_an_acknowledged_invalidate_below_the_member_serves_the_memb
 #[test]
 fn a_restart_behind_an_acknowledged_invalidate_below_the_member_serves_the_member() {
     serves_the_member_and_covers_the_named_versions(true);
+}
+
+/// What D made of the member behind C's unanswered INVALIDATE.
+#[derive(Debug)]
+struct Behind {
+    answer: (Fetched, Vec<u8>),
+    /// The entries D's load installed and those it omitted.
+    loaded: (u64, u64),
+    judged: Result<Vec<Preserved>, Verdict>,
+}
+
+/// C publishes the member at `version` and makes its INSERT record durable. C's owner takes its client's INVALIDATE of
+/// the versions [`NAMED`] and commits the page write with an unknown reply, so it answers no client. C's host is lost
+/// there: D takes over inside C's tenure, so C takes no turn behind the cut, and starts from A's checkpoint, C's suffix
+/// and the stored pages. The world draws nothing, so a run replays from its row.
+///
+/// `served` is the row's expected answer. The history records the INVALIDATE where it names the member's version, as
+/// unanswered with its page write committed. It records none where the INVALIDATE names other versions, since the event
+/// stands for every label of its object.
+fn lost_unanswered(row: &str, version: u64, served: bool) -> Behind {
+    let mut world = World::new(4, false);
+    // The owner declines a wire INVALIDATE of a principal that may not upload.
+    world.uploads = true;
+    let page = world.page_key(MEMBER);
+    let writes_of_page = |world: &World| {
+        let store = world.records.0.borrow();
+        let replied = store.replied.get(&page).copied().unwrap_or(0);
+        (store.commit_count(&page), replied)
+    };
+    let (answer, loaded) = serve_taken(&mut world, c_host(), |world, c, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise, {row}: C loads");
+        let opened = c.open_suffix(&world.records);
+        assert!(opened, "premise, {row}: C's suffix opens");
+        let published = c.fill_at(world, MEMBER, CacheVersion(version));
+        assert!(published, "premise, {row}: C publishes the member");
+        c.capture_pass();
+        c.run_until_quiet();
+        assert!(world.join_fill(c, MEMBER), "premise, {row}: it is resident");
+        let sweep = c.read_all(world);
+        assert_eq!(sweep, [1, 2, 3, 4, MEMBER], "premise, {row}: C serves it");
+
+        let device_writes = c.control.accepted(Operation::Write);
+        let sent = (c.client).invalidate(object_key(MEMBER), NAMED.0, NAMED.1);
+        assert!(
+            sent.is_ok(),
+            "premise, {row}: the link takes the INVALIDATE"
+        );
+        for _ in 0..30 {
+            c.step();
+        }
+        let held = c.owner.held_invalidations();
+        assert_eq!(held, 1, "premise, {row}: C's owner holds the INVALIDATE");
+        let before = writes_of_page(world);
+        world.records.schedule(Arm::Timeout { commit: true });
+        let (mut client, mut acknowledged) = (store_client(&world.records), Vec::new());
+        let now = c.time();
+        let covered = (c.owner).cover_pending(&mut client, &mut acknowledged, now);
+        assert_eq!(covered, Ok(()), "premise, {row}: C keeps its fencing");
+        // An answer that the page write had queued would reach the client in these rounds.
+        for _ in 0..30 {
+            c.step();
+        }
+        assert_eq!(
+            writes_of_page(world),
+            (before.0 + 1, before.1),
+            "premise, {row}: the page write committed and its reply is unknown"
+        );
+        assert_eq!(
+            (acknowledged.len(), c.client.take_invalidated()),
+            (0, None),
+            "premise, {row}: no answer reached the client"
+        );
+        assert_eq!(
+            c.control.accepted(Operation::Write),
+            device_writes,
+            "premise, {row}: no record of the removal is on the media"
+        );
+
+        world.designate_fresh();
+        c.idle_device();
+        let (taken, _) = world.takeover(d_host());
+        let taken = taken.expect("premise: D's takeover");
+        assert!(c.deposed(), "premise, {row}: C was deposed");
+        let stored = store_client(&world.records).read::<CoveragePage>(page);
+        let stored = stored.expect("premise: the page reads").into_value();
+        let named = Interval::new(CacheVersion(NAMED.0), CacheVersion(NAMED.1)).unwrap();
+        let entry = encode_entries(&[(object_key(MEMBER), named)]);
+        assert_eq!(
+            (stored.fence, stored.saturated, stored.entries),
+            (taken.session().get(), false, entry),
+            "premise, {row}: the page that D fenced holds the INVALIDATE's entry alone"
+        );
+        if !served {
+            world.events.push(Event::Unanswered {
+                n: MEMBER,
+                label: first(MEMBER),
+                tenure: c.tenure,
+                left: Some(Left::Covered),
+            });
+        }
+        let saved = Some(world.a.named);
+        serve(world, taken, Source::Named, |world, d, outcome| {
+            assert_eq!(
+                (outcome, d.restores),
+                (MetadataOutcome::Open, saved),
+                "premise, {row}: D's start loads the checkpoint that A saved"
+            );
+            let warm = d.owner.recovery_report().warm;
+            let mut get = d.ask(MEMBER, &[first(MEMBER)]);
+            let outcome = d.finish(world, &mut get).outcome;
+            d.read_all(world);
+            ((outcome, get.bytes), (warm.installed, warm.omitted))
+        })
+    });
+    Behind {
+        answer,
+        loaded,
+        judged: world.judged(),
+    }
+}
+
+/// A start leaves out each version that a committed coverage entry of its key contains, both ends included, whether or
+/// not its owner answered, and no other nonzero version of the key. The property is RETAINED-OR-REFUSED of the warm load
+/// over CARRY-FORWARD of the coverage, and the obligation record
+/// `unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal` states it for an
+/// unanswered INVALIDATE. Each row publishes the member at one version of its key. The load's count of omitted entries
+/// shows that the coverage, and no lost record, kept a missed one out.
+#[test]
+fn a_takeover_behind_an_unanswered_invalidate_misses_each_version_of_its_range_and_serves_the_next_above()
+ {
+    let rows = [
+        ("the low end of the range", 3, false),
+        ("inside the range", 4, false),
+        ("the top of the range", 5, false),
+        ("directly above the range", 6, true),
+    ];
+    for (row, version, served) in rows {
+        let behind = lost_unanswered(row, version, served);
+        println!("{row}, version {version}: {behind:?}");
+        let (answer, loaded) = match served {
+            true => ((Fetched::Complete, content(MEMBER, first(MEMBER))), (5, 0)),
+            false => ((Fetched::Missing, Vec::new()), (4, 1)),
+        };
+        assert_eq!(behind.answer, answer, "{row}: D's answer to the GET");
+        assert_eq!(behind.loaded, loaded, "{row}: D's load, {behind:?}");
+        assert!(behind.judged.is_ok(), "{row}: the oracle, {behind:?}");
+    }
 }
