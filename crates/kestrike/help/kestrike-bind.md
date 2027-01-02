@@ -670,7 +670,9 @@ counts, or a reading is larger than 64 MiB, the bind refuses with
 `ip` and with none. On a link whose
 traffic moves a count across so many of the six readings that no two
 stand still and agree, as neighbor discovery
-moves the third, a bind can so be refused and is run again. A line of
+moves the third, a bind can so be refused. It takes no further reading
+for that and ends at status 1, and a bind that an operator starts
+behind his check reads the listing anew. A line of
 the kernel's listing is admitted for a route that the listing of `ip`
 held, so the bind holds the span between the two to the counts as
 well: behind the kernel's listing it reads `/proc/net/rt6_stats` once
@@ -684,8 +686,9 @@ run of `ip` printed, which the bind would take away with the interface
 and which no release makes again. Counts that moved between the two,
 and counts that cannot be read behind the kernel's listing, refuse the
 bind with `ipv6_route`, behind `routes` for a line it does not admit
-and behind `tables`. The bind makes no run again for them: it is run
-again, and the second bind reads both listings anew. The third, the
+and behind `tables`. The capture makes no run again for them: the
+bind ends at status 1, and a bind that an operator starts behind his
+check reads both listings anew. The third, the
 fifth and the sixth count stay out of this compare, so traffic alone
 refuses no bind here.
 

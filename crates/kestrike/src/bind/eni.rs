@@ -1242,9 +1242,9 @@ pub enum EniError {
     /// for it or stands beyond the routes the tool's listing holds of that
     /// entry, or a line of it outside its form of ten fields (`"routes"`),
     /// or such a listing that cannot be read or settled or passes its bound,
-    /// or behind which the census of the IPv6 program's runs reads
-    /// otherwise than behind the run whose listing the capture judged
-    /// (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
+    /// or behind which the census of the IPv6 program's runs cannot be
+    /// read, or reads otherwise than behind the run whose listing the
+    /// capture judged (`"ipv6_route"`), an IPv4 rule that holds, as a word behind
     /// its priority, the device's name, a word of one of its altnames or
     /// one of its IPv4 addresses, or a rule of the JSON listing of either
     /// family outside its row or one

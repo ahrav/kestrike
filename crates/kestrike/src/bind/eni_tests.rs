@@ -7046,9 +7046,9 @@ fn a_count_that_traffic_moves_between_a_capture_s_two_views_of_the_ipv6_routes_r
 /// tuple on the ENI beside one such route, across a deletion the census counts. The lines are judged
 /// ahead of the counts, so the capture leaves the reading behind the kernel's listing untaken. That
 /// listing is settled by itself, under seven still counts, so the line beyond the routes stands in it
-/// whatever moved ahead of it: `routes` names a route to look for, and `ipv6_route` would ask for a
-/// second run, which finds the same line. A capture that judged the counts ahead of the lines would
-/// answer `ipv6_route` here.
+/// whatever moved ahead of it: `routes` names a route to look for, and `ipv6_route` names none, while a
+/// bind started anew behind it would read the same line. A capture that judged the counts ahead of the
+/// lines would answer `ipv6_route` here.
 #[test]
 fn a_line_beyond_an_entry_s_routes_refuses_with_routes_also_where_the_route_census_moved() {
     assert_eq!(
