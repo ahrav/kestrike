@@ -23,7 +23,11 @@
 //! whichever member it is. In `B8? A1? B9? 0<A 0<B T<0 rB` the order that owes no A owes
 //! the later B, and no lookup serves either. An entry that only effects of unknown outcome
 //! took out is an unknown exclusion as well, also where another row proves that one of them
-//! landed: an acknowledged effect or a recorded end takes an entry out for certain. An order
+//! landed: an acknowledged effect or a recorded end takes an entry out for certain. The account
+//! also keeps the word that it gave ahead of this judgment wherever it found an effect of
+//! unknown outcome alone to take an entry out, though every order takes it out for certain now
+//! ([`was_open`]). In `A1 0<A ncA x1? T<0` the collision ended A, and the cover may have done
+//! nothing: the account is unknown. An order
 //! in which a
 //! capture stands ahead of every landing of its label counts only where each order
 //! has such a capture, since the capture shows that its label landed.
@@ -219,7 +223,16 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 Some(of) => (of.always, of.ever),
                 None => (unknown.is_some() && nothing_removes(&rows, entry), false),
             };
-            let doubt = (ever && !always).then_some(left(entry.op));
+            let doubt = if always {
+                None
+            } else if ever {
+                Some(left(entry.op))
+            } else {
+                match was_open((&rows, &live), &log, &captured, (index, entry)) {
+                    Ok(open) => open.then_some(left(entry.op)),
+                    Err(reason) => Some(reason),
+                }
+            };
             if !excluded {
                 held.push((index, entry));
             }
@@ -408,6 +421,91 @@ fn restored_beside_a_cover(
             let mut open = unanswered(live, entry, at).into_iter().filter(open);
             open.any(covers)
         })
+}
+
+/// Whether `entry`, which every order of its key takes out of the set, leaves it by an effect of
+/// unknown outcome alone in the question that this account asked ahead of those orders: some
+/// attempt of its label keeps it once each row without an answer is left out, and none does with
+/// them. The attempts of each label that the cut captured stay, and one of its own counts wherever
+/// it stands, but for the activated tenure's where an answered attempt or a landing with the
+/// witness below it settles the label. With the witness on each attempt the entry was never
+/// owed. Of the ends only an eviction or an expiry of the label counts that was answered between
+/// the capture and the activation, and no hit counts. Where that question left the entry unknown
+/// the account gives no word, on purpose, though the orders have one.
+///
+/// # Errors
+///
+/// The reason of a search that stops.
+fn was_open(
+    (rows, live): (&[&Row], &[&Row]),
+    log: &ActivationLog,
+    captured: &[&Row],
+    (index, entry): (usize, &Row),
+) -> Result<bool, Inconclusive> {
+    let activation = &log.activations()[index];
+    let of_key = |row: &Row| row.key() == entry.key();
+    let own = |row: &Row| of_key(row) && row.label == entry.label;
+    let publishes = |row: &Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+    let ends = |row: &Row| {
+        matches!(
+            row.kind,
+            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+        )
+    };
+    let took_out = |row: &&&Row| {
+        let counts =
+            row.kind == ActionKind::Expire || row.ends_by_expiry() || row.is_logical_eviction();
+        let between = entry.responded < row.responded && row.responded < Some(activation.at);
+        own(row) && counts && row.records_event() && between
+    };
+    let of_cut = |row: &Row| {
+        let mut captured = captured.iter();
+        publishes(row) && captured.any(|of| (of.key(), of.label) == (row.key(), row.label))
+    };
+    let pending = |row: &Row| row.pending_effect() && !of_cut(row);
+    let attempted = live.iter().any(|row| own(row) && row.pending_effect());
+    let asks = |row: &&&Row| pending(row) && (of_key(row) || (attempted && row.sample().is_some()));
+    let attempts = || live.iter().filter(|row| own(row) && publishes(row));
+    let owed = attempts().any(|row| row.provider.is_none());
+    if !owed || !live.iter().any(|row| asks(&row)) || live.iter().any(|row| took_out(&row)) {
+        return Ok(false);
+    }
+    let read = |row: &&&Row| {
+        let used = row.acquired_key() == entry.key() && row.outcome != Some(Outcome::Missing);
+        !(row.kind == ActionKind::Lookup && used || of_key(row) && ends(row))
+    };
+    let all = rows.iter().filter(read).map(|&row| {
+        let clock = row.clock.filter(|_| !(of_key(row) && pending(row)));
+        Row {
+            clock,
+            ..row.clone()
+        }
+    });
+    let all: Vec<Row> = all.collect();
+    let all: Vec<&Row> = all.iter().collect();
+    let answered: Vec<&Row> = all.iter().filter(|row| !pending(row)).copied().collect();
+    let held = |rows: &[&Row]| {
+        let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
+        let known = sparing(rows, log, entry, &|_| false)?;
+        Ok(known.map(|known| known.iter().find(named).is_some_and(|of| of.always)))
+    };
+    let open =
+        held(&all)? != Some(true) || restored_beside_a_cover(rows, live, log, activation, entry);
+    let later = |row: &&Row| {
+        let covered = |cover: &&Row| {
+            let behind = cover.interval().1 > row.interval().0;
+            let covers = cover.covers.map_or(behind, |of| of.contains(row.version));
+            cover.kind == ActionKind::Invalidate && of_key(cover) && !pending(cover) && covers
+        };
+        landings(live, row, log).last() >= Some(&activation.tenure) && !live.iter().any(covered)
+    };
+    let settled = attempts().any(|row| {
+        let witnessed =
+            row.provider.is_some() && landings(live, row, log).first() < Some(&activation.tenure);
+        !row.pending_effect() || witnessed
+    });
+    let later = !settled && attempts().any(later);
+    Ok(open && (later || held(&answered)?.unwrap_or(true)))
 }
 
 /// Whether no row of `entry`'s key can have taken it out of a retained set, so that it is a

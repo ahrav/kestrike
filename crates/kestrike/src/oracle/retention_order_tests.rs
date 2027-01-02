@@ -243,6 +243,22 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A B2? hB eB T<0", unknown(2)),
         ("A1 0<A eA B2? hB T<0", members(0)),
         ("A1 0<A B2? hB x1 T<0", members(0)),
+        // Nor does it where an effect of unknown outcome stands beside what takes the entry out
+        // by the orders alone: the end of a collision, or the place of the second attempt. With
+        // no such effect, or beside an eviction, the entry is no member.
+        ("A1 0<A ncA x1? T<0", unknown(2)),
+        ("A1 0<A ncA B2? T<0", unknown(2)),
+        ("A1? 0<A x1 A2? x2? T<0", unknown(2)),
+        ("A1w? 0<A A2? x2? hA T<0", unknown(2)),
+        ("A1?<5 0<A B2<5 T<0 A3?<5 x*?", unknown(2)),
+        ("B1w 0<B A5w?<9 1<A C2?~@8 A4?<5 T<1", unknown(4)),
+        ("A1<5 0<A ncA T<0 (1rA x*? )1", unknown(2)),
+        ("A1w<5 0<A x*? T<0 A2?<5", members(0)),
+        ("A1<5 0<A T<0 A2?<5 x*? x1", members(0)),
+        ("A1<5 B2?<5 0<A 0<B x2 ncA T<0", members(0)),
+        ("A1 0<A ncA T<0", members(0)),
+        ("A1 0<A ncA x2? T<0", members(0)),
+        ("A1 0<A neA x1? T<0", members(0)),
         // So it is with an end behind a cover of unknown outcome, which ended A or reports it.
         ("A1 0<A x1? neA T<0", members(0)),
         ("A1 x1? 0<A nxA T<0", members(0)),

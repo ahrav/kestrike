@@ -1570,6 +1570,93 @@ pub(super) fn memberships(
     Some(members.collect())
 }
 
+/// Whether the capture that answered at `at` left the retained set of activation `by` through a
+/// cancelled or timed-out effect alone, by the older sentence: "with every such cancelled or
+/// timed-out row removed, the set keeps" it. A publication of its own label stays among the rows
+/// and keeps the entry from wherever it stands. Of the ends, an expiry or an eviction between the
+/// capture and the activation alone takes it out.
+pub(super) fn was_open(rows: &[Row], key: KeyId, (by, at): (usize, u32)) -> bool {
+    let judge = Judge::of(rows, key);
+    let start = judge.started[by].at;
+    let captured = judge
+        .held
+        .iter()
+        .find(|held| (held.by, held.at) == (by, at));
+    let label = captured.expect("a captured entry").label;
+    let of_key = |row: &Row| row.key() == Some(key);
+    let attempt = |row: &Row| {
+        let publishes = matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        publishes && of_key(row) && row.label == Some(label)
+    };
+    let of_cut = |row: &Row| {
+        let publishes = matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        publishes
+            && rows.iter().any(|of| {
+                let held = of.kind == ActionKind::Captured && of.cut == judge.started[by].cut;
+                let ahead = of.records_event() && of.interval().1 < start;
+                held && ahead && (of.key(), of.label) == (row.key(), row.label)
+            })
+    };
+    let leaves = |row: &Row| unanswered(row) && !of_cut(row);
+    let ends = |row: &Row| {
+        let end = matches!(
+            row.kind,
+            ActionKind::Expire | ActionKind::Evict | ActionKind::VisibilityEnded
+        );
+        end && of_key(row)
+    };
+    let gone = |row: &Row| {
+        let for_good = row.kind != ActionKind::VisibilityEnded
+            || matches!(
+                row.cause,
+                Some(VisibilityCause::Expiry | VisibilityCause::Eviction)
+            );
+        let to = row.interval().1;
+        ends(row)
+            && row.label == Some(label)
+            && for_good
+            && row.records_event()
+            && at < to
+            && to < start
+    };
+    let bars = rows.iter().any(|row| attempt(row) && unanswered(row));
+    let speaks = |row: &Row| leaves(row) && (of_key(row) || (bars && row.sample().is_some()));
+    let attempts = || judge.units.iter().filter(|unit| attempt(unit.row));
+    let owed = attempts().any(|unit| unit.row.provider.is_none());
+    if !owed || !rows.iter().any(speaks) || rows.iter().any(gone) {
+        return false;
+    }
+    let seen = |row: &&Row| {
+        let uses = row.kind == ActionKind::Lookup && row.acquired_key() == Some(key);
+        !(uses && row.outcome != Some(Outcome::Missing)) && !ends(row)
+    };
+    let mut all: Vec<Row> = rows.iter().filter(seen).cloned().collect();
+    for row in all.iter_mut().filter(|row| of_key(row) && leaves(row)) {
+        row.clock = None;
+    }
+    let answered: Vec<Row> = all.iter().filter(|row| !leaves(row)).cloned().collect();
+    let holds = |rows: &[Row]| {
+        let members = memberships(rows, key, Some((label, Vec::new())))?;
+        let of = members.iter().find(|of| (of.by, of.at) == (by, at));
+        Some(of.is_some_and(|of| of.always))
+    };
+    let settled = attempts().any(|unit| {
+        let witnessed = unit.row.provider.is_some() && unit.tenures.0 < by;
+        !unanswered(unit.row) || witnessed
+    });
+    let later = attempts().any(|unit| {
+        let names = |row: &Row| {
+            let covers = match row.covers {
+                Some(cover) => cover.contains(unit.row.version),
+                None => unit.from < row.interval().1,
+            };
+            row.kind == ActionKind::Invalidate && of_key(row) && !unanswered(row) && covers
+        };
+        !settled && unit.tenures.1 >= by && !rows.iter().any(names)
+    });
+    (holds(&all) != Some(true)) && (holds(&answered) != Some(false) || later)
+}
+
 /// The members of each order of `key` that breaks no rule but by a loss, each as the activation
 /// that claims it and the answer of its capture. "Where every order leaves some member unserved
 /// and unexcused, the account fails, whichever member it is."

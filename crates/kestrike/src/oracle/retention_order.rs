@@ -643,7 +643,6 @@ impl<'r, 'l> Orders<'r, 'l> {
             ActionKind::Publish | ActionKind::Replace => {
                 let mut landed = next.clone();
                 landed.landed[label] = Some(i as u8);
-                landed.late[label] = false;
                 landed.latest = Some(label as u8);
                 landed.supplied[label] = dropped;
                 landed.resident[label] = dropped;

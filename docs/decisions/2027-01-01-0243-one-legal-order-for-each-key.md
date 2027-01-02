@@ -86,8 +86,10 @@ one it has no verdict. A failure stands whatever another reading says.
 Reason: a pass of such a history vouches for a run that can have lost an entry, and a failure
 blames one that can have been right. The account of preservation keeps to the same: it gives no
 word on an entry that only effects of unknown outcome took out, also where another row proves
-that one of them landed. Where each order leaves some member that nothing served and no damage
-excuses, it fails all the same, whichever member that is.
+that one of them landed. It gives none either where its older question found such an effect alone
+to take the entry out, though every order takes it out for certain now. Where each order leaves
+some member that nothing served and no damage excuses, it fails all the same, whichever member
+that is.
 
 **A binding makes the entry a member, and a load that leaves it out fails.** So where a history
 holds a binding of a captured entry, the cut counts as holding it whichever attempt of the label

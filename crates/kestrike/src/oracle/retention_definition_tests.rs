@@ -25,7 +25,7 @@ use super::retention_definition::{
     COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, FILL_CURRENT, Fault,
     LATE_PUBLICATION, LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE,
     UNCAPTURED, UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, excuses, given_up, is_doubted, judged,
-    memberships, of_each_order,
+    memberships, of_each_order, was_open,
 };
 use super::retention_notation::{Act, Step, line, rows, steps, stored};
 use super::retention_order::Member;
@@ -302,8 +302,8 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 8_004,
-        no_verdict: 366,
+        histories: 8_039,
+        no_verdict: 381,
         no_verdict_parts: 0,
         wrong_passes: 0,
         wrong_failures: 0,
@@ -446,6 +446,9 @@ const NAMED: &[Named] = &[
     ("A1w? A2? 0<A T<0", LOST, 3),
     ("A1w? A2? 0<A T<0 rA", PASS, 0),
     ("A1? hA A2? 0<A x1 T<0", NO_VERDICT, 0),
+    // An earlier capture shows no more than a hit does.
+    ("A1? 1<A A2? 0<A x1 T<0", NO_VERDICT, 0),
+    ("A1w? 1<A A2? 0<A T<0 m", NO_VERDICT, 0),
     ("A1? A2? 0<A x1? x2? hA T<0", LOST, 3),
     ("B1? hB A2? 0<A B3? T<0", LOST, 4),
     ("A1? 0<A x1? T<0 T<0 x1 A2? hA", COVERED_HIT, 8),
@@ -1130,7 +1133,7 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     for key in [K, J] {
         for of in memberships(rows, key, None).unwrap_or_default() {
             let label = captured(of.at).label;
-            let doubt = of.ever && !of.always;
+            let doubt = !of.always && (of.ever || was_open(rows, key, (of.by, of.at)));
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
                 Some((_, None)) => (true, false),
@@ -1293,13 +1296,13 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_212,
+        histories: 2_222,
         parted: 0,
         bound: 548,
         bound_parted: 0,
-        told: 5_652,
+        told: 5_678,
         told_parted: 0,
-        open: 366,
+        open: 381,
         open_parted: 0,
     };
     assert_eq!(accounts, registered);
