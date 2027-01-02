@@ -2368,13 +2368,14 @@ another one, is no attempt.
 
 **The figure.** It is `attempts:` less the attempt of the newest session among the `checkpoint:` line's and the
 `suffix:` lines' of the record. A session prints as one number `g*2^32 + a`, of generation `g` and attempt
-`a / 2`. Only a session whose `g` is the record's and whose `a` is even and above zero is read; where none is,
-the figure is `attempts:` itself, and where the newest one's attempt lies above `attempts:` the figure is zero. The
+`a / 2`. Only a session whose `g` is the record's, whose `a` is even and above zero and whose attempt is at or
+below `attempts:` is read; where none is,
+the figure is `attempts:` itself. The
 count judges every such end alike, whatever the load's refusal, cause and unread counts read, and
 no field and no store write is added for it. The figure rises by one with each committed bump and takeover write
-since that tenure, so it is a ceiling on the held warm ends in a row, but over a record whose checkpoint names a
-session above its `E`: there it reads zero until `E` has passed that session, and a later start's fallback can
-then clear the checkpoint ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load)). Four held ends
+since that tenure, so it is a ceiling on the held warm ends in a row. A session whose attempt lies above
+`attempts:` is one that no writer of the record leaves: it is not read, so a record that holds one counts from its
+newest other session or from `attempts:` itself, and its park comes sooner and never later. Four held ends
 of a plain restart are rerun and the fifth parks; the supervisor's backoffs behind its first four ends are 1, 2, 4
 and 8 s where each of those starts ends inside 60 s of its start, and each later one is 8 s; behind a start that
 runs longer the backoff is 1 s again. Behind a transfer, a takeover, a

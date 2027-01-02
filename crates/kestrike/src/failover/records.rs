@@ -1619,23 +1619,24 @@ impl ShardRecord {
         (self.checkpoint).is_none_or(|named| self.bounds_session(named.session))
     }
 
-    /// The attempts the record counts past its manifest: `E` less the attempt of the newest tenure of the record's
-    /// generation whose session the named checkpoint or a suffix of the ancestry carries. A tenure's session
-    /// `g·2^32 + a` comes from the write that left `E = a / 2`, and every bump or takeover write that committed
-    /// since adds one, whatever came of its attempt. A manifest that names no activated session of the record's
-    /// generation counts from the generation's start, and one that names a session above `E` reads zero.
+    /// The attempts the record counts past its manifest: `E` less the attempt of the newest tenure whose session
+    /// the named checkpoint or a suffix of the ancestry carries, among the sessions the record bounds
+    /// ([`ShardRecord::bounds_session`]). A tenure's session `g·2^32 + a` comes from the write that left
+    /// `E = a / 2`, and every bump or takeover write that committed since adds one, whatever came of its attempt.
+    /// A session the record does not bound names no tenure of it and is not counted: one that no attempt
+    /// activated, one of another generation, and one above `g·2^32 + 2E`, which no writer of the record leaves
+    /// and a damaged record can hold. A manifest that names no session the record bounds counts from the
+    /// generation's start. So a session ahead of `E` can raise the figure and never lowers it.
     pub(crate) fn attempts_past_manifest(&self) -> u32 {
-        let generation = self.generation.get();
         let named = self.checkpoint.iter().map(|named| named.session);
         let suffixes = self.ancestry.as_slice().iter().map(|suffix| suffix.session);
         let newest = named
             .chain(suffixes)
-            .filter(|&session| {
-                crate::storage::Session::is_activated(session) && session >> 32 == generation
-            })
+            .filter(|&session| self.bounds_session(session))
             .map(|session| (session as u32) / 2)
             .max();
-        self.attempts.saturating_sub(newest.unwrap_or(0))
+        // A session the record bounds is of an attempt at or below `E`.
+        self.attempts - newest.unwrap_or(0)
     }
 }
 
@@ -3136,13 +3137,17 @@ mod tests {
         "00000008",
     );
 
-    /// `attempts_past_manifest` is `E` less the attempt of the newest tenure of the record's generation that the
-    /// checkpoint or a suffix names. Each row's figure is worked by hand from `E` and the sessions: a session of
-    /// epoch `a` is of attempt `a / 2`, and the fixture's checkpoint and newest suffix are of epoch 10, attempt 5.
+    /// `attempts_past_manifest` is `E` less the attempt of the newest tenure that the checkpoint or a suffix names
+    /// among the sessions the record bounds. Each row's figure is worked by hand from `E` and the sessions: a
+    /// session of epoch `a` is of attempt `a / 2`, and the fixture's checkpoint and newest suffix are of epoch 10,
+    /// attempt 5.
     /// A reading of
     /// the checkpoint alone fails the row of the newer suffix, a reading of the suffixes alone the row of the
     /// newer checkpoint, and a reading that takes any session fails the rows of another generation and of an
-    /// epoch no attempt activated.
+    /// epoch no attempt activated. A reading that takes a session ahead of `E` for the newest tenure reads zero
+    /// in each of the four rows of such a session, where the record counts 2, 2, 1 and 6, and that zero stands
+    /// at every later start until `E` has passed the session: the last row's record is past the bound of held
+    /// warm ends and would never reach it.
     #[test]
     fn the_attempts_past_the_manifest_count_from_its_newest_tenure_of_the_generation() {
         let at = |attempts: u32| ShardRecord {
@@ -3184,7 +3189,38 @@ mod tests {
                 },
                 3,
             ),
-            ("a manifest that names a session above E", at(2), 0),
+            (
+                "a manifest whose every session lies ahead of E counts from the generation's start",
+                at(2),
+                2,
+            ),
+            (
+                "a checkpoint session ahead of E beside a suffix the record bounds",
+                ShardRecord {
+                    checkpoint: named(session(40)),
+                    ancestry: chain(&[suffix(8, 90, 140, 140)]),
+                    ..at(6)
+                },
+                2,
+            ),
+            (
+                "a suffix session ahead of E beside a checkpoint the record bounds",
+                ShardRecord {
+                    checkpoint: named(session(10)),
+                    ancestry: chain(&[suffix(8, 90, 140, 140), suffix(40, 140, 150, 160)]),
+                    ..at(6)
+                },
+                1,
+            ),
+            (
+                "a checkpoint session ahead of E, six attempts past the one bounded suffix",
+                ShardRecord {
+                    checkpoint: named(session(40)),
+                    ancestry: chain(&[suffix(8, 90, 140, 140)]),
+                    ..at(10)
+                },
+                6,
+            ),
             ("no checkpoint and no suffix", bare, 5),
             (
                 "a checkpoint of another generation alone",

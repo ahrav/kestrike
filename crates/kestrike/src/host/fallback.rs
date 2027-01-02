@@ -32,7 +32,8 @@
 //! that parks beside no park; tenures that served and left neither a checkpoint nor a suffix of their own session
 //! raise the
 //! figure, so the first warm end behind them can park with fewer than [`HELD_WARM_ENDS`] such ends in a row;
-//! a record whose checkpoint names a session above its `E` reads a figure of zero until `E` has passed it;
+//! a record whose manifest names a session ahead of its `E`, which no writer leaves, counts from the newest
+//! session it bounds or from its generation's start, so its park can come sooner and never later;
 //! and a start that ends on a fault, a refused setup step among them, is no hold: it ends its process, the
 //! supervisor reruns it, and its bump raises the figure all the same.
 
@@ -83,9 +84,9 @@ pub enum Verdict {
 /// The bound of HELD-WARM-PARK: a warm bring-up that ended short of `Live` with its checkpoint still named parks
 /// where its shard record counts this many attempts or more past its manifest.
 ///
-/// The figure is a ceiling on the held warm ends in a row, over a record whose manifest names no session above its
-/// `E`: every committed bump and takeover write since the
-/// manifest's newest tenure adds one. A history in which every start served and left its own session in the
+/// The figure is a ceiling on the held warm ends in a row: every committed bump and takeover write since the
+/// manifest's newest tenure adds one, and a session ahead of `E` counts for no tenure
+/// (`ShardRecord::attempts_past_manifest`). A history in which every start served and left its own session in the
 /// checkpoint or in a suffix, whatever that suffix certifies, reaches 2, a
 /// transfer's write and the target's bump, so the bound leaves the first four held warm ends of a plain restart
 /// to the supervisor's reruns. Under the supervisor core's terms, `supervise::BACKOFF_US` doubling to
