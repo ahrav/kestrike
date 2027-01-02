@@ -3236,14 +3236,13 @@ pub(crate) fn with_part(mut raw: Raw, at: usize, part: Part) -> Raw {
     raw
 }
 
-/// The three lines of a reading of the statistics page that returned a page, `at` a part's `open` or `close`,
-/// as the raw volume case writes them: the stamps and the sequence number given, ten counters that differ
-/// from each other, two bins of reads and one of writes.
-pub(crate) fn page_lines(at: &str, (asked_us, returned_us, sequence): (u64, u64, u64)) -> String {
-    format!(
-        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":11,\"bytes\":13,\"time_us\":15}},\"write\":{{\"ops\":12,\"bytes\":14,\"time_us\":16}},\"exceeded\":{{\"volume_iops_us\":17,\"volume_throughput_us\":18,\"instance_iops_us\":19,\"instance_throughput_us\":20}}}}\n{{\"page_read_latency\":[[0,128,5],[128,256,7]]}}\n{{\"page_write_latency\":[[256,512,9]]}}\n"
-    )
-}
+// The three lines of a reading of the statistics page that returned a page come from the one function of
+// `tests/raw_page_support.rs`, which the `tools` test executable compiles as well: the made files of both
+// builds hold one text for such a reading.
+#[path = "../../../tests/raw_page_support.rs"]
+mod raw_page_support;
+
+pub(crate) use raw_page_support::page_lines;
 
 /// What the reader keeps of [`page_lines`] with those stamps and that sequence number, member for member.
 pub(crate) fn page_read((asked_us, returned_us, sequence): (u64, u64, u64)) -> Page {

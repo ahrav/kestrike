@@ -32,6 +32,7 @@ use crate::hit_gate::{LIMIT as FULL, sized};
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::file_size::{soft_file_size_at_least, started};
 use crate::pre_push_checks::push::top;
+use crate::raw_page_support::page_lines;
 use crate::restart::{bounded, bounded_started, waitable};
 use crate::scratch_support::scratch_root;
 
@@ -370,20 +371,15 @@ fn samples(wire: bool) -> String {
 }
 
 /// The three lines of one reading of the volume's statistics page that returned a page, `at` a part's `open`
-/// or `close`, in the form the raw volume case writes and with the figures of the fixture of the tool's own
-/// cases: the counters, with the request at `asked_us`, the return a microsecond behind it and the sequence
-/// number that follows `sequence`, which the call raises, then the bins of the read histogram and of the
-/// write histogram. The wire's file holds no page line: for `wire` the reading is no line and raises no
-/// number.
+/// or `close`, as [`page_lines`] writes them for the tool's own cases as well: the request at `asked_us`,
+/// the return a microsecond behind it and the sequence number that follows `sequence`, which the call
+/// raises. The wire's file holds no page line: for `wire` the reading is no line and raises no number.
 fn reading(wire: bool, at: &str, asked_us: u64, sequence: &mut u64) -> String {
     if wire {
         return String::new();
     }
     *sequence += 1;
-    let returned_us = asked_us + 1;
-    format!(
-        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":11,\"bytes\":13,\"time_us\":15}},\"write\":{{\"ops\":12,\"bytes\":14,\"time_us\":16}},\"exceeded\":{{\"volume_iops_us\":17,\"volume_throughput_us\":18,\"instance_iops_us\":19,\"instance_throughput_us\":20}}}}\n{{\"page_read_latency\":[[0,128,5],[128,256,7]]}}\n{{\"page_write_latency\":[[256,512,9]]}}\n"
-    )
+    page_lines(at, (asked_us, asked_us + 1, *sequence))
 }
 
 /// A scratch directory with the made pair, its workload and the reference the pair meets. It fails ahead of
