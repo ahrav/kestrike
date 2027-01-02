@@ -137,7 +137,8 @@ probed by the harness's dry-run form on an existing run id,
 `bash scripts/tool.sh chaos-run-scenario ks-upload-no-fault fences --dry-run`, with its
 identity read as `bash scripts/tool.sh chaos-reach-probe identity`.
 
-Run the tool only when both of these hold:
+Run the tool only as a step of the fence check of "Run a scenario", in that check's
+order, and only when both of these hold:
 
 - both strings equal the row at the pull request's base, or at the freeze once one
   exists, and either start with `bash scripts/tool.sh chaos-reach-probe` or are the two
@@ -169,9 +170,7 @@ repository root and names that checkout's own ledger: the tool takes its row fro
 `chaos/ledger.json` of the checkout it is started from, and refuses a ledger at another
 place. One run of the
 tool at a time records a fence, since the function that puts a receipt in place takes one
-caller at a time for a path. Each run of the tool stands behind its attempt, the note
-that the fence check of "Run a scenario" asks for ahead of each probe, and it starts
-only while no other attempt holds it, as that check states.
+caller at a time for a path.
 
 ```sh
 bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>
@@ -240,9 +239,8 @@ no digest of the probe's sources: `scripts/tool.sh` builds the whole tools crate
 `crates/kestrike-tools/`, with the workspace's `Cargo.toml`, `Cargo.lock` and `.cargo/`,
 and runs the probe from that build, so a change to any of those files or to a fence row is
 reviewed first. Then the probe of every fence runs
-again at the reviewed commit, each behind its attempt and while no other attempt holds
-it, as the fence check of "Run a scenario" states, but for a fence that an open stop
-holds or that an answer
+again at the reviewed commit, by the fence check of "Run a scenario" from its first step,
+but for a fence that an open stop holds or that an answer
 for the runs at hand leaves unprobed, and the new receipts land in a commit that leaves
 the probe strings and every path in the `git diff` command above as reviewed.
 Between the two commits the validator reports `stale-probe` when a fence receipt
@@ -465,55 +463,52 @@ among its paths. The look starts nothing. A difference, or such a file, stops th
 start: the contract check does not start, no fence is probed and no run starts, until
 the review that the same section asks for, and then at the reviewed commit. A fresh
 build is no cure, by the removal of `target/tools` or by the launcher's form
-`--fresh-build`, since it builds the sources that differ. That removal answers a kept
-binary of equal sources alone, as that section states. The look holds for the tree it
-read. Where a merge of another session's commits or an edit changes the checkout during
-this check, look again ahead of the next start of the launcher.
+`--fresh-build`, since it builds the sources that differ. The look holds for the tree it
+read: behind a merge or an edit, look again ahead of the next start of the launcher. A
+merge that changes a fence's receipt or a row of the ledger makes the whole check anew.
 
-Next read the attempts. An attempt is a note under `chaos/loop/stops/` that names one
-fence and the time of its writing. It stands ahead of each probe, a repeated one too:
-the session commits it and pushes it to the campaign's branch, which every worker
-fetches, before the tool starts. One attempt covers one start of the tool. The tool
-removes the earlier receipt in one working tree alone. So a worker that
-is lost behind that removal leaves every other tree with the earlier receipt, and the
-note alone tells the next worker of the probe. The matching receipt closes an attempt:
-the receipt of that fence in a commit behind the note's, with a later time in `ran` than
-the note's, once that commit is pushed to that branch. An answer in the note closes it
-as well, and the paragraph on the answer below states what stays held behind it.
+Each probe and each launch stands behind a note of its own: each start of the tool
+`probe-fence`, a repeated probe too, and each launch of the harness. The note is a file
+under `chaos/loop/stops/` that names the fence, or the scenario and the run id, the
+time, and the revision at which the tool or the harness runs. The session commits it
+alone, on the tip of the campaign's branch that the remote holds, the last one that the
+pre-push hook admitted, and pushes it before that start. Where the start runs at
+another revision, as in a make of the receipts of record, the session keeps two
+checkouts: the notes go up from one that stands at that tip, and the changed sources and
+the new receipts stay in the other, local, until they pass the hook together. The tool
+removes the earlier receipt in one working tree alone, so the note is all that another
+worker sees of a probe.
 
-An open attempt holds every run and every further probe on every worker, whatever the
-receipt at hand reads. So fetch the campaign's branch and read the open notes of that
-directory, in the checkout and on that branch, ahead of the contract check, also where
-no receipt is missing, and again ahead of each probe and each launch of the session.
-Where the push of a note is turned back because another worker pushed first, fetch and
-read the notes again ahead of the second push, and start no probe until the session's
-own note stands on that branch. Where two attempts stand open at once all the same, the
-note that stands earlier in the branch's history goes first, and the later note does not
-hold its probe. The session of the later note starts no probe and closes its own note as
-not started, by a line in the note that it pushes. A session closes no other note that
-way, and its own only where it did not start the tool. Apart from that, an attempt that a
-session finds open, other than its own for the probe at hand, is a stop with or without
-an exit in its note: start no run and record no probe. Where its session does not close
-it, ask the lead.
+The push is the lock. Fetch the campaign's branch and read the open notes of that
+directory, in the checkout and on that branch, ahead of the contract check and ahead of
+each note. A push that is turned back starts nothing: fetch and read again. Behind its
+own push the session reads once more. An open note of a probe or a launch holds every
+other probe and every other launch, on every worker, whatever the receipt at hand reads.
+Of two such notes the one that stands earlier in the branch's history goes first, and
+the session of the later one starts nothing and closes its own note as not started.
+
+Only the session that wrote such a note closes it, by a line that it adds and pushes:
+for a probe, the exit 0 that it saw and the blob id of the receipt that the tool wrote;
+for a launch, that the harness has started; for a start that it gave up, that nothing
+started. No time ties a receipt to a note. Every other such note waits for the lead: one
+whose probe ended with another exit, and one whose session is lost. A session that still
+finds another's note open at a second look asks the lead.
 
 Then run the contract check in the form that "The pre-push rows" gives, with
-`--check-claim chaos/READINESS.md`. Read the exit of the command itself, and not of a
-pipe behind it. Only a whole report is read for findings, and a whole report is known by
-its exit and its last line. Exit 0 with nothing on standard output is a whole report
-with no finding. Exit 1 is a whole report where the last line of standard output starts
-`claim: ` and ends with its line feed: under `--check-claim` the validator puts the
-claim's row, `stale-claim` or `claim-not-compared`, behind every other finding. A stale
-claim alone, an exit 1 whose one line is the claim's `stale-claim`, names no fence and
-holds no run by this check. It is cured by its own road, the render of "The readiness
-claim". Every other end is a stop of its own: another exit, an exit 1 whose standard
-output is empty or ends in another line, and a start whose end the session did not see.
-Such an end is no report: it names no fence, and it shows none to hold. Start no probe
-and no run behind it, and leave each receipt as it is: write none, move none and remove
-none. The stop ends at a whole report of a later start of this command and at nothing
-else. Where the session cannot get one, it asks the lead, and the answer by itself lifts
-nothing.
+`--check-claim chaos/READINESS.md`. Write its standard output to a file, and read the
+command's own exit and that file from its first byte. That no fence is named is read
+from a whole report alone. A report is whole in three cases: exit 0 and no byte in that
+file; exit 1 and the one line
+`claim: stale-claim: chaos/READINESS.md differs from the claim this contract renders`;
+exit 1 and the last line
+`claim: claim-not-compared: another finding stands, so the claim was not compared with what this contract renders`.
+A stale claim alone holds no run by this check and is cured by its own road, the render
+of "The readiness claim". Every other end is a stop of its own and clears nothing: start
+no probe and no run behind it, and leave each receipt as it is. The stop ends at a whole
+report of a later start of the command. Where the session cannot get one, it asks the
+lead, and the answer by itself lifts nothing.
 
-When a whole report names
+A whole line that names a fence is read, however the report ends. When it names
 a fence `probe-not-refused`, keep that receipt as it is, start no run, and ask the
 lead. The tool `probe-fence` writes no such receipt: where its probe
 is not refused it exits 1 with one line of cause and leaves the fence with no receipt,
@@ -530,8 +525,8 @@ tool's removal that leaves the fence with no receipt, outlasts its session. In e
 session, on every worker, start no run and record no new probe of that fence until the
 lead answers for that fence by its id. The stop's record is a
 note under `chaos/loop/stops/` that names the fence, the exit and its time. It is the
-note of the probe's attempt, to which the session adds the exit and its time at each
-exit of the tool other than 0. Commit and
+probe's own note, to which the session adds the exit, its time, and whether a receipt of
+that fence stands on that worker. Commit and
 push it before the session does anything else, since the tool's removal of the receipt
 stands in one working tree alone. The note records the stop and does not lift it, and
 neither does the tool's kept line. The note holds the tool's line where that line holds no account
@@ -540,31 +535,28 @@ record and the note says only that it does. The note, its answer and each entry 
 `chaos/loop/log.md` that this check asks for hold none of the four.
 
 The answer stands in that note, committed ahead of the probe it releases. It
-releases a new probe of that fence and no run, and it covers no other fence. That probe
-stands behind an attempt of its own. Behind the answer the note stays open for runs: on
-every worker a run waits until the receipt of that probe stands on the campaign's
-branch, or until an answer for the runs names the run where the sentences below allow
-one. For a credential fence whose last probe was not refused, the answer releases that
-probe and nothing else. A run then starts only behind
-that probe's exit 0 and a whole report of the contract check with no finding on that
-fence, and no answer for the runs stands in for either. A probe was not refused where
-the tool exited 1, and where a whole report names the fence's receipt
-`probe-not-refused`. Two ends count with them, since each can hide an exit 1: an attempt
-that stands open with no exit in its note, and an exit 120 that leaves the fence with no
-receipt. For every other fence a run starts
+releases a new probe of that fence and no run, and it covers no other fence. Behind the
+answer the note stays open for launches, on every worker, until the note of a later
+probe of that fence is closed with exit 0, or until an answer for the runs names the run
+where the sentences below allow one. A credential fence whose probe was
+once not refused, or whose probe's end is unknown, stays held until a later probe of it
+exits 0 and a whole report of the contract check names it no more. Nothing else lifts
+it: no answer for the runs, and no later exit 2 or exit 120. A probe was not refused
+where the tool exited 1, and where the check names the fence's receipt
+`probe-not-refused`. Its end is unknown where a note of its probe that its session did
+not close holds no exit, and at an exit 120 that left no receipt on that worker. For
+every other fence a run starts
 only behind that probe's exit 0, or behind an answer for the runs as the next step
-states it. Those two ways hold for the harness fence `ks-run-keeps-earlier-runs`, and
-for a credential fence whose last probe was refused or ended with an exit 2 or an exit
-at a signal. A fence with no receipt in the last commit gets its first probe behind a
+states it: for the harness fence `ks-run-keeps-earlier-runs`, and for a credential fence
+that is not held so. A fence with no receipt in the last commit gets its first probe
+behind a
 committed entry of `chaos/loop/log.md` that names it; such an entry that a later session
 finds with neither a receipt nor an answer is the same stop.
 
 Otherwise record again the probe of each fence that meets both
 conditions of "Validate the contract" and that no answer for these runs leaves unprobed,
 with the probe command there, since the probe
-replaces the fence's receipt. Each probe stands behind its own attempt, and one attempt
-is open at a time: push the receipt of one fence ahead of the next fence's note, or in
-one push with it. While their strings equal the row at the base or the freeze,
+replaces the fence's receipt. While their strings equal the row at the base or the freeze,
 all five fences meet the first condition: the four credential fences, whose probe strings
 start `bash scripts/tool.sh chaos-reach-probe`, and the harness fence
 `ks-run-keeps-earlier-runs` with its two strings. Probe the harness fence as "Validate
@@ -581,17 +573,17 @@ runs it covers, its ground, and what it lifts: the fence's probe in this check, 
 check's finding on that fence, or both. What it does not lift still holds every run.
 Where it lifts the probe, leave that fence unprobed in this check and its receipt as it
 stands. Such an answer covers no other fence and no later make, and it starts no probe.
-It holds for no credential fence whose last probe was not refused, as the paragraph
-above states. It lifts a finding that a whole report names: no other end of the check,
-and no difference that the look at the sources finds. An open attempt still holds those
-runs until it is closed.
-Work that starts no scenario goes on. Commit and push the new fence receipts
+It holds for no credential fence that the paragraph above keeps held. It lifts a finding
+that a whole report names: no other end of the check, and no difference that the look at
+the sources finds. An open note of a probe or a launch still holds those runs.
+Work that starts no scenario goes on. Commit the new fence receipts
 before the session's first run, so
 the history of `chaos/receipts/fences/` keeps each session's refusals and their times
-beside the runs they preceded, and each attempt is closed on the campaign's branch.
+beside the runs they preceded.
 
 Before a launch, run the harness with `--dry-run` for the run id and confirm that neither
-`chaos/runs/<run-id>/` nor `chaos/receipts/<run-id>/` exists. Then start each run in its
+`chaos/runs/<run-id>/` nor `chaos/receipts/<run-id>/` exists. Then push the launch's
+note, as the fence check above asks, and start each run in its
 own scope, a live run with no flag and a control run with the control's defect:
 
 ```sh
@@ -857,7 +849,7 @@ the coordinator starts a worker.
 | --- | --- |
 | The harness, the judges, the receipts and the rendered briefs are out of the sessions' reach | Lacking. One Unix user runs the sessions and the harness and can write every frozen path, `chaos/runs/` and `chaos/receipts/`. The contract check with the freeze id compares the frozen paths with the freeze commit and each ledger row's frozen fields with the freeze's rows, so it finds an edit to them after the fact. Under `chaos/runs/` and `chaos/receipts/` it checks only that the records present agree: the evidence with the digests its receipts name, each receipt with its row, judges and harness, and each run directory with its receipt directory. It reads each receipt's outcome as written, reruns no judge, and cannot see a run whose evidence and receipts were both removed. The rendered briefs stand outside the checkout, writable by the same user; the digests the final report records find a change to them |
 | A run started the loop's way | The harness in a delegated scope, as "Run a scenario" above shows; one run at a time |
-| A probe command that records a fence's receipt | `bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>`, the tool `probe-fence` of the tools crate, run as the campaign's user |
+| A probe command that records a fence's receipt | `bash scripts/tool.sh probe-fence chaos/ledger.json <fence-id>`, the tool `probe-fence` of the tools crate, run as the campaign's user and only as a step of the fence check of "Run a scenario" |
 | A worker with its own context, and the audit skill where it runs | The agent host's sub-agent tool, a general-purpose agent that starts with `worker-prompt.md`, the path of `run-rules.md` and its one item; the plugin `chaos-testing` is installed |
 | A place for stop notes the lead reads, and an answer that the asking session does not write | Stop notes go to `chaos/loop/stops/` on the campaign's branch. The lead answers under "Answer" in the note, in a commit of the lead's own, or a sitting of three judges does where the lead wrote the note, and no session answers its own note. The shared login does not show who answered: a retirement takes the decision record of "When the receipts of record are made again" |
 | The rules read again after a compaction | Lacking: no project-root pointer or session-start hook names `run-rules.md`. The coordinator reads the file again at each iteration, as rule 10 asks |
