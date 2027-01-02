@@ -327,7 +327,7 @@ fn supervised_behind(row: &str) -> (Stage, String, &'static str, bool) {
     };
     let acts = ["exit-1", "serve"];
     let (ended, said) = supervised_with(&stage, &acts, &ahead, |stage| {
-        until("the second start", || stage.starts().get(1).cloned());
+        until("the second start", || stage.whole_rows().get(1).cloned());
     });
     drop(held);
     assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
@@ -436,7 +436,7 @@ fn restarted_under_the_lock(stage: &Stage) -> (String, [usize; 2], Option<[usize
     };
     let acts = ["lock:exit-1", "lock:serve"];
     let (ended, said) = supervised_with(stage, &acts, &ahead, |stage| {
-        until("the second start", || stage.starts().get(1).cloned());
+        until("the second start", || stage.whole_rows().get(1).cloned());
     });
     assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
     (said, reads(), at_first.get())
