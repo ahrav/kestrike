@@ -260,10 +260,16 @@ fn a_record_that_names_another_page_count_or_cap_than_the_serving_fencing_refuse
             if turn.duties.open() != super::super::Open::Opened || !turn.owner.covered() {
                 return;
             }
-            assert_eq!((record.pages.get(), record.page_cap.get()), (2, 4096));
+            assert_eq!((record.pages.get(), record.page_cap.get()), (2, 20_467));
             let start = passes.start();
             assert_eq!(turn.owner.admit_restart(&start, &record), Ok(()));
-            for (pages, cap) in [(1, 4096), (3, 4096), (65_535, 4096), (2, 4095), (2, 8192)] {
+            for (pages, cap) in [
+                (1, 20_467),
+                (3, 20_467),
+                (65_535, 20_467),
+                (2, 20_466),
+                (2, 40_960),
+            ] {
                 let named = ShardRecord {
                     pages: std::num::NonZeroU16::new(pages).unwrap(),
                     page_cap: std::num::NonZeroU32::new(cap).unwrap(),
@@ -271,7 +277,7 @@ fn a_record_that_names_another_page_count_or_cap_than_the_serving_fencing_refuse
                 };
                 let refused = turn.owner.admit_restart(&start, &named);
                 let differs = StartRefusal::Pages {
-                    serving: (2, 4096),
+                    serving: (2, 20_467),
                     record: (pages, u64::from(cap)),
                 };
                 assert_eq!(refused, Err(differs), "{pages} pages of {cap} bytes");

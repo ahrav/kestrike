@@ -3792,9 +3792,8 @@ const QUEUE_ENTRIES: u32 = 256;
 
 /// A scripted driver at `address` that asks for the soak's queue depth of a namespace advertising `QUEUE_ENTRIES`
 /// entries and the EBS shape's buffer size as its largest transfer. The driver holds `address` in the process's
-/// set of attached addresses from here to its detach, and the cases of a test process share that set, so `address`
-/// is one that no other case of the process uses. `recorded_attach` of the storage's attach tests states the rule,
-/// which nothing checks.
+/// set of attached addresses from here to its detach, and `address` is the case's own to the process's end, as
+/// `take_address` of the storage's attach tests states.
 fn granting(
     address: &str,
     registration: &mut ArenaRegistration<'_>,
@@ -5070,6 +5069,11 @@ fn a_mappings_file_changed_inside_the_receipt_s_callback_leaves_the_store_on_the
     for (name, admission) in rows {
         let mut setup = Setup::new();
         let host = setup.host().clone();
+        let bdf = "0000:af:1e.1";
+        let mut mappings = setup.lock.mappings().unwrap();
+        mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+        mappings.write(&setup.state.join("mappings")).unwrap();
+        crate::storage::device::bind_driver(&host, bdf, "nvme");
         let ahead = mapped(&setup, DeviceKind::Ebs, (0x1d0f, 0x8061));
         let changed = match name {
             "another volume" => NvmeBinding {
@@ -8351,13 +8355,15 @@ impl<'l> Attaching<'l, TestPlatform, crate::storage::device::Scripted> for Singl
     }
 }
 
-/// A 200 ms run under `config` of the shipped attach over the scripted controller that `setup` recorded at `bdf`, a
-/// device of reach `single`: the run's outcome where its stop succeeded, and its receipt.
+/// A run under `config` of the shipped attach over the scripted controller that `setup` recorded at `bdf`, a
+/// device of reach `single`: the run's outcome where its stop succeeded, and its receipt. The soak polls once for
+/// each `true` that `held` answers to a flush of the receipt. The loop's bound is zero, so it takes one step.
 fn on_single_reach(
     setup: &mut crate::bind::authority_tests::Setup,
     bdf: &'static str,
     single: crate::failover::records::Reach,
     config: SoakConfig,
+    held: impl FnMut() -> bool + 'static,
 ) -> (Result<Result<Option<SoakFailure>, String>, String>, String) {
     let host = setup.host().clone();
     let nvme = setup.lock.mappings().unwrap().nvme.unwrap();
@@ -8377,10 +8383,11 @@ fn on_single_reach(
     let env = Environment::detached();
     let line = |session, _: &AttachShape| format!("{{\"tenure_session\": {session}}}");
     let bound = BoundConfig {
-        run: Duration::from_millis(200),
+        run: Duration::ZERO,
         ..QUICK_BOUND
     };
     let wide = Bounds::new(3, 1, 1 << 40, 10, 1 << 20, 0).unwrap();
+    super::AT_FLUSH.set(Some(Box::new(held)));
     let outcome = super::bound::attach_and_bump(
         &env,
         built,
@@ -8394,6 +8401,7 @@ fn on_single_reach(
         assert_eq!(release(arena), Ok(()));
         outcome
     });
+    super::AT_FLUSH.take();
     let written = String::from_utf8(written).expect("a receipt of text");
     (outcome, written)
 }
@@ -8414,11 +8422,27 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
             ];
             for (row, bdf, single) in rows {
                 let mut setup = recorded_attach(row, Live::Recorded, bdf);
-                let (outcome, written) = on_single_reach(&mut setup, bdf, single, PATIENT);
+                let submits = || calls().iter().filter(|call| **call == Call::Submit).count();
+                let ahead = Rc::new(Cell::new(None));
+                let (seen, mut polled) = (Rc::clone(&ahead), false);
+                let held = move || {
+                    // The run line's one poll crosses the gate, which makes the record read due at the loop's step.
+                    if !std::mem::replace(&mut polled, true) {
+                        return true;
+                    }
+                    seen.set(seen.get().or_else(|| Some(submits())));
+                    false
+                };
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, PATIENT, held);
                 assert_eq!(
                     outcome,
                     Ok(Ok(Some(SoakFailure::NeverServing))),
-                    "{single:?}: the run closes short of serving inside its 200 ms"
+                    "{single:?}: the run closes behind its loop's one step, short of serving"
+                );
+                assert_eq!(
+                    ahead.get(),
+                    Some(0),
+                    "{single:?}: premise: no medium command went ahead of the loop"
                 );
                 let persisted = shard_record(&setup.state);
                 assert_eq!(
@@ -8431,13 +8455,8 @@ fn a_run_on_single_reach_takes_its_store_handle_from_the_bump_to_its_loop_whose_
                     Some("{\"tenure_session\": 4294967298}"),
                     "{single:?}: the receipt's first line names the session g * 2^32 + 2E of generation 1 and E = 1"
                 );
-                let commands = calls();
-                let submits = commands
-                    .iter()
-                    .filter(|call| **call == Call::Submit)
-                    .count();
                 assert!(
-                    submits > 0,
+                    submits() > 0,
                     "{single:?}: the loop read the shard record through the run's store handle, which opened the \
                      record window for the volume's first medium command"
                 );
@@ -8471,7 +8490,12 @@ fn a_clean_run_on_single_reach_and_a_run_that_failed_leave_a_park_no_word_on_a_r
             ] {
                 let mut setup = recorded_attach(row, Live::Recorded, bdf);
                 scripted_medium();
-                let (outcome, written) = on_single_reach(&mut setup, bdf, single, small);
+                let committed = Rc::new(Cell::new(false));
+                let seen = Rc::clone(&committed);
+                // The poll that runs this hook goes on to the replay, which takes the volume to serving.
+                super::open::AT_COMMIT.set(Some(Box::new(move || seen.set(true))));
+                let held = move || !committed.get();
+                let (outcome, written) = on_single_reach(&mut setup, bdf, single, small, held);
                 assert_eq!(
                     (outcome, ahead_of_a_park(None)),
                     (

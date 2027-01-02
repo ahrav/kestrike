@@ -3848,6 +3848,11 @@ fn production_attach_refuses_keyless_and_invalid_config_without_publication() {
     use crate::native::{Environment, registration_tests};
     use crate::storage::{ReservationLimits, SpdkAttachError, SpdkConfig, SpdkDisk};
     let setup = Setup::new();
+    let bdf = "0000:af:1e.0";
+    let mut mappings = setup.lock.mappings().unwrap();
+    mappings.nvme.as_mut().unwrap().bdf = bdf.into();
+    mappings.write(&setup.state.join("mappings")).unwrap();
+    crate::storage::device::bind_driver(setup.host(), bdf, "nvme");
     fs::remove_file(setup.state.join("host.key")).unwrap();
     let before = fs::read(setup.state.join("authority")).unwrap();
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
@@ -7007,11 +7012,7 @@ fn the_directory_check_refuses_a_locked_directory_under_run_whose_ancestor_names
     let own = elsewhere.parent.file_name().unwrap();
     let base = PathBuf::from(format!("/run/user/{owner}")).join(own);
     if let Err(error) = fs::DirBuilder::new().mode(0o700).create(&base) {
-        use std::io::Write;
-        let _written = writeln!(
-            std::io::stderr(),
-            "not run: this user makes no directory under /run: {error}"
-        );
+        super::fixture::not_run(&format!("this user makes no directory under /run: {error}"));
         return;
     }
     let (parent, aside) = (base.join("parent"), base.join("parent-aside"));

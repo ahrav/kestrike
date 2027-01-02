@@ -13,14 +13,21 @@ const RESTARTED: &str =
 const UNREAD_REPORTS: &str = "the loop refused a restarted host's reports for their schema";
 const HALTED: &str = "the wave halted with its canary unverified";
 
-fn played(config: &Config, sealing: u16) -> Report {
+/// A hand-built run of `config` whose hosts seal reports of schema `sealing`. A `plant` of the rollout gate is armed
+/// around the played script alone: behind the two reads that the guard makes of the calling thread, as a run arms a
+/// listed plant from its configuration.
+fn played(config: &Config, sealing: u16, plant: Option<GatePlant>) -> Report {
     refuse_armed_controls();
     let mut draws = Draws::record(config.root);
     let mut fleet = Fleet::seeded(config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
     fleet.sealing = Some(sealing);
     fleet.alarms.scripted = true;
     let _guards = super::guards(config);
-    fleet.play_script(draws).expect("a run inside the limits")
+    let play = || fleet.play_script(draws).expect("a run inside the limits");
+    match plant {
+        Some(plant) => with_plant(plant, play),
+        None => play(),
+    }
 }
 
 fn schema_refusals(report: &Report, zone: u16) -> u64 {
@@ -47,8 +54,8 @@ fn last_state(report: &Report, zone: u16) -> (State, Option<&str>) {
     (*state, reason.as_deref())
 }
 
-fn unread_wave_failures(root: u64) -> Vec<&'static str> {
-    let report = played(&Config::wave(root), UNREAD);
+fn unread_wave_failures(root: u64, plant: Option<GatePlant>) -> Vec<&'static str> {
+    let report = played(&Config::wave(root), UNREAD, plant);
     let mut failures = Vec::new();
     if !report.waves.restarted.is_empty() || report.waves.resealed > 0 {
         failures.push(RESTARTED);
@@ -69,8 +76,8 @@ fn unread_wave_failures(root: u64) -> Vec<&'static str> {
 #[test]
 fn a_wave_toward_a_target_whose_reports_the_reconciler_cannot_read_restarts_no_host() {
     for root in ROOTS {
-        assert_eq!(unread_wave_failures(root), [""; 0], "root {root}");
-        let report = played(&Config::wave(root), UNREAD);
+        assert_eq!(unread_wave_failures(root, None), [""; 0], "root {root}");
+        let report = played(&Config::wave(root), UNREAD, None);
         let log = &report.waves;
         assert_eq!(log.admitted, [], "root {root}");
         let family = Family::Report;
@@ -93,9 +100,20 @@ fn a_wave_toward_a_target_whose_reports_the_reconciler_cannot_read_restarts_no_h
 fn control_own_build_unread_restarts_a_canary_whose_reports_the_loop_refuses_until_the_wave_halts()
 {
     for root in ROOTS {
-        let failures = with_plant(GatePlant::OwnBuildUnread, || unread_wave_failures(root));
+        let failures = unread_wave_failures(root, Some(GatePlant::OwnBuildUnread));
         assert_eq!(failures, [RESTARTED, UNREAD_REPORTS, HALTED], "root {root}");
     }
+}
+
+/// The control's run with the same plant armed by the caller around it, where [`played`] arms it behind its guard
+/// call: the guard refuses the caller by the words of the rollout gate's entry, and the run plays no script.
+#[test]
+fn a_caller_that_arms_the_own_build_plant_around_the_run_is_refused_by_the_guard() {
+    let run = || unread_wave_failures(ROOTS[0], None);
+    let refused = with_plant(GatePlant::OwnBuildUnread, || std::panic::catch_unwind(run))
+        .map_err(|refusal| refusal.downcast_ref::<String>().cloned());
+    let named = Err(Some("a rollout gate plant is armed: true".to_owned()));
+    assert_eq!(refused, named);
 }
 
 #[test]
@@ -103,7 +121,7 @@ fn a_wave_toward_a_target_that_seals_the_higher_schema_the_reconciler_reads_runs
     for root in ROOTS {
         let config = Config::wave(root);
         let plain = run_shared(&config).expect("a run inside the limits");
-        let report = played(&config, READ);
+        let report = played(&config, READ, None);
         assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
         let log = &report.waves;
         assert!(log.resealed > 0, "root {root}");

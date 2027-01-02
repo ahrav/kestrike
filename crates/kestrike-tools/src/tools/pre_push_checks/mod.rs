@@ -77,8 +77,10 @@
 //! command, and a listing that exits nonzero is the refusal with its own command, as it is where the
 //! tool asks whether a tip holds a row's file. The tool warns if `git worktree remove` exits nonzero.
 //! It removes nothing of a worktree that holds a directory of another file system, at whose name
-//! another entry stands than the directory it made, or that it cannot read to tell, and warns that the
-//! worktree stays. Neither warning changes the exit.
+//! another entry stands than the directory it made, that is no longer joined to the directory that Git
+//! keeps for it, or that it cannot read to tell, and warns that the
+//! worktree stays. Neither warning changes the exit. It starts no check in such a worktree, nor in one
+//! that no longer holds the commit the check is reported against: that check is a failed one.
 //! The tool
 //! asks for the merge base of `refs/remotes/origin/main` and a tip where `git for-each-ref` lists a ref
 //! under that name, which matches by prefix, and names the remote-tracking ref in full, so a local
@@ -121,6 +123,7 @@
 mod cancel;
 mod clock;
 mod devices;
+mod figures;
 mod lock;
 mod piped;
 mod place;
@@ -313,14 +316,20 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
     let started = Plan::new(destination, cancel::check);
     cancel::check()?;
     let mut plan = started.map_err(|failure| refused(&failure))?;
+    let mut unbased = Vec::new();
     for line in &lines {
-        let mut noted = Ok(());
+        let (mut noted, mut based) = (Ok(()), true);
         let planned = plan.line(&argument(line), |skipped| {
+            based = false;
             noted = say(&format!("pre-push: {skipped}"));
         });
         cancel::check()?;
         noted?;
         planned.map_err(|failure| refused(&failure))?;
+        if !based {
+            let ids = Plan::object_ids(&argument(line)).map_err(|failure| refused(&failure))?;
+            unbased.extend(ids.map(|(tip, _)| tip));
+        }
     }
     let environ = plan.environ();
     let mut failures = Vec::new();
@@ -345,6 +354,7 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
             ));
         }
     }
+    failures.extend(figures::failures(&plan, &unbased)?);
     let stderr = io::stderr();
     for commit in plan.sent() {
         let said = say(&format!(

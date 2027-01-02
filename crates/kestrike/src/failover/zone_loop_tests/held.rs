@@ -102,9 +102,10 @@ fn row(run: &Run) -> (ShardState, Option<Blocker>) {
     (row.state, row.blocker)
 }
 
-/// The record stands at the `E` the restart read or, after a committed bump, at `E + 1`; both read `restart-held`,
-/// the class blocked, no step and no write. The tick keeps that class for the row, whose state alone fixes none.
-/// Without the match, `E` reads `DeviceFailureHold` and `E + 1` no blocker.
+/// The record stands at the `E` the restart read or, after a committed bump, at `E + 1`; both read `restart-held`
+/// and the class blocked. The last tick's plan is empty or holds only the fenced end of the held owner's attach, and
+/// the run commits none of the store keys that `Fixture::commits` reads. The tick keeps that class for the row, whose
+/// state alone fixes none. Without the match, `E` reads `DeviceFailureHold` and `E + 1` no blocker.
 #[test]
 fn a_live_owner_s_held_restart_reads_restart_held_at_either_bump_outcome() {
     let read = record(&fixture());

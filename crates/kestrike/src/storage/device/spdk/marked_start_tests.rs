@@ -432,7 +432,7 @@ fn a_refusal_ahead_of_the_proof_calls_no_controller_and_keeps_the_mark() {
 #[test]
 fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lifts_for_the_bound_one()
  {
-    let other = Place::new("0000:c9:10.0");
+    let other = Place::new("0000:ca:10.0");
     other.killed();
     record_mark(&other.rig.setup.state, MARK + 1);
     let recorded = other.rig.setup.lock.mappings().unwrap().marks.nvme;
@@ -442,7 +442,7 @@ fn a_proof_under_the_mark_of_a_format_5_record_refuses_another_function_and_lift
         (kept("the bound claim: Identity(Instance)", 0), vec![])
     );
 
-    let bound = Place::new("0000:c9:11.0");
+    let bound = Place::new("0000:ca:11.0");
     bound.killed();
     record_mark(&bound.rig.setup.state, MARK);
     let recorded = bound.rig.setup.lock.mappings().unwrap().marks.nvme;
@@ -873,8 +873,8 @@ fn line_of(place: &Place, ahead: &Ahead) -> String {
 #[test]
 fn a_dead_process_s_ranges_go_back_whole_whatever_count_of_owners_starts_next() {
     for (bdf, dead, next) in [
-        ("0000:c8:1b.0", 2, 4),
-        ("0000:c8:1a.0", 2, 1),
+        ("0000:ca:1b.0", 2, 4),
+        ("0000:ca:1a.0", 2, 1),
         ("0000:c8:19.0", 4, 1),
     ] {
         let place = Place::new(bdf);
@@ -1515,7 +1515,7 @@ fn lifted_over_ranges(
 #[test]
 fn a_lift_behind_a_process_of_ranges_takes_the_certificate_of_the_function_an_owner_s_record_names()
 {
-    let lifted = lifted_over_ranges("0000:c9:0a.0", 2, port::Scene::killed(), |_| None);
+    let lifted = lifted_over_ranges("0000:ca:0a.0", 2, port::Scene::killed(), |_| None);
     assert!(
         lifted
             .line
@@ -1557,7 +1557,7 @@ fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_ran
         record.write(&path).unwrap();
         None
     };
-    let unrecorded = lifted_over_ranges("0000:c9:0b.0", 2, port::Scene::killed(), |place| {
+    let unrecorded = lifted_over_ranges("0000:ca:0b.0", 2, port::Scene::killed(), |place| {
         fs::remove_dir_all(place.card(1)).unwrap();
         None
     });
@@ -1565,20 +1565,20 @@ fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_ran
     let why = "owner 1 of the earlier process: the lock of its state directory ";
     kept(unrecorded, why);
 
-    let living = lifted_over_ranges("0000:c9:0c.0", 2, port::Scene::killed(), |place| {
+    let living = lifted_over_ranges("0000:ca:0c.0", 2, port::Scene::killed(), |place| {
         Some(OwnerLock::acquire(&place.card(0)).unwrap())
     });
     let why = "owner 0 of the earlier process: the lock of its state directory ";
     kept(living, why);
 
-    let unmarked = lifted_over_ranges("0000:c9:0d.0", 2, port::Scene::killed(), |place| {
+    let unmarked = lifted_over_ranges("0000:ca:0d.0", 2, port::Scene::killed(), |place| {
         rewritten(place, |record| record.marks.eni = None)
     });
     let why = "owner 1 of the earlier process: its network function at 0000:00:06.0 carries no mark of the \
                instance its bind bound";
     kept(unmarked, why);
 
-    let unclaimed = lifted_over_ranges("0000:c9:0f.0", 2, port::Scene::killed(), |place| {
+    let unclaimed = lifted_over_ranges("0000:ca:0f.0", 2, port::Scene::killed(), |place| {
         rewritten(place, |record| {
             record.eni.as_mut().unwrap().eni.bdf = "0000:00:07.0".to_owned();
         })
@@ -1593,6 +1593,87 @@ fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_ran
     let why = "owner 0 of the earlier process: the network function at 0000:00:06.0: step 2 (the function's \
                shape): the function-level-reset bit reads clear";
     kept(refused, why);
+}
+
+/// Each file below `start`, a range's under its `owner.<k>`, with its own length.
+fn sized(start: &Path) -> Vec<(String, u64)> {
+    let mut found = Vec::new();
+    for name in names(start) {
+        let at = start.join(&name);
+        if !at.is_dir() {
+            found.push((name, fs::metadata(&at).unwrap().len()));
+            continue;
+        }
+        for file in names(&at) {
+            let len = fs::metadata(at.join(&file)).unwrap().len();
+            found.push((format!("{name}/{file}"), len));
+        }
+    }
+    found
+}
+
+/// THE CLEAR WAITS FOR THE CARD'S PROOF. A killed process of two ranges leaves its list and two files of the
+/// library in its start's directory and an arena in each range's, each of a length of its own. The next start
+/// certifies the controller and asks the card, whose reset does not end: the start is refused, each of the
+/// five files stands under its name at its length, the list among them, and the mark stands with its inode
+/// and its bytes. The start behind it, over a card that answers, gives the same five files back, 43,008
+/// bytes by the lengths above, and lifts the mark.
+///
+/// The case rejects a clear that runs behind the controller's certificate alone, which leaves no file behind
+/// the refused start, and a clear that cuts a file and leaves its name, which the lengths show.
+#[test]
+fn the_clear_of_an_earlier_start_waits_for_the_card_s_proof_with_each_file_at_its_length_and_the_mark()
+ {
+    let place = Place::new("0000:cb:0a.0");
+    place.killed();
+    stated(&place, Place::bound());
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    for owner in 0..two.get() {
+        place.card(owner);
+    }
+    let lock = &place.rig.setup.lock;
+    let laid = lock.held_ranges(&place.pool(), two).unwrap();
+    let library = laid.start().directory().unwrap();
+    for (name, len) in [
+        ("held-pages", 2048),
+        ("library-0", 8192),
+        ("library-1", 12288),
+    ] {
+        library.mapped(name, len, |_| Ok(())).unwrap();
+    }
+    for (k, len) in [(0, 4096), (1, 16384)] {
+        let range = laid.range(k).unwrap().directory().unwrap();
+        range.mapped("arena", len, |_| Ok(())).unwrap();
+    }
+    let start = laid.killed();
+    let files = [
+        ("held-pages", 2048),
+        ("library-0", 8192),
+        ("library-1", 12288),
+        ("owner.0/arena", 4096),
+        ("owner.1/arena", 16384),
+    ]
+    .map(|(name, len)| (name.to_owned(), len));
+    assert_eq!(sized(&start), files, "premise: the killed start's files");
+    let mark = place.standing();
+    assert!(mark.is_some(), "premise: the killed start's mark");
+
+    let mut stuck = port::Scene::killed();
+    stuck.ends = None;
+    let refused = start_over(&place, stuck).expect("the start is refused");
+    let why = "owner 0 of the earlier process: the network function at 0000:00:06.0: step 6 (the device's \
+               reset): reset in progress stayed set in DEV_STS for 2s";
+    assert!(refused.contains(why), "{refused}");
+    assert!(refused.ends_with("; reboot the host before the next start"));
+    assert_eq!(sized(&start), files, "each file stands at its length");
+    assert_eq!(place.standing(), mark, "the mark stands");
+
+    let lifted = start_over(&place, port::Scene::killed()).expect("the lift's line");
+    let back =
+        "; 5 files of 43008 bytes in length of this owner's earlier starts went back to the pool";
+    assert!(lifted.contains(back), "{lifted}");
+    assert!(!start.exists(), "the start's directory is gone");
+    assert_eq!(place.standing(), None, "the proof lifts the mark");
 }
 
 /// The scripted function `card` at the address `at`, which its certificate names.

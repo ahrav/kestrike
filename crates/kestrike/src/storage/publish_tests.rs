@@ -159,9 +159,11 @@ pub(super) fn refs(storage: &Storage<TestPlatform>, id: AllocationId) -> usize {
     pool.refs(id.slot_index())
 }
 
-/// The allocation a copied candidate names, at its slot's full incarnation.
+/// The allocation a copied candidate names, at its slot's full incarnation. Panics unless `storage` is live.
 pub(super) fn resolved(storage: &Storage<TestPlatform>, candidate: &Identity) -> AllocationId {
-    storage.pool().resolve(*candidate).unwrap().0
+    let pool = (storage.live_pool())
+        .expect("a live storage whose control mapping holds the slot a candidate resolves to");
+    pool.resolve(*candidate).unwrap().0
 }
 
 pub(super) fn candidates(storage: &Storage<TestPlatform>, key: &Key) -> Vec<AllocationId> {
@@ -1118,13 +1120,6 @@ fn malformed_tables_fail_closed_on_every_scan_and_every_publication() {
         );
         assert_eq!(report(&storage, 0).failed_tries, 3);
     };
-    fn base_bucket(storage: &Storage<TestPlatform>) -> (&crate::index::Bucket, usize) {
-        let index = storage.index.as_ref().unwrap();
-        let shard = index.image.shard(ShardIndex(0)).unwrap();
-        // SAFETY: the index mapping is live.
-        let buckets = unsafe { shard.buckets(&index.mapping) };
-        (&buckets[0], shard.geometry.overflow)
-    }
     plant(1, &|storage| {
         base_bucket(storage).0.corrupt(1 | RESERVED_BIT, 0);
     });
@@ -1370,6 +1365,26 @@ fn malformed_tables_fail_closed_on_every_scan_and_every_publication() {
     assert_eq!(error, PublishError::Contended);
     discard(&storage, owner);
     assert_eq!(report(&storage, 0).sequence, 1);
+}
+
+/// Base bucket zero of shard zero, and the shard's overflow bucket count.
+fn base_bucket(storage: &Storage<TestPlatform>) -> (&crate::index::Bucket, usize) {
+    let index = storage.index().expect("a live storage with an index");
+    let shard = index.image.shard(ShardIndex(0)).unwrap();
+    // SAFETY: the index mapping is live.
+    let buckets = unsafe { shard.buckets(&index.mapping) };
+    (&buckets[0], shard.geometry.overflow)
+}
+
+/// `base_bucket` refuses a drained storage by the index's checked accessor, ahead of any reference into the index
+/// mapping the finalization released.
+#[test]
+fn the_base_bucket_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let refusals = [("base_bucket", refusal(|| base_bucket(&storage)))];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["base_bucket"].map(checked));
 }
 
 /// An exhausted free stack refuses `IndexFull` with the chain unfull at its
@@ -1766,11 +1781,11 @@ fn the_start_hint_routes_the_same_and_changes_no_bucket() {
 const WHOLE: usize = 7;
 
 /// Three restored bindings for the keys 1 to 3: each routes by its key's
-/// word under the [`spread`] seam and names its own identity.
+/// word under the [`spread`] seam and names its own slot and an incarnation above 1.
 fn bindings() -> [Pair; 3] {
     std::array::from_fn(|n| Pair {
         fingerprint: spread(&key(n as u8 + 1)),
-        tag: (n as u64) << 32 | 1,
+        tag: (n as u64) << 32 | (n as u64 + 2),
     })
 }
 

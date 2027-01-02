@@ -17,6 +17,7 @@ use std::path::Path;
 use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
+use crate::judge_tlc::{BANNER, DeclaredJar};
 use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
 use crate::quint_check::{Case, Command, Expected};
 use crate::text::{Text, newlines};
@@ -54,6 +55,16 @@ pub trait RunnerView {
     /// [`RunnerView::constants`], unless the runner states the case otherwise.
     fn stated(&self, case: &Case) -> Result<(&'static str, Object), Error> {
         Ok(("constants", self.constants(case)?))
+    }
+
+    /// Returns what the TLC registry declares for the TLA+ tools jar, from one read a judgment.
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        Err(tool_failure("the view declares no TLA+ tools jar".into()))
+    }
+
+    /// Returns the SHA-256 of the bytes that the same read gave, which can hold no valid declaration.
+    fn tools_registry(&self) -> Result<String, Error> {
+        Err(tool_failure("the view reads no TLC registry".into()))
     }
 
     /// Returns whether the case replays committed traces.
@@ -115,6 +126,9 @@ impl Credited {
 
 const ABSENT: &Value = &Value::Null;
 
+/// The most characters of another version's line that a refusal states.
+const PIECE: usize = 100;
+
 fn words(expected: Expected) -> &'static str {
     match expected {
         Expected::Ok => "ok",
@@ -140,14 +154,19 @@ fn mismatch(reason: String) -> Error {
 /// from 1 through 65,535, or for a non-null port of another case, where a missing port counts as
 /// null; a mismatch where `expected` differs from the case's `ok` or `violation`, then where
 /// `command` differs from the view's `argv[1..]`; a mismatch for an exit status that is no integer,
-/// or zero for a violation or nonzero for a pass; the tool failure `<name>: <text>` for the view's
+/// or zero for a violation or nonzero for a pass; an error of [`RunnerView::tools_jar`] for a case with a
+/// temporal property, and the tool failure `<name> ran under the TLA+ tools jar <digest>, declared
+/// <digest>` where the result's `tools_jar` differs from it, or from null for another case; the tool
+/// failure `<name>: <text>` for the view's
 /// [`Error::Value`] at `inputs`, and a tool failure for `inputs` other than the SHA-256 of each text
 /// by its name; for a shard, a tool failure for a link at the case's directory, an input or
 /// `quint.log`; the tool failure `<name> retains no <file>: <words>` for a failed read of an input,
 /// and a tool failure for bytes other than its text; the mismatch `<name>: raw evidence refused:
 /// <words>` for a failed read of `quint.log`, and for the view's [`Error::Runtime`] or [`Error::Os`]
-/// at `judge`; a mismatch for a fact unequal, by [`equal`], to the result's member of its name; and
-/// the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
+/// at `judge`; for a case with a temporal property, the tool failure `<name>: quint.log holds <line>,
+/// declared <banner>` for the first line that holds [`BANNER`] and is another than the declared one,
+/// stated from [`BANNER`] on in at most [`PIECE`] characters, or for a log with no such line; a mismatch for a fact unequal, by [`equal`], to the result's member of its name;
+/// and the tool failure `malformed evidence: <name> records <seconds> seconds, ...` for seconds
 /// [`finite`] refuses. Invalid UTF-8 in `quint.log` yields [`Error::Value`], and so do a path
 /// containing a NUL and a name of `inputs` that is no relative path of plain names. A failed
 /// reservation of a read's buffer is [`Error::Os`] of kind [`io::ErrorKind::OutOfMemory`] with no
@@ -217,6 +236,19 @@ pub fn common_checks(
             declared.repr()
         )));
     }
+    // The member names the jar that the runner chose. The banner in the case's log is what the TLC that ran
+    // printed, and it is held below.
+    let declared_jar = fields.temporal().map(|_| view.tools_jar()).transpose()?;
+    let jar = declared_jar
+        .as_ref()
+        .map_or(Value::Null, |jar| Value::String(jar.sha256.as_str().into()));
+    if !equal(member("tools_jar"), &jar) {
+        return Err(tool_failure(format!(
+            "{name} ran under the TLA+ tools jar {}, declared {}",
+            repr(member("tools_jar")),
+            repr(&jar)
+        )));
+    }
     let texts = view.inputs(case).map_err(|error| match error {
         Error::Value(text) => tool_failure(format!("{name}: {text}")),
         other => other,
@@ -274,6 +306,22 @@ pub fn common_checks(
         Err(error @ (Error::Runtime(_) | Error::Os(_))) => return Err(refused(&error)),
         Err(error) => return Err(error),
     };
+    if let Some(jar) = &declared_jar {
+        let mut lines = log.lines().filter(|line| line.contains(BANNER)).peekable();
+        let named = lines.peek().is_some();
+        let other = lines.find(|line| *line != jar.banner);
+        if !named || other.is_some() {
+            let found = other.map_or("no line of a TLC version".to_owned(), |line| {
+                let from = line.find(BANNER).unwrap_or_default();
+                let piece: String = line[from..].chars().take(PIECE).collect();
+                Text::from(piece).repr().to_string()
+            });
+            return Err(tool_failure(format!(
+                "{name}: quint.log holds {found}, declared {}",
+                Text::from(jar.banner.as_str()).repr()
+            )));
+        }
+    }
     let digest = hexdigest(log.as_bytes());
     if facts
         .iter()

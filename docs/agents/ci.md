@@ -220,6 +220,25 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
+   The three of the tools crate make no probe. Their helper
+   `Lane::over_mount` of `crates/kestrike-tools/tests/rust_lane/mod.rs`
+   starts the lane under `unshare` with those words and
+   `--propagation unchanged`, behind a wrapper that binds a directory,
+   with `mount` by name, at or below the tree the lane removes, and
+   ends at 77 where that mount fails. Once the bind stands, the wrapper
+   writes a mark through a descriptor that it closes before it starts
+   the lane, so no process of the lane inherits a descriptor of the
+   mark. Where the wrapper has no number for that descriptor, or cannot
+   write the mark or close the descriptor, it ends at 97 and starts no
+   lane. `Lane::mount_kept` reads the finished run by that mark and
+   starts no second `unshare`. The mark shows that the bind stood and
+   that the wrapper wrote it, not that the lane started. Behind the
+   mark the case judges the run whole, also where the lane's command
+   did not start: an exit of 1, the lane's failure file and the entry
+   beyond the mount. A run without the mark takes the `not run` path
+   where it ended at 77 or at 1, the status of `unshare`'s own failure,
+   which is also the lane's own exit. Any other end without the mark
+   fails the case.
    Five of the listed cases, the four of `bind::fuse_base_tests` and
    `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
    of `bind::equated_names_tests`, mount a
@@ -284,7 +303,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 55 ignored commands a cell starts
+   `command_unit_test!`: they hold the 65 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -322,22 +341,30 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits. The path of a documentation step is
+   it reads as no path, and its limits. Two decisions of 2027-01-01 replace
+   limits of that entry: the one on
+   [a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+   and the one on
+   [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md).
+   The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
-   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
+   to its word `cargo`, then `test`, any plain words, `--doc` and words to the line's
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
-   check judges the paths left after its comment and `--skip` rules as the
-   sentence ahead of this one states, so a step of the kernel package that
+   check judges the paths left after its comment and `--skip` rules by the
+   package and the targets of their command, so a step of the kernel package that
    writes out a path of `host` or `storage` as its filter in another form is
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-   state that form, the one of a list's entry and their limits. The check reads
-   the script as it is written: it sees no path that Bash builds by an expansion
-   or out of quoted parts, as `{host,storage}::`.
+   state that form, the one of a list's entry and their limits. The first of
+   the two decisions of 2027-01-01 replaces the limit on an array in the
+   command's place. The check reads
+   the script as it is written: it sees no path that Bash builds by an expansion,
+   as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -448,16 +475,11 @@ Pull requests and pushes to `main` run, in dependency order:
    none, are its
    first commands that compile
    and link the test binaries, every one of them on a runner whose
-   target directory holds none. The steps have deadlines of 12, 18, 24, 15,
-   18, 24, 24 and 25
-   minutes and write `build-worker.txt`, `build-net.txt`,
+   target directory holds none. The steps have the deadlines that the
+   record below states and write `build-worker.txt`, `build-net.txt`,
    `build-failover.txt`, `build-storage.txt`, `build-cell.txt`, `build-library.txt`,
    `build-tools-library.txt` and
-   `build.txt` in the evidence. Each deadline is the least whole minute
-   that holds 1.8 times the step's build in the record of 2026-12-30
-   below; the lane's
-   deadlines stand
-   124 minutes above the workflow's step of 303, and the job holds 323. The two listings behind them name
+   `build.txt` in the evidence. The two listings behind them name
    the same selection, so Cargo compiles no crate in them.
    Cargo names a library's test target by `--lib` alone, which takes
    every member's, and a selection of one package gives the kernel
@@ -638,9 +660,8 @@ Pull requests and pushes to `main` run, in dependency order:
    three times its run, and that of clippy, 39 minutes, is the least whole minute that
    holds twice its run. With them and with the deadlines of the steps
    behind the suite, which the end of this item states, the lane's
-   deadlines stand 124 minutes
-   above the workflow's step of 303, as the paragraph on
-   the sum below states.
+   deadlines fill the workflow's step, as the paragraph on the sum below
+   states.
    Each of the six listings
    of `same_features` has 5 seconds: in the lane's frame the three over
    every edge took at most one second each, and on an aarch64 host of 32
@@ -741,40 +762,34 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 427 minutes, 124 minutes above the
-   workflow's 303-minute step. Ten Git reads of the lane's commit, each of up
-   to 60 seconds, stand outside that sum. The job holds
-   323. The workflow's file stays as it is while the workflow is switched
-   off. So the workflow's `timeout` stands behind every deadline of the
-   lane no longer: a run whose every step went to its deadline would be
-   ended by the workflow ahead of the last ones. The row judge holds the
-   same 303 minutes a second time, and it runs while the workflow is
-   switched off: the recipe of `bash scripts/tool.sh verify-receipts row`
-   for a row of the workspace lane (`RECIPE` of
+   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
+   lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
+   fill the workflow's 453-minute step. The job holds 473. The sum counts the
+   steps' own deadlines alone. A step's clock starts behind the launcher's
+   build and its wait for a lock, and the lane's work between its steps has no
+   deadline, so where these take more than the margin, the workflow's
+   `timeout` ends a run ahead of a step's own deadline. The
+   row judge states the same limit a second time, and it runs while the
+   workflow is switched off: the recipe of
+   `bash scripts/tool.sh verify-receipts row` for a row of the workspace
+   lane (`RECIPE` of
    `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) starts
-   the lane under `timeout --kill-after=60s 303m` where `EVIDENCE` names
-   no stored run of the lane, as [The row judge](#the-row-judge) states. A row run
-   whose every step went to its deadline is ended by that limit ahead of
-   the last ones as well, and reads as a timeout. The lane's self-test,
+   the lane under that `timeout` where `EVIDENCE` names no stored run of
+   the lane, as [The row judge](#the-row-judge) states. The lane's
+   self-test,
    `the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_the_census_and_the_contract`
    of `crates/kestrike-tools/tests/rust_lane_text.rs`, counts the
-   deadlines and holds the sentence above, the one such sentence of this
-   guide, to its count:
-   the sum, the minutes of that sum above the workflow's step, and the
-   step. A deadline whose move changes the sum without that sentence
-   fails the case, and
-   so does a workflow step that moves without it. Until 2026-12-26 the
-   case also held five minutes of margin between the sum and the step;
-   it holds none now. When the workflow is switched on again, its step
-   takes the 124 minutes that the sentence states, and five more where
-   the margin is kept, and the job's `timeout-minutes` moves with the
-   step: the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
-   holds the job ten minutes above the budgets of its steps. The row
-   judge's recipe moves in the same change: a case of the verifier holds
-   its two commands to the workflow's, word for word, and
-   `verification/invariants/project.yaml` states the limit of 303
-   minutes among the row judge's premises. The workflow's file and the
-   verifier's sources are frozen paths, so the three move by that
+   deadlines and the Git reads in the script and holds four texts to the
+   count: the sentence above, the one such sentence of this guide, the
+   workflow's step, and the limit that `verification/invariants/project.yaml`
+   and the claim beside it state among the row judge's premises. It asks
+   for five minutes of margin at the least. A deadline whose move changes
+   the sum fails the case until these texts move with it. A case of the
+   verifier holds the row judge's two commands to the workflow's, word for
+   word, and the case `every_lane_keeps_its_prerequisite_and_run_deadlines`
+   holds the job ten minutes above the budgets of its steps. The lane's
+   script, the workflow's file, the project file and the verifier's
+   sources are frozen paths of a verification ledger, so they move by that
    route.
 
    The `build` step runs with `--message-format=json-render-diagnostics`,
@@ -828,7 +843,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and in each other lane whose suite it runs. The probe of the suite's
    hold runs in `suite_hold` under its 30 seconds and through no
    `step`, so a job's log holds no line for that half minute of the
-   lane's 427 minutes of deadlines. The TLC run and a Kani batch are no steps either,
+   lane's 435 minutes of deadlines. The TLC run and a Kani batch are no steps either,
    since their exit statuses are the judges' to read, and their lanes
    write the same line behind each: `tlc` beside the limit the tool
    check and the identity left the run, and `kani-1`, `kani-2` and on
@@ -898,7 +913,7 @@ Pull requests and pushes to `main` run, in dependency order:
    of 5.1 GiB resident in its largest process. Its 10 minutes held
    twice that until 2026-12-26; the record of the steps behind the
    suite, at the end of this item, states the step's run in the lane's
-   present frame and its 12 minutes.
+   present frame and its deadline.
 
    The lab step follows the contract case. Its first two commands, the
    steps `lab-clippy` and `lab-test`, run `clippy --all-targets` and
@@ -1034,42 +1049,37 @@ Pull requests and pushes to `main` run, in dependency order:
    behind the lab cfg: a record that comes to cite one finds no
    outcome of it there. An artifact in the step's target directory is a lab
    build: it stays on the host that built it, and no release command
-   reads that directory. In a hand run from an empty target directory
-   at two Cargo jobs, in a cgroup with a runner service's four-CPU
-   quota and 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16
-   CPUs), `lab-clippy` took 24 seconds and `lab-test` 65; they have 1
-   and 3 minutes. Those two figures and the figures of `fmt`, `check`
-   and `tool`, whose deadlines gave the step its five minutes, are an
-   aarch64 host's, and neither x64 runner class of the lane is
-   measured. The `took` lines of the first `workspace` job on each
-   class are the figures these five deadlines are judged by: a step
-   whose run there stands under the multiple its deadline is stated
-   to hold is rebalanced inside the lane's 427 minutes of deadlines.
+   reads that directory. The figures of the lab step below and those
+   of `fmt`, `check` and `tool` are an aarch64 host's, and neither x64
+   runner class of the lane is measured. The `took` lines of the first
+   `workspace` job on each class are the figures these deadlines are
+   judged by: a step whose run there stands under the multiple its
+   deadline is stated to hold is rebalanced inside the lane's 435
+   minutes of deadlines.
 
-   The steps behind the suite have a record in the lane's present
-   frame. On 2026-12-26, on an aarch64 host of 32 CPUs, at two Cargo
-   jobs in a cgroup with a four-CPU quota, a 16 GiB memory maximum and
-   no swap, with the install under a prefix of its own, `contract` took
-   369 s, `lab-clippy` 27 s, `lab-test` 95 s, `lab-doc` 89 s and
-   `lab-owner` 72 s. The figure of `contract` is of a run of the lane,
-   behind its suite and from an empty directory of the contract case.
-   The four others are of one run by hand of the lab step's commands,
-   in the lane's order and from an empty directory of the lab step, on
-   the tree of `main`'s commit `75a27b07c2`, each command outside the
-   lane's `deadline`. In that run by hand the start of the owner binary
-   took under 1 s and each of the three refused builds at most 3 s; in
-   the run of the lane `measure` took 43 s, `lab-clippy` 27 s and
-   `lab-test` 93 s. `lab-doc` names the kernel crate's package, so
-   Cargo compiles that crate's development dependencies and the kernel
-   library again ahead of the cases, 50 units in that run, and
-   `lab-owner` compiles the kernel library once more. `contract` has 12
-   minutes and `lab-doc` 3, each the least whole minute that holds 1.8
-   times the step's run. `lab-owner` has 3 minutes, which hold twice
-   its build and at most three times it. `lab-clippy` and `lab-test`
-   keep 1 and 3 minutes, which hold 2.2 and 1.89 times their runs,
-   `measure` keeps its 2 minutes, and each of the four steps behind
-   `lab-owner` keeps its minute. Until that day `contract` had 10
-   minutes, `lab-doc` 1 and `lab-owner` 2. Two
+   <!-- figures: tool-time -->
+   The steps behind the suite have a record of one run of the lane. On
+   2026-12-31, on an aarch64 host of 32 CPUs, at two Cargo jobs and
+   under no quota, with the install under a prefix of its own,
+   `contract` took 470 s, `lab-clippy` 32 s, `lab-test` 151 s,
+   `lab-doc` 121 s and `lab-owner` 121 s. The run was on `main`'s commit
+   `256ac8b238`, `contract` behind the suite and from an empty directory
+   of the contract case, and the lab step from an empty directory of its
+   own. The start of the owner binary took under 1 s and each of the
+   three refused builds 20 s at most. `lab-doc` names the kernel crate's
+   package, so Cargo compiles that crate's development dependencies and
+   the kernel library again ahead of the cases, and `lab-owner` compiles
+   the kernel library once more. So each of the five steps grows with
+   that library: five days earlier the same steps took 369 s, 27 s,
+   95 s, 89 s and 72 s. `contract` has 15 minutes, `lab-test` 5 and
+   `lab-doc` 4, each the least whole minute that holds 1.8 times the
+   step's run. `lab-owner` has 5 minutes, the least whole minute that
+   holds twice its build. `lab-clippy` keeps its minute, which holds 1.87
+   times its run, `measure` keeps its 2 minutes, and each of the four
+   steps behind `lab-owner` keeps its minute. Until that day `contract`
+   had 12 minutes and `lab-test`, `lab-doc` and `lab-owner` 3 each, and
+   on a second host of that kind the lane ended red at the 3 minutes of
+   `lab-test`, with `contract` at 648 s and `lab-clippy` at 45 s. Two
    cases of `crates/kestrike-tools/tests/rust_lane_text.rs` read the
    sentence of the five figures, the one such sentence of this guide:
    `the_deadlines_of_the_contract_case_and_of_the_lab_step_s_first_three_commands_hold_from_1_8_to_3_times_their_recorded_runs`
@@ -1077,6 +1087,7 @@ Pull requests and pushes to `main` run, in dependency order:
    `lab-doc` to the figures, and
    `the_suite_s_watchdog_holds_the_multiple_it_reaches_and_the_owner_binary_s_lab_build_two_to_three_times_their_recorded_runs`
    that of `lab-owner`.
+
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace, reusing its target cache on the same registration, and
    `fuzz-smoke` after preflight.
@@ -1113,8 +1124,9 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
   the call keeps. One without an attribute, in a test-only file, gains
   `#[cfg(test)]` on its call.
 - No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
-  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
-  the declaring file or a file at or below the module.
+  `verification/invariants/`, `verification/checkpoint-recovery/` and
+  `verification/recovery-and-handoff/`, covers the declaring file or a file at
+  or below the module.
 - No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
   string, the path by which the test listings name the module or a module or
   test below it. Neither check below judges this; search as with
@@ -1137,7 +1149,8 @@ every other macro whose tokens hold a `mod`, in its definition or in a call.
 `select-tests check` reads a `mod` at a file's top level, in an inline module
 and in such a call, and refuses each other one, in a function's body or a block as
 well, a use of the name `test_module` for anything else, a `#[path]` that leads
-into `net` from outside it or into `src` itself, and a root macro in another
+into `failover`, `host`, `net`, `storage` or a tree of `cell_unit` from outside
+that tree or into `src` itself, and a root macro in another
 form than the three that the crate's roots hold. It also holds the `unit_test!` of
 `crates/kestrike/src/mod.rs`: the file has one, which passes every token to
 `library_unit_test!`, ahead of each module and call of the file, and no root names
@@ -1308,6 +1321,11 @@ switch in the shared queue. Use the full gate for any doubt about the
 files, the profile or a worker. Keep the review, scan, hold, source push
 and publication rules for both gates.
 
+[Publishing first](#publishing-first) is the wider form: a ten-minute
+check before publication, the full gate behind it, and a revert on a
+failure. It replaces the short gate for each class that the build lead
+enables there.
+
 #### Choosing the gate
 
 A short batch has one to eight clean two-parent merges. Check each merge
@@ -1459,7 +1477,7 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::device::spdk::withheld_tests::the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once` |
 | `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
-| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
+| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own top
 directory, or to call `oracle::guard_tests::workspace`. Follow each
@@ -1585,13 +1603,15 @@ Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-
   its open issue from before the run. Check the complete first run of
   the command. The named case must be its only failure. If any other
   case or step failed, or the log is incomplete, keep the hold.
-  Repeat only the failing command once, alone on the same commit with
-  the same inputs. Keep both results. If it passes, the build lead
-  and hold owner can clear this failure. Count the full gate as passed
-  only when all its other commands pass too. With no prior issue or
-  a second failure, keep
-  the hold for a repair and its full pass. Assign an owner within an
-  hour of a case's third failure in a day.
+  The driver repeats the failing command at once and asks nobody first.
+  Repeat it once, alone on the same commit with the same inputs. Use the
+  same worker while it is healthy, since its build is there. Keep both
+  results. If it passes, the driver records the case, its issue and both
+  logs in the shared queue, and that record clears this failure. Count
+  the full gate as passed only when all its other commands pass too. With
+  no prior issue or a second failure, keep the hold for a repair and its
+  full pass. Assign an owner within an hour of a case's third failure in
+  a day.
 - For a proven host fault, the build lead and hold owner record the
   cause and the correction. Assign a healthy worker to the original
   reservation and repeat the full gate with the same inputs. Only
@@ -1607,6 +1627,174 @@ failures or holds and fewer than three pending. Advance
 [the verified branch](#the-verified-branch) in order through full passes.
 A repair can cover a failed batch only with that recorded resolution.
 A later pass alone cannot clear an earlier failure or a gap.
+
+#### Publishing first
+
+Publish a batch behind the quick check and run the full gate on the
+published tip. A batch takes the full gate first when it changes any of
+these:
+
+- a frozen path
+- a rule or program that controls a gate, the push lock, the publisher's
+  choice of branch or the advance of `verified`, and every file under
+  `.github/`
+- a file in the GenMC row of
+  [the table of readers](#sources-read-from-another-crate), whose own run
+  neither gate holds
+- a file whose check lets it move only forward and so refuses a plain
+  revert: [the landed format table](#the-landed-format-table),
+  `verification/measurement/revisions.json`, `verification/ledgers.txt`, and
+  `contract.json` and `status_contract.json` under
+  `crates/kestrike/src/failover/report/`
+- a class that the build lead has not enabled
+
+There are two classes: the sources under `crates/kestrike/src/storage/` and
+`crates/kestrike/src/failover/`, and every other path. The table of classes
+by path, the search for readers, and the limits on deletions, renames and
+binaries belong to the short gate and do not apply here. The full gate runs
+each deferred reader minutes later, and a failure is reverted.
+
+**The quick check** runs on the exact tip to be published:
+
+- the [checks of each merge](#a-landing-gate-outside-the-workflow) and the
+  batch check for Python
+- the `comment-policy` script commands, `rustfmt`, the atomic-site census
+  and the Verus trust inventory
+- Clippy on all targets of the workspace
+- the filters under [Running the checks](#running-the-checks) and
+  [Whole-tree scans](#whole-tree-scans)
+- for a batch that changes `crates/kestrike-tools/`, the tests of the
+  changed modules there
+
+The author's own run of the changed modules' tests on the reviewed head
+stays required. Hold the quick check to ten minutes from its start to its
+result. When the median of the last twenty runs is above that, speed up its
+slowest command or move it behind publication. The checks of each merge, the
+`comment-policy` commands and Clippy never move. After a move, take both
+classes back to the full gate first until the seven-day record below stands
+for the smaller check.
+
+**Before the switch,** the build lead records all of these in the shared
+queue, for each class on its own:
+
+- Ten quick checks on gate hosts, with a median of ten minutes or less.
+- Every full gate failure of the last seven days, as a failure by chance or
+  a real one. For each real one, state whether the quick check refuses the
+  same tree. Fewer than one batch in fifty had a real failure that the
+  quick check passes.
+- One rehearsal of the [revert](#reverting-a-failed-batch) on a scratch
+  branch, from the failure to the passing quick check.
+- Every reader that builds or deploys from this repository takes `verified`
+  and not `main`.
+
+Take a class back to the full gate first when more than two of its last
+hundred batches were reverted. Keep it there until the cause is repaired.
+
+The reservation of a full worker, the locked push and the limit of three
+pending results under
+[Publishing and catching up](#publishing-and-catching-up) hold here too.
+
+#### Reverting a failed batch
+
+This replaces the hold for a repair when a batch that was published first
+fails its full gate. The driver does it and waits for nobody.
+
+1. Stop ordinary pushes and keep the first record.
+2. If the only failure is a known intermittent test, repeat it as
+   [above](#publishing-and-catching-up). On a pass, resume pushes and stop
+   here. On a second failure, go to step 4.
+3. For any other failure, repeat each failed command once, alone. If they
+   all pass, open an issue for each failed case that has none and run the
+   full gate again on the same tip. The batch counts as pending again and
+   pushes resume. A pass of that gate is the recorded resolution of the
+   first failure. If it fails on any case, go to step 4.
+4. Run the failing command on the base of the batch and on each of its
+   merges, side by side on the free hosts. If the base fails through a merge
+   that is already being reverted, link that record and open no new hold. If
+   it fails for another reason, the batch is not the cause: keep the hold and
+   find the cause as [above](#publishing-and-catching-up). Otherwise the
+   first merge that fails is the one to revert. If none is named in fifteen
+   minutes, revert every merge of the batch.
+
+   One run settles nothing for a case that was known as intermittent or has
+   passed once on this tip. Run its command on the base as many times as on
+   all the merges together. If the base fails once, the batch is not the
+   cause. If no merge is named, revert nothing and start reproduction. Keep
+   the hold until a repair of the case has its full pass, which is the
+   recorded resolution.
+5. On the tip of `main` run `git revert -m 1` on the merge, and on each later
+   merge that depends on it, newest first. If a revert conflicts, start again
+   from the tip and revert every merge down to the faulty one, newest first.
+   That gives back the tree from before it. The driver then lands the good
+   merges among them again, by reverting their reverts in the next batch.
+   Where any merge to revert changes a frozen path or a file that moves only
+   forward, revert nothing. Keep the hold and repair the fault in a reviewed
+   change, and leave a frozen path to
+   [its own route](../DECISIONS.md#guidance).
+   If any proposed revert would remove a stored chaos run or one of its
+   receipts, revert nothing. Keep the hold and repair the fault without
+   removing the evidence. Reverting a merge does not grant
+   [permission to retire a run](chaos.md#when-the-receipts-of-record-are-made-again).
+6. Run the quick check and the command that failed on the reverted tip.
+   Two of its checks ask for a record of what the revert takes back. Put
+   each into the revert's own commit:
+   - `verify-receipts admit` refuses an invariant that goes back to its
+     earlier text. Add one [intake row](#intake) for each record it names, as
+     `contract-change-<record>-back-to-its-earlier-text`, with the
+     `property_action` `none` and the failed gate as the reason. Put an
+     ordinal behind the name where the register holds it already.
+   - The scan for weakened tests names a change that only undoes the
+     reverted merge. Add its `Weakens-Test` line to the commit message.
+
+   Also run each check that [Source pushes](#source-pushes) selects for the
+   files that the revert changes. Publish the tip ahead of the queue through
+   the push lock. It needs no review, since it only takes reviewed changes
+   back.
+
+   If a check still refuses the revert, or the failed command fails on the
+   reverted tip, publish nothing. Keep the hold and repair the fault in a
+   reviewed change. Here and in step 5, the full pass of that repair is the
+   recorded resolution for the failed batch and for each tip on top of it
+   that failed on the same fault. Where a check refused the revert because a
+   file moves only forward, add that file to the list under
+   [Publishing first](#publishing-first).
+7. Resume ordinary pushes once the revert is on `main`. Stop the full gates
+   still running on tips between the faulty merge and the revert, since each
+   holds the fault. Run the full gate on the revert's tip. Its pass is the
+   recorded resolution for the failed batch and for each tip between the
+   faulty merge and the revert, whether its gate failed on that fault or you
+   stopped it. `verified` moves to the revert's tip.
+8. Tell the author. To land the change again, branch from `main`, revert the
+   revert and add the repair in a new pull request. Merging the old branch
+   again brings nothing back, since its commits are in the history of `main`.
+   That pull request takes the full gate first.
+
+#### The runs behind a failed batch
+
+Each batch is built on the proposed tip of the batch ahead. A failure
+ahead spoils the runs behind it only when a change in the failed batch
+caused it. When a full gate, a short gate or a quick check fails before
+publication, publish nothing from that batch or behind it. Let the runs
+behind it go on, and take the step that fits the cause:
+
+- **A known intermittent test** is the only failure. Repeat it as above.
+  New batches may start behind it meanwhile. If it passes, publish the
+  batches in order as their own gates pass.
+- **A proven host fault** caused the failure. Repeat the gate on a healthy
+  worker as above. New batches may start behind it meanwhile. After it
+  passes, publish the batches in order as their own gates pass.
+- **A change in the batch** caused the failure. Stop the runs behind it
+  and discard their results. Rebuild those batches without the change and
+  its dependents.
+- **The cause is not known yet.** Start reproduction under
+  [the lane evidence rules](#lane-evidence-and-flaky-tests), keep the
+  runs and start no new batch behind them. If a rebuilt batch or the
+  reproduction needs a host and none is free, stop the run furthest back.
+
+Use a kept result only when every base, head, merge commit, tree, profile
+and required input in the chain is the one reserved for that run. A pass
+further back does not clear the failure ahead. The exception for an
+[independent batch](#lane-evidence-and-flaky-tests) stays as it is.
 
 ### The verified branch
 
@@ -1626,7 +1814,7 @@ command. Check both results in the original record. Require the
 complete first log of that command to show only the named case failed.
 Every other command must have passed on its first run. In the publication log,
 link that record to the case, its issue open before the run and the
-clearance by the build lead and hold owner. Missing evidence or an
+driver's record of the repeat. Missing evidence or an
 unresolved hold keeps `verified` in place.
 
 Advance only by fast-forward to that batch tip on the first-parent history
@@ -2811,7 +2999,9 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  pins. Its Node.js is one archive for x86-64 and one for AArch64, and its JDK
+  is the x86-64 one, so this lane runs on x86-64 alone, while `long-run`, which
+  starts Quint without the JDK, runs on both. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
   the install. It first fails where the cache entry's name is not 12 lowercase
@@ -2826,7 +3016,11 @@ when the step's test selection or the nightly pin changes.
   runner as `TLA_TOOLS_JAR`, which starts each case with a temporal property
   under it ([quint/README.md](../../quint/README.md)). Where that cache entry is
   absent or differs, its install takes `GH_TOKEN`. The step's output is the
-  evidence's `tlctools.txt`, and the identity record does not name the jar.
+  evidence's `tlctools.txt`. The identity record does not name the jar: the
+  result of each temporal case holds the digest of the run's own copy, and its
+  `quint.log` the line in which the jar's TLC names its version. The judge holds
+  both to the declaration. The copy stands in the run's output, and the receipt
+  binds `verification/tlc/expected.json`.
   `bash scripts/tool.sh quint-check` runs all families through the
   Rust runner. Ahead of it a single run and the first shard start
   `quint-check compiled`, which makes the TLA+ texts that Quint wrote under
@@ -3036,7 +3230,7 @@ when the step's test selection or the nightly pin changes.
   journal command to two blocks, both of which a load can leave late, which took
   8,996 case-seconds at eight workers beside other runs on that host under the same
   versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
-  distinct states each. The family has 276 cases since. The 26 of
+  distinct states each. The family has 280 cases since. The 26 of
   `quint/attempt.qnt` took 967 seconds in a run with nothing beside it, 76 of them in
   the nine of a joined write. An earlier run, whose load left one block late at most,
   took 1,943 seconds for the twelve cases of the close of admission, 753 and 746 for
@@ -3796,7 +3990,15 @@ row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
 envelope but for `eni` and the network function of `devices`, and the two
 aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
-`supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
+`supported`. The platform owner is the lead whose session is to run a row's
+profiles. The mark shows no pass: the lane refuses a profile on an unsupported
+row ahead of its build, so the mark opens the runs, and each credit rests on the
+receipts of its own run. The owner sets it once at least one profile `runs` on
+the row and every field of the envelope is filled: what a host shows is read from
+a host of its instance type, and each authority and each disposable resource is
+named by the one who may grant it. A second reader who took none of those
+readings has compared the row with them. The change that sets the mark names what
+stays `pending`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 `cpu family` and `model` on x86_64), which the host must report exactly. Each
 profile names a disposition on every row: `runs`, `pending` while the
@@ -3822,7 +4024,16 @@ owner-side case, which drives a lab build of the owner program by its words and
 binds and releases its volume itself, and the second sends its kill inside the
 case, outside the lane's kill custody. The lane credits neither until the
 platform owner has ruled the rows and, with them, the custody of a device
-holder outside the case's process group. A profile credits only on a row where
+holder outside the case's process group. A profile that moves its kill
+under the lane's kill custody declares `kill` for the role, and the manifest
+check refuses that role until the table `KILL_PARKS` of
+`crates/kestrike-tools/src/hardware_lane/manifest.rs` holds a row for its
+case: a row takes a case whose every park behind a stop that is not shown
+goes through `hold` or `hold_once` of
+`crates/kestrike/src/storage/device/spdk/connect.rs`, and for a case that
+parks in another way the same change adds that kind of park to the check
+with the condition that makes the kill safe.
+A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. `judge`
@@ -4217,8 +4428,11 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the lead of the package's ticket sets them, with the
-reason in the package. The catalog's
+Packages share the budgets, and each stays null until the lead of a ticket that
+needs a value sets it in a reviewed change of the catalog, with the reason in a
+decision entry, as [the decision record](../DECISIONS.md) directs. A value that
+the lead sets serves the packages and does not by itself lift the readiness gate
+on budgets; what lifts that gate stands in its `lifts_when`. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -5848,7 +6062,10 @@ refuses one whose command it does not read, as the entry of 2026-12-21 on
 commands it reads, what it reads as no path, and its limits, with the two
 readings of a documentation case replaced by the
 [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-of 2026-12-31,
+of 2026-12-31, and limits of both replaced by the decisions of 2027-01-01 on
+[a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+and on
+[a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md),
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook
@@ -6106,7 +6323,10 @@ and the receipt step. `row` reads the record once and holds the judged
 receipt to the digest of those bytes: a receipt that binds no digest of
 the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
-can write, a plain `/tmp` among them, is exit 2. Every run, one on a stored
+can write, a plain `/tmp` among them, is exit 2. A checkout whose sparse
+patterns leave a tracked file out is exit 2 ahead of any copy: the index marks
+such a file as skipped, and the command's opening comparison refuses an entry
+that is no plain tracked file. Every run, one on a stored
 lane run among them, stages the files of the admission's census under
 `TMPDIR`, or `/tmp` where it names none: a `TMPDIR` inside the tree, its
 Git directories or the evidence, or one at or under a directory that
@@ -6131,7 +6351,9 @@ that reaches the command from its read of `HEAD`'s commit on, which stands
 ahead of every read of the checkout's files: a run that a signal
 interrupts there is an incomplete one, but for a signal that
 ends a Git child of an opening read or of a scratch copy, or that the
-admission's census takes, which is exit 2; where its closing
+admission's census takes, which is exit 2; a signal of a terminal that also
+ends the Git of the comparison of a plan's copy leaves the run an incomplete
+one, at exit 3, whose receipt says so; where its closing
 comparison of the checkout then
 fails, as under a signal that also ends that comparison's Git, it is exit
 3 still and writes no receipt. Ahead of that point a signal ends the
@@ -6143,7 +6365,8 @@ another user owns or can write is exit 2, and so is a receipt whose
 directory, at the run's end, no longer stands where the run checked it: a
 directory that was moved, with a link left at its old name, takes no
 receipt. A receipt's `run` names the judged commit, says in `evidence`
-whether the judged lane run was `stored` or one from a `clean-tree`, and
+whether the judged lane run was `stored` or one from a `clean-tree`, or
+`none` where a signal ended the run ahead of that judgment, and
 holds in `lane_receipt_sha256` the digest of the lane's saved receipt as the
 judgment read it, `null` where it read none. Its `key` has no member for the
 three, and its detail names the commit for a credited row and a surviving
@@ -6208,7 +6431,9 @@ judged commit's workspace, or that `scripts/test-inventory.json` does
 not list for the package, or lists for another as well, is exit 2. A run
 of exact tests, stored or live, reads those targets in a scratch copy of
 `HEAD`, so it needs `cargo` on the search path and a `TMPDIR` as a run
-from a clean tree does. The mutant
+from a clean tree does. That copy is held to the commit, its `HEAD` and each file
+that the commit lists, behind the reading, as a lane's copy is behind the last child
+ahead of the lane's receipt: a copy that departs from it is exit 2. The mutant
 run takes a test by its package and target, the library as `lib` or an
 integration test of the package: a target of another kind, a binary's
 among them, is exit 2 ahead of the lane's judgment. A record's test is
@@ -6224,18 +6449,27 @@ of one below it is, one at whose name, or at whose worktree's, another entry sta
 than the directory that the run made, as where a child moved it and left a
 link, and one that it cannot read to tell. The last three hold as well of
 the directory that Git keeps for the copy's worktree in the checkout's own,
-which Git's removal empties too. A run the
+which Git's removal empties too, and a copy stays where one of the two files
+that join the worktree to that directory, its `.git` and the directory's
+`gitdir`, leads elsewhere. The run asks behind the copy's making, ahead of its
+first use, behind each child and ahead of the removal. A run the
 system kills leaves `verify-receipts-row-*` under `TMPDIR` as well.
 `git worktree remove --force --force <directory>/tree` and the directory's
 removal clear each of these copies, and neither looks at what it takes: run
 them once no process writes there, nothing is mounted in the copy or in that
-directory of Git's, and the three directories are the ones that were made. The
-refusal names the first entry that it met, and there can be more. A bind
+directory of Git's, the three directories are the ones that were made, and the
+worktree's `.git` and that directory's `gitdir` lead to each other. The
+refusal names the first entry that it met, and there can be more. For a copy
+whose `.git` or `gitdir` leads elsewhere the refusal names that file and the
+path that it holds, and no removal: the run asked Git for none and made none,
+so find out who wrote the file ahead of any removal by hand. A bind
 mount of the copy's own file system below one of these directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
 the copy can stay behind in part. A copy stays too where the Cargo that reads
-its configuration was not seen to end, or a process still held that Cargo's
-output open when the time of the reading was over.
+its configuration was not seen to end, or its output was not read to the end,
+which it reaches once no process holds it: a process still held it when the time
+of the reading was over, it passed the bound of the reading, or the reading
+failed.
 
 A row of the Loom lane names its module and selects one record of that
 module, or exact tests of the library that holds the module as
@@ -6359,6 +6593,12 @@ For the `quint` lane the command judges a record from a stored lane run alone, w
 Keep the reviewed head when only `main` advances. Update the source branch
 for a fix, a dependency, a conflict or an explicit base or stack requirement.
 Combine updates that can wait for the same push.
+
+Once a head has its required read and no open blocker, do not push a fix
+for a suggestion alone. The push changes the head and starts its reviews
+again. List the suggestion under "Review remainder" in the pull request's
+description, as [Landing](../DECISIONS.md#landing) directs. Include the fix
+when a blocker, a conflict or a failed check needs a push anyway.
 
 A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
 before pushing when it runs the required command on the same tip with the
@@ -7210,7 +7450,7 @@ require:
   prints
   `pre-push-checks: cargo: the process PID has not ended 10 seconds after its SIGKILL`
   and
-  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
+  `pre-push: TIP: the worktree PATH stays, since a process of the check may still run in it; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, both are the directories that were made, and the worktree's .git and that directory's gitdir lead to each other, remove it with git worktree remove --force --force -- PATH`,
   with the command's PATH written as one word of a POSIX shell, or, for a
   path that is no UTF-8, the command and the words
   `and the worktree's path as one argument` in its place. The tool
@@ -7779,8 +8019,8 @@ refuses the push. An unavailable old tip cannot be replaced by
 `origin/main` for either comparison.
 
 The hook runs the row at a base only where `git merge-base --is-ancestor`
-reads the base as a commit of the tip's history and the base's tree holds the
-row's marker file wherever the tip's tree holds it (`chaos/ledger.json` for
+reads the base as a commit of the tip's history and the base's commit holds the
+row's marker file wherever the tip's commit holds it (`chaos/ledger.json` for
 the contract check, `crates/kestrike-tools/src/chaos_judges/mod.rs` for the
 judges' row), so the base's launcher, Cargo and build scripts start only from
 commits the pushed history holds. For any other base the hook prints the
@@ -8130,7 +8370,34 @@ or one of those trees, the push ends with exit 2 and
 `pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
 before Git's error, ahead of every scan and check.
 
-Behind the weakened-test scans and before the guard, the tool scans each
+Behind the weakened-test scans, a ref line whose range FROM..TIP changes a path
+under `docs/` runs the document-figure scan of `scan-document-figures` inside
+the tool, with the push's environment and the tool's standard error as its
+report stream. The scan compares the tip with its merge base with
+`refs/remotes/origin/main`, the base that a landing compares with, so it also
+judges pages of earlier pushes of the branch and no page that a merge of `main`
+brought. In a clone without that ref, and for a tip that shares no history with
+it, the base is FROM. A ref line with no comparison base has the tip's pages
+judged whole, with no text free. A push publishes each commit it sends, so the
+tool also judges each sent commit below the tip that changes a path under
+`docs/`, for the figures that neither its parents nor the base nor the tip holds:
+one that a commit adds and a later one takes out fails the push, and the
+cure is to rewrite the commit. A parent or the tip holds a table row only where
+it stands under the same head and behind the same introducing sentence, and a
+parent holds a figure only under the same mark. A sent commit that `refs/remotes/origin/main`
+holds is not judged, as where a clone of a fork pushes to a remote that is
+behind the fork's `main`. The tool prints
+`pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
+and `pre-push: COMMIT: tool.sh scan-document-figures --base BASE --head TIP --at COMMIT`
+before a sent commit's, each id cut to 12 characters and without `--base` where
+there is none, and makes each scan once. The scan
+prints each part it refuses and each part that passed by a mark, so a push that
+passes shows what its writer declared. Every nonzero exit is a failed check,
+named by the same command behind `scripts/`, with `--head TIP` in it and each id
+in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
+and the marks.
+
+Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
 and the tool's standard error for its refusal lines and its summary. A ref
@@ -8413,7 +8680,9 @@ worktree is the base's, the first line names the comparison in the place of
 `cargo`, and the tip's worktree is removed. The same holds, with exit 1, where a probe
 of a check fails with no signal recorded and the stop that follows fails
 too. The read of standard input, each Git read of a plan or of
-the guard, and the two scans are not interrupted; the record is acted on when each
+the guard, the two scans and the comparison of a worktree with its commit,
+with its Git children and its read of each file that the commit lists, are
+not interrupted; the record is acted on when each
 returns, also when it failed, before its result is used or a skipped scan's
 note is printed, so a tool started by hand with a
 pipe or a terminal on standard input waits for that input to end. Each Git
@@ -8471,7 +8740,7 @@ registered, and the checks' results decide the exit. A worktree that holds
 a directory of another file system than its own, as a
 mount of one below it is, is not removed: it stays whole and registered, the tool
 prints
-`pre-push: REV: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, and both are the directories that were made, remove it with git worktree remove --force --force -- PATH`,
+`pre-push: REV: the worktree PATH stays, since ENTRY stands on another file system, whose files the removal would take; once no process of a check runs in it, nothing is mounted in it or in the directory that Git keeps for it, both are the directories that were made, and the worktree's .git and that directory's gitdir lead to each other, remove it with git worktree remove --force --force -- PATH`,
 and the checks' results decide the exit here too. REV is the abbreviated id
 of the commit that the worktree holds, a tip or the base that a tip is
 compared with, and a PATH that is no UTF-8 stands as in the kept worktree's
@@ -8482,13 +8751,37 @@ moved it and left a link, stays in the same way, and the line's reason reads
 So does one that the tool cannot read to tell, with
 `since ENTRY cannot be read: ERROR`, a directory that it may not list among
 them. The same three are asked of the directory that Git keeps for the
-worktree in the repository's own, which Git's removal empties too. The line
-names the first entry that the tool met, and there can be more. A bind mount
+worktree in the repository's own, which Git's removal empties too, and the
+worktree stays as well where the file `.git` of the worktree or `gitdir` of
+that directory leads elsewhere. Its line names that file and the path that the
+file holds, says that the tool asked Git for no removal and made none itself,
+and names no command:
+`pre-push: REV: the worktree PATH stays, since ENTRY no longer joins the worktree to the directory that Git keeps for it and names NAMED; the tool asked Git for no removal and made none itself: find out who wrote that file ahead of any removal by hand`.
+That directory is asked of behind an add that failed or was stopped too, where the
+worktree holds a `.git` file. The line
+names the first entry that the tool met, with each character of its name that is
+not printable as an escape, and there can be more. A bind mount
 of the worktree's own file system below one of the two directories is not seen:
 the removal then takes the files behind it and can fail at the mount itself, so
-the worktree can stay behind in part. The tool asks the same ahead of each check
-it starts in the worktree, where nothing at one of the two names stops the check
-as well: that check does not run, and it is one of the push's failures.
+the worktree can stay behind in part. Behind a removal that Git made the tool
+removes nothing further. The tool asks the same ahead of each check
+it starts in the worktree, of a tip or of a base, where nothing at one of the two
+names stops the check as well, and on Linux it then holds the worktree to the
+commit: its `HEAD`, and each file that the commit lists, with the bytes that the
+commit stores. The tool adds each worktree with `core.sparseCheckout` off, so
+it holds each of those files also where the checkout that is pushed from is
+sparse. On another host the contract check starts with no such comparison.
+It asks the first question once more behind that comparison. Where an
+earlier check left another commit or changed one of those files, or one of them
+cannot be compared, the check does not run, and it is one of the push's failures,
+as `COMMAND: its worktree holds FILE otherwise than REV lists it by now`. So does a
+file that the checkout converts, by an attribute of its path or by a setting of
+your own such as `core.autocrlf`: the comparison starts no filter of Git's to tell.
+A tracked file of more than 1 GiB is past what the comparison reads, so no check runs
+over it either, and the line says that the worktree cannot be compared.
+A file that
+the commit does not list stops no check, and a file that a check changed and put
+back is not seen.
 A check, or `git worktree add` and what it starts, that
 reads the terminal or changes its modes stops by SIGTTIN or SIGTTOU in its
 background group, and the tool waits for it. SIGKILL cannot be caught: a
@@ -8954,13 +9247,87 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Start the tool
-  from the checkout's top: its working directory is the tree it records, and
-  its record goes under `target/reproduce` of that directory unless
+- When a test fails in CI, start reproduction on the failing commit as
+  soon as the case is known. For a case of `lab-test` or `lab-doc`, use
+  the workspace lab step described below. For any other doc test, run
+  `cargo test --locked --doc` on the same packages with the original
+  features, filters and lane settings. For other cases run
+  `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
+  directory. Finish the run before the next merge that touches the same
+  Cargo package, with three exceptions.
+
+  A known intermittent test that passed its recorded repeat under
+  [Publishing and catching up](#publishing-and-catching-up) holds no merge.
+  Its open issue holds the diagnosis, and the landing needs no
+  `reproduce-test` run for that failure.
+
+  For a batch that was [published first](#publishing-first), the steps under
+  [Reverting a failed batch](#reverting-a-failed-batch) say when pushes stop
+  and resume. Reproduction goes on beside them and holds no merge, except
+  where those steps keep the hold. This also
+  covers a case that crashed or timed out: its revert lands behind the quick
+  check and takes its full gate on the published tip.
+
+  The third exception is for an unpublished batch.
+  The driver may publish an independent batch during a `reproduce-test`
+  run only when the original harness reported the named case as failed.
+  A lab case, doc test, crash or timeout cannot use this exception.
+  All of these conditions must hold.
+
+  - The original failure was before publication. Its complete gate record
+    shows one failed case and no other failure. A gate stopped at the
+    first failure cannot qualify. The driver and an independent
+    reviewer identify the change in one unmerged pull request that explains
+    the failure. Record the failing commit, target, case, first log, cause,
+    reviewer and worker in the shared queue. Confirm that the tool started
+    on that commit with the required settings.
+    A queued request or a passing retry alone does not qualify.
+  - Hold that pull request, revisions of it and its dependents for the
+    result and the repair. The new batch excludes them and the offending
+    change. Compare the test, its fixtures and its selection with the
+    failing commit. All three must be unchanged.
+  - A fresh full gate passes on the exact new tip. Its first run executes
+    and passes the same case in the same target with the same build and
+    test settings. Record that evidence for each batch that uses this
+    exception. No short gate or isolated retry qualifies.
+
+  Keep every other publication hold. Uncertain causes, intermittent failures
+  without that recorded pass and incomplete records still require the result
+  before the next merge that touches the package. If the case fails on a
+  batch that excludes the change, or if the diagnosis proves wrong, stop
+  publication and investigate. The driver collects the result even if the pull request
+  closes. A lab case needs its own result line as described below. Cite
+  the command, exit status and named case result for a doc test in the
+  same place as the evidence below. Neither run uses `artifact.json`.
+
+  For `reproduce-test`, collect `reproduced` or `not reproduced`. If the
+  driver used the exception and the tool reports `not reproduced`, hold
+  the package until the driver and reviewer recheck the cause and record
+  their conclusion. A crash or watchdog expiry shows no pass or failure.
+  If a run ends without its required result, hold the package until a
+  rerun gives that result or the driver takes one of the two steps below.
+  For either step, the driver and an independent reviewer record where
+  to find both logs, why the case has no result and what caused the
+  failure. Keep every other publication hold.
+
+  - Require a passing full gate on the exact repair or revert.
+  - If the change is withdrawn before publication, exclude it and its
+    dependents. Require a passing full gate on the exact replacement.
+
+  In both cases, also run and pass the affected case in its original
+  lane on that tip. If the withdrawn or fully reverted change introduced
+  the case, record the diff that shows both the new case and its cause
+  are absent. Only then may the full pass stand without that case.
+
+  A diagnostic run gives no landing credit.
+
+  Start `reproduce-test` at the checkout's top. It records the tree in its working
+  directory. Its record goes under `target/reproduce` there unless
   `--artifacts` names another. A start in a directory below the top ends as
   `rejected input: DIRECTORY is not the top level of its repository, TOP`
-  and makes no directory. In the PR, cite
+  and makes no directory. Cite the evidence on the pull request that caused
+  the failure. If the driver cannot identify one, cite it on the next pull
+  request that touches the package. For `reproduce-test`, include
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
@@ -8991,7 +9358,13 @@ pull request that cites a mutation report, follow
   failed or that it passed.
   `not reproduced` covers
   single-test isolation only. A count of attempts shows how rare a failure
-  the run could still miss, and this rule sets no floor for it. Where a case
+  the run could still miss. Ask for at least three attempts for each run in
+  which the case is known to fail once: 960 for a case that fails once in 320
+  runs. Where each attempt fails at that rate and independently of the others,
+  fewer than one such count of attempts in 20 passes over the failure, since
+  (1 - 1/n) to the power 3n is below 0.05 for each n. A failure that comes from
+  the host or from how the run was started can strike many attempts of one run
+  together, and no count of attempts in one run bounds it. Where a case
   run alone fails one attempt in 320 and each attempt fails independently of
   the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
   such runs and `not reproduced in 1000 attempts` in 4 of 100, since
@@ -9050,20 +9423,18 @@ pull request that cites a mutation report, follow
   `RUST_MIN_STACK=16777216`,
   `RUSTFLAGS="-Zsanitizer=address -Cforce-frame-pointers=yes"`, and
   `ASAN_OPTIONS=detect_leaks=0:allocator_may_return_null=1`, as
-  `scripts/rust-lane.sh asan` sets them. A lab case of the workspace
-  lane's lab step is a unit test of the binary target `kestrike-owner`
-  that compiles under the lab cfg alone, and `reproduce-test` sets no
-  cfg of its own. The lane removes the step's directory at its end, and
-  with it the test executable that `lab-test` built, the file its
-  `Running` line in `lab-test.txt` names: run the case again by the
-  lane's lab step on the host of the failure, which builds the
-  executable again and sets the cfg and the marker in its own commands.
-  No command typed by hand sets either.
+  `scripts/rust-lane.sh asan` sets them. The workspace lab step runs the
+  `kestrike-owner` unit cases in `lab-test` and the kernel documentation
+  cases in `lab-doc`. Only the lane sets the lab cfg and marker. It
+  removes the step's directory and test executable at the end. Rerun
+  either kind of case through the lane on the host of the failure. Read
+  the result in `lab-test.txt` or `lab-doc.txt`, respectively.
+  Never set the lab cfg or its marker by hand.
   `bash scripts/rust-lane.sh workspace` is the one command that reaches
   the step, and it runs the whole lane ahead of it, the builds and the
   suite among them; where a step ahead of the lab step fails, the lane
   ends there and the lab step does not run.
-  Cite in the PR the command, the count
+  Cite the command in the same place as the evidence above, with the count
   of runs, each exit status and the case's result line of each run in
   place of an `artifact.json`; a run that prints no result line for the
   case is no result.
@@ -9459,7 +9830,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
   A disagreement holds two distinct
-  `sources`, and once the lead of the ticket decides, `holds` (that decision) with
+  `sources`, and once the lead of the ticket decides, behind one read by a
+  reviewer of another model family, `holds` (that decision with its reason) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
@@ -9800,7 +10172,21 @@ is too few, and no check of the lane reads the limit. At 1,024 the library
 cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
 in three of three runs at one test thread and in each of two at four, with
 49 and 55 cases red. At 65,535 the same binary passed at four threads. No
-run read a limit between the two. On a
+run read a limit between the two. On a host with SELinux, in permissive mode as
+well, the kernel drops a program's request for a signal at its starter's end
+(`PR_SET_PDEATHSIG`) where an exec changes the program's domain. The installed
+policy and the unit together decide whether one does. On the hosts read on 31
+December 2026, a unit that named a script as its program ran it in the service
+manager's domain, `init_t`, and each exec of a system program from there changed
+the domain. Five cases then failed in every run:
+`bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it`
+of `kestrike`, `restart::limits::a_child_gets_sigkill_when_its_starter_ends` and
+two of `restart::watcher::tests` of `kestrike-tools`, and
+`a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work`
+of `campaign-supervisor`. The same binaries passed them in a
+unit that named `/usr/bin/bash` as its program and the script as its argument, so
+a unit that runs suites takes that form. The first of the five states the premise
+and fails at once where an exec changes the domain. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

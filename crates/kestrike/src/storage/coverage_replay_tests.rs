@@ -2,7 +2,7 @@
 //! store.
 //!
 //! Each trace under `coverage_replay_fixtures` is one run of the coverage family, its recipe as the unchanged
-//! `quint/coverage.qnt` takes it from a start with every page unfenced: seventeen traces of 249 steps. The replay
+//! `quint/coverage.qnt` takes it from a start with every page unfenced: twenty-one traces of 316 steps. The replay
 //! drives every step and compares the client and the store with the trace's state at the initial state and after
 //! each step.
 //!
@@ -17,10 +17,20 @@
 //! | `fence(t, p)`, then its `apply` and its `reply` or `timeout` | one [`Fencing::fence`], whose read is the first of the three steps, whose write is the second and whose return is the third |
 //! | `fence(t, p)` that finds a newer fence | one [`Fencing::fence`], which ends at its read |
 //! | `invalidate(t, k, v)` | [`Fencing::cover_begin`], which returns the page request |
+//! | `hold(t, k, v, full)` | [`Fencing::hold`] |
+//! | `cover(t, p, full)` | [`Fencing::cover_begin`] of the entries held on the page, which returns the page request |
 //! | a cover's `apply` or `reject` | [`PageRequest::run`] |
 //! | a cover's `reply` or `timeout` | [`Fencing::cover_end`] of what the run returned |
 //! | `reread(t, p)`, `saturate(r)` | the run of the re-read that `cover_end` returned, then `cover_end` |
 //! | `fill(t, k, v)` | [`Fencing::admits`] |
+//!
+//! `full` is the model's choice to saturate the page. A trace states it, and no call takes it: the client judges the
+//! page's size by itself.
+//!
+//! A write that `cover_begin` returns replaces a re-read of its page that waits. The driver asks [`Fencing::awaits`]
+//! for that re-read ahead of the write, where the client has to await it, and behind the write, where it must not. It
+//! then runs the re-read beside the waiting write and hands `cover_end` its reply, which the client has to refuse as
+//! [`Withdraw::Unpaired`]. The model has no step for the late reply.
 //!
 //! A request's run brings the store's reply with it, so the driver arms the store ahead of the write where the trace
 //! ends the request with a `timeout`. A `reject` is the store's size rule under a limit lowered for that one run.
@@ -37,10 +47,13 @@
 //!   fenced and none before that or behind a withdrawal. The entries are read for the model's three keys, and the
 //!   covered keys and the fills for those keys at version 1.
 //! - The decision at each `fill`, and the fills refused so far.
-//! - What the calls returned: `Done` exactly where the model acknowledges a cover or adopts a fence, held under the
-//!   entry and the id that the driver keeps for the call; the covers that wait for the store or for their reply, and
-//!   the count of requests; and the re-reads behind a failed condition and behind a size rejection. A fence's request
-//!   is the driver's own entry, to which the call's write holds the client.
+//! - What the calls returned: `Done` exactly where the model adopts a fence or learns that a coverage write succeeded.
+//!   A write of `invalidate` that succeeds answers `Done` and acknowledges its entry, held under the entry and the id
+//!   that the driver keeps for the call; a write of `cover` that succeeds answers `Done` and acknowledges no held entry,
+//!   as at state 18 of `secondEntryBehindAnUnknownWrite`.
+//! - What waits on the calls: the covers that wait for the store or for their reply, and the count of requests; and the
+//!   re-reads behind a failed condition and behind a size rejection. A fence's request is the driver's own entry, to
+//!   which the call's write holds the client.
 //! - Each request as the store received it: a write's page, the version it conditions on and its value, and the page of
 //!   the one read of a fence or a re-read. A request that a trace leaves in flight runs behind the last state for this
 //!   comparison alone.
@@ -48,38 +61,42 @@
 //! The covers that wait and the count of requests are the driver's own books of what the calls returned: a cover's id,
 //! tenure, page and the entry of its step at each state, and its basis and value once, as the store receives its write.
 //! The count is of the writes asked for, one below the model's `nextId`, and leaves re-reads out. The request that a
-//! fencing awaits and its own count of steps are read nowhere. Four numbers stand under an offset: a page starts
-//! at version 1 where the model starts at 0, the store counts one commit more of a page than the model, the one that
-//! created it, a fence is compared as its tenure's place among the sessions, and an unfenced page has no known value
-//! where the model holds the empty page. A tenure's mark for a re-read is compared while the tenure is live, since the
-//! model leaves it standing behind a withdrawal, where no action reads it; [`LEFT`] names each state where one stands.
+//! fencing awaits is asked for a re-read that a write replaces alone, and its own count of steps is read nowhere. Four
+//! numbers stand under an offset: a page starts at version 1 where the model starts at 0, the store counts one commit
+//! more of a page than the model, the one that created it, a fence is compared as its tenure's place among the sessions,
+//! and an unfenced page has no known value where the model holds the empty page. A tenure's mark for a re-read is
+//! compared while the tenure is live, since the model leaves it standing behind a withdrawal, where no action reads it;
+//! [`LEFT`] names each state where one stands.
 //!
-//! On these traces the model and the client differ at two places, which [`RULED`] names; the replay holds the client
-//! to the model's set less the one pair named there. The model marks a page for a re-read at a coverage write's
-//! timeout, where the client answers [`Cover::Unresolved`], keeps its basis and re-reads behind a failed condition or
-//! a size rejection alone. The model keeps a page's entries in a tenure's coverage beside the page's saturation, where
-//! the client removes them; the covered keys and the saturated pages agree there.
+//! On these traces the model and the client differ at two places, which [`RULED`] and [`KEPT`] name; the replay holds
+//! the client to the model's set less the members named there for the state. The model keeps a re-read of a page open
+//! where the client waits with none. It marks the page at a coverage write's timeout, where the client answers
+//! [`Cover::Unresolved`], keeps its basis and issues no re-read; and it keeps the mark, or the rejected cover, at an
+//! INVALIDATE whose write replaces the client's waiting re-read. The model keeps a page's entries in a tenure's coverage
+//! beside the page's saturation, where the client removes them; the covered keys and the saturated pages agree there.
 //!
 //! # What is not compared or reached
 //!
 //! `resident` is read at a `fill` alone, since the client keeps no resident set: the eviction at an `invalidate` is
 //! the owner's and has no tie to code here. The client holds no kind of a fence request, so a first fence and a
 //! confirming one are compared as one kind, and the `k` and `v` of a fence request, 0 in the model, not at all.
-//! `succeeded`, `timedOut`, `prevCov` and `turn` are compared nowhere, and `results` through the commits alone.
+//! `succeeded`, `timedOut`, `prevCov` and `turn` are compared nowhere, and `results` through the commits and the reply
+//! to a write of `cover` alone.
 //!
 //! No trace takes a re-read behind a timeout; a `timeout` ahead of the store's application or behind a write that
 //! failed its condition; a `reject` whose reply is lost or whose request stands over an earlier version than the
 //! page's; a re-read behind a size rejection that finds a newer fence; an accepted re-read of a pair that its tenure
 //! does not cover already, which the model has none of; an INVALIDATE of tenure 2, of a tenure with a page unfenced or
-//! on a page the tenure knows saturated, or of one whose client waits with a re-read, where the model keeps the stale
-//! mark or rejected cover and the client, when issuing a write for an INVALIDATE of the re-read's page, replaces the
-//! request it awaits; or a fence of a page the store holds saturated. No trace holds a fence step inside another fence
-//! call, which the driver refuses also where that fence would end at its read, or two covers of one tenure in flight,
-//! where the model and the client each await a reply for each page, or a second entry on a page behind an unknown
-//! outcome, where the client saturates the page in memory and the model does not. [`Fencing::fence_all`], which reads
-//! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
-//! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
-//! `repeat` or an `answer`.
+//! on a page the tenure knows saturated; an INVALIDATE of a second key, or a `cover`, over a waiting re-read; a
+//! `saturate` of a rejected cover whose re-read a write replaced, which the model admits and the client cannot take; an
+//! `invalidate` of a second key behind an unknown outcome with no `hold` ahead of it, where the client saturates the
+//! page in memory and the model does not; or a fence of a page that the store holds saturated over an acknowledged
+//! INVALIDATE of an earlier tenure. No trace holds a fence step inside another fence call, which the driver refuses also
+//! where that fence would end at its read, or two covers of one tenure in flight, where the model and the client each
+//! await a reply for each page. [`Fencing::cover_reread`], by which a host re-reads a page behind a write that ended
+//! unresolved, is not driven. [`Fencing::fence_all`], which reads the pages still unfenced, unless already withdrawn, in
+//! whole admitted groups until a result check withdraws, ahead of its first write, is not driven. The model has no
+//! recovery step, so no trace reaches a warm load. No trace takes a `repeat` or an `answer`.
 //!
 //! # In a joint trace
 //!
@@ -106,8 +123,8 @@ use sha2::{Digest, Sha256};
 use super::capture_replay_tests::{empty, int, parsed};
 use super::keyops_replay_tests::{altered, plain};
 use super::page_coverage::{
-    ACK_ON_UNKNOWN, Cover, Fencing, Interval, PageReply, PageRequest, Progress, SHRINKS, Withdraw,
-    decode_entries, encode_entries, page_len,
+    ACK_ON_UNKNOWN, Cover, Fencing, Interval, PageReply, PageRequest, Progress, SHRINKS,
+    UNBOUND_REPLIES, Withdraw, decode_entries, encode_entries, page_len,
 };
 use super::store::sim::{Arm, MemLog, Recorder, Request, Shared};
 use super::store::{Client, Item, Key, Outcome, Store, Unavailable, Version, Write};
@@ -130,7 +147,7 @@ macro_rules! runs {
 
 /// Each run's name, its committed trace, its steps and the SHA-256 of its recipe, the compact JSON text of the array
 /// under `#meta`. A pin changes by hand, with the family's registered recipe.
-static RUNS: [(&str, &str, usize, &str); 17] = runs![
+static RUNS: [(&str, &str, usize, &str); 21] = runs![
     "successorRefusesAckedFill": 16, "669796b777e4f1dd4a924dab460d4067e505d3a4ff88f594d4785fea84da08d6";
     "successorRefusesAckedFillsOnBothPages": 20, "d17bf1b25463f194abbff6a0506d54ef0eeb5ffaa59985014f92c6f829765c8c";
     "coverLosesToSuccessorFence": 16, "bc1e9ba406a807c74d5ceda85f1dba641faacb3efd9f4d3c03fb2cf7e0c298ba";
@@ -148,23 +165,27 @@ static RUNS: [(&str, &str, usize, &str); 17] = runs![
     "fencedBeforeFirstFill": 17, "ca7efdddaee8f9d8a39f16579407a98a501135bc7260c589b205f891fdf99481";
     "heldEntriesShareOneWrite": 20, "f5795133613bf4cdb99c908c9dbb358471c546db753ebb08ece0fba9dcc11ecc";
     "heldBesideAWriteLeavesWithTheNext": 14, "30db15573d8084677a026ba0d91b2c22f323cd4f7ef645db4018d22afa01787a";
+    "invalidateOverAConditionReread": 17, "202b578386b7af99835b0d7ccd22811f8a67fe6f8f339fd4b9e70b646f11e173";
+    "invalidateOverARejectionReread": 13, "76ec19b3f4ff01e5a616b143fb998e9673ddf638f33d2759604d82c905ce01c9";
+    "secondEntryBehindAnUnknownWrite": 19, "28b8cffd25fe3ebf942f665353ca07b2bd870a2f49a1d90381797b0d02269fcc";
+    "secondEntryAloneBehindAnUnknownWrite": 18, "c5af11b30a4c742d7bd49b713f3adf5017c6efea04dad972f0b46161e917a036";
 ];
 /// The steps of the committed traces that take each action but `repeat` and `answer`, counting the step alternatives
 /// plus `submit` and `withdraw`: eleven of the thirteen alternatives of the model's `step`, and those two, which run
 /// inside others.
 const TAKEN: [(&str, usize); 13] = [
-    ("applyId", 74),
-    ("cover", 3),
-    ("fence", 56),
-    ("fill", 15),
-    ("hold", 4),
-    ("invalidate", 17),
-    ("rejectId", 1),
-    ("replyId", 72),
-    ("reread", 3),
+    ("applyId", 92),
+    ("cover", 6),
+    ("fence", 64),
+    ("fill", 19),
+    ("hold", 7),
+    ("invalidate", 25),
+    ("rejectId", 2),
+    ("replyId", 88),
+    ("reread", 6),
     ("saturateId", 1),
-    ("submit", 76),
-    ("timeoutId", 3),
+    ("submit", 95),
+    ("timeoutId", 6),
     ("withdraw", 3),
 ];
 /// The model's `step`. It has thirteen alternatives, and [`TAKEN`] counts eleven of them: all but `repeat` and
@@ -208,8 +229,10 @@ type Ruled = (
     &'static str,
     (i64, i64),
 );
-/// The two differences that show on these traces, and where the first shows on a trace of the joins.
-const RULED: [Ruled; 8] = [
+/// The two differences that show on these traces, a re-read that the model alone keeps open ([`REREADS`], and [`KEPT`]
+/// behind a size rejection) and entries beside a saturation ([`ENTRIES`]), and where the first shows on a trace of the
+/// joins. The pair is a tenure and a page for the first, and a key and a version for the second.
+const RULED: [Ruled; 16] = [
     ("witnessLostReplyExcluded", 8..=18, REREADS, (1, 0)),
     ("rereadAfterCondition", 9..=11, REREADS, (1, 0)),
     ("saturateAfterReject", 10..=12, ENTRIES, (1, 1)),
@@ -218,9 +241,39 @@ const RULED: [Ruled; 8] = [
     ("heldEntriesShareOneWrite", 9..=20, ENTRIES, (3, 1)),
     ("heldBesideAWriteLeavesWithTheNext", 9..=14, ENTRIES, (1, 1)),
     ("heldBesideAWriteLeavesWithTheNext", 9..=14, ENTRIES, (3, 1)),
+    ("invalidateOverAConditionReread", 9..=11, REREADS, (1, 0)),
+    ("invalidateOverAConditionReread", 13..=14, REREADS, (1, 0)),
+    ("secondEntryBehindAnUnknownWrite", 10..=13, REREADS, (1, 0)),
+    ("secondEntryBehindAnUnknownWrite", 11..=19, ENTRIES, (1, 1)),
+    ("secondEntryBehindAnUnknownWrite", 11..=19, ENTRIES, (3, 1)),
+    (
+        "secondEntryAloneBehindAnUnknownWrite",
+        9..=12,
+        REREADS,
+        (1, 0),
+    ),
+    (
+        "secondEntryAloneBehindAnUnknownWrite",
+        10..=18,
+        ENTRIES,
+        (1, 1),
+    ),
+    (
+        "secondEntryAloneBehindAnUnknownWrite",
+        10..=18,
+        ENTRIES,
+        (3, 1),
+    ),
 ];
 const REREADS: &str = "re-reads behind a failed condition";
 const ENTRIES: &str = "entries of tenure 1";
+/// The trace on which the model alone keeps a rejected cover, since a write replaced the client's re-read behind it,
+/// its states and the whole cover.
+const KEPT: (&str, RangeInclusive<usize>, Listed) = (
+    "invalidateOverARejectionReread",
+    10..=13,
+    (3, 1, 0, Some((1, 1))),
+);
 /// The places where the model leaves a stale mark, tenure 1's of page 0, behind the tenure's withdrawal. No action
 /// reads it there and the client keeps no re-read.
 const LEFT: [(&str, RangeInclusive<usize>); 2] = [
@@ -903,12 +956,46 @@ impl Replay {
     }
 
     fn cover(&mut self, t: i64, named: (i64, i64), carried: &[(i64, i64)]) -> Result<(), String> {
+        let reread = self.replaces(t, page_of(carried[0].0))?;
         let carried: Vec<_> = carried.iter().map(|held| self.names.entry(*held)).collect();
         match self.tenure(t)?.fencing.cover_begin(&carried) {
-            Ok(Some(request)) => self.hold(t, named, request),
-            refused => return Err(format!("cover begin {refused:?}")),
+            Ok(Some(request)) => {
+                self.hold(t, named, request);
+                reread.map_or(Ok(()), |reread| self.replaced(t, reread))
+            }
+            refused => Err(format!("cover begin {refused:?}")),
         }
-        Ok(())
+    }
+
+    /// Ahead of a write of page `page` by tenure `t`: takes out the re-read of the page that waits, if one does. The
+    /// fencing must await it until the write.
+    fn replaces(&mut self, t: i64, page: i64) -> Result<Option<PageRequest>, String> {
+        let here = |again: &Again| (again.t, i64::from(again.request.page())) == (t, page);
+        let waits = self.again.iter().find(|(_, again)| here(again));
+        let waits = waits.map(|(id, _)| *id);
+        let Some(Again { request, .. }) = waits.and_then(|id| self.again.remove(&id)) else {
+            return Ok(None);
+        };
+        match self.tenure(t)?.fencing.awaits(&request) {
+            true => Ok(Some(request)),
+            false => Err("waiting re-read awaited false".into()),
+        }
+    }
+
+    /// Behind a write that tenure `t` issued in the place of `request`, a re-read of its page: runs the re-read and
+    /// hands its reply to the fencing while the write waits. The fencing must no longer await that re-read and must
+    /// refuse its reply as one that answers no request it awaits.
+    fn replaced(&mut self, t: i64, request: PageRequest) -> Result<(), String> {
+        let page = request.page();
+        let tenure = self.tenure(t)?;
+        let awaits = tenure.fencing.awaits(&request);
+        let reply = request.run(&mut tenure.client);
+        let late = tenure.fencing.cover_end(reply);
+        self.read(page)?;
+        match (awaits, late) {
+            (false, Err(Withdraw::Unpaired)) => Ok(()),
+            (awaits, late) => Err(format!("replaced re-read awaited {awaits}, late {late:?}")),
+        }
     }
 
     fn act(&mut self, step: Step) -> Result<(), String> {
@@ -1050,8 +1137,9 @@ impl Replay {
     /// Hands `reply` to the fencing for the cover `id` of tenure `t` and entry `(k, v)`, and keeps what the call
     /// returned: an acknowledgment, the cover's next write or its re-read. An ended cover answers a lost reply
     /// [`Cover::Unresolved`], an accepted re-read behind a failed condition [`Cover::Rebased`] and one behind a size
-    /// rejection the saturated write, and a withdrawing step answers with the newer fence of the cover's page; every
-    /// other answer is refused here, since the fencing keeps no trace of some.
+    /// rejection the saturated write, and a withdrawing step answers with the newer fence of the cover's page. A cover
+    /// that names no entry answers [`Cover::Done`] at the reply to a write that the model's store committed; every other
+    /// answer is refused here, since the fencing keeps no trace of some.
     fn end(
         &mut self,
         step: Step,
@@ -1059,11 +1147,13 @@ impl Replay {
         reply: PageReply,
     ) -> Result<(), String> {
         let withdraws = self.withdraws().then(|| self.newer(reply.page()));
+        let decided = self.states[self.at].results.get(&id);
+        let succeeds = matches!(step, Step::Reply(_)) && decided.is_some_and(|of| of.ok);
         match self.tenure(t)?.fencing.cover_end(reply) {
-            Ok(Cover::Done) => {
-                let answered = (k > 0).then_some(Ack { t, k, v, id });
-                self.acks.extend(answered);
+            Ok(Cover::Done) if k > 0 => {
+                self.acks.insert(Ack { t, k, v, id });
             }
+            Ok(Cover::Done) if succeeds => {}
             Ok(Cover::Next(request)) => match rereads(&request) {
                 Some(rejected) => {
                     let entry = (k, v);
@@ -1191,9 +1281,9 @@ impl Replay {
         }
     }
 
-    /// What the client's set `component` is held to where the model's reads `model`: the same set, less the pair that
-    /// [`RULED`] names at the state reached, and no set where the model lacks that pair. So a ruled difference that no
-    /// longer shows fails, on either side.
+    /// What the client's set `component` is held to where the model's reads `model`: the same set, less each pair that
+    /// [`RULED`] names at the state reached, and no set where the model lacks one of those pairs. So a ruled difference
+    /// that no longer shows fails, on either side.
     fn less_ruled(
         &self,
         component: &str,
@@ -1292,7 +1382,10 @@ impl Replay {
         let left = behind == BTreeSet::from_iter(left.then_some((1, 0)));
         let in_flight = asked(&st.inflight).iter().eq(in_flight.map(|(req, _)| req));
         let pending = asked(&st.pending).iter().eq(pending.keys());
-        let oversized = asked(&st.oversized) == oversized;
+        let (name, states, kept) = KEPT;
+        let kept_here = name == self.name && states.contains(&self.at);
+        let mut rejected = asked(&st.oversized);
+        let oversized = (!kept_here || rejected.remove(&kept)) && rejected == oversized;
         let compared = [
             ("refused fills", st.refused == self.refused),
             ("acknowledgments", st.acks == self.acks),
@@ -1550,10 +1643,11 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, 249
-/// together, but for the differences of [`RULED`], which show at each of their states. The traces take the actions of
-/// the model as [`TAKEN`] counts them, eleven of the thirteen alternatives of its `step` among them, and the model's text
-/// holds each definition of [`TRANSCRIBED`].
+/// The compared projections of each committed trace agree with those of the client and the store at its initial state
+/// and after each of its steps, as [`RUNS`] counts them, with [`RULED`] and [`KEPT`] applied, whose differences show at
+/// each of their states. The marks that the model leaves behind a withdrawal are checked separately, by [`LEFT`]. The
+/// traces take the actions of the model as [`TAKEN`] counts them, and the model's text holds each definition of
+/// [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
     let mut taken = BTreeMap::new();
@@ -1647,8 +1741,10 @@ fn a_driver_that_drops_a_call_fails_at_the_state_of_that_step() {
     }
 }
 
-/// The client under each of two planted defects disagrees at a named state: one that acknowledges a cover whose reply
-/// was lost, and one whose merge keeps the new entry alone, so a second entry does not saturate the page.
+/// The client under each of three planted defects disagrees at a named state: one that answers `Done` for a cover whose
+/// reply was lost, which acknowledges the cover's entry or, where the cover names none, ends it as a success, one whose
+/// merge keeps the new entry alone, so a second entry does not saturate the page, and one that takes each reply for the
+/// one it awaits, so the late reply of a replaced re-read rebases the page under the write that replaced it.
 #[test]
 fn a_client_with_a_planted_defect_fails_at_a_named_state() {
     for (plant, name, error) in [
@@ -1658,9 +1754,19 @@ fn a_client_with_a_planted_defect_fails_at_a_named_state() {
             "state 9: acknowledgments",
         ),
         (
+            &ACK_ON_UNKNOWN,
+            "secondEntryBehindAnUnknownWrite",
+            "state 10: cover end Ok(Done)",
+        ),
+        (
             &SHRINKS,
             "saturationCoveredInFlight",
             "state 10: write of request 4",
+        ),
+        (
+            &UNBOUND_REPLIES,
+            "invalidateOverAConditionReread",
+            "state 13: replaced re-read awaited true, late Ok(Rebased)",
         ),
     ] {
         plant.set(true);
@@ -1763,8 +1869,8 @@ fn an_altered_state_inside_a_fence_call_fails_at_that_state() {
     assert_eq!(failure(BEFORE, Driver::Faithful, kept), refused);
 }
 
-/// At a ruled difference the client is held to the model's set less the ruled pair: a model state without the pair
-/// fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
+/// At a ruled difference the client is held to the model's set less each ruled pair of the state: a model state without
+/// one of them fails there, also where the client's set holds it, and so does one with another or a further one. A stale mark
 /// behind a withdrawal stands at the states of [`LEFT`] alone, and no other beside it. The request that
 /// `saturationCoveredInFlight` leaves in flight is held to its value behind the last state.
 #[test]
@@ -1788,6 +1894,18 @@ fn a_ruled_difference_that_does_not_show_fails_at_its_state() {
             |trace| of(var(trace, 12, "cov"), 0)["entries"] = set(&[tuple(1, 1), tuple(3, 1)]);
         "coverLosesToSuccessorFence", "state 16: stale marks behind a withdrawal",
             |trace| *var(trace, 16, "stale") = set(&[tuple(1, 0), tuple(1, 1)]);
+        "invalidateOverARejectionReread", "state 10: re-reads behind a size rejection",
+            |trace| *var(trace, 10, "oversized") = empty();
+        "invalidateOverARejectionReread", "state 10: re-reads behind a size rejection", |trace| {
+            let rejected = var(trace, 10, "oversized")["#set"].as_array_mut().unwrap();
+            let mut other = rejected[0].clone();
+            other["id"] = int(2);
+            rejected.push(other);
+        };
+        "invalidateOverARejectionReread", "state 10: re-reads behind a size rejection",
+            |trace| var(trace, 10, "oversized")["#set"][0]["id"] = int(4);
+        "invalidateOverARejectionReread", "state 10: re-reads behind a size rejection",
+            |trace| var(trace, 10, "oversized")["#set"][0]["k"] = int(3);
     }
     // Driven as the run of the ruled re-read, this trace's client waits with that re-read at the last ruled state.
     let held = edited("successorFenceBeforeCover", |trace| {
@@ -1868,7 +1986,8 @@ fn a_decided_request_waits_for_its_reply() {
 }
 
 /// A read put into the store's log fails at the step that reads next, or beside the calls of the state reached. A
-/// withdrawal that the driver expects on another page fails at its state.
+/// withdrawal that the driver expects on another page fails at its state. A re-read that the client awaits no longer,
+/// since a further one of the page took its place, fails at the write that replaces it.
 #[test]
 fn a_further_read_or_another_withdrawal_fails_at_its_state() {
     const NEWER: &str = "newerFenceWithdraws";
@@ -1894,6 +2013,14 @@ fn a_further_read_or_another_withdrawal_fails_at_its_state() {
     last.latched[0] = Withdraw::NewerFence { page, fence };
     let other = "state 4: withdrawal of tenure 1";
     assert_eq!(last.agree(), Err(other.into()));
+    const OVER: &str = "invalidateOverAConditionReread";
+    let trace = parsed(&edited(OVER, |_| ()), "coverage", MODEL).unwrap();
+    let waits = opened(OVER, &trace, Driver::Faithful).unwrap();
+    let mut waits = waits.through(12).unwrap();
+    let further = waits.tenure(1).unwrap().fencing.cover_reread(0);
+    assert!(matches!(further, Ok(Some(_))), "{further:?}");
+    let unasked = waits.through(usize::MAX).err().unwrap();
+    assert_eq!(unasked, "state 13: waiting re-read awaited false");
 }
 
 /// A store whose shard record has a third page, another generation or another shard is refused, the first with its

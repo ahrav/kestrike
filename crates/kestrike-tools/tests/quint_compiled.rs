@@ -48,8 +48,15 @@ fn swap(file: &Path, old: &str, new: &str) {
 }
 
 /// Runs the tool with the stand-ins behind `change`, which gets the directory of the copies, and returns the
-/// exit status, both streams and the command lines that `quint` was started with.
+/// exit status, both streams and the command lines that `quint` was started with. `MADE` stands for the output
+/// directory in both forms that the tool writes: escaped in a failure's path, as it displays in the line of a
+/// file that differs.
 fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
+    compared_by(false, change)
+}
+
+/// [`compared`] with `--quint` as the stand-in's path, or as its `bare` name, which `PATH` finds.
+fn compared_by(bare: bool, change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let scratch = Scratch::new("quint-compiled");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let [texts, bin, starts] = ["texts", "bin", "starts"].map(|name| root.join(name));
@@ -71,7 +78,11 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
         .arg(top())
         .args(["quint-check", "compiled", "--quint"])
-        .arg(bin.join("quint"))
+        .arg(if bare {
+            "quint".into()
+        } else {
+            bin.join("quint")
+        })
         .arg("--output")
         .arg(root.join("made"))
         .env("PATH", path)
@@ -81,11 +92,13 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
         .output()
         .expect("the tool starts");
     let made = root.join("made");
+    let escaped = format!("{made:?}");
     let said = String::from_utf8(output.stderr).expect("UTF-8 text");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     (
         output.status.code(),
-        said.replace(made.to_str().expect("a UTF-8 path"), "MADE"),
+        said.replace(escaped.trim_matches('"'), "MADE")
+            .replace(made.to_str().expect("a UTF-8 path"), "MADE"),
         fs::read_to_string(&starts).unwrap_or_default(),
     )
 }
@@ -98,6 +111,7 @@ fn the_committed_texts_pass_where_quint_and_the_jar_hand_out_the_same_bytes() {
                   case.qnt\n";
     let expected = (Some(0), String::new(), starts.to_owned());
     assert_eq!(compared(|_| ()), expected);
+    assert_eq!(compared_by(true, |_| ()), expected, "by its bare name");
 }
 
 #[test]
@@ -155,7 +169,7 @@ fn a_start_that_fails_or_prints_no_module_is_no_pass() {
     let (code, err, _) = compared(|texts| {
         fs::write(texts.join("suffixClosed.tla"), "").expect("the copy is emptied");
     });
-    let empty = "MADE/suffixClosed/quint.txt: Quint wrote no module suffixClosed";
+    let empty = "\"MADE/suffixClosed/quint.txt\": Quint wrote no module suffixClosed";
     assert_eq!((code, err), (Some(1), format!("{TOOL}: {empty}\n")));
     let (code, err, _) = compared(|texts| removed(texts, "suffixClosed.tla"));
     assert_eq!(code, Some(1));
@@ -211,20 +225,48 @@ fn each_configuration_searches_the_whole_machine_for_its_one_invariant() {
     }
 }
 
-/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place.
+/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place, and a
+/// relative `--quint` another program.
 #[test]
-fn a_relative_quint_home_is_refused_ahead_of_each_start() {
-    let scratch = Scratch::new("quint-compiled-home");
+fn a_relative_quint_home_or_program_is_refused_ahead_of_each_start() {
+    for (home, quint, reason) in [
+        ("home", "/absent", "QUINT_HOME is no absolute path"),
+        ("/absent", "bin/quint", "--quint is a relative path"),
+    ] {
+        let scratch = Scratch::new("quint-compiled-relative");
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(top())
+            .args(["quint-check", "compiled", "--quint", quint, "--output"])
+            .arg(scratch.0.join("made"))
+            .env("QUINT_HOME", home)
+            .output()
+            .expect("the tool starts");
+        let said = String::from_utf8_lossy(&output.stderr);
+        let refusal = format!("{TOOL}: {reason}\n");
+        assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+    }
+}
+
+/// The version makes a part of the jar's path. A lone surrogate written there as its escape would name another
+/// path, and the tool would start `jar` on it.
+#[test]
+fn a_version_of_apalache_with_a_lone_surrogate_is_refused_ahead_of_each_start() {
+    let scratch = Scratch::new("quint-compiled-version");
+    let registry = "verification/quint/expected.json";
+    let file = scratch.0.join(registry);
+    fs::create_dir_all(file.parent().expect("the registry's directory")).expect("it is made");
+    fs::write(&file, r#"{"apalache": {"version": "0.62.1\ud800"}}"#).expect("the registry");
     let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
-        .arg(top())
+        .arg(&scratch.0)
         .args(["quint-check", "compiled", "--quint", "/absent", "--output"])
         .arg(scratch.0.join("made"))
-        .env("QUINT_HOME", "home")
+        .env("QUINT_HOME", "/absent")
         .output()
         .expect("the tool starts");
     let said = String::from_utf8_lossy(&output.stderr);
-    let refusal = format!("{TOOL}: QUINT_HOME is no absolute path\n");
-    assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+    let refusal = format!("{registry} declares no version of apalache as a string\n");
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.ends_with(&refusal), "{said}");
 }
 
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such
@@ -235,7 +277,7 @@ fn a_module_that_links_its_code_review_not_exactly_once_is_no_pass() {
     let twice = format!("{link}\n    \\* See the discussion in {link}");
     for other in ["another text", LINK, &twice] {
         let (code, err, starts) = compared(|texts| swap(&texts.join("Variants.tla"), &link, other));
-        let reason = "MADE/suffixClosed/tla2sany/StandardModules/Variants.tla: the module holds its line \
+        let reason = "\"MADE/suffixClosed/tla2sany/StandardModules/Variants.tla\": the module holds its line \
                       that links a code review not exactly once";
         let expected = (Some(1), format!("{TOOL}: {reason}\n"), String::new());
         assert_eq!((code, err, starts), expected, "{other:?}");

@@ -7,11 +7,12 @@
  *
  * The record passes every check a start makes ahead of a native step and
  * names a mappings' file that does not stand. So the start is refused
- * KESTRIKE_START_CONFIG_MAPPINGS on every host, ahead of any native step:
- * the answer of a host whose network device `kestrike-bind` has not bound.
- * A host whose polling thread is allowed no CPU below the native
- * environment's limit on a core's number answers
- * KESTRIKE_START_STAGE_THREAD ahead of that.
+ * KESTRIKE_START_CONFIG_MAPPINGS ahead of any native step: the answer of
+ * a host whose network device `kestrike-bind` has not bound. A start
+ * answers KESTRIKE_START_STAGE_THREAD ahead of it where the operating
+ * system refuses its polling thread, or refuses that thread the block of
+ * its three write signals, or that thread cannot be held to a CPU below
+ * the native environment's limit on a core's number.
  *
  * The program prints one line for the start: `start`, the number the start
  * returned and the number the header states for that refusal. A record

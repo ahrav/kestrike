@@ -1311,7 +1311,7 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         COMPLETED_RUNS,
         DRAIN_LOSS_RUNS,
     ];
-    assert_eq!(tables.map(<[_]>::len), [33, 7, 14, 2, 2, 1]);
+    assert_eq!(tables.map(<[_]>::len), [35, 7, 14, 2, 2, 1]);
     let runs = tables.into_iter().flatten();
     let twins = runs.clone().map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));
@@ -1468,8 +1468,8 @@ fn the_replay_declares_a_trace_for_each_run_of_two_tables_with_its_recipe_steps_
     let key = (declared.directory(), declared.key());
     assert_eq!(key, (FIXTURES, "suffix"));
     let runs = RUNS.iter().chain(HANDOFF_RUNS);
-    assert_eq!(declared.traces().len(), 40);
-    assert_eq!(runs.clone().count(), 40);
+    assert_eq!(declared.traces().len(), 42);
+    assert_eq!(runs.clone().count(), 42);
     let mut steps = 0;
     for (trace, (name, recipe, _)) in declared.traces().iter().zip(runs) {
         let recipe = recipe.concat();
@@ -1483,7 +1483,7 @@ fn the_replay_declares_a_trace_for_each_run_of_two_tables_with_its_recipe_steps_
         assert_eq!((trace.name(), trace.model()), (*name, "suffix.qnt"));
         assert_eq!(trace.metadata(), &metadata, "{name}");
     }
-    assert_eq!(steps, 495);
+    assert_eq!(steps, 514);
 }
 
 /// The replay's result and its receipt state what each trace ran under and the steps driven of it, in the place of
@@ -1493,7 +1493,7 @@ fn the_replay_declares_a_trace_for_each_run_of_two_tables_with_its_recipe_steps_
 fn the_replay_states_what_each_trace_ran_under_and_its_driven_steps() {
     let (member, stated) = DISPATCH.stated(&replay()).unwrap();
     assert_eq!(member, "trace_bounds");
-    assert_eq!(stated.iter().count(), 40);
+    assert_eq!(stated.iter().count(), 42);
     for (trace, own) in [
         (
             "uncertifiedCap",
@@ -1601,12 +1601,12 @@ fn the_replay_s_driven_steps_are_those_the_committed_traces_give_and_the_judge_h
         let leading = leading(trace.name(), &taken);
         assert_eq!(*driven, Integer::from(leading), "{}", trace.name());
     }
-    assert_eq!(Integer::sum(&steps), Some(Integer::from(308usize)));
+    assert_eq!(Integer::sum(&steps), Some(Integer::from(323usize)));
     let session = SessionModel::no_session();
     let zero = Value::Integer(Integer::from(0u64));
-    for (actions, held) in [(308, true), (309, false), (495, false), (228, false)] {
+    for (actions, held) in [(323, true), (324, false), (514, false), (228, false)] {
         let log = format!(
-            "core replay: traces=40 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
+            "core replay: traces=42 actions={actions} agreement=all\ntest result: ok. 1 passed;\n"
         );
         let judged = judge(&DISPATCH, &replay, &log, &zero, &session);
         let refused = "suffix-replay: core replay failed or reported no agreement";

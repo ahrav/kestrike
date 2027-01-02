@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use super::super::allocation::AllocationId;
 use super::super::budget::WorkBudget;
+use super::super::capture_tests::{from_a_destructor, panicked};
 use super::super::claim_exit_tests::judged;
 use super::super::device::sim::{Captured, Fault, SimControl};
 use super::super::device::{
@@ -13,7 +14,7 @@ use super::super::extent::{ExtentLocator, work_bound};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{ask_sweep, write_holds, write_tokens};
-use super::super::publication::Kept;
+use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
@@ -28,8 +29,8 @@ use super::super::volume_fixture::{
 };
 use super::super::writable_tests::{bytes, frames, reserve, wide_config, wide_from};
 use super::super::{
-    ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError, Storage,
-    WritableFill,
+    CaptureError, ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError,
+    Storage, WritableFill,
 };
 use super::removed_slot_tests::{free, invalidate, settle};
 use super::warm_sim::{
@@ -68,8 +69,12 @@ fn records(storage: &Storage<TestPlatform>) -> u64 {
     storage.with_suffix(|log| log.next_seq()).unwrap()
 }
 
+/// `BODY` bytes of `n`. [`bytes`] repeats most of its first line in each later one, so the last `TAIL` bytes come from
+/// a seed of their own: a copy taken a line ahead of them differs.
 fn body(n: u8) -> Vec<u8> {
-    bytes(BODY, u64::from(n))
+    let mut body = bytes(BODY, u64::from(n));
+    body[UNIT - HEADER..].copy_from_slice(&bytes(TAIL, u64::from(n) | 1 << 32));
+    body
 }
 
 fn sent<'s, 'a>(
@@ -1327,16 +1332,21 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
             let (kept, places) = (pool.kept(), pool.tail_places());
             let words = [kept.0.get(slot * kept.1.words()), places.0.get(slot)];
             let set = words.map(|word| word.is_some_and(|word| word.load(Ordering::Relaxed) != 0));
-            let named = (kept.len(id), places.get(slot));
+            let mut bytes = [0; TAIL];
+            let row = (kept.copy(id, TAIL as u8, &mut bytes)).then_some(bytes);
+            let named = (row, places.get(slot));
             gate.release();
             (named, set)
         };
-        let row = (kept > 0).then_some(TAIL as u8);
+        let row = (kept > 0).then(|| body(1)[UNIT - HEADER..].try_into().unwrap());
         let held = ((row, Some(page)), [kept > 0, true]);
         if page_first {
             end_pages(&mut dev);
             emptied(&storage, &mut dev, &[]);
             assert_eq!(in_the_slot(), held, "{case}: the lease holds");
+            let landed = (kept == 0).then(|| page_byte(&storage, page));
+            let reads: Vec<_> = [own].into_iter().chain(landed).collect();
+            assert_eq!(hit(&mut dev, &lease), reads, "{case}: behind its page");
         }
         drop(lease);
         if !page_first {
@@ -1349,7 +1359,7 @@ fn a_lease_reads_its_object_whole_behind_its_removal_ahead_of_its_page() {
         assert_eq!(
             in_the_slot(),
             ((None, None), [false; 2]),
-            "{case}: both words are zero"
+            "{case}: no kept tag and no page"
         );
         assert_eq!(write_holds(&storage), (Vec::new(), 0), "{case}");
         assert_eq!(storage.pool().failed_writes.taken_count(), 0, "{case}");
@@ -1597,6 +1607,86 @@ fn a_replaced_version_is_removed_in_the_step_of_the_answer_where_it_is_recorded(
     );
     emptied(&storage, &mut dev, &[1]);
     assert_eq!(free(&storage), whole);
+}
+
+/// A paged fill that replaces a recorded version appends the REMOVE, takes the incumbent out of the membership and leaves its own row pending, where a whole fill joins the membership. A panic between its index store and its commit leaves that change part way as well, so no capture starts behind it and the log is closed, in a plain call and in a fill published by a destructor of an unwinding thread.
+#[test]
+fn a_panic_in_a_paged_fill_s_recorded_replacement_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        let first = answered(&storage, &mut dev, 1).unwrap();
+        end_pages(&mut dev);
+        assert!(is_member(&storage, first), "premise: the first is recorded");
+        dev.volume.page_waits(true);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        assert!(pool.capture_lock().is_ok(), "premise: a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot),
+                pool.steps()[first.slot_index()].load(Ordering::Relaxed) != 0
+            ),
+            ("publication cut at MidStores", true, false),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        assert_eq!(
+            (started, left.suffix.is_open(), left.suffix.next_seq()),
+            (Err(CaptureError::Poisoned), false, before + 1),
+            "(start, open log, next record's number), unwinding={unwinding}"
+        );
+    }
+}
+
+/// A paged fill of a vacant key records nothing at its publication and takes no member out: it leaves its own row pending for its page. A panic between its index store and its commit leaves that change part way all the same, so no capture starts behind it and the open log is closed with its next record's number as it stood, in a plain call and in a fill published by a destructor of an unwinding thread. Behind the panic the case takes no guard of the capture ahead of its read of the log, so the log reads closed only where the panic's unwind closed it.
+#[test]
+fn a_panic_in_a_paged_fill_of_a_vacant_key_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let mut ends = Vec::new();
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        let open = storage.with_suffix(|log| log.is_open());
+        assert_eq!(open, Ok(true), "premise: an open log of a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot)
+            ),
+            ("publication cut at MidStores", true),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        let appended = left.suffix.next_seq() - before;
+        ends.push((unwinding, started, left.suffix.is_open(), appended));
+    }
+    let poisoned = |unwinding: bool| (unwinding, Err(CaptureError::Poisoned), false, 0);
+    assert_eq!(
+        ends,
+        [poisoned(false), poisoned(true)],
+        "(unwinding, start, open log, records appended) behind each panic"
+    );
 }
 
 #[test]

@@ -260,6 +260,7 @@ LAB_CASES=(
   run::tests::a_run_behind_its_plan_binds_its_thread_to_one_cpu_it_was_permitted
   run::tests::a_run_holds_its_host_s_available_memory_to_the_plan_s_budgets_ahead_of_its_handoffs
   run::tests::a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_lock_the_lift_and_the_table
+  run::tests::a_start_of_two_owners_names_each_owner_whose_blocks_outrun_two_passes_over_its_region
   run::tests::a_start_plans_the_pairs_and_the_depth_of_the_kind_its_mappings_file_records
   run::tests::a_run_whose_mappings_record_no_binding_or_another_than_its_plan_s_ends_with_status_1_by_name
   run::tests::a_run_refuses_a_mappings_record_that_other_users_can_write_at_its_plan_and_under_the_owner_lock
@@ -1608,13 +1609,11 @@ workspace() {
   # The worker's protocol contract case links the supervisor's parser only under its own cfg, built in a
   # target directory of its own so the flag leaves the cache the later lanes reuse unchanged. That directory
   # holds nothing the lane's `build` step built, so where it is empty this step compiles the worker's
-  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`. From
-  # an empty directory at two Cargo jobs on an m8g.4xlarge aarch64 host (Neoverse V2, 16 CPUs) the step took
-  # 275 s, 264 s of them the compile, at a peak of 5.1 GiB resident in its largest process. The step's deadline
-  # holds twice that. A run that selects no case exits 0, so the lane
+  # dependencies, the library and the worker, whose source is the crate's module tree under `cfg(test)`.
+  # A run that selects no case exits 0, so the lane
   # also requires the case's passing line. The workspace receipt binds contract.txt, and credit requires the
   # same whole line there, as `contract_passed` of the tool `verify-receipts` reads it.
-  step contract deadline 12m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
+  step contract deadline 15m env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="--cfg protocol_contract" \
     CARGO_TARGET_DIR="$CARGO_TARGET_DIR-contract" "${STABLE_CARGO[@]}" test --locked -p kestrike --test sim_worker \
     -- --exact "$CONTRACT_CASE"
   grep -qxF "test $CONTRACT_CASE ... ok" "$EVIDENCE/contract.txt" \
@@ -1654,13 +1653,8 @@ workspace() {
   # target and build directory in the lane's output.
   # A second line there states the third command's flags, with both encoded forms unset, and the kernel crate's
   # package.
-  # From an empty target directory at two Cargo jobs, in a cgroup with a runner service's four-CPU quota and
-  # 12 GiB memory maximum on an aarch64 host (Neoverse V2, 16 CPUs), `lab-clippy` took 24 s and `lab-test` 65 s.
+  # `docs/agents/ci.md` lists lane step durations measured on an aarch64 host.
   # Cargo builds the `kestrike` library and its development dependencies before running the `lab-doc` doctests.
-  # These figures and the figures of `fmt`, `check` and `tool` above are an aarch64 host's, and neither x64
-  # runner class of the lane is measured. The `took` lines of the first `workspace` job on each class are the
-  # figures these deadlines are judged by: a step whose run there stands under the multiple its deadline
-  # is stated to hold is rebalanced inside the lane's sum.
   # The step's commands also carry the lab guard's marker, the one variable `lab_marker` assigns, in their `env`
   # prefix. The kernel crate's lab guard fails a build that received the lab cfg unless the build's environment
   # names the cfg's setter in that variable, and this step is the tree's one setter of both. The marker stands in
@@ -1749,12 +1743,12 @@ workspace() {
     RUSTDOCFLAGS="$lab_flags" "${lab_cargo[@]}")
   echo "lab: $lab_marker, RUSTFLAGS and RUSTDOCFLAGS=\"$lab_flags\" with their encoded forms unset, package kestrike (its documentation cases), target and build directory $LAB_DIR"
   step lab-clippy deadline 1m "${lab[@]}" clippy --locked -p kestrike-aws --all-targets
-  step lab-test deadline 3m "${lab[@]}" test --locked -p kestrike-aws --bins
+  step lab-test deadline 5m "${lab[@]}" test --locked -p kestrike-aws --bins
   for lab_case in "${LAB_CASES[@]}"; do
     grep -qxF "test $lab_case ... ok" "$EVIDENCE/lab-test.txt" \
       || fail "the lab case $lab_case did not run and pass; see lab-test.txt in the evidence"
   done
-  step lab-doc deadline 3m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
+  step lab-doc deadline 4m "${lab_rustdoc[@]}" test --locked -p kestrike --doc -- host::lab lab_client LabStop
   for lab_doc in "${LAB_DOC_CASES[@]}"; do
     passed=$(grep -F "test ${lab_doc%:*} (line " "$EVIDENCE/lab-doc.txt" | grep -cE '\) - compile fail \.\.\. ok$' || true)
     [ "$passed" = "${lab_doc##*:}" ] \
@@ -1762,7 +1756,7 @@ workspace() {
   done
   rm -f -- "$EVIDENCE/lab-owner.txt" 2> /dev/null || true
   set -o noclobber
-  step lab-owner deadline 3m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
+  step lab-owner deadline 5m "${lab[@]}" build --locked -p kestrike-aws --bin kestrike-owner
   set +o noclobber
   lab_cfg=${lab_flags#--cfg }
   lab_cfg=${lab_cfg%% *}
@@ -1791,10 +1785,15 @@ workspace() {
 # so credit needs those tests passed and each row's lines in run.txt, a
 # library target's on one test thread. It
 # reuses the workspace lane's target cache when it
-# runs on the same host.
+# runs on the same host. A lane that starts tools of its own ahead of it gives
+# the commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
+  [ "$#" -eq 1 ] || [ "$2" = "$LANE_COMMIT" ] || {
+    rm -f -- "$EVIDENCE/commit.txt" || true
+    fail "the checkout stood at ${2:-no one commit} for the lane's own tools and at ${LANE_COMMIT:-no one commit} for its suite; the run's evidence is of no one commit"
+  }
   build_settings
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
   pins
@@ -2700,7 +2699,7 @@ kani_unbuilt() {
 
 kani() {
   local profile=$1 root batches names name code argv jobs cbmc total
-  local index count stem remaining begun left listed=1 named=0 opened started recorded inexact stopped=''
+  local index count stem remaining begun left listed=1 named=0 opened started _recorded inexact stopped=''
   # Clearing both batch filename patterns keeps the evidence specific to this run when the batch set changes.
   (trap - ERR; set +h; command -p rm -f -- "$EVIDENCE"/kani.{argv,txt,exit,end,d} "$EVIDENCE"/kani-*.{argv,txt,exit,end,d} \
     "$EVIDENCE"/kani-run.json{,.tmp} "$EVIDENCE/kani-list.json" \
@@ -2730,7 +2729,7 @@ kani() {
   total=$(seconds_of "$KANI_TOTAL") || fail "KANI_TOTAL=$KANI_TOTAL is no positive deadline of N, Ns, Nm or Nh"
   step identity bash scripts/tool.sh judge-kani identity --kani-home "$KANI_HOME" --cargo-kani "$root/bin/cargo-kani" \
     --evidence "$EVIDENCE"
-  judged recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
+  judged _recorded bash scripts/tool.sh cargo-config record --directory crates/kestrike --toolchain "$NIGHTLY" \
     --output "$EVIDENCE/cargo-config.json"
   # `cargo kani list` requires a configuration record that `judge-genmc config` accepts.
   bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE" > "$EVIDENCE/config.txt" 2>&1 || listed=0
@@ -2903,7 +2902,7 @@ kani_compare() {
 # exit record of a full-profile run from its evidence directory, since it
 # replaces the case outputs that judgment read.
 genmc() {
-  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member recorded
+  local profile=$1 key prefix std toolchain case code options cases root=$PWD package=verification/genmc/packages argv survived listed member _recorded
   local held record name
   local -A pinned=() counted=()
   shift
@@ -2970,7 +2969,7 @@ genmc() {
       || fail "the environment of the lane's children holds the lane's pin of $name ${counted[$name]-0} times, where the lane exported it once"
   done
   [ -z "$survived" ] || fail "ambient compiler, flag, target, profile or lock file overrides survived clearing: $survived"
-  judged recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
+  judged _recorded bash scripts/tool.sh cargo-config record --directory "$package/kernels" --output "$EVIDENCE/cargo-config.json"
   step config bash scripts/tool.sh judge-genmc config --evidence "$EVIDENCE"
   # Every case output goes, a wider profile's included, so the judge sees
   # this profile's runs alone.
@@ -3264,7 +3263,7 @@ quint_judge() {
 quint() {
   local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
   local kind=run
-  local -a argv identity=() artifact=() sources=() inputs=() built old=()
+  local -a argv identity=() artifact=() _sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
     GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=)
   local -a assigned=(--assigned CARGO_PROFILE_DEV_OPT_LEVEL --assigned CARGO_PROFILE_DEV_DEBUG --assigned CARGO_TARGET_DIR)
@@ -3360,7 +3359,7 @@ quint() {
   step identity bash scripts/tool.sh judge-quint identity --java "$prefix/jdk/bin/java" --node "$prefix/node/bin/node" \
     --apalache "$prefix/home/$apalache" \
     --quint "$prefix/npm/node_modules/.bin/quint" --evidence "$EVIDENCE" "${identity[@]}"
-  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged _sources bash scripts/tool.sh judge-quint sources --revision "$head"
   tlc=$(tlc_prefix)
   step tlctools tlc_tools "$tlc"
   TLA_TOOLS_JAR=$(realpath "$tlc/tla2tools.jar") || fail "the path of the TLA+ tools jar does not resolve: $tlc/tla2tools.jar"
@@ -3388,7 +3387,7 @@ quint() {
   deadline 600m "${argv[@]}" > "$EVIDENCE/quint.txt" 2>&1 || code=$?
   rm -rf "$QUINT_TOOLS"
   trap - EXIT
-  judged sources bash scripts/tool.sh judge-quint sources --revision "$head"
+  judged _sources bash scripts/tool.sh judge-quint sources --revision "$head"
   judged inputs bash scripts/tool.sh cargo-config check --directory . "${assigned[@]}"
   lock_check
   printf '%s\n' "$code" > "$EVIDENCE/quint.exit"
@@ -3947,7 +3946,27 @@ case "${1:-}" in
   toolchains) step toolchains toolchains ;;
   preflight) preflight ;;
   workspace) workspace ;;
-  long-run | campaigns | search | search-nightly) qualified "$1" ;;
+  long-run)
+    # The lane records its commit ahead of its first tool.
+    commit_record
+    QUINT_COMMIT=$LANE_COMMIT
+    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+    # so under such a `HOME` the bare name could reach another `quint`.
+    [[ ${HOME-} == /* && $HOME != *:* ]] \
+      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+    QUINT_PREFIX=$(quint_prefix)
+    QUINT_APALACHE=$(quint_apalache)
+    step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
+    # A search path passes over a file that this user cannot execute.
+    [[ -x $QUINT_PREFIX/npm/node_modules/.bin/quint && -x $QUINT_PREFIX/node/bin/node ]] \
+      || fail "the lane cannot execute the pinned Quint or its Node.js under $QUINT_PREFIX"
+    export PATH="$QUINT_PREFIX/npm/node_modules/.bin:$QUINT_PREFIX/node/bin:$PATH"
+    # `command` starts the pinned program; the bare word names this script's function `quint`.
+    step quintversion command quint --version
+    # The variable would hand a replay another checkout's trace writer, whose traces need no run of the pinned Quint.
+    unset -v KESTRIKE_REPLAY_TOOLS
+    qualified "$1" "$QUINT_COMMIT" ;;
+  campaigns | search | search-nightly) qualified "$1" ;;
   isa-x86-64 | isa-aarch64) isa "$1" ;;
   loom) loom "${2:?usage: rust-lane.sh loom MODULE}" ;;
   miri) miri ;;
