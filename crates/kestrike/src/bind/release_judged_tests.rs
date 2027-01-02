@@ -30,20 +30,29 @@ use super::mappings::{Mappings, MappingsError, Unconfirmed};
 use super::release_identity_tests::{OTHER_BDF, OTHER_SERIAL, OTHER_VOLUME, on_nvme_as_another};
 use super::replay_control::ahead_of;
 
-/// The entries of `directory` by name, each with its inode and, for a file, its bytes.
+/// The entries of `directory` by name, each with its inode and, for a file, its bytes. An entry that does not
+/// read fails the case, so a listing that a case compares is the whole directory.
 fn entries(directory: &Path) -> Vec<(String, u64, Option<Vec<u8>>)> {
     let listed = fs::read_dir(directory).unwrap().map(|entry| {
         let entry = entry.unwrap();
         let name = entry.file_name().into_string().unwrap();
-        (
-            name,
-            entry.metadata().unwrap().ino(),
-            fs::read(entry.path()).ok(),
-        )
+        let meta = entry.metadata().unwrap();
+        let bytes = meta.is_file().then(|| fs::read(entry.path()).unwrap());
+        (name, meta.ino(), bytes)
     });
     let mut listed: Vec<_> = listed.collect();
     listed.sort();
     listed
+}
+
+/// The text of the file at `path`, or `None` where the path names no entry. Every other failure of the read
+/// fails the case, so `None` is an absence and nothing else.
+fn text_at(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+        Err(unread) => panic!("{}: {unread}", path.display()),
+    }
 }
 
 /// A bind of the fixture's ENI alone, with the path and the text of its record.
@@ -58,19 +67,35 @@ fn interface() -> (Fixture, Binder<FakeKernel>, PathBuf, String) {
 
 /// REMOVES-READ: another record takes the record's name behind the release's locked read. The release restores
 /// its device and refuses at its `mappings` step. The other record stands at the name with its inode and its
-/// bytes, and no entry stands at another name.
+/// bytes, and the directory holds no further entry and no other change.
 ///
-/// The other record arrives behind the read's pin in the first row, which a removal by the name takes with it.
-/// In the second it arrives behind the removal's look at the name, ahead of its move, which a removal that looks
-/// and then unlinks the name takes with it.
+/// The other record arrives behind the read's pin in the first two rows, which a removal by the name takes with
+/// it. In the last two it arrives behind the removal's look at the name, ahead of its move, which a removal that
+/// looks and then unlinks the name takes with it. Each arrival runs once with other bytes and once with the
+/// bytes of the record that was read in another inode, which a removal that compares the bytes takes with it.
 #[test]
 fn a_record_put_in_place_behind_the_locked_read_stays_and_the_release_refuses() {
-    for behind in ["the read's pin", "the removal's look"] {
+    let rows = ["the read's pin", "the removal's look"];
+    for (behind, same) in rows.into_iter().flat_map(|row| [(row, false), (row, true)]) {
+        let row = format!("{behind}, the same bytes {same}");
         let (fixture, binder, record, text) = interface();
         let other = fixture.root.join("other-record");
-        let bytes = text.replace(BOOT, LATER_BOOT);
+        let bytes = match same {
+            true => text.clone(),
+            false => text.replace(BOOT, LATER_BOOT),
+        };
         record_at(&other, &bytes).unwrap();
         let inode = fs::metadata(&other).unwrap().ino();
+        let read = fs::metadata(&record).unwrap().ino();
+        assert_ne!(inode, read, "premise: another inode, {row}");
+        let mut expected = entries(&fixture.state_dir());
+        for entry in expected.iter_mut().filter(|entry| entry.0 == "mappings") {
+            *entry = (
+                "mappings".to_owned(),
+                inode,
+                Some(bytes.clone().into_bytes()),
+            );
+        }
         let (from, to) = (other.clone(), record.clone());
         let put = move || fs::rename(&from, &to).unwrap();
         let ahead = match behind {
@@ -85,16 +110,18 @@ fn a_record_put_in_place_behind_the_locked_read_stays_and_the_release_refuses() 
                 error: Some(error),
                 ..
             }) => Unconfirmed::of(&error),
-            other => panic!("{behind}: a release over another record than it read: {other:?}"),
+            other => panic!("{row}: a release over another record than it read: {other:?}"),
         };
-        assert_eq!(cause, Some(Unconfirmed::Displaced), "{behind}");
-        assert!(!other.exists(), "premise: the other record moved, {behind}");
-        let mut left = entries(&fixture.state_dir());
-        left.retain(|(_, _, bytes)| bytes.as_ref().is_some_and(|bytes| !bytes.is_empty()));
+        assert_eq!(cause, Some(Unconfirmed::Displaced), "{row}");
         assert_eq!(
-            left,
-            [("mappings".to_owned(), inode, Some(bytes.into_bytes()))],
-            "{behind}"
+            text_at(&other),
+            None,
+            "premise: the other record moved, {row}"
+        );
+        assert_eq!(
+            entries(&fixture.state_dir()),
+            expected,
+            "{row}: the whole directory"
         );
         assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
     }
@@ -110,7 +137,7 @@ fn a_record_put_in_place_behind_the_locked_read_stays_and_the_release_refuses() 
 fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_release() {
     let (fixture, binder, record, text) = interface();
     let aside = record.with_file_name("mappings.displaced");
-    let stands = || [&record, &aside].map(|path| fs::read_to_string(path).ok());
+    let stands = || [&record, &aside].map(|path| text_at(path));
     fs::rename(&record, &aside).unwrap();
     let bound = bind_eni(&binder, None, &FakeMetadata::new());
     assert!(
