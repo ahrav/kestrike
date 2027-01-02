@@ -1,0 +1,19 @@
+{
+  "id": "escape-headers-that-differ-and-give-one-stream-keep-one-digest",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/spdk-sys/native/header-digest.sh",
+    "function": "the script's own body, which holds no function: the loop that feeds the digest"
+  },
+  "defect": "The digest is taken over one stream of the headers: for each sorted header name, the name, a NUL and the header's bytes, with no length. Two sets of headers that differ in a byte outside the quoted lead of a path at the install's prefix and give that stream alike keep one digest, and the install is accepted. No case builds such a pair: the state rests on the script's own text, which sorts the headers' names and feeds one stream to the digest. rust_lane_native::an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused holds the refusal for one further define, which changes the stream.",
+  "property": {
+    "text": "an install whose headers differ in a byte outside the quoted lead of a path at its prefix is refused",
+    "place": "obligation",
+    "pointer": "installs-that-differ-in-their-prefix-alone-have-one-header-digest"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record's invariant holds this clause word for word and with no mark: the record went on stating the refusal of each differing header. The entry of 2026-12-28 in docs/DECISIONS.md that opens `crates/spdk-sys/native/header-digest.sh` starts its compiler as the shim's compile starts replaced the sentence in part, by two sets of headers that give one stream digest alike. The entry of 2026-12-15 there holds the older sentence with its mark: an install whose headers differ in a byte outside the quoted lead of a path at its prefix keeps another digest and is refused. The invariant's clause on an include root that gives no prefix is outside this row. The record lists the case named here, which passes as it stands: no line of the script changes with this row. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-takeover-s-failed-connect-runs-the-stop-once",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "The words nothing to stop and the transport returned fail at each takeover whose connect returns, behind its write, an attach error that Driver::of_attach maps to none, as the error of a failed connect is: the connect's own closure may have kept a controller, so the caller's stop runs once with the transport in the custody that says the connect ran and refused, and the transport goes to that stop and not back in the result. The rows a failed connect and an unnamed role's failed connect of host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released show it: each reads the events park, told and stop, the custody that says the connect ran and refused, and a result that holds the stop's answer.",
+  "property": {
+    "text": "a takeover whose connect returns, behind its write, an attach error that Driver::of_attach maps to none, as the error of a failed connect is, ends Rerun::Takeover with that error as the refused open's cause, nothing to stop and the transport returned",
+    "place": "obligation",
+    "pointer": "a-standby-arm-takes-over-in-the-fleet-world"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record held this sentence before the caller's stop was run behind a refused connect. Its invariant holds what the code does and guards: a takeover whose connect returns, behind its write, an attach error ends Rerun::Takeover and the caller's stop runs once with the transport in the custody that says the connect ran and refused, whatever the error, and its cause is the takeover's driver check where Driver::of_attach maps the error to a driver condition, and that error itself where it maps it to none, as the error of a failed connect is. So the older sentence's first half is kept: such a takeover ends Rerun::Takeover with that error as the refused open's cause. The sentence on a takeover refused behind its acknowledged write is outside this row. A second site: Fencer::release of crates/kestrike/src/host/fencer.rs releases Release::Refused for a connect that returned an attach error. The record lists the case named here, which passes as it stands: no line of code changes with this row. The two older sentences of a-incarnation-ends-through-one-exit on the same stop stand in escape-a-stop-runs-behind-a-refused-connect-on-a-path-that-took-no-custody and escape-an-end-behind-a-refused-connect-hands-its-transport-to-the-stop. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-get-at-a-full-share-waits-and-is-refused-later-or-not-at-all",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/serve.rs",
+    "function": "ServeCore::get and ServeCore::wait"
+  },
+  "defect": "The words within ten turns fail wherever the owner holds the peer's next GET in a wait: a GET that pressure would refuse waits where its peer has fewer GETs waiting than records that read or drain, and the owner then decides nothing inside ten turns. Three states follow, and the sentence fails in each. Where the GET's first repeat reaches the owner, the refusal comes at that repeat, decided no later than one retry interval and ten turns behind the GET, with one wait and one refusal counted at the peer's share, as net::parked_tests::answers::a_reader_whose_parked_and_draining_gets_fill_its_share_has_its_next_get_refused_inside_its_deadline shows. Where no repeat of the GET reaches the owner, the GET waits to its deadline and draws no refusal, as net::get_place_wait_tests::a_waiting_get_past_its_deadline_gives_its_wait_to_the_next_get shows. Where a record of the share is released ahead of the GET's first repeat, the GET is admitted with no refusal; the record's fixture rules that state out, and net::get_place_wait_tests::a_get_whose_places_are_full_of_reading_gets_waits_and_enters_when_one_of_them_ends shows the admission for a share that reading GETs fill.",
+  "property": {
+    "text": "a parked GET keeps its place in its peer's request share until it has ended and drained, past its ladder's end, so a peer whose parked GETs and draining requests fill its share has its next GET refused RequestPressure by the owner within ten turns, inside its deadline and counted at the peer's share, while the parked GETs wait on, and behind the end and the drain of one of them the peer's next GET is admitted, while the other stays parked and reads the upload's object once it publishes",
+    "place": "obligation",
+    "pointer": "a-parked-get-waits-for-its-fill-while-its-owner-answers"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record held these words before the refusal's bound was widened. Its invariant holds in their place: decided no later than one retry interval and ten turns behind the GET, inside its deadline, with one wait and one refusal counted at the peer's share. Those later words make the bound larger and so the promise smaller: the older bound is the tighter one. The invariant states as fact that later bound with its counts, that in the fixture the peer has no GET waiting beside its two draining records, so the GET waits once behind a draining record, that no record of the share is released ahead of the GET's first repeat, which would admit it with no refusal, and what the case reads: the reader's outcome and its decider, that bound and the two counts, and no frame of the GET. The rest of the older sentence is kept and stands in the invariant: the parked GETs wait on meanwhile, and behind the end and the drain of one of them the peer's next GET is admitted, while the other stays parked and reads the upload's object once it publishes. The record lists the first case named here, which passes as it stands: no line of code changes with this row. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}
