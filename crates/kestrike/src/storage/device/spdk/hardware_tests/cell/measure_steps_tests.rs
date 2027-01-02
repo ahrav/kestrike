@@ -7782,8 +7782,22 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let started = &device[from..];
     let started = &started[..started.find("\n}\n").unwrap()];
     let handed = started.split_once(" {\n").map(|(_, body)| body);
-    let real = "    initialized(cpus, Environment::initialize)";
-    assert_eq!(handed, Some(real), "{started}");
+    let real = [
+        "    let initialize = initialized(cpus, Environment::initialize);",
+        "    move |nvme| {",
+        "        let env = initialize(nvme)?;",
+        "        match super::gate::armed() {",
+        "            Ok(()) => Ok(env),",
+        "            Err(unarmed) => {",
+        "                if let Err(unfinished) = unbound(env) {",
+        "                    noted(\"gate\", &unfinished);",
+        "                }",
+        "                Err(Refused::because(\"gate\", unarmed))",
+        "            }",
+        "        }",
+        "    }",
+    ];
+    assert_eq!(handed, Some(real.join("\n").as_str()), "{started}");
     let (driven, closed) = (
         at("drive(of"),
         at("custody_ended(of.state, of.boot, early, ended)"),

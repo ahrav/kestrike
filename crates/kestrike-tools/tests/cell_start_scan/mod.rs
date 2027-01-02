@@ -161,6 +161,8 @@ const CREDITED: &[&str] = &[
     "device_tests.rs a_start_with_no_iommu_waits_on_no_fifo_at_a_file_of_its_roads run crate::exact_child",
     "device_tests.rs a_bind_step_that_refuses_parks_the_start_only_where_it_kept_its_controller run crate::exact_child",
     "device_tests.rs the_owner_s_stop_under_a_retained_registration_error_s_latch_keeps_the_environment_the_arena_and_the_lock run crate::exact_child",
+    "gate_tests.rs is_child run crate::exact_child",
+    "gate_tests.rs supervised spawn crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_holds_its_root_open_across_the_comparison_of_the_mounts run crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_opens_no_fifo_at_the_attribute_s_path_and_releases_no_writer_that_waits_on_it run crate::exact_child",
     "measure_steps_tests.rs a_sysfs_read_opens_no_fifo_at_its_root_s_path_and_waits_in_no_open_for_a_writer run crate::exact_child",

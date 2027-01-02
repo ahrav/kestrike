@@ -190,7 +190,9 @@ they hold in the place of finishing it.
 function and one handler of `SIGABRT`. With the count raised the exit function parks the thread that ends the
 process, and the handler writes its line and waits; with the count at zero both return. An abort comes from the guard
 `AbortOnUnwind`, from a call for memory that is turned down, and from the C library. A call into the library that
-never returns needs no gate: the process stands in it.
+never returns needs no gate: the process stands in it. The exit function is registered last, so it runs first: at a
+stand no exit function that was registered ahead of it runs, and no destructor of the program, so the library's own
+teardown at the end of a process, `rte_eal_cleanup` by the destructor of its environment layer, does not run either.
 
 The same handler takes `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, each where its default action stands: an owner
 gives them to it ahead of its own handler of the stop request, which keeps its place for the time of the serving and

@@ -13501,6 +13501,7 @@ fn term_action() -> &'static str {
     match unsafe { (&raw const (*action.as_ptr()).sa_sigaction).read() } {
         libc::SIG_DFL => "default",
         libc::SIG_IGN => "ignored",
+        _ if super::gate::holds(libc::SIGTERM) => "gate",
         _ => "caught",
     }
 }
@@ -13817,8 +13818,9 @@ fn native_lines_wait_for_the_owner_s_end_ahead_of_a_stalled_error_stream() {
         let actions = state::read(root, "term").unwrap().unwrap_or_default();
         let (started, ended) = actions.split_once(' ').unwrap_or_default();
         assert_eq!(
-            ended, "default",
-            "{row}: SIGTERM's action behind the owner's end"
+            ended, "gate",
+            "{row}: SIGTERM's action behind the owner's end is the gate's handler, which took the default \
+             action's place ahead of the owner's own handler and which that handler's drop put back"
         );
         if term == Term::SentOverIgnored {
             assert_eq!(

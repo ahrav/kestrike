@@ -313,12 +313,16 @@ an unset owner in both, and behind that the start form's refusals of a set owner
 set.
 `cell/shipped_tests.rs` stands whole in the macro, the case of the checks' node with it,
 which reads `near` of `cell/shipped.rs`.
+`cell/gate_tests.rs` stands whole in the macro as well: its cases run the histories of the process's gate
+(`cell/gate.rs`, which both forms compile) in children over the shipped drive, the scripted driver's stall and
+the head's one-case child, none of which the start commit holds.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/ahead.rs`, one in `cell/arrival.rs`, one in `cell/arrival_tests.rs`, three in
 `cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
 `cell/commands_tests/replaced.rs`, one in `cell/composition_tests.rs`, one in `cell/counted.rs`, one in
 `cell/counted/sealed.rs`, one in `cell/counted/sealed_tests.rs`, one in
 `cell/device.rs`, seven in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
+`cell/gate_tests.rs`, one in
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
 `cell/loads_tests.rs`, three in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
 `cell/measure_tests.rs`, one in `cell/medium.rs`, one in

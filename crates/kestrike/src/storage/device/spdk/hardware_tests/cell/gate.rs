@@ -1,7 +1,8 @@
 //! The gate at the end of a process of the rig: a process that may still have a live controller does not end by
 //! itself.
 //!
-//! - LIVE: [`attaching`] raises the process's count ahead of each line of the cell that can attach a controller.
+//! - LIVE: [`attaching`] raises the process's count ahead of each line of the cell that can attach a controller,
+//!   once the gate is armed.
 //!   [`unattached`] takes it back where that line answered an error and the registration's own count of devices
 //!   stands where it stood, and [`shown`] takes it back at the proof of a stop. A step that fails behind the
 //!   proof leaves it taken back, and every other answer leaves it raised.
@@ -68,8 +69,8 @@ static STANDS: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicBool = AtomicBool::new(false);
 /// Whether [`armed`] registered the gate in this process.
 static ARMED: Mutex<bool> = Mutex::new(false);
-/// Whether the gate is registered, as the handler reads it: ahead of that a signal of [`ENDING`] ends the
-/// process as it does with no handler.
+/// Whether the gate is registered, as [`attaching`] and the handler read it: ahead of that nothing is counted,
+/// and a signal of [`ENDING`] ends the process as it does with no handler.
 static GATED: AtomicBool = AtomicBool::new(false);
 /// The directory and the boot of the last tenure's stop mark, with the start's ordinal where the owner has one.
 static CUSTODY: Mutex<Option<Custody>> = Mutex::new(None);
@@ -89,9 +90,14 @@ struct Unit {
     bound: Duration,
 }
 
-/// Raises the count ahead of a line that can attach a controller.
+/// Raises the count ahead of a line that can attach a controller, in a process whose gate is armed. The
+/// cell's start arms the gate ahead of its first attach and attaches nothing where it cannot, so a process
+/// with no gate is one that runs cases over a scripted driver, and it counts nothing: its cases share one
+/// process, and a count that one of them left raised would answer for the others.
 pub(crate) fn attaching() {
-    LIVE.fetch_add(1, Ordering::SeqCst);
+    if GATED.load(Ordering::SeqCst) {
+        LIVE.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// Takes the count back where a line that [`attaching`] stood ahead of answered an error and left no device
@@ -212,16 +218,7 @@ fn unhandled() -> String {
 /// The action of a signal that cannot be read or set, as text.
 pub(crate) fn signalled() -> Result<(), String> {
     for signal in ENDING {
-        // SAFETY: all-zero bytes are a valid `sigaction`, and `stands` is writable storage for the one that the
-        // read fills; a null new action reads the action alone.
-        let stands = unsafe {
-            let mut stands: libc::sigaction = std::mem::zeroed();
-            if libc::sigaction(signal, std::ptr::null(), &raw mut stands) != 0 {
-                return Err(unhandled());
-            }
-            stands.sa_sigaction
-        };
-        if stands != libc::SIG_DFL {
+        if standing(signal).ok_or_else(unhandled)? != libc::SIG_DFL {
             continue;
         }
         // SAFETY: the action is [`action`]'s, and a null old action is valid.
@@ -230,6 +227,24 @@ pub(crate) fn signalled() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The handler word of the action that stands for `signal`, and none where the action cannot be read.
+fn standing(signal: libc::c_int) -> Option<libc::sighandler_t> {
+    // SAFETY: all-zero bytes are a valid `sigaction`, and `stands` is writable storage for the one that the read
+    // fills; a null new action reads the action alone.
+    unsafe {
+        let mut stands: libc::sigaction = std::mem::zeroed();
+        (libc::sigaction(signal, std::ptr::null(), &raw mut stands) == 0)
+            .then_some(stands.sa_sigaction)
+    }
+}
+
+/// Whether the action that stands for `signal` is the gate's handler of [`ENDING`], as a case reads it behind
+/// an owner's end.
+#[cfg(test)]
+pub(crate) fn holds(signal: libc::c_int) -> bool {
+    standing(signal) == Some(ending as extern "C" fn(libc::c_int) as usize)
 }
 
 /// The exit function: where a controller may be live it stands for good, behind one line.

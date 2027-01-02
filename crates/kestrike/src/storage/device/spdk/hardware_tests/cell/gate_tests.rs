@@ -133,7 +133,7 @@ fn unstopped(disk: &mut SpdkDisk<'static, Scripted>) {
 /// A driver that is stopped and whose stop proof an earlier stop took.
 fn proofless(disk: &mut SpdkDisk<'static, Scripted>) {
     while disk.quiesce() != QuiesceStatus::Stopped {}
-    drop(disk.stop_proof().expect("the first stop takes the proof"));
+    let _ = disk.stop_proof().expect("the first stop takes the proof");
 }
 
 /// A controller whose first ask, the call that starts its disable, does not come back.
@@ -359,7 +359,7 @@ fn is_child(name: &str, body: fn()) -> bool {
     let id = id(name);
     let child = exact_child::is_child(&id);
     if child {
-        exact_child::run(&id, DEADLINE, body);
+        crate::exact_child::run(&id, DEADLINE, body);
     }
     child
 }
@@ -381,28 +381,31 @@ struct Read {
     stderr: Vec<String>,
 }
 
-impl Supervised {
-    fn of(name: &str) -> Self {
-        let id = id(name);
-        let scratch = Scratch::new();
-        let root = scratch.path().as_os_str().to_owned();
-        let notify = scratch.path().join(MANAGER);
-        let manager = std::os::unix::net::UnixDatagram::bind(&notify).unwrap();
-        manager.set_nonblocking(true).unwrap();
-        let env = [
-            ("HOME", root.as_os_str()),
-            ("TMPDIR", root.as_os_str()),
-            (super::extend::NOTIFY_SOCKET, notify.as_os_str()),
-        ];
-        let child = ExactChild::spawn(&id, &env).unwrap_or_else(|error| panic!("spawn {id}: {error}"));
-        Self {
-            scratch,
-            child,
-            manager,
-            reports: Vec::new(),
-        }
+/// Starts the child of the case `name` with a scratch directory of its own as its home and its temporary
+/// directory, and with the manager's socket named to it.
+fn supervised(name: &str) -> Supervised {
+    let id = id(name);
+    let scratch = Scratch::new();
+    let root = scratch.path().as_os_str().to_owned();
+    let notify = scratch.path().join(MANAGER);
+    let manager = std::os::unix::net::UnixDatagram::bind(&notify).unwrap();
+    manager.set_nonblocking(true).unwrap();
+    let env = [
+        ("HOME", root.as_os_str()),
+        ("TMPDIR", root.as_os_str()),
+        (super::extend::NOTIFY_SOCKET, notify.as_os_str()),
+    ];
+    let child = crate::exact_child::ExactChild::spawn(&id, &env)
+        .unwrap_or_else(|error| panic!("spawn {id}: {error}"));
+    Supervised {
+        scratch,
+        child,
+        manager,
+        reports: Vec::new(),
     }
+}
 
+impl Supervised {
     /// Takes the child's report lines for a twentieth of a second.
     fn listen(&mut self) {
         let until = Instant::now() + Duration::from_millis(50);
@@ -439,7 +442,7 @@ enum Sign {
 /// has told its tenure's end, ahead of the wait for `sign`. The scratch is returned with what was read, since
 /// the child's state directory stands there.
 fn stands(name: &str, sign: Sign, lines: &[&str], ahead: impl FnOnce(&Path)) -> (Read, Scratch) {
-    let mut supervised = Supervised::of(name);
+    let mut supervised = supervised(name);
     let until = Instant::now() + DEADLINE;
     let mut ahead = Some(ahead);
     let stood = loop {
@@ -523,7 +526,7 @@ fn stands(name: &str, sign: Sign, lines: &[&str], ahead: impl FnOnce(&Path)) -> 
 /// the child told and what reached the manager's socket. The scratch is returned with it, since the child's
 /// state directory stands there.
 fn ends(name: &str) -> (Read, Scratch) {
-    let mut supervised = Supervised::of(name);
+    let mut supervised = supervised(name);
     let until = Instant::now() + DEADLINE;
     while supervised.reports.iter().all(|line| !line.starts_with("ended ")) && Instant::now() < until {
         supervised.listen();
@@ -755,7 +758,7 @@ fn a_sigterm_behind_the_serving_with_nothing_live_ends_the_process_by_that_signa
     if is_child(NAME, || tenured(running, terminated_behind_a_shown_stop, true)) {
         return;
     }
-    let Supervised { child, .. } = Supervised::of(NAME);
+    let Supervised { child, .. } = supervised(NAME);
     let (outcome, _) = child.finish_observed(Instant::now() + DEADLINE);
     let Outcome::Crashed { signal, stdout, stderr } = &outcome else {
         panic!("the child did not end by a signal: {outcome:?}");

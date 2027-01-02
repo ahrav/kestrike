@@ -1178,6 +1178,7 @@ fn outside_the_start_form(path: &str) -> bool {
         path,
         "binding.rs"
             | "commands_tests/replaced.rs"
+            | "gate_tests.rs"
             | "holds_tests/gone.rs"
             | "owner_tests/reach.rs"
             | "replace_tests/act.rs"
