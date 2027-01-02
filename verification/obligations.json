@@ -6669,7 +6669,7 @@
         "bind::release_judged_tests::a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept",
         "bind::release_judged_tests::a_release_of_an_empty_state_path_takes_the_working_directory",
         "bind::binder_tests::admit_state_dir_refuses_a_path_whose_whole_lookup_does_not_reach_the_directory_of_its_walk",
-        "bind::mappings_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
+        "bind::staging_sweep_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
         "bind::staging_sweep_tests::the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_set_aside"
       ],
       "controls": [
@@ -6718,7 +6718,7 @@
           "violation": "a path that another directory took behind the walk's open"
         },
         {
-          "test": "bind::mappings_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
+          "test": "bind::staging_sweep_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
           "violation": "the error names the name and the suffix"
         },
         {
