@@ -351,6 +351,37 @@ mod located_tests {
     }
 }
 
+mod lock_tests {
+    use super::super::super::cell::binding::OwnerLock;
+    use super::super::measure_tests::asked_again_beside;
+    use crate::bind::DirectoryLockRefusal;
+
+    /// A release is asked again beside a holder whose lock file another file replaced behind its acquisition. This tree's lock refuses a second acquisition there by the holder's byte of the directory, which the refusal carries as `DirectoryLockRefusal`; the start commit's lock has no such byte and no such name, so this form alone states the case. Beside a holder whose file stands, the refusal carries none. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+    #[test]
+    fn a_release_that_meets_the_directory_s_lock_held_is_asked_again_inside_its_bound() {
+        let id = concat!(
+            module_path!(),
+            "::a_release_that_meets_the_directory_s_lock_held_is_asked_again_inside_its_bound",
+        );
+        let id = id.split_once("::").expect("a module").1;
+        crate::exact_child::run(id, std::time::Duration::from_secs(60), || {
+            let replaced = |state: &std::path::Path| {
+                let held = OwnerLock::acquire(state).expect("the holder's lock");
+                let plain = OwnerLock::acquire(state).map(drop).unwrap_err();
+                assert_eq!(DirectoryLockRefusal::of(&plain), None, "premise: {plain}");
+                let aside = state.join("aside");
+                std::fs::write(&aside, "").unwrap();
+                std::fs::rename(&aside, state.join("bind.lock")).unwrap();
+                held
+            };
+            asked_again_beside(replaced, |beside| {
+                let met = DirectoryLockRefusal::of(beside);
+                assert_eq!(met, Some(DirectoryLockRefusal), "premise: {beside}");
+            });
+        });
+    }
+}
+
 /// The serial that the kernel shows at `path`, an attribute below the sysfs root `sys`, as the cell's `shown_identity` reads it: one final line feed and the trailing ASCII spaces are taken off and every other byte stays, a leading space, a tab and a second line feed among them, so a caller compares the text whole with a probed serial. The start form of this file states the same read itself, since the start commit's cell has no such item.
 pub(super) fn serial_shown(sys: &Path, path: &Path) -> Option<String> {
     measure::shown_identity(sys, path)
