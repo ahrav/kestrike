@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fmt;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
@@ -18,7 +19,7 @@ use crate::process::refuse_ignored_sigchld;
 use crate::python::hexdigest;
 use crate::stream::{catch_file_size_signal, emit};
 use crate::tools::no_python::{
-    LISTING, SETS, STORED, Start, Tree, entered_of, is_object_id, output, output_of,
+    Entry, LISTING, SETS, STORED, Start, Tree, entered_of, is_object_id, output, output_of,
 };
 use crate::tools::record_places::resolved;
 use crate::verify_receipts::walk::{self, Unopened};
@@ -62,10 +63,48 @@ const INPUT_MAX_BYTES: u64 = 1 << 26;
 #[cfg(test)]
 mod tests;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Row {
-    path: String,
-    sha256: String,
+    pub(super) path: String,
+    pub(super) sha256: String,
+}
+
+/// A row that is off its file. `found` is the file's digest, and `None` where no file stands at
+/// the row's path. `Display` writes the tool's line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Off {
+    pub(super) row: Row,
+    pub(super) found: Option<String>,
+}
+
+impl fmt::Display for Off {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Row { path, sha256 } = &self.row;
+        match &self.found {
+            None => write!(f, "{path}: no file stands at the path"),
+            Some(found) => write!(
+                f,
+                "{path}: the file holds {found}, and the row states {sha256}"
+            ),
+        }
+    }
+}
+
+/// `off` returns each of `rows` whose `sha256` is not what `digest` gives for its path, in the
+/// order of `rows`. `digest` gives `None` where no file stands at the path.
+pub(super) fn off(
+    rows: &[Row],
+    mut digest: impl FnMut(&str) -> Result<Option<String>, String>,
+) -> Result<Vec<Off>, String> {
+    let mut off = Vec::new();
+    for row in rows {
+        let found = digest(&row.path)?;
+        if found.as_ref() != Some(&row.sha256) {
+            let row = row.clone();
+            off.push(Off { row, found });
+        }
+    }
+    Ok(off)
 }
 
 fn stated(at: usize, item: &Value) -> Result<Row, String> {
@@ -80,18 +119,24 @@ fn stated(at: usize, item: &Value) -> Result<Row, String> {
     let (Some(path), Some(sha256), 2) = (text("path"), text("sha256"), row.len()) else {
         return Err(form());
     };
+    formed(&format!("inputs[{at}]."), &path, &sha256)
+}
+
+/// `formed` checks the form of a row; `place` opens the refusal and says where the row stands.
+pub(super) fn formed(place: &str, path: &str, sha256: &str) -> Result<Row, String> {
     let normal = |part: &str| !matches!(part, "" | "." | "..");
     if !path.split('/').all(normal) || path.chars().any(char::is_control) {
         return Err(format!(
-            "inputs[{at}].path {path:?} is no path of normal components below the top"
+            "{place}path {path:?} is no path of normal components below the top"
         ));
     }
     let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
     if sha256.len() != 64 || !sha256.bytes().all(hex) {
         return Err(format!(
-            "inputs[{at}].sha256 {sha256:?} is no SHA-256 of 64 lowercase hexadecimal digits"
+            "{place}sha256 {sha256:?} is no SHA-256 of 64 lowercase hexadecimal digits"
         ));
     }
+    let (path, sha256) = (path.to_owned(), sha256.to_owned());
     Ok(Row { path, sha256 })
 }
 
@@ -122,16 +167,14 @@ pub(super) fn rows(workload: &[u8]) -> Result<Vec<Row>, String> {
 }
 
 pub(super) fn differing(top: &Path, rows: &[Row]) -> Result<Vec<String>, String> {
-    let mut lines = Vec::new();
-    for Row { path, sha256 } in rows {
+    let off = off(rows, |path| {
         let unread = |reason: String| format!("{path}: {reason}");
         let file = match walk::open(top, Path::new(path), false, &mut |_| {}) {
             Ok(file) => file,
             Err(Unopened::System(error))
                 if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR)) =>
             {
-                lines.push(format!("{path}: no file stands at the path"));
-                continue;
+                return Ok(None);
             }
             Err(Unopened::Linked(reached)) => {
                 return Err(unread(format!("{reached:?} is a symbolic link")));
@@ -145,14 +188,9 @@ pub(super) fn differing(top: &Path, rows: &[Row]) -> Result<Vec<String>, String>
         };
         let bytes =
             bounded_read(file, INPUT_MAX_BYTES).map_err(|refused| unread(refused.to_string()))?;
-        let found = hexdigest(&bytes);
-        if found != *sha256 {
-            lines.push(format!(
-                "{path}: the file holds {found}, and the row states {sha256}"
-            ));
-        }
-    }
-    Ok(lines)
+        Ok(Some(hexdigest(&bytes)))
+    })?;
+    Ok(off.iter().map(Off::to_string).collect())
 }
 
 pub(super) fn judged(top: &Path, workload: &Path) -> Result<Vec<String>, String> {
@@ -168,6 +206,21 @@ pub(super) fn judged(top: &Path, workload: &Path) -> Result<Vec<String>, String>
     let bytes =
         bounded_read(file, WORKLOAD_MAX_BYTES).map_err(|refused| named(refused.to_string()))?;
     differing(top, &rows(&bytes).map_err(named)?)
+}
+
+/// `blob_at` returns the object id that the listing of a commit holds at `path`, and `None` where
+/// it holds no entry there. A link or a submodule at `path` is an error.
+pub(super) fn blob_at<'a>(listed: &'a [Entry], path: &str) -> Result<Option<&'a str>, String> {
+    let at = listed.binary_search_by(|(kept, _)| kept.as_slice().cmp(path.as_bytes()));
+    let Ok(at) = at else {
+        return Ok(None);
+    };
+    match listed[at].1.as_deref().map(std::str::from_utf8) {
+        Some(Ok(blob)) => Ok(Some(blob)),
+        _ => Err(format!(
+            "{path}: the commit holds no regular file at the path"
+        )),
+    }
 }
 
 pub(super) fn committed(start: Start<'_>, id: &str, workload: &str) -> Result<Vec<String>, String> {
@@ -194,15 +247,8 @@ pub(super) fn committed_of(
     }
     let listed = entered_of(start, Tree::Commit(id), listing)?;
     let blob = |path: &str, most: u64| -> Result<Option<Vec<u8>>, String> {
-        let at = listed.binary_search_by(|(kept, _)| kept.as_slice().cmp(path.as_bytes()));
-        let Ok(at) = at else {
+        let Some(blob) = blob_at(&listed, path)? else {
             return Ok(None);
-        };
-        let held = listed[at].1.as_deref().map(std::str::from_utf8);
-        let Some(Ok(blob)) = held else {
-            return Err(format!(
-                "{path}: the commit holds no regular file at the path"
-            ));
         };
         resolved(start, id, path, blob)?;
         let kind = output(start, &["cat-file", "-t", blob])?;
@@ -232,17 +278,10 @@ pub(super) fn committed_of(
     let bytes = blob(workload, WORKLOAD_MAX_BYTES)?
         .ok_or_else(|| format!("{workload}: the commit {id} holds no file at the path"))?;
     let rows = rows(&bytes).map_err(|reason| format!("{workload}: {reason}"))?;
-    let mut lines = Vec::new();
-    for Row { path, sha256 } in &rows {
-        match blob(path, INPUT_MAX_BYTES)?.map(|bytes| hexdigest(&bytes)) {
-            None => lines.push(format!("{path}: no file stands at the path")),
-            Some(found) if found != *sha256 => lines.push(format!(
-                "{path}: the file holds {found}, and the row states {sha256}"
-            )),
-            Some(_) => {}
-        }
-    }
-    Ok(lines)
+    let off = off(&rows, |path| {
+        Ok(blob(path, INPUT_MAX_BYTES)?.map(|bytes| hexdigest(&bytes)))
+    })?;
+    Ok(off.iter().map(Off::to_string).collect())
 }
 
 fn at_commit(top: &Path, id: &str, workload: &str) -> Result<Vec<String>, String> {
