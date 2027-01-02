@@ -250,7 +250,10 @@ fn objects_name_their_key_version_and_owner() {
 /// delivered, a logical client reading across owners, every healthy phase's
 /// probes passing, and the bundle counting as a pass; a passing run
 /// that collects a failed upload outcome stays within `upload_attempts`
-/// and counts by its own terminal, as a bundle judges it.
+/// and counts by its own terminal, as a bundle judges it. The record of
+/// the catalog names the two roots that the scans find, so the case holds
+/// each scan's result to that number: a change that loses a premise at
+/// the named root fails here and does not pass on another.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
@@ -268,6 +271,10 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
             (run.failure.is_none() && exercised).then_some(run)
         },
     );
+    assert_eq!(
+        root, 2,
+        "the root the catalog's record names for the broad run"
+    );
     let (reached, topology) = (run.reached, run.topology);
     assert_eq!(run.report.end, crate::sim::turn::End::Done, "{reached:?}");
     let topology = topology.expect("the root drew a topology");
@@ -277,11 +284,15 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
         "every healthy phase ran on the same world"
     );
     assert!(run.puts <= broad.upload_attempts());
-    let (_, run) = first_root(40, "passes and collects a failed upload outcome", |root| {
+    let (failing, run) = first_root(40, "passes and collects a failed upload outcome", |root| {
         let mut failed = FailedUploads(0);
         let run = unbroken(broad, root, &mut failed);
         (run.failure.is_none() && failed.0 > 0).then_some(run)
     });
+    assert_eq!(
+        failing, 4,
+        "the root the catalog's record names for a collected failed upload"
+    );
     assert_eq!(run.report.end, crate::sim::turn::End::Done);
     assert!(run.puts <= broad.upload_attempts());
     assert!(
@@ -387,7 +398,9 @@ fn a_pressure_run_reuses_storage_and_heals() {
 }
 
 /// With two or three owners, every partition in the extent profile uses the
-/// `ebs` attach shape.
+/// `ebs` attach shape. The record of the catalog names the two roots that
+/// the scan finds, the lowest that draw two owners and three, and the case
+/// holds each to that number.
 #[test]
 fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() {
     let extent = shape("cluster-extent").unwrap();
@@ -402,10 +415,14 @@ fn an_extent_run_publishes_and_reads_whole_extents_on_the_ebs_shape_and_heals() 
         let held = least(profile.name, "disk_depth");
         assert_eq!(held, Some(depth), "{}", profile.name);
     }
-    for owners in [2, 3] {
+    for (owners, named) in [(2, 2), (3, 1)] {
         let (root, ()) = first_root(40, "draws the count of owners", |root| {
             (drawn_at(extent, root).1.owners == owners).then_some(())
         });
+        assert_eq!(
+            root, named,
+            "the root the catalog's record names for {owners} owners"
+        );
         let run = healed_run(extent, root);
         assert_eq!(run.topology.map(|drawn| drawn.owners), Some(owners));
         assert!(run.puts <= extent.upload_attempts(), "root {root}");
