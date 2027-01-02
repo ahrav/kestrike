@@ -834,11 +834,11 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
 ///
 /// A word whose value was left out ahead of another word of its step, at the head of a start's line, in its middle and ahead of its last word, and in a request word's line, is named itself, with the word that stands in the value's place.
 ///
-/// A line names every word it lacks in one sentence, in the usage's order: one word, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first.
+/// A line names every word it lacks in one sentence, in the usage's order: one word, two, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first.
 ///
 /// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, under `serve` and under `start-fail`, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
 ///
-/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, or to the validator under `serve` alone, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
+/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone, of several or of exactly two; a parse that holds the words' buffer configuration to no validator, or to the validator under `serve` alone, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
 ///
 /// # Panics
 ///
@@ -883,7 +883,7 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "--pool: the `ReadResponse` pool's buffers of {bytes} bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
         )
     };
-    let rows: [(&str, Vec<OsString>, String); 19] = [
+    let rows: [(&str, Vec<OsString>, String); 20] = [
         (
             "a value left out at the head of a start's line",
             unvalued("--state"),
@@ -908,6 +908,11 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "the line that lacks one word of a start",
             without(&["--page"]),
             "--page is required".to_owned(),
+        ),
+        (
+            "the line that lacks two words of a request word",
+            line(&["fill", "--state", "/s"]),
+            "--seed and --limit-ms are required".to_owned(),
         ),
         (
             "the line that lacks three words of a start",
@@ -1039,18 +1044,20 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
-/// The control of `b-program-refusals-name-their-word`: the parse with its refusal of several missing words cut to the first of them, as a reader that asks the words one at a time gives it, is handed to the table's check, which fails on the line that lacks three words of a start.
+/// The control of `b-program-refusals-name-their-word`: the parse with its refusal of several missing words, of two as of more, cut to the first of them, as a reader that asks the words one at a time gives it, is handed to the table's check, which fails on the line that lacks three words of a start.
 #[test]
 #[should_panic(
     expected = "the line that lacks three words of a start: reads `--mappings is required`"
 )]
 fn negative_control_a_reader_that_names_the_first_missing_word_alone_fails_the_line_of_three() {
     named_by_word(|words| {
-        parse(words).map_err(|refused| match refused.split_once(", ") {
-            Some((first, rest)) if rest.ends_with(" are required") => {
+        parse(words).map_err(|refused| match refused.strip_suffix(" are required") {
+            // A name holds no comma and no space, so the first name ends at the first of either.
+            Some(names) => {
+                let first = names.split([',', ' ']).next().unwrap_or(names);
                 format!("{first} is required")
             }
-            _ => refused,
+            None => refused,
         })
     });
 }
