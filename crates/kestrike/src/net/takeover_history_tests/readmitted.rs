@@ -151,7 +151,7 @@ pub(super) struct Sweep {
     refused: Vec<u8>,
 }
 
-fn sweep(world: &World, from: usize) -> Sweep {
+pub(super) fn sweep(world: &World, from: usize) -> Sweep {
     let mut sweep = Sweep::default();
     for event in &world.events[from..] {
         let Event::Read { n, answer, .. } = event else {

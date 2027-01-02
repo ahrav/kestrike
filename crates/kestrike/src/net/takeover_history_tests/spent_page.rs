@@ -1,6 +1,7 @@
 use super::readmitted::restart_of;
 use super::*;
 use crate::failover::records::CoveragePage;
+use crate::net::client::Invalidated;
 use crate::net::upload::UploadOutcome;
 use crate::storage::store::Key;
 use crate::storage::store::sim::MemLog;
@@ -38,10 +39,14 @@ struct Ended {
     granted_begins: u64,
 }
 
-struct Turned<'t, 'w> {
-    serving: &'t mut Serving<'w>,
-    pages: StoreClient<Shared, MemLog>,
+pub(super) struct Turned<'t, 'w> {
+    pub(super) serving: &'t mut Serving<'w>,
+    pub(super) pages: StoreClient<Shared, MemLog>,
 }
+
+/// The assertion of [`Turned::invalidate`] that an INVALIDATED of another INVALIDATE than the client's fails.
+pub(super) const OTHER_ANSWER: &str =
+    "the INVALIDATED names another INVALIDATE than the one the client sent";
 
 impl Turned<'_, '_> {
     fn until<R>(&mut self, what: &str, mut ended: impl FnMut(&mut Serving<'_>) -> Option<R>) -> R {
@@ -57,13 +62,25 @@ impl Turned<'_, '_> {
         panic!("{what} did not end");
     }
 
-    fn invalidate(&mut self, key: [u8; 32], high: u64) {
+    pub(super) fn invalidate(&mut self, key: [u8; 32], high: u64) {
         let sent = (self.serving.client).invalidate(key, 0, high);
         let request = sent.expect("the link takes the INVALIDATE");
+        let epoch = (self.serving.client.session_epoch()).expect("the session of the INVALIDATE");
         let answered = self.until("the INVALIDATE", |serving| {
             serving.client.take_invalidated()
         });
         assert_eq!(answered.request, request);
+        let asked = Invalidated {
+            request,
+            key,
+            low: 0,
+            high,
+            epoch,
+        };
+        assert!(
+            answered == asked,
+            "{OTHER_ANSWER}: {answered:?}, asked {asked:?}"
+        );
     }
 
     fn put(&mut self, key: [u8; 32], version: u64) -> Ended {
