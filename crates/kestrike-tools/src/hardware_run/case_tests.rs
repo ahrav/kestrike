@@ -1355,7 +1355,8 @@ fn killing(case: &str) -> Object {
 /// line and writes `READY` to the path it finds under [`READY_FILE`]; the role declares that
 /// string and a kill at once behind it. The lane reads the path it named: the `ready` event
 /// stands, the kill goes out behind it, and the role is credited. A lane that names one path and
-/// reads another finds no readiness and runs the case to its deadline.
+/// reads another finds no readiness and runs the case to its deadline. The case reaches
+/// `Execution`, an item of the lane's modules alone, through `went`.
 #[test]
 fn a_line_a_case_writes_to_the_file_the_lane_names_it_is_the_role_s_readiness() {
     let ran = went("case-ready-file", killing("{}"), &[], |bench| {

@@ -2721,7 +2721,8 @@ fn readiness(
 /// program's line does; the first turn runs once that line stands in the stream, so the file
 /// stands at every turn. No `ready` event is appended, a role under `after` does not start, and
 /// the `kill` is not counted: the case runs to its deadline. A search that reads the streams of a
-/// case that made its file gives one event, the start and the kill.
+/// case that made its file gives one event, the start and the kill. The case reaches `Hooked`,
+/// the crate's clock of a lane's cases, whose sleeps are the lane's turns.
 #[test]
 fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
     let place = Place::new("run-ready-made");
@@ -2837,7 +2838,8 @@ fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
 /// appends `READY` to it, and the first turn runs once that line stands in either file. The
 /// lane reads the path of its `Start`, finds the line there, and counts the kill from it. A
 /// start that leaves the caller's value in place names the role the other path: the lane then
-/// reads a path at which nothing stands, and the case runs to its deadline with no event.
+/// reads a path at which nothing stands, and the case runs to its deadline with no event. The
+/// case reaches `Hooked`, the crate's clock of a lane's cases, whose sleeps are the lane's turns.
 #[test]
 fn a_case_is_named_the_path_the_lane_reads_over_a_value_of_its_caller_s_environment() {
     let place = Place::new("run-ready-named");
@@ -2871,7 +2873,8 @@ fn a_case_is_named_the_path_the_lane_reads_over_a_value_of_its_caller_s_environm
 /// streams give nothing either, since an entry stands there. The role puts a link at the path, to
 /// a file that holds the line `READY`, and then prints `READY`. A search that reads the file
 /// through the link, and one that takes a link for no file and reads the stream, each give one
-/// event, the start and the kill.
+/// event, the start and the kill. The case reaches `Hooked`, the crate's clock of a lane's cases,
+/// whose sleeps are the lane's turns.
 #[test]
 fn a_link_at_the_file_s_path_gives_no_readiness_and_the_streams_give_none() {
     let place = Place::new("run-ready-link");
@@ -2889,7 +2892,8 @@ fn a_link_at_the_file_s_path_gives_no_readiness_and_the_streams_give_none() {
 /// back. The role prints `READY` and makes no file, the first turn appends the event, and the
 /// case's hand then puts a file with no line at the path. The event stands once, and the kill is
 /// counted from it and falls due on the third turn. A search that reads a case anew from the file
-/// it made later runs this case to its deadline.
+/// it made later runs this case to its deadline. The case reaches `Hooked`, the crate's clock of a
+/// lane's cases, whose sleeps are the lane's turns.
 #[test]
 fn a_file_made_behind_the_readiness_of_a_stream_takes_nothing_back() {
     let place = Place::new("run-ready-then-file");
@@ -2914,7 +2918,7 @@ fn a_file_made_behind_the_readiness_of_a_stream_takes_nothing_back() {
 /// started program's line. That turn finds no readiness and the next finds none: the file stood
 /// ahead of the line. The line `READY` in the file is then the readiness. A search that takes
 /// the string of a turn's streams on the word of that turn's first look finds the readiness in
-/// the forwarded line.
+/// the forwarded line. The case reaches the module's private `Search`.
 #[test]
 fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_that_turn() {
     let place = Place::new("run-ready-between");
@@ -2956,7 +2960,8 @@ fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_th
 /// finds no readiness: it reads the case's file, and not the path, and it reads no stream, where
 /// [`FORWARDED`] stands throughout. The case then appends `READY` to the file it made, through
 /// the descriptor it holds, and the turn behind that finds the readiness. A search that reads
-/// the path anew at each turn notes the other file's line and never reads the case's.
+/// the path anew at each turn notes the other file's line and never reads the case's. The case
+/// reaches the module's private `Search`.
 #[test]
 fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_is_read_on() {
     let place = Place::new("run-ready-replaced");
@@ -2995,7 +3000,8 @@ const FULL_TABLE: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_FULL_TABLE";
 
 /// A turn whose process has no free descriptor takes no readiness from a case that makes no
 /// file. The case runs alone in a child of the test executable, which takes the claim of its
-/// start, since it fills its process's descriptor table.
+/// start, since it fills its process's descriptor table. That child reaches the module's private
+/// `Search`.
 #[test]
 fn a_full_descriptor_table_at_a_turn_takes_no_readiness_from_a_case_that_makes_no_file() {
     let executable = std::env::current_exe().expect("the test executable is named");
@@ -3177,7 +3183,8 @@ const LAST_SLOT: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_LAST_SLOT";
 
 /// The turn that finds the line of a case's readiness file gives the file's descriptor back.
 /// The case runs alone in a child of the test executable, which takes the claim of its start,
-/// since it fills its process's descriptor table.
+/// since it fills its process's descriptor table. That child reaches the module's private
+/// `Search`.
 #[test]
 fn the_turn_that_finds_the_file_s_line_gives_its_descriptor_back() {
     let executable = std::env::current_exe().expect("the test executable is named");
@@ -3286,7 +3293,8 @@ fn a_relative_path_of_the_readiness_file_is_refused_ahead_of_the_start() {
 /// notes; `REA`, half of the string at the start of a line; and `READY` with words behind it and
 /// no line feed, which is no line yet. The turn behind the line feed notes that line. Its first
 /// bytes stood three turns back and its words pass the bytes the search keeps, so a search that
-/// keeps a line's last bytes, as the search of a stream does, never notes it.
+/// keeps a line's last bytes, as the search of a stream does, never notes it. The case reaches
+/// `Hooked`, the crate's clock of a lane's cases, whose sleeps are the lane's turns.
 #[test]
 fn a_line_of_the_file_that_turns_cut_is_noted_once_its_line_feed_stands() {
     let place = Place::new("run-ready-file-turns");
@@ -3495,6 +3503,7 @@ fn three_turns(
 /// line is `READY`, and that line's line feed is the file's last byte. A search with no budget
 /// notes the first, one that searches a file on behind the turn that found it past the budget
 /// notes the line behind it, and one that stops a byte short of the budget misses the second.
+/// The case reaches the module's private `Sought` and `Stream`.
 #[test]
 fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read_to_its_end() {
     let place = Place::new("run-ready-file-budget");
@@ -3522,7 +3531,7 @@ fn a_file_past_the_budget_gives_the_search_nothing_and_one_of_the_budget_is_read
 /// reads it the search keeps ten bytes, and the room it keeps them in does not follow the
 /// line's length. A search that cuts the turn's whole buffer down to those bytes keeps the
 /// buffer's room, 64 KiB here and the budget of a transcript at most, for as long as the line
-/// has no line feed.
+/// has no line feed. The case reaches the module's private `Sought` and its `tail`.
 #[test]
 fn a_line_with_no_line_feed_leaves_the_search_its_first_bytes_in_room_of_their_own() {
     let place = Place::new("run-ready-file-unended");
