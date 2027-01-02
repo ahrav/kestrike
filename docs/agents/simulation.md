@@ -935,10 +935,13 @@ lines of the row's tests, still hold: a digests line in the digest case's
 output meets its witness, and the judge reads no digests line. A digest row
 holds its form from its own first character in the run to its line's end,
 on a line of its own and behind the `... ` of a test's start line alike: the
-judge reads the row untrimmed, so a row with a blank ahead of it or behind it is outside the
+judge reads the row untrimmed where the run's text of it, once it is stripped,
+begins as a row of the test that printed it begins, so a row with a blank
+ahead of it or behind it is outside the
 form, and so is one whose process label or root holds a leading zero, as
 `process 02` or `root 01`, since the worker prints each as a plain decimal
-number. Its value is the run's credit word as the worker
+number; a text of the other test's beginning is not held to the form there.
+Its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
 equal rows of a scenario that hold no digest block the row. Each process's

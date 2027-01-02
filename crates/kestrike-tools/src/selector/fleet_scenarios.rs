@@ -25,9 +25,10 @@
 //! at either end, its label and its root in decimal digits with no leading zero, and each process's
 //! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
 //! the line it is given, and holds a digest row to its form on that line; where the lane's run gives
-//! the row's own text beside its line ([`judge_run`]), it holds the form on that text, so a
-//! row that the run holds with a blank at either end is outside the form. The digests line credits
-//! nothing without those rows.
+//! the row's own text beside its line ([`judge_run`]) and that text, once it is stripped, begins as a
+//! row of the test that printed it begins, it holds the form on that text, so a row that the run
+//! holds with a blank at either end is outside the form, and a text of the other test's beginning is
+//! not held to the form there. The digests line credits nothing without those rows.
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
 //! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
@@ -113,7 +114,8 @@ const FLEET_PROCESS_ROW: &str = "fleet: process ";
 
 /// `digest_row` holds for a stripped line that starts as a digest row, with a process's label or
 /// without one. The judge of a lane's run ([`judge_run`]) holds such a line to the row's form on the
-/// run's own text of it.
+/// run's own text of it where that text, once it is stripped, begins as a row of the test that
+/// printed it begins; a text of the other test's beginning is not held to the form there.
 pub(super) fn digest_row(stripped: &str) -> bool {
     stripped.starts_with(FLEET_DIGEST_ROW) || stripped.starts_with(FLEET_PROCESS_ROW)
 }
@@ -246,7 +248,9 @@ pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec
 }
 
 /// `judge_run` judges as [`judge_fleet_scenarios`] does, and holds each digest row of `rows` to the
-/// row's form on the run's own text of it. `rows` gives, for each test of `printed` in order, the
+/// row's form on the run's own text of it where that text, once it is stripped, begins as a row of
+/// the test that printed it begins; a text of the other test's beginning is not held to the form
+/// there. `rows` gives, for each test of `printed` in order, the
 /// digest rows among its lines untrimmed, in the order of their places; a test without an entry has
 /// none. [`digest_reasons`] alone reads `rows`, so every other rule decides on the lines of `printed`.
 ///
@@ -480,8 +484,10 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
 /// line that starts as such a digest row and does not hold the row's form from its first code point
 /// to its last, its value among it, is a row outside the form: it is counted, and it is neither held
 /// as a process's row nor compared. A line that comes with the run's untrimmed text of it is a digest
-/// row of the start that text holds once it is stripped, and holds the form on that text as it
-/// stands, so a row that the run holds with a blank ahead of it or behind it is outside the form.
+/// row of the start that text holds once it is stripped, and where that start is the one of a row
+/// of the test that printed the line, it holds the form on that text as it stands, so a row that
+/// the run holds with a blank ahead of it or behind it is outside the form; a text of the other
+/// test's start is not held to the form there.
 /// The worker compares a fresh process's rows
 /// with its own untrimmed and in order, so a row with a blank at either end, a label or a root with a
 /// leading zero and a process's rows in another order are no rows the worker's comparison passed.

@@ -26,7 +26,9 @@
 //! each test of the row with its own lines, and the two cycle judges the row's lines. Every rule
 //! reads the lines but one: the judge of the `fleet-scenarios` row holds a digest row to its
 //! form on the run's own text of the row, with the blanks the run holds ahead of it and behind it,
-//! which [`judge_rows`] hands to that judge beside the lines and to no other rule. It searches a
+//! where that text, once it is stripped, begins as a row of the test that printed it begins, and a
+//! text of the other test's beginning is not held to the form there; [`judge_rows`] hands that text
+//! to that judge beside the lines and to no other rule. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
@@ -866,7 +868,9 @@ fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
 /// [`test_outputs`] gives them, with `preceding` set for a lane whose target runs a custom harness
 /// and cleared for a lane whose target runs libtest. The `bound`, the witnesses, the `member` pattern
 /// and the patterns of `printed` search those lines. The judge of the `fleet-scenarios` row
-/// reads them too, and holds each digest row to its form on the run's untrimmed text of the row.
+/// reads them too, and holds each digest row to its form on the run's untrimmed text of the row
+/// where that text, once it is stripped, begins as a row of the test that printed it begins; a text
+/// of the other test's beginning is not held to the form there.
 ///
 /// # Errors
 ///
