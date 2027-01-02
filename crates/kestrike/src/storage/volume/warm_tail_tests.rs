@@ -571,6 +571,41 @@ fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_pu
     }
 }
 
+/// The owner's entry reads such a member in its omitted count. One member of a shared tail page names a unit that
+/// no table of the reopened volume counts, so the load has no usable tail unit for it and leaves it out. The load
+/// had every pair and no fenced coverage, so that member is the conversion's whole omitted count. The account
+/// that the owner builds for `entries.retention` once the load is decided, [`Retention::of`] over the volume's
+/// recovery record, holds the member in `omitted` beside the two entries installed, with nothing expired. An
+/// account that counts the entries skipped for an absent pair and for fenced coverage alone reads 0 there.
+///
+/// [`Retention::of`]: crate::failover::report::Retention::of
+#[test]
+fn the_entry_s_omitted_count_holds_a_member_left_out_for_want_of_a_usable_tail_unit() {
+    use crate::failover::report::Retention;
+    let (store, mut entries, _) = written_in(sharing, 3);
+    let plants = plant(&mut entries, &[(1, 9)]);
+    reopen(
+        sharing,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            let warm = volume.recovery_report().warm;
+            assert_eq!(
+                (warm.installed, warm.omitted, warm.omitted_places),
+                (2, 1, 1),
+                "premise: the load left one entry out, the member with no usable tail unit"
+            );
+            assert!(volume.warm_decided(), "the commit decides the account");
+            let account = Retention::of(&volume.recovery_record());
+            assert_eq!(
+                (account.installed, account.omitted, account.expired),
+                (Some(2), Some(1), Some(0))
+            );
+        },
+    );
+}
+
 #[test]
 fn a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them()
  {
@@ -634,6 +669,7 @@ mod sealed {
         a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
         a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them,
         a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
+        the_entry_s_omitted_count_holds_a_member_left_out_for_want_of_a_usable_tail_unit,
         a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
     }
 }
