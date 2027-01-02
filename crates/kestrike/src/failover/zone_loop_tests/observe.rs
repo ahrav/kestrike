@@ -2276,9 +2276,9 @@ impl Store for Short {
     }
 }
 
-/// Each tick has a 49-read budget: one census read and three reads per shard for up to 16 shards. When `silent`
-/// names a key, the store leaves reads of that key unanswered.
-fn read_by_a_short_store(shards: u32, silent: Option<Key>) -> Vec<Vec<u32>> {
+/// A tick reads the census once and each shard three times. Tick after tick the store answers the counts of `answers`
+/// in turn, and it leaves each read of the key `silent` unanswered.
+fn read_by_a_short_store(shards: u32, silent: Option<Key>, answers: &[usize]) -> Vec<Vec<u32>> {
     let mut fixture = Fixture::new(4, shards);
     let left = Rc::new(RefCell::new(0));
     let short = Short {
@@ -2289,8 +2289,8 @@ fn read_by_a_short_store(shards: u32, silent: Option<Key>) -> Vec<Vec<u32>> {
     let client = Client::open(short, MemLog::default()).unwrap();
     let mut zone_loop = ZoneLoop::new(Reconciler::new(client), bounds());
     let mut read = Vec::new();
-    for tick in 0..10 {
-        *left.borrow_mut() = 49;
+    for (tick, &answers) in (0..10).zip(answers.iter().cycle()) {
+        *left.borrow_mut() = answers;
         let directory = Ok(fixture.directory());
         let observation = zone_loop.observe(directory, &mut fixture.world, START + tick * 10 * S);
         let shards = zone(&observation).shards.iter();
@@ -2302,7 +2302,7 @@ fn read_by_a_short_store(shards: u32, silent: Option<Key>) -> Vec<Vec<u32>> {
 
 #[test]
 fn a_store_that_answers_sixteen_of_forty_shards_a_tick_reads_every_shard_in_each_three_ticks() {
-    let read = read_by_a_short_store(40, None);
+    let read = read_by_a_short_store(40, None, &[49]);
     let third: Vec<u32> = (1..=8).chain(33..=40).collect();
     let first: [Vec<u32>; 3] = [(1..=16).collect(), (17..=32).collect(), third];
     assert_eq!(read[..3], first);
@@ -2313,8 +2313,23 @@ fn a_store_that_answers_sixteen_of_forty_shards_a_tick_reads_every_shard_in_each
 }
 
 #[test]
+fn a_tick_whose_census_fails_leaves_the_next_tick_s_first_shard_as_it_stood() {
+    let read = read_by_a_short_store(17, None, &[49, 0]);
+    let all_but = |left: u32| (1..=17).filter(|&shard| shard != left).collect();
+    let turns: [Vec<u32>; 6] = [
+        all_but(17),
+        vec![],
+        all_but(16),
+        vec![],
+        all_but(15),
+        vec![],
+    ];
+    assert_eq!(read[..6], turns);
+}
+
+#[test]
 fn a_shard_that_never_answers_starts_no_two_ticks_and_the_others_read_in_each_two_ticks() {
-    let read = read_by_a_short_store(32, Some(Key::Shard(id(17))));
+    let read = read_by_a_short_store(32, Some(Key::Shard(id(17))), &[49]);
     let (low, high): (Vec<u32>, Vec<u32>) = ((1..=16).collect(), (18..=32).collect());
     assert_eq!(read[..4], [low.clone(), high.clone(), low, high]);
     let others: BTreeSet<u32> = (1..=32).filter(|&shard| shard != 17).collect();

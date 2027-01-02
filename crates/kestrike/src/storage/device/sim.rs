@@ -689,6 +689,8 @@ struct Core {
     /// The next refused submit marks the device gone before returning the original refusal.
     latch_refusal: bool,
     latch_read: Option<usize>,
+    /// The reads whose one completion a pick delivered; a read in parts counts once.
+    reads_told: usize,
     at_loss_query: Option<AtLossQuery>,
     /// The act `at_sample` scripted, and whether a pick delivered a device completion after the script.
     at_sample: Option<(AtSample, bool)>,
@@ -768,6 +770,8 @@ struct Core {
 struct Long {
     parent: CommandToken,
     len: u32,
+    /// Every part's token until the command itself ends, and in `parts` those of the parts that are out.
+    named: Vec<CommandToken>,
     parts: Vec<CommandToken>,
 }
 
@@ -1150,6 +1154,7 @@ fn built(config: SimConfig, store: Media, slice: Slice) -> (SimDisk, SimControl)
         latch_pick: false,
         latch_refusal: false,
         latch_read: None,
+        reads_told: 0,
         at_loss_query: None,
         at_sample: None,
         drained: false,
@@ -1527,7 +1532,7 @@ impl Core {
     ///
     /// # Panics
     ///
-    /// When `token` is not pending, or when a gray delay still holds it, as every ready set excludes it.
+    /// `due_position` requires a pending `token` whose gray delay has ended and whose doorbell has rung. It panics if any requirement fails.
     fn due_position(&self, token: CommandToken) -> usize {
         let at = self
             .position(token)
@@ -1535,6 +1540,11 @@ impl Core {
         assert!(
             self.pending[at].due(self.now),
             "{token:?} is delayed\n{}",
+            self.describe()
+        );
+        assert!(
+            !self.pending[at].unrung,
+            "{token:?} is unrung\n{}",
             self.describe()
         );
         at
@@ -1582,11 +1592,7 @@ impl Core {
             );
         }
         assert!(
-            self.position(token).is_none()
-                && !self
-                    .posted
-                    .iter()
-                    .any(|posted| posted.completion.token == token),
+            !self.names(token),
             "a submission breaks the Disk precondition: {token:?} is outstanding\n{}",
             self.describe()
         );
@@ -1681,6 +1687,11 @@ impl Core {
         device: DeviceRange,
         memory: DmaRange,
     ) -> Result<(), SubmitRefusal> {
+        assert!(
+            !self.names(token),
+            "a submission breaks the Disk precondition: {token:?} is outstanding\n{}",
+            self.describe()
+        );
         let (whole, transfer) = (device.byte_len(), self.config.max_transfer);
         let word = match op {
             Operation::Read if self.lane.is_some() => self.part,
@@ -1749,11 +1760,19 @@ impl Core {
                 self.long.push(Long {
                     parent: token,
                     len: device.byte_len(),
+                    named: taken.clone(),
                     parts: taken,
                 });
                 Ok(())
             }
         }
+    }
+
+    /// Whether the device holds a command of `token`, whole or in parts, or its completion.
+    fn names(&self, token: CommandToken) -> bool {
+        self.position(token).is_some()
+            || self.parts.holds(token.raw())
+            || (self.posted.iter()).any(|posted| posted.completion.token == token)
     }
 
     fn parent_of(&self, part: CommandToken) -> Option<CommandToken> {
@@ -1782,7 +1801,7 @@ impl Core {
 
     /// `pick_part` delivers the posted end of one part at `posted[at]` and returns `true`, or returns `false` with
     /// the part still posted when it is the write's last part and the sink is full. The last part pushes the
-    /// write's one completion under `parent`.
+    /// write's one completion under `parent` and fires what was scripted for a pick's delivery.
     fn pick_part(
         &mut self,
         at: usize,
@@ -1802,12 +1821,17 @@ impl Core {
             return false;
         }
         self.posted.remove(at);
-        let (part, status) = (posted.completion.token, posted.completion.status);
+        let (part, told) = (posted.completion.token, posted.completion.status);
+        // A count above the part's own bytes is no count of it, so it reads as a failure of the part.
+        let status = match told {
+            DeviceStatus::Kernel(done) if i64::from(done) > i64::from(len) => self.failure(),
+            _ => told,
+        };
         self.long[held].parts.retain(|name| *name != part);
         self.delivered[slot(op)] += 1;
         self.capture(Captured::Delivered {
             token: part,
-            status,
+            status: told,
         });
         self.log(Event::Delivered(part));
         let success = status.classify(len) == Classification::Success;
@@ -1824,7 +1848,24 @@ impl Core {
             status,
         });
         debug_assert!(pushed.is_ok());
+        self.told(op);
+        if let Some((_, picked)) = self.at_sample.as_mut() {
+            *picked = true;
+        }
+        if std::mem::take(&mut self.latch_pick) {
+            self.turn_gone();
+        }
         true
+    }
+
+    /// Counts the delivered end of a whole command, and latches the loss that was scripted for that read.
+    fn told(&mut self, op: Operation) {
+        self.reads_told += usize::from(op == Operation::Read);
+        let reads = self.reads_told;
+        let latched = |nth: &mut usize| op == Operation::Read && *nth == reads;
+        if self.latch_read.take_if(latched).is_some() {
+            self.turn_gone();
+        }
     }
 
     fn position(&self, token: CommandToken) -> Option<usize> {
@@ -2086,7 +2127,7 @@ impl Core {
         command.memory = DmaRange::new(addr, command.memory.offset(), command.memory.byte_len());
     }
 
-    /// The cut lands pending writes in descending acceptance order, then journaled writes in reverse execution order. It then drops every command and completion and marks the device gone.
+    /// The cut lands waiting writes whose doorbell rang in descending acceptance order, then lands journaled writes in reverse execution order. The cut then drops every command and completion and marks the device gone.
     fn cut(&mut self, seed: u64) -> Cut {
         for at in 0..self.pending.len() {
             self.gather(at);
@@ -2097,7 +2138,9 @@ impl Core {
         };
         let mut waiting: Vec<&Command> = (self.pending.iter())
             .filter(|command| {
-                command.op == Operation::Write && command.progress == Progress::Waiting
+                command.op == Operation::Write
+                    && command.progress == Progress::Waiting
+                    && !command.unrung
             })
             .collect();
         waiting.sort_by_key(|command| std::cmp::Reverse(command.ordinal));
@@ -2529,11 +2572,7 @@ unsafe impl Disk for SimDisk {
             match posted.provenance {
                 Provenance::Device { op, .. } => {
                     core.delivered[slot(op)] += 1;
-                    let reads = core.delivered[slot(Operation::Read)];
-                    let latched = |nth: &mut usize| op == Operation::Read && *nth == reads;
-                    if core.latch_read.take_if(latched).is_some() {
-                        core.turn_gone();
-                    }
+                    core.told(op);
                     if let Some((_, picked)) = core.at_sample.as_mut() {
                         *picked = true;
                     }
@@ -2849,6 +2888,11 @@ impl SimControl {
     /// `lost_at` returns the captured event count at the device's first loss latch since the capture was last emptied.
     pub(crate) fn lost_at(&self) -> Option<usize> {
         self.0.borrow().lost_at
+    }
+
+    /// `halted` returns whether a stop that the device leaves unproven was asked of it.
+    pub(crate) fn halted(&self) -> bool {
+        self.0.borrow().halted
     }
 
     /// `stopped` returns whether a reset of the device completed since its last rebase.
@@ -3198,7 +3242,7 @@ impl SimControl {
     ///
     /// # Panics
     ///
-    /// When `token` is not pending or a gray delay still holds it.
+    /// `execute` requires a pending `token` whose gray delay has ended and whose doorbell has rung.
     pub(crate) fn execute(&self, token: CommandToken) {
         self.0.borrow_mut().turn(|core| {
             let at = core.due_position(token);
@@ -3210,7 +3254,7 @@ impl SimControl {
     ///
     /// # Panics
     ///
-    /// When `token` is not pending or a gray delay still holds it.
+    /// `post` requires a pending `token` whose gray delay has ended and whose doorbell has rung.
     pub(crate) fn post(&self, token: CommandToken) {
         self.0.borrow_mut().turn(|core| {
             let at = core.due_position(token);
@@ -3396,7 +3440,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `try_inject` returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
+    /// `try_inject` returns `Gone` if the device is gone. It returns `Pending` if the device holds the command or a part of it pending, if the token names a part whose command has not ended, or if [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
     pub(crate) fn try_inject(
         &self,
         completion: Completion,
@@ -3407,6 +3451,8 @@ impl SimControl {
         let refused = if core.gone {
             Some(ScriptReason::Gone)
         } else if core.position(completion.token).is_some()
+            || core.parts.holds(completion.token.raw())
+            || (core.long.iter()).any(|long| long.named.contains(&completion.token))
             || core.outer.contains(&completion.token)
         {
             Some(ScriptReason::Pending(completion.token))
@@ -3612,7 +3658,7 @@ impl SimControl {
         }
     }
 
-    /// The device latches loss while delivering the `nth` read completion.
+    /// The device latches loss while delivering the `nth` read completion; a read in parts has one.
     pub(crate) fn latch_gone_at_read(&self, nth: usize) {
         self.0.borrow_mut().latch_read = Some(nth);
     }

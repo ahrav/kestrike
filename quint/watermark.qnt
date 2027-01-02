@@ -52,6 +52,8 @@ module watermark {
   /// The watermark the host's log holds.
   var logMark: Mark
   var logFails: bool
+  /// Whether a record that fails leaves its new slot in the log: the slot is written, and its sync answers an error.
+  var unsynced: bool
   var withdrawn: bool
   /// The value the client's last acknowledged read or write returned; version 0 stands for none.
   var held: Got
@@ -113,8 +115,8 @@ module watermark {
     m.ver > 0 and (r.ver < m.ver or r.e < m.e or reused)
   }
   action init = all {
-    hist' = [0], mark' = NONE, logMark' = NONE, logFails' = false, withdrawn' = false, held' = UNHELD,
-    adopted' = Set(), late' = 0, ev' = {act: "init", res: ""}, turn' = 0,
+    hist' = [0], mark' = NONE, logMark' = NONE, logFails' = false, unsynced' = false, withdrawn' = false,
+    held' = UNHELD, adopted' = Set(), late' = 0, ev' = {act: "init", res: ""}, turn' = 0,
     cks' = [UNNAMED], floor' = NOFLOOR, logFloor' = NOFLOOR, seen' = UNHELD, pres' = UNSEEN, was' = UNSEEN,
     under' = NONE, obs' = false, had' = false, grew' = false, logPres' = UNSEEN, logObs' = false
   }
@@ -126,7 +128,7 @@ module watermark {
     obs' = obs, had' = false, grew' = applied, logPres' = logPres, logObs' = logObs
   }
   action unjudged = unjudgedBehind(false)
-  action unchangedHost = logFails' = logFails
+  action unchangedHost = all { logFails' = logFails, unsynced' = unsynced }
   /// `late` after a call that reaches the store: the call counts when the client is withdrawn.
   def reached: int = if (withdrawn) late + 1 else late
   /// A call of a withdrawn client returns at the client and reaches no store.
@@ -138,7 +140,8 @@ module watermark {
   /// checks run ahead of the mark's: a result beneath the floor or against the observed checkpoint, and a
   /// regression, each withdraw it. Its own write adopts the checkpoint it names. A raised mark or floor, and an
   /// observation that differs from the one the process holds or is its first, is recorded in the log before the
-  /// value returns; a failed record withdraws it.
+  /// value returns; a failed record withdraws it. Where the record fails at its sync, the log can hold the new slot
+  /// for the next start all the same (`unsynced`), though no call returned the value.
   action take(act: str, got: Got, own: bool): bool = taken(act, got, own, false)
   action taken(act: str, got: Got, own: bool, applied: bool): bool = {
     val r = {ver: got.ver, e: got.e}
@@ -148,8 +151,9 @@ module watermark {
     val noted = {ck: got.ck, e: got.e}
     val observes = noted != pres or not(obs)
     val raised = not(regresses) and not(falls) and (r != mark or adopts != floor or observes)
-    val logged = not(raised) or not(logFails)
-    val refused = regresses or falls or not(logged)
+    val synced = not(raised) or not(logFails)
+    val logged = synced or unsynced
+    val refused = regresses or falls or not(synced)
     val withdraws = refused
     all {
       mark' = if (regresses or falls) mark else r,
@@ -165,7 +169,7 @@ module watermark {
       pres' = if (refused) pres else noted, was' = pres,
       under' = mark, obs' = if (refused) obs else true, had' = obs, grew' = applied,
       ev' = {act: act,
-        res: if (falls) "Checkpoint" else if (regresses) "Regression" else if (not(logged)) "Log" else "Ok"}
+        res: if (falls) "Checkpoint" else if (regresses) "Regression" else if (not(synced)) "Log" else "Ok"}
     }
   }
   /// A read that returns the record's current value.
@@ -317,22 +321,26 @@ module watermark {
   /// log of the format that has no place for one, recorded whole at the open with each mark not observed, or a
   /// log that a build of that format opened in between.
   action restartUnobserved = restarting("restartUnobserved", UNSEEN, false)
-  /// The host's log starts failing its records.
-  action logBreak = all {
-    tick, not(logFails), logFails' = true,
+  /// The host's log starts failing its records: at the write, which leaves the old slot, or at the sync behind it,
+  /// which leaves the new one (`syncBreak`). A failed record withdraws the client, so one record at most fails ahead
+  /// of the next start, and the two steps give that start either slot.
+  action breaking(act: str, written: bool): bool = all {
+    tick, not(logFails), logFails' = true, unsynced' = written,
     mark' = mark, logMark' = logMark, withdrawn' = withdrawn, held' = held, adopted' = adopted, late' = late,
-    ev' = {act: "logBreak", res: ""}, unchangedStore, unjudged
+    ev' = {act: act, res: ""}, unchangedStore, unjudged
   }
+  action logBreak = breaking("logBreak", false)
+  action syncBreak = breaking("syncBreak", true)
   /// The host's log records again.
   action logMend = all {
-    tick, logFails, logFails' = false,
+    tick, logFails, logFails' = false, unsynced' = false,
     mark' = mark, logMark' = logMark, withdrawn' = withdrawn, held' = held, adopted' = adopted, late' = late,
     ev' = {act: "logMend", res: ""}, unchangedStore, unjudged
   }
   action step = any {
     readPass, readStale, readUnavailable,
     bumpPass, bumpLost, bumpDoubleWin, bumpTimeoutCommit, bumpTimeoutNoCommit,
-    other, otherKeeps, otherFlips, restart, restartUnobserved, logBreak, logMend,
+    other, otherKeeps, otherFlips, restart, restartUnobserved, logBreak, syncBreak, logMend,
     dropPass, dropTimeoutCommit, otherPublishes, otherDrops, otherClearsEarly, otherRenames, otherBumpsUnnamed,
   }
   /// No call returns a value below the mark the client held: a lower version, a lower value, or the mark's version

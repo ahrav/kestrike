@@ -9,6 +9,7 @@ use super::owner_drain_tests::{commits, fenced};
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
 use super::parked_tests::drive;
 use super::put::{PutConfig, PutReport, take_progress_visits};
+use super::put_record_wait_tests::{ended, supplied};
 use super::put_tests::{
     Scene, error, escrow, fragmentable_storage, one_extent, pin_holes, prepare, request,
     run_wait_scene, scene_over, three_extents,
@@ -21,7 +22,8 @@ use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CacheVersion, ExtentReservation, IO_UNIT, ReserveError, SuffixShort, WorkBudget,
+    CacheVersion, ExtentReservation, IO_UNIT, Readiness, RefusalReason, ReserveError,
+    SubmitRefusal, SuffixShort, WorkBudget,
 };
 
 type Lane = Client<Shared, MemLog>;
@@ -236,8 +238,11 @@ fn of_two_fills_at_once_the_second_waits_for_a_second_run_and_with_two_runs_neit
     }
 }
 
+/// An INVALIDATE of a waiting upload's key leaves the upload nothing to publish. It waits alone and no run forms, so no
+/// pass makes a claim for it. The wrong form leaves it to the visit of a pass: it then keeps its place, and the later
+/// ones behind it, until a run forms or its span ends.
 #[test]
-fn an_invalidation_of_a_waiting_claim_s_key_wins_when_its_run_forms() {
+fn an_invalidation_of_a_waiting_claim_s_key_ends_it_in_the_next_turn_and_it_takes_no_later_run() {
     run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
         let mut pins = pin_holes(scene.storage, 8);
         settle(&mut scene);
@@ -252,6 +257,7 @@ fn an_invalidation_of_a_waiting_claim_s_key_wins_when_its_run_forms() {
             (vec![], 1),
             "premise: the claim waits"
         );
+        let before = scene.owner.put_report();
         let invalidation = scene
             .owner
             .invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12))
@@ -261,19 +267,10 @@ fn an_invalidation_of_a_waiting_claim_s_key_wins_when_its_run_forms() {
             (None, true),
             "premise: the key has no object, and the invalidation revokes the waiter's attempt"
         );
-        scene.polls(3);
-        assert_eq!(
-            (answers(&mut scene, 1), scene.owner.put_report().run_waiters),
-            (vec![], 1),
-            "with no run the revoked waiter waits on, to its deadline"
-        );
-        let before = scene.owner.put_report();
-        pins.remove(0).cancel().unwrap();
-        scene.polls(4);
+        scene.polls(1);
         assert_eq!(
             answers(&mut scene, 1),
-            [(Kind::PutError, Some(Status::Contended))],
-            "the revoked waiter's claim is refused at its revalidation; the wrong form reaches READY"
+            [(Kind::PutError, Some(Status::Contended))]
         );
         let report = scene.owner.put_report();
         assert_eq!(
@@ -290,15 +287,72 @@ fn an_invalidation_of_a_waiting_claim_s_key_wins_when_its_run_forms() {
             (before.reserve_refused + 1, before.failed_other + 1),
             "the end is one reservation refusal: {report:?}"
         );
-        assert!(!scene.visible(10), "the invalidated key has no object");
+        pins.remove(0).cancel().unwrap();
         scene.polls(8);
         assert_eq!(
-            held(&scene),
-            (rest.0 + 1, rest.1 - 1),
-            "the refused claim gave its extent and its slot back: one pin returned, nothing claimed"
+            (answers(&mut scene, 1), held(&scene)),
+            (vec![], (rest.0 + 1, rest.1 - 1)),
+            "one pin returned, and the run that forms is nobody's"
         );
+        assert!(!scene.visible(10), "the invalidated key has no object");
         drop(pins);
     });
+}
+
+/// The timer ends an upload ahead of the look for those that an INVALIDATE revoked. The turn behind this INVALIDATE is
+/// the one in which the wait's span ends, and its client hears `Contended`, as it does in each earlier turn. The
+/// first scene finds that turn. The wrong form answers that the storage is short of a run.
+#[test]
+fn an_invalidation_a_turn_ahead_of_the_end_of_a_run_wait_s_span_is_the_cause_that_the_client_hears()
+{
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SHORT_SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let mut last = None;
+    for status in [Status::StoragePressure, Status::Contended] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS));
+            scene.inject(1, &header);
+            scene.polls(1);
+            let before = scene.owner.put_report();
+            while scene.owner.put_report().run_waiters == 1 && last != Some(scene.turn) {
+                scene.polls(1);
+            }
+            if last.replace(scene.turn - 1).is_some() {
+                let done = (scene.owner).invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12));
+                assert!(
+                    done.is_ok_and(|done| done.revoked.is_some()) && scene.live() == 1,
+                    "premise: the upload still waits, and the INVALIDATE revokes its attempt"
+                );
+                scene.polls(1);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    report.reserve_refused - before.reserve_refused,
+                    report.reserve_refused_payload - before.reserve_refused_payload,
+                    (report.run_waiters, scene.live())
+                ),
+                (
+                    vec![(Kind::PutError, Some(status))],
+                    1,
+                    u64::from(status == Status::StoragePressure),
+                    (0, 0)
+                ),
+                "{report:?}"
+            );
+            drop(pins);
+        });
+    }
 }
 
 #[test]
@@ -1063,6 +1117,81 @@ fn a_later_waiter_claims_its_hole_while_the_window_rests() {
     });
 }
 
+/// The turn that grants the first waiter asks the later one too. The wrong form keeps the first one's hold to the end
+/// of the pass that granted it, and the later one, whose hole stands free, hears nothing in that turn.
+#[test]
+fn the_grant_of_the_first_waiter_ends_its_hold_in_the_same_turn() {
+    behind_a_first_waiter_past_its_half(|scene, pins| {
+        pins.remove(0).cancel().unwrap();
+        scene.polls(1);
+        let ready = vec![(Kind::PutReady, None)];
+        assert_eq!(
+            (answers(scene, 1), answers(scene, 0)),
+            (ready.clone(), ready)
+        );
+    });
+}
+
+/// One upload may wait for a run, and one does, so a later one cannot wait behind it. Ahead of the first one's half
+/// span, and while the allocator's window rests, the later one claims its free hole at its PREPARE. From that half on
+/// it is refused, and the hole stays. The wrong form lets each later upload claim at the full count, and a stream of
+/// them takes the parts of the first one's run as they come free.
+#[test]
+fn at_the_full_count_a_later_upload_leaves_the_first_waiter_its_holes_from_half_of_its_span_on() {
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_waiters: 1,
+            run_wait_us: SHORT_SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    for (past_half, rests) in [(false, false), (true, true), (true, false)] {
+        run_wait_scene(fragmentable_storage(), config, |mut scene| {
+            let case = format!("past half {past_half}, the window rests {rests}");
+            let pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let (first, later) = (scene.begin(1, at, 10), scene.begin(0, at, 11));
+            let began = scene.turn * 100;
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+            scene.inject(1, &header);
+            scene.polls(2);
+            while past_half && scene.turn * 100 < began + SHORT_SPAN_US / 2 + 200 {
+                scene.polls(1);
+            }
+            scene.owner.put_window_rests(rests);
+            let (before, (free, slots)) = (scene.owner.put_report(), held(&scene));
+            let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+            scene.inject(0, &header);
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            let granted = !past_half || rests;
+            let reads = match granted {
+                true => (Kind::PutReady, None),
+                false => (Kind::PutError, Some(Status::StoragePressure)),
+            };
+            let taken = u64::from(LATER) * u64::from(granted);
+            assert_eq!(
+                (
+                    (answers(&mut scene, 1), answers(&mut scene, 0)),
+                    report.run_waiters,
+                    report.run_wait_refused - before.run_wait_refused,
+                    held(&scene)
+                ),
+                (
+                    (vec![], vec![reads]),
+                    1,
+                    u64::from(!granted),
+                    (free - taken, slots + usize::from(granted))
+                ),
+                "{case}: {report:?}"
+            );
+            drop(pins);
+        });
+    }
+}
+
 #[test]
 fn an_invalidation_of_the_first_waiter_s_key_ends_its_hold_in_the_next_pass() {
     behind_a_first_waiter_past_its_half(|scene, _| {
@@ -1270,6 +1399,30 @@ fn a_prepare_that_finds_no_slot_while_no_removal_waits_ends_storage_pressure_in_
     );
 }
 
+/// The INVALIDATE comes between an upload's BEGIN and its PREPARE, and the PREPARE finds no free slot. The wrong form
+/// looks for such uploads behind an INVALIDATE alone: this one then waits for a slot that it can publish nothing in.
+#[test]
+fn a_prepare_behind_its_key_s_invalidation_that_finds_no_slot_ends_in_its_turn() {
+    full_table(four_puts(OWNER.put.run_wait_us), true, |mut scene, pins| {
+        let serial = scene.begin(1, request(1, 1), 11);
+        let done = (scene.owner).invalidate(&key(11), 4, &mut WorkBudget::new(1 << 12));
+        assert!(done.is_ok_and(|done| done.revoked.is_some()));
+        scene.polls(2);
+        assert_eq!((answers(&mut scene, 1), scene.live()), (vec![], 1));
+        let empty = prepare(serial, 0, 60_000);
+        let header = scene.frame(1, Kind::PutPrepare, request(1, 1), 11, empty);
+        scene.inject(1, &header);
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 1), report.room_waits, scene.live()),
+            (vec![(Kind::PutError, Some(Status::Contended))], 1, 0),
+            "{report:?}"
+        );
+        drop(pins);
+    });
+}
+
 #[test]
 fn puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visits_none_that_cannot_move()
  {
@@ -1316,10 +1469,10 @@ fn puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visit
                     answers(&mut scene, 0),
                     report.room_waiters
                 ),
-                (2, vec![(Kind::PutReady, None)], vec![], 2),
+                (3, vec![(Kind::PutReady, None)], vec![], 2),
                 "one slot came back: the first to come claims it, the second's claim is refused, and the third, \
-             which that refusal proves refused, is not visited; the wrong form grants a later one first or \
-             claims for all three: {report:?}"
+             which that refusal proves refused, is read for the time of its wait alone; the wrong form grants a \
+             later one first or claims for all three: {report:?}"
             );
             scene.turns(6);
             assert_eq!(answers(&mut scene, 1), [(Kind::PutResult, None)]);
@@ -1496,6 +1649,870 @@ fn a_waiter_three_eighths_into_its_span_leaves_a_later_fill_its_free_hole() {
              one free hole: {report:?}"
         );
         drop(pins);
+    });
+}
+
+/// A scene whose first upload, of `UNITS` units, has waited for units past half of its span of 4 ms while a later one
+/// of `LATER` units, which the free units and one run hold, is held behind it. `body` gets the scene, the first
+/// upload's serial and the time at which its wait began. No unit returns to the pool from there on.
+fn behind_a_first_upload_short_of_units(body: impl FnOnce(&mut Scene<'_, '_>, u64, u64)) {
+    over_fillers_short_of_units(|scene, _, first, began| body(scene, first, began));
+}
+
+/// [`behind_a_first_upload_short_of_units`] with the direct claims of 40 units each that hold the rest of the volume.
+fn over_fillers_short_of_units(
+    body: impl for<'s> FnOnce(&mut Scene<'s, '_>, &mut Pins<'s>, u64, u64),
+) {
+    let config = OwnerConfig {
+        put: PutConfig {
+            run_wait_us: SHORT_SPAN_US,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    run_wait_scene(fragmentable_storage(), config, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 0);
+        settle(&mut scene);
+        scene.polls(4);
+        let domain = scene.storage.domain_report().expect("a live storage");
+        let (claimable, run) = (domain.claimable_units, domain.longest_run);
+        let fits = |units: u32| u64::from(units) <= claimable && u64::from(units) <= run;
+        assert!(
+            fits(LATER) && !fits(UNITS),
+            "premise: the free units hold the later upload and not the first: {domain:?}"
+        );
+        let at = request(1, 1);
+        let first = scene.begin(1, at, 10);
+        let later = scene.begin(0, at, 11);
+        let began = scene.turn * 100;
+        let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(first, UNITS));
+        scene.inject(1, &header);
+        while scene.turn * 100 < began + SHORT_SPAN_US / 2 + 200 {
+            scene.polls(1);
+        }
+        let header = scene.frame(0, Kind::PutPrepare, at, 11, one_extent(later, LATER));
+        scene.inject(0, &header);
+        scene.polls(4);
+        let report = scene.owner.put_report();
+        let now = scene.storage.domain_report().expect("a live storage");
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                answers(&mut scene, 0),
+                report.room_waiters,
+                (now.free_units, now.free_slots)
+            ),
+            (vec![], vec![], 2, (domain.free_units, domain.free_slots)),
+            "premise: the first upload waits for units and holds the later one: {report:?}"
+        );
+        body(&mut scene, &mut pins, first, began);
+        drop(pins);
+    });
+}
+
+const SHORT_SPAN_US: u64 = 4_000;
+
+#[derive(Debug, Clone, Copy)]
+enum FirstEnd {
+    Cancelled,
+    AtItsSpan,
+    Withdrawn,
+}
+
+/// The first upload's hold keeps the later one from the allocator, and its end returns nothing to the pool, so no
+/// return of room visits the later one. The wrong form leaves the ended upload's bound standing: the later one then
+/// ends `StoragePressure` at its own span, though it fits and is the first. Behind a withdrawal both end.
+#[test]
+fn a_later_upload_that_fits_is_granted_in_the_turn_in_which_the_first_that_waits_for_units_ends() {
+    let ready = (Kind::PutReady, None);
+    let error = |status| (Kind::PutError, Some(status));
+    for (end, first_reads, later_reads) in [
+        (FirstEnd::Cancelled, error(Status::Cancelled), ready),
+        (FirstEnd::AtItsSpan, error(Status::StoragePressure), ready),
+        (
+            FirstEnd::Withdrawn,
+            error(Status::Closed),
+            error(Status::Closed),
+        ),
+    ] {
+        behind_a_first_upload_short_of_units(|scene, first, began| {
+            let (free, slots) = held(scene);
+            match end {
+                FirstEnd::Cancelled => {
+                    let stop = super::put_tests::cancel(first);
+                    let header = scene.frame(1, Kind::PutCancel, request(1, 1), 10, stop);
+                    scene.inject(1, &header);
+                    scene.polls(1);
+                }
+                FirstEnd::AtItsSpan => {
+                    while scene.turn * 100 < began + SHORT_SPAN_US + 400
+                        && scene.owner.put_report().failed_other == 0
+                    {
+                        scene.polls(1);
+                    }
+                }
+                FirstEnd::Withdrawn => {
+                    assert_eq!(scene.storage.withdraw(), Readiness::Withheld);
+                    scene.polls(1);
+                }
+            }
+            let granted = usize::from(later_reads == ready);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(scene, 1),
+                    answers(scene, 0),
+                    (report.room_waiters, report.run_waiters),
+                    held(scene)
+                ),
+                (
+                    vec![first_reads],
+                    vec![later_reads],
+                    (0, 0),
+                    (free - u64::from(LATER) * granted as u64, slots + granted)
+                ),
+                "{end:?}: {report:?}"
+            );
+        });
+    }
+}
+
+/// An INVALIDATE of the first upload's key leaves it nothing to publish, and returns no room. The wrong form tells
+/// an upload that waits for room at a return of room alone: the first then ends at its span, and holds the later one,
+/// which fits, until there.
+#[test]
+fn an_invalidation_of_the_first_upload_that_waits_for_units_ends_it_and_its_hold_in_the_next_turn()
+{
+    behind_a_first_upload_short_of_units(|scene, _, _| {
+        let done = (scene.owner).invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12));
+        assert!(
+            done.is_ok_and(|done| done.revoked.is_some() && done.removed.is_none()),
+            "premise: the key has an attempt and no resident"
+        );
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(scene, 1), answers(scene, 0), report.run_waiters),
+            (
+                vec![(Kind::PutError, Some(Status::Contended))],
+                vec![(Kind::PutReady, None)],
+                0
+            ),
+            "{report:?}"
+        );
+        assert!(!scene.visible(10), "the invalidated key has no object");
+    });
+}
+
+/// The first upload that waits for units holds the later one, which fits. Once the allocator's window rests, the first
+/// holds nobody, and that change returns no room. The wrong form asks no pass at it, and the later one waits for a
+/// room that need not come.
+#[test]
+fn a_later_upload_that_fits_is_granted_in_the_turn_behind_the_one_in_which_the_window_began_to_rest()
+ {
+    behind_a_first_upload_short_of_units(|scene, _, _| {
+        scene.owner.put_window_rests(true);
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(scene, 1), answers(scene, 0), report.room_waiters),
+            (vec![], vec![(Kind::PutReady, None)], 1),
+            "{report:?}"
+        );
+    });
+}
+
+/// How the hold of a first upload that waits for a run ends.
+#[derive(Debug, Clone, Copy)]
+enum HoldEnd {
+    Cancelled,
+    WindowRests,
+    RunForms,
+}
+
+/// A filler's units come back as no run that holds the first upload, so that one now waits for a run and holds the
+/// later one, which waits for room. Turns in which nothing changes visit the first alone, and the end of its hold
+/// brings the later one its grant. The wrong form asks for a further pass in each turn of the hold, and each such pass
+/// walks the live uploads and visits the later one as well.
+#[test]
+fn turns_under_a_first_waiter_s_hold_visit_no_upload_that_waits_for_room_and_the_hold_s_end_does() {
+    for end in [HoldEnd::Cancelled, HoldEnd::WindowRests, HoldEnd::RunForms] {
+        over_fillers_short_of_units(|scene, pins, first, began| {
+            pins.remove(0).cancel().unwrap();
+            scene.polls(2);
+            let domain = scene.storage.domain_report().expect("a live storage");
+            let report = scene.owner.put_report();
+            assert!(
+                domain.claimable_units >= u64::from(UNITS) && domain.longest_run < u64::from(UNITS),
+                "premise: the units are there and no run of them: {domain:?}"
+            );
+            assert_eq!(
+                (
+                    answers(scene, 1),
+                    answers(scene, 0),
+                    (report.run_waiters, report.room_waiters)
+                ),
+                (vec![], vec![], (2, 1)),
+                "premise: the first waits for a run and the later one for room: {report:?}"
+            );
+            assert_eq!(
+                scene.owner.fills_waiting(),
+                Some((1, began + SHORT_SPAN_US / 2 + 200)),
+                "the one that waits for room is told since its own PREPARE"
+            );
+            take_progress_visits();
+            scene.polls(5);
+            assert_eq!(
+                (
+                    take_progress_visits(),
+                    answers(scene, 1),
+                    answers(scene, 0),
+                    scene.owner.put_report().room_waiters
+                ),
+                (5, vec![], vec![], 1),
+                "{end:?}"
+            );
+            let first_reads = match end {
+                HoldEnd::Cancelled => {
+                    let stop = super::put_tests::cancel(first);
+                    let header = scene.frame(1, Kind::PutCancel, request(1, 1), 10, stop);
+                    scene.inject(1, &header);
+                    vec![(Kind::PutError, Some(Status::Cancelled))]
+                }
+                HoldEnd::WindowRests => {
+                    scene.owner.put_window_rests(true);
+                    vec![]
+                }
+                HoldEnd::RunForms => {
+                    pins.remove(0).cancel().unwrap();
+                    vec![(Kind::PutReady, None)]
+                }
+            };
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (answers(scene, 1), answers(scene, 0), report.room_waiters),
+                (first_reads, vec![(Kind::PutReady, None)], 0),
+                "{end:?}: {report:?}"
+            );
+        });
+    }
+}
+
+/// Three uploads in the order of their BEGINs, over a volume with two free holes of 40 units. One waits for a run and
+/// holds a later one, which fits a hole and waits for room. Its hold ends with itself, though the last upload waits
+/// for a run past its own half, and it ends at the PREPARE of an upload that began ahead of it. The wrong form asks
+/// whether any run waiter is past its half, or whether the holder still waits.
+#[test]
+fn a_hold_ends_with_its_own_holder_and_at_the_prepare_of_an_upload_that_began_ahead_of_it() {
+    for ahead in [false, true] {
+        let shape = crate::storage::owner_fixture::Shape {
+            units: 768,
+            slots: 32,
+        };
+        let cap = UNITS as usize * IO_UNIT;
+        let storage =
+            crate::storage::owner_fixture::sequence_storage_for_puts(cap, shape, (8, 4, 4));
+        run_wait_scene(storage, four_puts(SHORT_SPAN_US), |mut scene| {
+            let storage = scene.storage;
+            let direct = |units: usize| {
+                let body = Some(units * IO_UNIT - 2048);
+                (storage.reserve(Some(0), body, &mut WorkBudget::new(1 << 20))).expect("free units")
+            };
+            let free = || {
+                let domain = storage.domain_report().expect("a live storage");
+                (domain.claimable_units, domain.longest_run)
+            };
+            let (hole, pin, other, last) = (direct(40), direct(1), direct(40), direct(1));
+            let mut pins = vec![pin, last];
+            while free().0 > 8 {
+                pins.push(direct(free().1.min(40) as usize));
+            }
+            other.cancel().unwrap();
+            settle(&mut scene);
+            let puts = [(1, 1, 10), (0, 1, 11), (1, 2, 12)];
+            let serials = puts.map(|(peer, slot, name)| scene.begin(peer, request(slot, 1), name));
+            let frame = |scene: &mut Scene<'_, '_>, put: usize, units: Option<u32>| {
+                let ((peer, slot, name), serial) = (puts[put], serials[put]);
+                let at = request(slot, 1);
+                let header = match units {
+                    Some(units) => {
+                        let shape = prepare(serial, units * IO_UNIT as u32 - 2048, 60_000);
+                        scene.frame(peer, Kind::PutPrepare, at, name, shape)
+                    }
+                    None => scene.frame(
+                        peer,
+                        Kind::PutCancel,
+                        at,
+                        name,
+                        super::put_tests::cancel(serial),
+                    ),
+                };
+                scene.inject(peer, &header);
+                scene.polls(2);
+            };
+            let (holder, held) = if ahead { (1, 2) } else { (0, 1) };
+            let began = scene.turn * 100;
+            hole.cancel().unwrap();
+            frame(&mut scene, holder, Some(UNITS));
+            if !ahead {
+                frame(&mut scene, 2, Some(UNITS));
+            }
+            let taken = [direct(40), direct(30)];
+            frame(&mut scene, held, Some(LATER));
+            while scene.turn * 100 < began + SHORT_SPAN_US / 2 + 600 {
+                scene.polls(1);
+            }
+            taken.into_iter().for_each(|one| one.cancel().unwrap());
+            scene.polls(2);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    answers(&mut scene, 0),
+                    (report.run_waiters, report.room_waiters)
+                ),
+                (vec![], vec![], (3 - u32::from(ahead), 1)),
+                "ahead {ahead}: premise: the holder keeps the one that fits from its hole, {:?}: {report:?}",
+                free()
+            );
+            frame(&mut scene, 0, ahead.then_some(UNITS));
+            let report = scene.owner.put_report();
+            let reads = answers(&mut scene, puts[held].0);
+            assert_eq!(
+                (reads, report.room_waiters),
+                (vec![(Kind::PutReady, None)], 0),
+                "ahead {ahead}: {report:?}"
+            );
+            drop(pins);
+        });
+    }
+}
+
+/// Two small uploads fit the free units that a large one waits for past half of its span. One of them began ahead of
+/// the large one and sent its PREPARE behind that half: it is asked in its first turn, as it is beside a waiter that
+/// holds for a run. The other began behind the large one, which holds it still, and the units that come back go to the
+/// large one first. The wrong form asks neither until room returns.
+#[test]
+fn an_upload_that_began_ahead_of_the_one_that_holds_the_room_is_asked_in_its_first_turn() {
+    const AHEAD: u32 = 20;
+    const BEHIND: u32 = 4;
+    let shape = crate::storage::owner_fixture::Shape {
+        units: 512,
+        slots: 32,
+    };
+    let cap = UNITS as usize * IO_UNIT;
+    let storage = crate::storage::owner_fixture::sequence_storage_for_puts(cap, shape, (8, 4, 4));
+    run_wait_scene(storage, four_puts(SHORT_SPAN_US), |mut scene| {
+        let direct = |units: usize| {
+            let body = Some(units * IO_UNIT - 2048);
+            (scene
+                .storage
+                .reserve(Some(0), body, &mut WorkBudget::new(1 << 20)))
+            .expect("free units")
+        };
+        let free = || {
+            let domain = scene.storage.domain_report().expect("a live storage");
+            (domain.claimable_units, domain.longest_run)
+        };
+        let mut pins = vec![direct(40), direct(40)];
+        while free().0 >= u64::from(UNITS) {
+            pins.push(direct(free().1.min(40) as usize));
+        }
+        assert!(
+            free().0.min(free().1) >= u64::from(AHEAD + BEHIND),
+            "premise: the free units hold both small uploads and not the large one: {:?}",
+            free()
+        );
+        settle(&mut scene);
+        let puts = [(0, 1, 11), (1, 1, 10), (0, 2, 12)];
+        let serials = puts.map(|(peer, slot, name)| scene.begin(peer, request(slot, 1), name));
+        let frame = |scene: &mut Scene<'_, '_>, put: usize, units: u32| {
+            let (peer, slot, name) = puts[put];
+            let shape = prepare(serials[put], units * IO_UNIT as u32 - 2048, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, request(slot, 1), name, shape);
+            scene.inject(peer, &header);
+            scene.polls(2);
+        };
+        let began = scene.turn * 100;
+        frame(&mut scene, 1, UNITS);
+        while scene.turn * 100 < began + SHORT_SPAN_US / 2 + 200 {
+            scene.polls(1);
+        }
+        let ready = vec![(Kind::PutReady, None)];
+        for (put, units, reads) in [(2, BEHIND, vec![]), (0, AHEAD, ready.clone())] {
+            frame(&mut scene, put, units);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 0),
+                    answers(&mut scene, 1),
+                    report.room_waiters
+                ),
+                (reads, vec![], 2),
+                "upload {put}: {report:?}"
+            );
+        }
+        pins.drain(..2).for_each(|pin| pin.cancel().unwrap());
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                answers(&mut scene, 0),
+                report.room_waiters
+            ),
+            (ready.clone(), ready, 0),
+            "{report:?}"
+        );
+        drop(pins);
+    });
+}
+
+/// Two large uploads wait for units past half of their spans, and the one that began later sent its PREPARE first. Units
+/// that come back are too few for either. The pass that asks the first refuses it past its half, and still takes the
+/// time of the other, which has waited longest: the owner tells that time, and an upload that began between the two is
+/// asked in its first turn. Room for one goes to the one that began first. The wrong form reads no later waiter behind
+/// that refusal, tells the younger wait, and holds the upload between them.
+#[test]
+fn a_return_of_room_for_neither_leaves_the_longest_wait_told_and_an_upload_that_began_ahead_of_it_asked()
+ {
+    const BETWEEN: u32 = 4;
+    const FEW: u32 = 2;
+    let shape = crate::storage::owner_fixture::Shape {
+        units: 512,
+        slots: 32,
+    };
+    let cap = UNITS as usize * IO_UNIT;
+    let storage = crate::storage::owner_fixture::sequence_storage_for_puts(cap, shape, (8, 4, 4));
+    run_wait_scene(storage, four_puts(SHORT_SPAN_US), |mut scene| {
+        let direct = |units: u32| {
+            let body = Some(units as usize * IO_UNIT - 2048);
+            let mut budget = WorkBudget::new(1 << 20);
+            (scene.storage.reserve(Some(0), body, &mut budget)).expect("free units")
+        };
+        let free = || {
+            let domain = scene.storage.domain_report().expect("a live storage");
+            (domain.claimable_units, domain.longest_run)
+        };
+        let (one, few) = (direct(UNITS), direct(FEW));
+        let mut pins = Vec::new();
+        while free().0 >= u64::from(UNITS - FEW) {
+            pins.push(direct(free().1.min(40) as u32));
+        }
+        assert!(
+            free().0.min(free().1) >= u64::from(BETWEEN),
+            "premise: the free units hold the upload between the two: {:?}",
+            free()
+        );
+        settle(&mut scene);
+        let puts = [(0, 1, 11), (0, 2, 12), (1, 1, 10)];
+        let serials = puts.map(|(peer, slot, name)| scene.begin(peer, request(slot, 1), name));
+        let frame = |scene: &mut Scene<'_, '_>, put: usize, units: u32| {
+            let (peer, slot, name) = puts[put];
+            let shape = prepare(serials[put], units * IO_UNIT as u32 - 2048, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, request(slot, 1), name, shape);
+            let at = scene.turn * 100;
+            scene.inject(peer, &header);
+            scene.polls(2);
+            at
+        };
+        let longest = frame(&mut scene, 2, UNITS);
+        scene.polls(4);
+        let younger = frame(&mut scene, 0, UNITS);
+        while scene.turn * 100 < younger + SHORT_SPAN_US / 2 + 200 {
+            scene.polls(1);
+        }
+        let seen = |scene: &mut Scene<'_, '_>| {
+            let read = [0, 1].map(|peer| answers(scene, peer));
+            (read, scene.owner.fills_waiting())
+        };
+        assert_eq!(
+            seen(&mut scene),
+            ([vec![], vec![]], Some((2, longest))),
+            "premise: both wait for units"
+        );
+        few.cancel().unwrap();
+        scene.polls(2);
+        assert_eq!(seen(&mut scene), ([vec![], vec![]], Some((2, longest))));
+        let ready = vec![(Kind::PutReady, None)];
+        frame(&mut scene, 1, BETWEEN);
+        assert_eq!(
+            seen(&mut scene),
+            ([ready.clone(), vec![]], Some((2, longest)))
+        );
+        one.cancel().unwrap();
+        scene.polls(1);
+        assert_eq!(seen(&mut scene), ([ready, vec![]], Some((1, longest))));
+        drop(pins);
+    });
+}
+
+/// The ends of a storage's fills, none of which returns room: its close, its withdrawal, and a read that loses the
+/// device.
+#[derive(Debug, Clone, Copy)]
+enum StorageEnd {
+    Closed,
+    Withdrawn,
+    Lost,
+}
+
+fn end_storage(scene: &mut Scene<'_, '_>, end: StorageEnd) {
+    match end {
+        StorageEnd::Closed => scene.storage.close(),
+        StorageEnd::Withdrawn => assert_eq!(scene.storage.withdraw(), Readiness::Withheld),
+        StorageEnd::Lost => {
+            scene.control.refuse_next(SubmitRefusal {
+                reason: RefusalReason::DeviceGone,
+                code: None,
+            });
+            let get = scene.get(0, request(2, 1), 1);
+            scene.inject(0, &get);
+            scene.polls(1);
+        }
+    }
+}
+
+/// Two uploads wait for a slot, outside the set that each pass visits, when the storage stops taking fills. The
+/// wrong form visits them for a return of room alone: each then ends `StoragePressure` at its span and holds its
+/// place until there.
+#[test]
+fn uploads_that_wait_for_room_end_closed_in_the_turn_behind_the_end_of_the_storage_s_fills() {
+    for end in [StorageEnd::Closed, StorageEnd::Withdrawn, StorageEnd::Lost] {
+        full_table(four_puts(OWNER.put.run_wait_us), true, |mut scene, pins| {
+            let before = scene.owner.put_report();
+            prepare_empty(&mut scene, 1, request(1, 1), 11);
+            prepare_empty(&mut scene, 0, request(1, 1), 12);
+            scene.polls(2);
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    answers(&mut scene, 0),
+                    scene.owner.put_report().room_waiters
+                ),
+                (vec![], vec![], 2),
+                "{end:?}: premise: both uploads wait for a slot"
+            );
+            end_storage(&mut scene, end);
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            let closed = (Kind::PutError, Some(Status::Closed));
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    answers(&mut scene, 0).contains(&closed),
+                    room(&report),
+                    scene.live()
+                ),
+                (
+                    vec![closed],
+                    true,
+                    (
+                        0,
+                        0,
+                        before.reserve_refused + 2,
+                        before.reserve_refused_slots
+                    ),
+                    0
+                ),
+                "{end:?}: {report:?}"
+            );
+            drop(pins);
+        });
+    }
+}
+
+/// An upload of one extent and one of several wait for a run of units when the storage stops taking fills. The
+/// wrong form leaves the answer to the claim, which a pass makes for no wait that the run bound proves: each upload
+/// then ends `StoragePressure` at its span.
+#[test]
+fn an_upload_that_waits_for_a_run_ends_closed_in_the_turn_behind_the_end_of_the_storage_s_fills() {
+    for (several, end) in [
+        (false, StorageEnd::Closed),
+        (false, StorageEnd::Withdrawn),
+        (true, StorageEnd::Closed),
+        (true, StorageEnd::Withdrawn),
+    ] {
+        run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+            let pins = pin_holes(scene.storage, 8);
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let header = if several {
+                scene.frame(1, Kind::PutPrepare, at, 10, three_extents(serial))
+            } else {
+                scene.frame(1, Kind::PutPrepare, at, 10, one_extent(serial, UNITS))
+            };
+            scene.inject(1, &header);
+            scene.polls(3);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    report.run_waiters,
+                    report.room_waiters
+                ),
+                (vec![], 1, 0),
+                "several {several}, {end:?}: premise: the upload waits for a run: {report:?}"
+            );
+            end_storage(&mut scene, end);
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    report.run_waiters,
+                    scene.live(),
+                    escrow(&scene)
+                ),
+                (vec![(Kind::PutError, Some(Status::Closed))], 0, 0, 0),
+                "several {several}, {end:?}: {report:?}"
+            );
+            drop(pins);
+        });
+    }
+}
+
+/// One upload waits for a run and another, whose body is written, for its record's room, when the storage stops taking
+/// fills. The first ends with that cause. A withdrawal cancels no fill in flight: the written one keeps its place, and
+/// is published once the room comes. A close and a lost device end it with the publication's own word. The wrong form
+/// ends each upload that waits for anything, and refuses a body that the owner has written and may publish.
+#[test]
+fn behind_the_storage_s_end_an_upload_that_waits_for_a_run_ends_and_a_written_one_as_its_publication_says()
+ {
+    for (end, written_reads) in [
+        (StorageEnd::Withdrawn, None),
+        (StorageEnd::Closed, Some(Status::Closed)),
+        (StorageEnd::Lost, Some(Status::OwnerUnavailable)),
+    ] {
+        run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+            let pins = pin_holes(scene.storage, 8);
+            settle(&mut scene);
+            let at = request(1, 1);
+            let waiting = scene.begin(1, at, 10);
+            let header = scene.frame(1, Kind::PutPrepare, at, 10, one_extent(waiting, UNITS));
+            scene.inject(1, &header);
+            scene.polls(2);
+            let written = scene.begin(0, at, 11);
+            let header = scene.frame(0, Kind::PutPrepare, at, 11, prepare(written, 100, 60_000));
+            scene.inject(0, &header);
+            scene.polls(2);
+            assert_eq!(answers(&mut scene, 0), [(Kind::PutReady, None)]);
+            open_log(&scene, 0);
+            supplied(&mut scene, 0, 11, (at, written));
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    ended(&mut scene, 0),
+                    (report.run_waiters, report.room_waiters),
+                    (report.record_waiters, report.journal_waits)
+                ),
+                (vec![], vec![], (1, 0), (1, 0)),
+                "{end:?}: premise: one waits for a run and the written one for its record: {report:?}"
+            );
+            match end {
+                StorageEnd::Lost => scene.control.set_gone(),
+                end => end_storage(&mut scene, end),
+            }
+            scene.polls(1);
+            let report = scene.owner.put_report();
+            let written_reads = Vec::from_iter(written_reads.map(|s| (Kind::PutError, Some(s))));
+            let waits = u32::from(written_reads.is_empty());
+            assert_eq!(
+                (
+                    answers(&mut scene, 1),
+                    ended(&mut scene, 0),
+                    (report.run_waiters, report.record_waiters),
+                    report.published
+                ),
+                (
+                    vec![(Kind::PutError, Some(Status::Closed))],
+                    written_reads,
+                    (0, waits),
+                    0
+                ),
+                "{end:?}: {report:?}"
+            );
+            (scene.storage.with_suffix(|log| log.extend(16))).expect("the capture mutex is free");
+            scene.turns(3);
+            let published = Vec::from_iter((waits != 0).then_some((Kind::PutResult, None)));
+            assert_eq!(
+                (answers(&mut scene, 1), ended(&mut scene, 0), scene.live()),
+                (vec![], published, 0),
+                "{end:?}"
+            );
+            drop(pins);
+        });
+    }
+}
+
+/// A reader holds an invalidated object, whose units are the whole retired allowance, when an upload comes that the
+/// free units hold: it waits. Once the object's anchor is gone, service moves the units to the charge apart, which
+/// opens the allowance and frees no unit. The wrong form tells the upload of a freed unit alone, so it ends
+/// `StoragePressure` at its span while a fresh claim of its size passes.
+#[test]
+fn an_upload_that_waits_at_the_retired_allowance_is_granted_once_a_reader_s_object_is_charged_apart()
+ {
+    let shape = crate::storage::owner_fixture::FIXTURE;
+    let body = crate::storage::owner_fixture::BODY_CAP;
+    let storage =
+        crate::storage::owner_fixture::storage_apart(shape, 4, body as usize, (1, 2, 0), 8);
+    let idle = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_over(storage, idle, &PRINCIPALS, |mut scene| {
+        let object = super::owner_tests::payload(body as usize, 31);
+        let serial = scene.begin(1, request(1, 1), 10);
+        let header = scene.frame(
+            1,
+            Kind::PutPrepare,
+            request(1, 1),
+            10,
+            prepare(serial, body, 60_000),
+        );
+        scene.inject(1, &header);
+        scene.turns(4);
+        for index in 0..super::geometry::FragmentGeometry::fragments(u64::from(body)) as u32 {
+            let (data, piece) = scene.fragment_from(1, request(1, 1), serial, 10, &object, index);
+            scene.inject_edited(1, &data, &piece, |_| {});
+            scene.turns(2);
+        }
+        scene.turns(10);
+        assert_eq!(
+            answers(&mut scene, 1).last(),
+            Some(&(Kind::PutResult, None))
+        );
+        let mut reader = scene.storage.register().unwrap();
+        let lease = reader
+            .lookup(&key(10), 4, &mut WorkBudget::new(1 << 16))
+            .expect("a reader");
+        let removal = (scene.owner).invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12));
+        assert!(removal.is_ok_and(|done| done.removed.is_some()));
+        let charges = |scene: &Scene<'_, '_>| {
+            let domain = scene.storage.domain_report().expect("a live storage");
+            (
+                domain.retired_units,
+                domain.apart_units,
+                domain.free_units,
+                domain.free_slots,
+            )
+        };
+        let domain = scene.storage.domain_report().unwrap();
+        let (retired, free, slots) = (domain.retired_limit, domain.free_units, domain.free_slots);
+        assert_eq!(
+            charges(&scene),
+            (retired, 0, free, slots),
+            "premise: the allowance is spent"
+        );
+        prepare_empty(&mut scene, 0, request(1, 1), 11);
+        scene.polls(3);
+        assert_eq!(
+            (
+                answers(&mut scene, 0),
+                scene.owner.put_report().room_waiters
+            ),
+            (vec![], 1),
+            "premise: the upload waits at the retired allowance"
+        );
+        for _ in 0..8 {
+            let _ = scene
+                .storage
+                .certify(&mut WorkBudget::new(1 << 10))
+                .unwrap();
+            scene
+                .storage
+                .service(&mut WorkBudget::new(1 << 10))
+                .unwrap();
+        }
+        assert_eq!(
+            charges(&scene),
+            (0, retired, free, slots),
+            "premise: the units changed their charge and none came back"
+        );
+        scene.polls(1);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (answers(&mut scene, 0), report.room_waiters),
+            (vec![(Kind::PutReady, None)], 0),
+            "{report:?}"
+        );
+        drop(lease);
+    });
+}
+
+/// Two uploads wait for a run of units over a journal whose six reserved blocks hold one widest record. Neither
+/// began to wait for the journal, and neither counts as a grant in the other's PREPARE. Once both runs stand, the
+/// claim asks the journal whatever the wait began for, so one upload is granted and the other waits for the end of
+/// the first. The wrong form asks at the claim of a wait that began for the journal alone: both clients then send
+/// their bytes and the owner refuses one body.
+#[test]
+fn of_two_uploads_that_wait_for_runs_over_one_record_s_room_one_is_granted_and_the_other_behind_its_end()
+ {
+    run_wait_scene(fragmentable_storage(), OWNER, |mut scene| {
+        let mut pins = pin_holes(scene.storage, 8);
+        settle(&mut scene);
+        open_log(&scene, 6);
+        assert_eq!(
+            (
+                scene.storage.suffix_admits(1),
+                scene.storage.suffix_admits(2)
+            ),
+            (Some(Ok(())), Some(Err(SuffixShort::Room))),
+            "premise: the journal has room for one record"
+        );
+        let at = request(1, 1);
+        let serials = [(1, 10), (0, 11)].map(|(peer, name)| {
+            let serial = scene.begin(peer, at, name);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, one_extent(serial, UNITS));
+            scene.inject(peer, &header);
+            scene.polls(1);
+            serial
+        });
+        scene.polls(2);
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                answers(&mut scene, 0),
+                report.run_waiters,
+                report.journal_waits
+            ),
+            (vec![], vec![], 2, 0),
+            "premise: both wait for a run and neither for the journal: {report:?}"
+        );
+        for pin in pins.drain(..) {
+            pin.cancel().unwrap();
+        }
+        scene.polls(4);
+        let domain = scene.storage.domain_report().unwrap();
+        assert!(
+            domain.longest_run >= u64::from(UNITS) && domain.claimable_units >= u64::from(UNITS),
+            "premise: a second run stands: {domain:?}"
+        );
+        let report = scene.owner.put_report();
+        assert_eq!(
+            (
+                answers(&mut scene, 1),
+                answers(&mut scene, 0),
+                report.run_waiters
+            ),
+            (vec![(Kind::PutReady, None)], vec![], 1),
+            "one READY over one record's room: {report:?}"
+        );
+        let stop = super::put_tests::cancel(serials[0]);
+        let header = scene.frame(1, Kind::PutCancel, at, 10, stop);
+        scene.inject(1, &header);
+        scene.polls(4);
+        assert_eq!(
+            (answers(&mut scene, 1), answers(&mut scene, 0)),
+            (
+                vec![(Kind::PutError, Some(Status::Cancelled))],
+                vec![(Kind::PutReady, None)]
+            ),
+            "the end of the granted upload gives the other its room"
+        );
     });
 }
 

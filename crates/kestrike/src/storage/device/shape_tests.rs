@@ -1249,7 +1249,7 @@ fn under_every_shorter_queue_the_gate_s_result_holds_no_count_above_the_one_it_a
 #[test]
 fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_below_today() {
     let mut stream = SplitMix64::new(0x5EED_0F5A_4B1E);
-    let (mut derived, mut refused) = (0_u32, 0_u32);
+    let (mut derived, mut refused, mut bounded) = (0_u32, 0_u32, 0_u32);
     for _ in 0..200_000 {
         let kind = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd][stream.below(3) as usize];
         let transfer = [262_144, 131_072, 65_536, 16_384][stream.below(4) as usize];
@@ -1285,6 +1285,15 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
                     ..today
                 };
                 assert_eq!(shaped, held, "{driver:?} {host:?}");
+                let rate = host.commands_a_second(shaped.shape.buffer_bytes);
+                if let Some((report, rate)) = report.zip(rate) {
+                    let ends = report.deadline_us.saturating_sub(10_000) * rate / 2_000_000;
+                    assert!(
+                        u64::from(shaped.shape.table_depth) <= ends,
+                        "{driver:?} {host:?}: the volume ends {ends} commands ahead of a Report's deadline"
+                    );
+                    bounded += 1;
+                }
                 let free = host.free_slots.unwrap_or(0);
                 assert!(
                     (shaped.puts + shaped.small_puts) * 2 <= free.max(HostGrant::SPARE_SLOTS),
@@ -1470,8 +1479,8 @@ fn over_all_grants_the_shares_fit_the_table_and_the_buffers_and_no_member_falls_
         );
     }
     assert!(
-        derived > 10_000 && refused > 8_000,
-        "{derived} derived and {refused} refused"
+        derived > 10_000 && refused > 8_000 && bounded > 10_000,
+        "{derived} derived, {refused} refused and {bounded} that keep today's table under a Report"
     );
 }
 

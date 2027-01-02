@@ -297,6 +297,31 @@ fn a_synchronized_snapshot_grows_its_bound_from_as_of_by_the_drift() {
     assert_eq!(reader(fine).read().latest, REAL + 500_001);
 }
 
+/// The reader compares the system clock with no earlier reading, so a move of the system clock behind the daemon's
+/// last update reads trusted and leaves the true time out. A host with an owner leaves its clock to chronyd alone.
+#[test]
+fn a_system_clock_that_another_program_moves_reads_trusted_until_the_daemon_measures_again() {
+    for (moved, later) in [
+        (60_000 * MS as i64, 10 * MS),
+        (-1_000 * MS as i64, 100 * MS),
+    ] {
+        let mut reader = reader(SYNCED);
+        assert_eq!(reader.read().trust, Trust::Trusted, "premise");
+        let (truth, mono) = (REAL + later, MONO + later);
+        let shown = truth.checked_add_signed(moved).expect("a time");
+        let host = reader.host_mut();
+        host.at(mono);
+        host.bracketed(mono, mono);
+        host.clock_queue(ClockId::Realtime, &[shown]);
+        host.clock_queue(ClockId::Boottime, &[mono + BOOT_OFFSET]);
+        let reading = reader.read();
+        let span = reading.earliest..=reading.latest;
+        assert_eq!(reading.trust, Trust::Trusted, "{moved}");
+        assert!(span.contains(&shown), "{moved}: {reading:?}");
+        assert!(!span.contains(&truth), "{moved}: {reading:?}");
+    }
+}
+
 #[test]
 fn a_free_running_snapshot_is_trusted() {
     let read = reader(Fields {
@@ -3345,15 +3370,16 @@ fn a_host_with_no_recorded_writer_answers_ordered_on_x86_64_alone() {
     assert_eq!(cause(reader.read()), Some(Untrusted::UnorderedWriter));
 }
 
-/// `Stamp::unchanged` returns `true` only when `changed` repeats the held time and `coarse` supplies a different time. A `None` in either argument yields `false` and preserves the held time.
+/// `Stamp::unchanged` returns `true` only when `changed` repeats the held time and `coarse` supplies a later time: a clock that was set back can give a later change the held time again. A `None` in either argument yields `false` and preserves the held time.
 #[test]
-fn a_stamp_answers_for_the_held_time_alone_and_only_off_the_coarse_clock_s_value() {
+fn a_stamp_answers_for_the_held_time_alone_and_only_behind_the_coarse_clock_s_value() {
     let mut stamp = super::segment_v2::Stamp::default();
     let calls = [
         (Some(100), Some(250), false),
         (Some(100), Some(250), true),
         (Some(100), Some(100), false),
-        (Some(100), Some(90), true),
+        (Some(100), Some(90), false),
+        (Some(100), Some(101), true),
         (None, Some(300), false),
         (Some(100), None, false),
         (Some(100), Some(300), true),
@@ -3489,7 +3515,7 @@ fn a_body_older_than_the_floor_on_such_a_file_system_leaves_the_wait_open_until_
     assert!(reader.settled(&reading), "a start waits for no later trust");
 }
 
-/// A later write can share the segment's `ctime` within one coarse clock tick. If the coarse clock matches `ctime` before the host opens and after `writer_stores_ordered` returns, the call ran within that tick and must return `false`. If `ctime` exceeds the initial clock sample, `writer_stores_ordered` must return `true` for the unchanged file and `false` after the next write.
+/// A later write can share the segment's `ctime` within one coarse clock tick. If the coarse clock has not passed `ctime` before the host opens and after `writer_stores_ordered` returns, the call must return `false`; once the clock has passed it, the unchanged file answers `true`, and `false` after the next write.
 #[test]
 fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
     use std::os::unix::fs::MetadataExt;
@@ -3509,28 +3535,19 @@ fn a_host_asked_inside_the_clock_value_of_a_write_answers_unordered() {
             100_000_000,
         );
         let inside = reader.host_mut().writer_stores_ordered();
-        if before == stamp && coarse() == stamp {
-            assert!(!inside, "a later change at {stamp} carries the same time");
+        if before <= stamp && coarse() <= stamp {
+            assert!(!inside, "a later change at {stamp} can carry the same time");
             std::thread::sleep(TICKS);
             assert!(reader.host_mut().writer_stores_ordered());
-            return;
-        }
-        if before < stamp {
-            assert!(
-                inside,
-                "the unchanged file keeps {stamp}, ahead of the coarse clock"
-            );
             live.publish(2);
             assert!(
                 !reader.host_mut().writer_stores_ordered(),
-                "a change behind the read of {stamp}, a time ahead of the coarse clock, carries another time"
+                "a change behind the read of {stamp} carries another time"
             );
             return;
         }
     }
-    panic!(
-        "premise: one round of 64 stands inside the coarse clock value that stamped its write, or carries a stamp ahead of that clock"
-    );
+    panic!("premise: one round of 64 ends ahead of the coarse clock's pass of the write's stamp");
 }
 
 /// Unlinking or replacing `segment` changes the status-change time of the file the reader opened, so the next reading is `UnorderedWriter`. The reader's descriptor still gives generation 4, so each later reading is `NoWriterUpdate` while the path names generation 8.

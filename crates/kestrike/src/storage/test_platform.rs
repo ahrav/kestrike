@@ -894,13 +894,13 @@ pub(crate) fn replayed_live<D: super::device::Disk>(
 }
 
 /// The first holes that a start's replay finds at or above LSN `from` in `medium`, a volume's bytes, by the shard
-/// record `record` over `layout`: the LSNs of those that end a suffix as its unflushed tail, and of those that are
-/// damage.
+/// record `record` over `layout` and a pool of so many slots: the LSNs of those that end a suffix as its unflushed
+/// tail, and of those that are damage.
 #[cfg(test)]
 pub(crate) fn journal_holes(
     medium: &[u8],
     record: &crate::failover::records::ShardRecord,
-    layout: &crate::failover::records::Layout,
+    (layout, slots): (&crate::failover::records::Layout, usize),
     from: u64,
 ) -> (Vec<u64>, Vec<u64>) {
     use super::recovery::{
@@ -912,9 +912,11 @@ pub(crate) fn journal_holes(
     let reader = (ancestry.iter().map(|suffix| suffix.session))
         .fold(SESSION, u64::max)
         .saturating_add(1);
+    let mut bounds = limits();
+    bounds.slot_count = slots;
     let load = replay(
         (super::Crc32c::detect(), record.shard, reader),
-        (layout, &limits()),
+        (layout, &bounds),
         Vec::new(),
         from.max(record.cut),
         ancestry,
@@ -929,6 +931,52 @@ pub(crate) fn journal_holes(
         holes.iter().map(|hole| hole.lsn).collect::<Vec<u64>>()
     };
     (lsns(&load.report.tails), lsns(&load.report.damage))
+}
+
+/// The key and the version that each record names which puts an object in and ends in the block at LSN `block` of
+/// `medium`, read as a start by the shard record `record` over `layout` reads its suffixes: each from its first LSN on,
+/// and no further than a block that does not decode or does not follow the one ahead of it. A removal behind such a
+/// record, in the same block or a later one, takes nothing from the list.
+#[cfg(test)]
+pub(crate) fn journal_inserts(
+    medium: &[u8],
+    record: &crate::failover::records::ShardRecord,
+    layout: &crate::failover::records::Layout,
+    block: u64,
+) -> Vec<([u8; 32], u64)> {
+    use super::recovery::delta::{Assembler, Block, Record, blocks, decode};
+    let j = blocks(layout);
+    let ancestry = record.ancestry.as_slice();
+    let runs = super::recovery::delta_replay::replayed(ancestry, record.cut, layout);
+    let mut found = Vec::new();
+    for (suffix, run) in ancestry.iter().zip(runs) {
+        let mut assembler = Assembler::default();
+        for lsn in run.take_while(|lsn| *lsn <= block) {
+            let at = (layout.units - j + lsn % j) as usize * super::IO_UNIT;
+            let named = Block {
+                shard: record.shard,
+                session: suffix.session,
+                lsn,
+            };
+            let unit = &medium[at..at + super::IO_UNIT];
+            let reader = suffix.session.saturating_add(1);
+            let parts = decode(super::Crc32c::detect(), named, reader, unit, Vec::new());
+            let Some(parts) = parts.ok().filter(|parts| assembler.admit(parts).is_ok()) else {
+                break;
+            };
+            for part in parts {
+                let kind = part.0.kind;
+                let whole = assembler.feed(part).ok().flatten();
+                let new = match whole.and_then(|body| Record::decode(kind, &body)) {
+                    Some(Record::Insert(new) | Record::Replace { new, .. }) => Some(new),
+                    Some(Record::Short { new, .. }) => new,
+                    _ => None,
+                };
+                found.extend((new.filter(|_| lsn == block)).map(|new| (new.key, new.version)));
+            }
+        }
+    }
+    found
 }
 
 impl TestPlatform {

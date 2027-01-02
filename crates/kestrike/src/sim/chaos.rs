@@ -296,7 +296,7 @@ const RETRIES: &str = "the failure branch retries and returns no outcome";
 /// `IncrementError::Contended` when its budget ends after a failed exchange,
 /// the outcome of the `exchange-lost` point.
 #[cfg(test)]
-pub(crate) const DECLINED: [Candidate; 62] = [
+pub(crate) const DECLINED: [Candidate; 64] = [
     Candidate {
         function: "TableImage::try_lock",
         file: "storage/tables.rs",
@@ -671,6 +671,20 @@ pub(crate) const DECLINED: [Candidate; 62] = [
         kind: Attempt::CompareExchange,
         outcome: "retries on the value it saw; `false` once that value names another \
                   incarnation or sets a reserved bit",
+        disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "write_ended",
+        file: "storage/lease.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "retries on the value it saw; panics for a malformed word",
+        disposition: Disposition::Declined(RETRIES),
+    },
+    Candidate {
+        function: "atomic::compare_exchange (trait impl)",
+        file: "storage/lease.rs",
+        kind: Attempt::CompareExchange,
+        outcome: "the atomic's `Err`; `write_ended` retries on the value it names",
         disposition: Disposition::Declined(RETRIES),
     },
     Candidate {

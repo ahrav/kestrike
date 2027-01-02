@@ -25,7 +25,7 @@ use super::pace::Shaper;
 use super::packet::{PacketLease, PacketPool};
 use super::put::PutConfig;
 use super::requests::{RequestId, RequestTable};
-use super::serve::{GetOutcome, Manifest, ReadEnd};
+use super::serve::{GetOutcome, Manifest, ReadEnd, WireRequest};
 use super::serve_tests::{CONFIG, Core, ack, get, payload as bytes, session};
 use super::served::Request;
 use super::session::{Admitted, Caps};
@@ -549,8 +549,8 @@ type Sent = (u16, Kind, u32);
 const AT: u64 = Shaper::CONTROL_US;
 
 fn shaped() -> Core<Chunk> {
-    let table = RequestTable::<Request<Chunk>>::new(8, 2, 8);
-    let mut core = Core::new(CONFIG, table, 2, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let table = RequestTable::<Request<Chunk>>::new(8, 3, 8);
+    let mut core = Core::new(CONFIG, table, 3, 128, 0, 4, &mut EngineBudget::new(1 << 20)).unwrap();
     core.control(0, Some(0));
     core.control(AT, Some(1));
     assert_eq!(core.report().shaped_bytes_per_s, Shaper::FLOOR);
@@ -600,10 +600,19 @@ fn sent(core: &mut Core<Chunk>, now_us: u64) -> Vec<Sent> {
 }
 
 fn taken(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<Sent> {
+    let frames = taken_by_slot(core, now_us, most);
+    frames.into_iter().map(|(_, sent)| sent).collect()
+}
+
+/// [`taken`] with the wire slot of each frame's request ahead of it, which tells one peer's requests apart.
+fn taken_by_slot(core: &mut Core<Chunk>, now_us: u64, most: usize) -> Vec<(u16, Sent)> {
     let mut frames = Vec::new();
     core.poll(now_us, 64, |out| {
-        let batch = out.take(most);
-        frames.extend(batch.map(|frame| (frame.peer.0, frame.header.kind, frame.header.index)));
+        frames.extend(out.take(most).map(|frame| {
+            let header = frame.header;
+            let slot = RequestId::from_wire(header.request).slot();
+            (slot, (frame.peer.0, header.kind, header.index))
+        }));
         frames.len()
     });
     core.check_indexes();
@@ -720,6 +729,79 @@ fn a_longer_read_keeps_its_turn_where_the_transport_takes_two_frames_of_each_bat
     assert_eq!(
         frames, expected,
         "each poll's two frames: the longer read's next fragment, then the short read's"
+    );
+}
+
+/// When the transport takes one frame per batch, one-fragment reads go behind one frame of the longer read, and the longer read's next frame goes behind them: two reads asked once, of which each leaves once, or one that is ready again at every poll. Each batch stages both kinds, so the frame that the transport leaves first leads the next batch, whichever read it belongs to. The polls run past the 100 ms that a short read's request has left.
+#[test]
+fn a_short_read_goes_behind_one_longer_frame_where_the_transport_takes_one_frame_of_each_batch() {
+    for asked_each_poll in [false, true] {
+        let mut core = shaped();
+        reading(&mut core, (0, 1), (20 * 8_192, 20));
+        assert_eq!(taken(&mut core, AT, 1), [(0, Kind::Data, 0)]);
+        let small = reading(&mut core, (1, 1), (SMALL, 1));
+        if !asked_each_poll {
+            reading(&mut core, (1, 2), (SMALL, 1));
+        }
+        let mut frames = Vec::new();
+        for poll in 1..=18 {
+            if asked_each_poll {
+                core.get(small.peer, &small.get, AT);
+            }
+            frames.extend(taken_by_slot(&mut core, AT + 6_000 * poll, 1));
+        }
+        let (short, mut longer) = ((1, Kind::Data, 0), data(0, 1..19));
+        let expected: Vec<(u16, Sent)> = (0..18)
+            .map(|round| match asked_each_poll {
+                true if round % 2 == 1 => (1, short),
+                false if round == 1 || round == 2 => (round, short),
+                _ => (1, longer.next().unwrap()),
+            })
+            .collect();
+        assert_eq!(frames, expected, "asked each poll: {asked_each_poll}");
+    }
+}
+
+/// A batch that takes no frame of a read leaves the reads' turns as they stood, whether the transport takes nothing of it or a third peer's PARKED answer alone. A longer read and two short ones are ready, and every second batch takes one frame of a read. Both short reads stand behind the longer read's first frame as it leaves, so the first of them leaves in the third batch, the second in the fifth, and the longer read's next frame in the seventh. A core that gave the short reads' turn up at a batch between would send the longer read's frames alone.
+#[test]
+fn a_short_read_keeps_its_turn_over_a_batch_that_takes_no_frame_of_a_read() {
+    let batches = [false, true].map(|answered| {
+        let mut core = shaped();
+        reading(&mut core, (0, 1), (20 * 8_192, 20));
+        for slot in [1, 2] {
+            reading(&mut core, (1, slot), (SMALL, 1));
+        }
+        let parked = get(6, 0, 1);
+        let asked = WireRequest {
+            epoch: session(20).epoch,
+            request: parked.request,
+        };
+        [0, 1, 2, 3, 4, 5, 6].map(|batch| {
+            let between = batch % 2 == 1;
+            if between && answered {
+                (core.serve).queue_parked(PeerId(2), asked, parked.key);
+            }
+            let most = usize::from(!between || answered);
+            taken_by_slot(&mut core, AT + 40 * batch, most)
+        })
+    });
+    let longer = |index| vec![(1, (0, Kind::Data, index))];
+    let short = |slot| vec![(slot, (1, Kind::Data, 0))];
+    let expected = [vec![], vec![(6, (2, Kind::Parked, 0))]].map(|between| {
+        let [first, second, third] = [(); 3].map(|()| between.clone());
+        [
+            longer(0),
+            first,
+            short(1),
+            second,
+            short(2),
+            third,
+            longer(1),
+        ]
+    });
+    assert_eq!(
+        batches, expected,
+        "the frames of each batch, with nothing taken between and with an answer taken between"
     );
 }
 

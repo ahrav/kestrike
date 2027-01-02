@@ -9517,6 +9517,102 @@ fn a_park_that_took_its_status_for_another_shard_s_name_ends_once_the_name_is_go
     }
 }
 
+/// A `Parked` status that the agent took excuses a silent process for one restart grace behind its receipt and no
+/// longer, also where the park has ended. The park publishes for another shard's name, the name leaves, and the
+/// park ends with its cell clear while the agent still holds the status. The successor publishes `Starting` at
+/// its start and then stalls. Held back, that status leaves the host unhealthy once the one receipt is a grace
+/// old, so the standby can be declared. In the control the agent takes it, and the grace runs from there.
+#[test]
+fn a_parked_status_behind_its_ended_park_excuses_a_successor_that_says_nothing_for_one_grace_alone()
+{
+    let (shard, holder) = (inputs().shard(), *inputs().holder());
+    let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
+    let parked = Status {
+        ended: Some(Label::Retired),
+        ..Status::idle(shard, holder.volume, run(2), Phase::Parked)
+    };
+    let starting = Status::idle(shard, holder.volume, run(3), Phase::Starting);
+    for delivered in [false, true] {
+        let owned = ShardRecord {
+            standby: Some(c_host()),
+            ..fresh_tests::shard_record(0)
+        };
+        let stamped = VolumeRecord {
+            shard: Some(another),
+            ..fresh_tests::volume_record()
+        };
+        let world = World {
+            store: fresh_tests::store(owned, stamped),
+            ..World::fresh()
+        };
+        let link = Rc::new(Link::default());
+        let (mut agent, placement) = agent_of(&world);
+        let mut reads = |now: u64, statuses: &[Status]| {
+            let inputs = Turn {
+                statuses,
+                sync: Some(Synced {
+                    records: &[owned],
+                    directory: &directory(1, &placement),
+                }),
+                clock: clock(now),
+                ..Turn::NONE
+            };
+            let taken = agent.turn(now, inputs);
+            assert!(taken.refused.is_empty(), "{:?}", taken.refused);
+            agent.healthy(now)
+        };
+
+        let (took, leaves) = (RefCell::new(Vec::new()), world.store.clone());
+        let mut turn = || {
+            let found: Vec<Status> = link.status.take().into_iter().collect();
+            assert!(reads(STATUS_US, &found), "a fresh parked status");
+            took.borrow_mut().extend(found);
+            let key = Key::Volume(holder.volume);
+            crate::host::duties::tests::rewrite::<VolumeRecord>(&leaves, key, |named| {
+                VolumeRecord {
+                    shard: Some(shard),
+                    state: VolumeState::Retired,
+                    ..named
+                }
+            });
+        };
+        let at_stop = Rc::clone(&link);
+        let drive = Drive {
+            stopping: Box::new(move || {
+                let _ = at_stop.status.take();
+            }),
+            park: &mut turn,
+            ..Drive::plain()
+        };
+        let ending = incarnation(&world, &link, drive).ending.expect("an end");
+        assert_eq!(
+            (ending.left, took.take(), link.status.take()),
+            (Some(Exit::Rerun(Rerun::RoleChanged)), vec![parked], None),
+            "the park ends on the name that left, one status taken and the cell clear"
+        );
+
+        let (at_stop, stood) = (Rc::clone(&link), Rc::new(Cell::new(None)));
+        let first = Rc::clone(&stood);
+        let drive = Drive {
+            run: run(3),
+            stopping: Box::new(move || first.set(at_stop.status.take())),
+            ..Drive::plain()
+        };
+        incarnation(&world, &link, drive);
+        assert_eq!(stood.get(), Some(starting), "the successor's first status");
+
+        let half = STATUS_US + RESTART_GRACE_US / 2;
+        let sent: Vec<Status> = stood.get().into_iter().filter(|_| delivered).collect();
+        assert!(reads(half, &sent), "half a grace behind the park");
+        let last = if delivered { half } else { STATUS_US };
+        assert_eq!(
+            [0, 1].map(|past| reads(last + RESTART_GRACE_US + past, &[])),
+            [true, false],
+            "delivered {delivered}: one grace behind the last status that the agent took, and a microsecond past it"
+        );
+    }
+}
+
 /// `Unserved` selects whether the case starts with a fresh or retired role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Unserved {

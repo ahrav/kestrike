@@ -318,6 +318,15 @@ fn holds(next: &Next, held: &Held) -> bool {
         && next.ended == (Exit::Stopped, Some(Quiesced::AllReturned))
 }
 
+/// Restarts the host `identity` names over what `left` holds, on the owner's storage. `Err` holds what the restart showed where it loaded other objects than those of `held` or answered a GET of one with other bytes.
+pub(super) fn next_holds(identity: Identity, left: &Requested, held: &Held) -> Result<(), String> {
+    let next = inline(|| restarted(identity, left, (|| storage(1), OWNER), held));
+    match holds(&next, held) {
+        true => Ok(()),
+        false => Err(format!("{next:?}")),
+    }
+}
+
 fn resumed(left: &Requested, asked_on: &ShardRecord) -> Result<(), &'static str> {
     let target = Resume::Target;
     let started = left.started == Some(ExitKind::Transfer { target: c_host() });

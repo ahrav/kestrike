@@ -2172,7 +2172,63 @@ fn a_proof_on_a_storage_whose_words_bind_no_layout_is_refused_ahead_of_the_suffi
     }
 }
 
+/// Whether a tenure's opener opens a suffix log over `bound` on `s`, under the least bounds that it admits.
+fn opens_over(
+    s: &Storage<TestPlatform>,
+    tenure: (crate::net::ownership::Shard, u64),
+    bound: crate::failover::records::Layout,
+) -> bool {
+    use super::super::LoadedEnds;
+    use super::super::checkpoint::{PossiblyNamed, SuffixBounds, WriteRefused, tests};
+    use super::super::store::Key;
+    use super::super::store_tests::{client, record, seed_shard};
+    use super::suffix::SuffixLimits;
+    use crate::failover::records::{NamedCheckpoint, ShardRecord};
+    let named = NamedCheckpoint {
+        slot: 0,
+        session: tenure.1,
+        capture: 1,
+        units: 1,
+    };
+    let record = ShardRecord {
+        shard: tenure.0,
+        attempts: 1,
+        checkpoint: Some(named),
+        ..record()
+    };
+    let store = crate::storage::store::sim::Shared::new();
+    seed_shard(&store, record);
+    let mut host = client(&store);
+    let read = host.read::<ShardRecord>(Key::Shard(tenure.0)).unwrap();
+    let own = crate::failover::retire::Target::of(read.value());
+    let mut possible = PossiblyNamed::new(tenure, bound, Some(named));
+    let step = SuffixBounds::least_region();
+    let bounds = SuffixBounds {
+        limits: SuffixLimits {
+            flush_ns: 0,
+            queue_blocks: 8,
+            oldest_ns: 1 << 40,
+            uncertified: 16,
+            rest_ns: 50_000_000,
+        },
+        step,
+        margin: step - 1,
+    };
+    s.set_attached_pair(tenure).unwrap();
+    let ends = LoadedEnds::assumed(tenure, record.active, &[]);
+    let log = (s, &ends);
+    match tests::open_loaded(&mut host, &mut possible, (read, own), log, bounds).0 {
+        Ok((_, opened)) => opened,
+        Err(WriteRefused::Bounds(_)) => false,
+        Err(refused) => panic!("{bound:?}: {refused:?}"),
+    }
+}
+
 /// `cut_intact` and the next capture start return `NoFreeCheckpointSlot` when the bound layout holds zero delta blocks or fails `Layout::check_floor`. A subsequent fill and removal both succeed.
+///
+/// A proof makes the suffix mandatory and is no promise that one opens: it is given over one delta block, where the
+/// opener refuses its least bounds. A caller asks the region first. The least region on which a suffix opens is proved
+/// and opens.
 #[test]
 fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_requires_no_suffix()
 {
@@ -2182,7 +2238,8 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
     use super::super::volume_fixture::prefix_layout;
     use crate::failover::records::{Layout, LayoutRefusal, delta_blocks};
     use crate::storage::IO_UNIT;
-    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), 2);
+    let session = crate::net::ownership::session_of(3, 2);
+    let tenure = (crate::net::ownership::Shard::new(7).unwrap(), session);
     let floor = Layout {
         units: 16,
         slots: 7,
@@ -2207,12 +2264,22 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
         "premise: the layout fails its floor and holds delta blocks"
     );
     let rows = [
-        ("at its floor", floor, false),
-        ("one more unit", Layout { units: 17, ..floor }, true),
-        ("below its floor's slots", few, false),
-        ("at the fewest slots", Layout { slots: 3, ..floor }, true),
+        ("at its floor", floor, None),
+        ("one more unit", Layout { units: 17, ..floor }, Some(false)),
+        (
+            "the least that opens",
+            Layout { units: 22, ..floor },
+            Some(true),
+        ),
+        ("below its floor's slots", few, None),
+        (
+            "at the fewest slots",
+            Layout { slots: 3, ..floor },
+            Some(false),
+        ),
     ];
-    for (name, bound, proves) in rows {
+    for (name, bound, opens) in rows {
+        let proves = opens.is_some();
         assert_eq!(
             bound.check_floor().is_ok() && delta_blocks(&bound) > 0,
             proves,
@@ -2239,6 +2306,7 @@ fn a_proof_on_a_storage_whose_bound_layout_holds_no_delta_block_is_refused_and_r
         if proves {
             assert_eq!(proof, Ok(counter), "{name}");
             assert!(required(), "{name}: the proof requires the suffix");
+            assert_eq!(Some(opens_over(&s, tenure, bound)), opens, "{name}");
             continue;
         }
         assert_eq!(proof, Err(CaptureError::NoFreeCheckpointSlot), "{name}");

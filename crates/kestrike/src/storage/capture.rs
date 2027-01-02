@@ -42,6 +42,14 @@ impl From<GateError> for CaptureError {
     }
 }
 
+/// What `suffix_due` reads while the log's open block rests past every time (INVALIDATE-ROOM): later than every clock,
+/// and apart from `u64::MAX`, which an empty log reads.
+pub(super) const RESTS: u64 = u64::MAX - 1;
+
+fn next_look(log: &super::recovery::suffix::SuffixLog) -> u64 {
+    log.due().map_or(u64::MAX, |due| due.min(RESTS))
+}
+
 /// How long a suffix step's try of the `capture` mutex goes on behind a holder. The owner thread's longest hold
 /// beside a step copies one unit command, at most 262,144 bytes.
 const LANE_WAIT: std::time::Duration = std::time::Duration::from_micros(500);
@@ -432,14 +440,13 @@ impl Pool {
     }
     /// Publishes when the delta writer must next look at `log`, which the caller's `capture` guard holds.
     pub(super) fn suffix_wake(&self, log: &super::recovery::suffix::SuffixLog) {
-        let due = log.due().unwrap_or(u64::MAX);
-        self.suffix_due.store(due, Ordering::Relaxed);
+        self.suffix_due.store(next_look(log), Ordering::Relaxed);
         self.suffix_stamp.store(log.ends_stamp(), Ordering::Relaxed);
         (self.journal_words().room).store(log.room_stamp(), Ordering::Relaxed);
     }
     /// Whether the words that [`suffix_wake`](Self::suffix_wake) publishes stand as `log` gives them.
     fn suffix_stands(&self, log: &super::recovery::suffix::SuffixLog) -> bool {
-        self.suffix_due.load(Ordering::Relaxed) == log.due().unwrap_or(u64::MAX)
+        self.suffix_due.load(Ordering::Relaxed) == next_look(log)
             && self.suffix_stamp.load(Ordering::Relaxed) == log.ends_stamp()
             && self.journal_words().room.load(Ordering::Relaxed) == log.room_stamp()
     }
@@ -1284,6 +1291,11 @@ impl<P: Platform> Storage<P> {
 
     pub(crate) fn room_spent(&self) -> bool {
         self.suffix_room() & 4 != 0
+    }
+
+    /// Whether the suffix log's last room stamp holds no room for a widest record, for a time or for the tenure.
+    pub(crate) fn room_out(&self) -> bool {
+        self.suffix_room() & 5 != 0
     }
 
     pub(crate) fn awaits_open(&self) -> bool {

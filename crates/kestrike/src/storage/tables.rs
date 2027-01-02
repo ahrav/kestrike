@@ -905,6 +905,10 @@ impl Tables<'_> {
         *charge = charge
             .checked_sub(u64::from(units))
             .expect("a retired slot's charge holds every unit of its extents");
+        // A slot that keeps its units and leaves the retired charge opens the allowance to a claim refused there. The return of a slot notes its own room.
+        if !apart && !last {
+            self.journal_words.returned.store(true, Ordering::Release);
+        }
         if apart && last {
             self.policy_next[slot] = POLICY_NONE;
         }

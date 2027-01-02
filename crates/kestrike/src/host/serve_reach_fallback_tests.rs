@@ -10,8 +10,8 @@ use crate::host::recover_reach_tests::{recovered, tenure};
 use crate::host::recover_tests::{own_holds, role_pair};
 use crate::host::renewal::Renewal;
 use crate::host::serve::tests::{
-    Wire, attachment, bound_unit, endpoint, inline, release, restarted, turns, warm_volume_holding,
-    warm_volume_with,
+    Wire, attachment, bound_unit, content, endpoint, inline, release, restarted, turns,
+    warm_volume_holding, warm_volume_with,
 };
 use crate::host::serve::{Custody, Rising, bring_up};
 use crate::host::time_namespace::Source;
@@ -22,11 +22,11 @@ use crate::storage::owner_fixture::residents;
 use crate::storage::store::sim::Shared;
 use crate::storage::store::{Read, Refusal, StoreError};
 use crate::storage::store_tests::client;
-use crate::storage::volume_fixture::{BUFFER, config_for, facts};
+use crate::storage::volume_fixture::{BUFFER, config_for, facts, read_back};
 use crate::storage::warm_sim::{block_unit, object_key, storage};
 use crate::storage::{
     DeviceStatus, EngineBudget, FormatId, Labeled, LoadRefusal, MetadataOutcome, Operation,
-    Readiness, Slot, WarmSource,
+    ReadStatus, Readiness, Slot, WarmSource, WorkBudget,
 };
 
 fn decided_fall_back<'a, P, D, T, S, L>(
@@ -134,7 +134,10 @@ pub(super) fn committed(id: FormatId) -> Option<Label> {
     })
 }
 
-type Opened = (Readiness, usize, usize, Option<u64>);
+type Opened = (Readiness, usize, usize, Option<Second>);
+
+/// The device unit that object 2's key binds, and the bytes that a read of the object through the volume returned.
+type Second = (u64, Vec<u8>);
 
 fn incarnation<R>(
     world: (&World, &Media),
@@ -180,7 +183,7 @@ struct Risen {
     given: Option<NamedCheckpoint>,
     residents: usize,
     writes: usize,
-    bound: Option<u64>,
+    bound: Option<Second>,
 }
 
 /// Runs one incarnation over `world`'s store and `media`: the recovery of the role the store's records give, the
@@ -236,7 +239,18 @@ fn risen<R>(
     });
     let bound = match rising {
         Rising::Short(_) => None,
-        _ => bound_unit(&storage, &object_key(2)),
+        _ => bound_unit(&storage, &object_key(2)).map(|unit| {
+            let mut reader = storage.register().expect("a registration");
+            let lease = reader.lookup(&object_key(2), 4, &mut WorkBudget::new(1 << 16));
+            let lease = lease.expect("the bound object");
+            let read = read_back(owner.volume_mut(), &control, &lease);
+            assert_eq!(
+                read.status,
+                ReadStatus::Complete,
+                "the read of object 2 at unit {unit}"
+            );
+            (unit, read.bytes)
+        }),
     };
     let risen = Risen {
         named,
@@ -490,7 +504,7 @@ fn a_single_reach_restart_over_a_lower_root_of_another_id_reaches_live_warm_and_
             );
             assert_eq!(
                 (risen.residents, risen.writes, risen.bound),
-                (restored, 0, bound),
+                (restored, 0, bound.clone()),
                 "{stale:?}: the entries of the clean warm open, and no device write"
             );
             assert_eq!(owner.volume_format_id(), Some(id), "{stale:?}");
@@ -649,7 +663,7 @@ fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replaceme
         let Ok((readiness, residents, writes, bound)) = opened;
         assert_eq!(
             (readiness, residents, bound),
-            (Readiness::Live, 4, Some(u64::from(first))),
+            (Readiness::Live, 4, Some((u64::from(first), content(2, 2)))),
             "start {start}, the block failing {}: the load opens warm and object 2 answers its first publication",
             failing.is_some()
         );

@@ -59,6 +59,8 @@ enum Process {
     Serves,
     Silent,
     SilentUntil(u64),
+    /// The owner publishes `Parked` each second ahead of the given time, and nothing from it on.
+    ParksUntil(u64),
     Held,
     HeldFrom(u64),
     Restarts {
@@ -271,6 +273,9 @@ impl Zone {
                 Process::SilentUntil(until) => {
                     (each_second && now >= until).then(|| idle(1, Phase::Serving))
                 }
+                Process::ParksUntil(until) => {
+                    (each_second && now < until).then(|| idle(1, Phase::Parked))
+                }
                 Process::Held => each_second.then(|| idle(1, Phase::Held)),
                 Process::HeldFrom(from) => {
                     let phase = match now >= from {
@@ -471,6 +476,25 @@ fn beside(dead: Process, fell: u64) {
 #[test]
 fn a_silent_shard_beside_a_restarting_process_moves_to_their_standby() {
     beside(Process::Silent, RESTART_GRACE_US + TURN);
+}
+
+/// The standby takes the shard of an owner whose last word was `Parked` one restart grace behind that word, and
+/// leaves it with an owner that goes on saying it.
+#[test]
+fn a_shard_whose_parked_owner_falls_silent_moves_to_its_standby_one_grace_behind_its_last_status() {
+    for h in [SECOND, 2 * SECOND, 3 * SECOND] {
+        let parks = |until| [(DEAD, STANDBY, Process::ParksUntil(until))];
+        let zone = Zone::new(bounds(h, h / 2), &parks(11 * SECOND)).run();
+        let fell = 10 * SECOND + RESTART_GRACE_US + TURN;
+        assert_eq!(zone.fell(), Some(fell), "window {h}");
+        let moved = zone.moved(DEAD).expect("the standby is nominated");
+        assert!(
+            (fell + 3 * h..=fell + 6 * h).contains(&moved),
+            "window {h}: {moved}"
+        );
+        let parked = Zone::new(bounds(h, h / 2), &parks(u64::MAX)).run();
+        assert_eq!((parked.fell(), parked.moved(DEAD)), (None, None), "{h}");
+    }
 }
 
 #[test]

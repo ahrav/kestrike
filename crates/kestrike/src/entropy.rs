@@ -132,8 +132,24 @@ pub(crate) fn fixed_draws(
 
 #[cfg(test)]
 mod tests {
-    use super::os_entropy;
+    use super::{fixed_draws, nonce_from, os_entropy};
     use crate::isa_witness::{Detected, Kernel, runs, witness};
+
+    /// Inverting the final `0xFF` yields `[0; 16]`.
+    #[test]
+    fn each_later_draw_behind_a_nonce_of_fifteen_zeros_and_0xff_is_valid_and_differs_from_it() {
+        let mut nonce = [0; 16];
+        nonce[15] = 0xFF;
+        let mut fill = fixed_draws(nonce);
+        assert_eq!(nonce_from(&mut fill), Ok(nonce), "the first draw");
+        for later in 1..3 {
+            let drawn = nonce_from(&mut fill);
+            assert!(
+                drawn.is_ok_and(|drawn| drawn != nonce),
+                "draw {later} behind the first: {drawn:?}"
+            );
+        }
+    }
 
     /// The guards detect out-of-bounds writes that change either adjacent 16-byte
     /// region. A byte position the draw never writes stays zero in all eight

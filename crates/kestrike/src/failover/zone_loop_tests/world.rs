@@ -59,6 +59,8 @@ pub(crate) struct Faults {
     pub(crate) unlisted: BTreeSet<VolumeId>,
     /// The replies of the next attach requests, in order; a request past the list attaches and is accepted.
     pub(crate) attach: VecDeque<AttachFault>,
+    /// Each attach request of these is accepted and never takes effect. It takes no reply of `attach`.
+    pub(crate) unlanded: BTreeSet<(VolumeId, InstanceId)>,
     /// The replies of the next detach requests, in order; a request past the list detaches and is accepted.
     pub(crate) detach: VecDeque<DetachFault>,
     /// Listings return `Err(Unlisted)` when `attachments` is true or `unlisted` contains the volume. Otherwise, each
@@ -769,6 +771,9 @@ impl Attacher for World {
                 follow(listed);
             }
         };
+        if self.faults.unlanded.contains(&(volume, instance)) {
+            return AttachReply::Accepted;
+        }
         match self.faults.attach.pop_front() {
             None => {
                 attach(self);

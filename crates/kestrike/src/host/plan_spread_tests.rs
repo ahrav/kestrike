@@ -26,6 +26,8 @@ const LOADED_US: u64 = 86_800;
 
 #[derive(Debug, Clone, Copy)]
 struct Scene {
+    /// The length of the volume whose plan gives the pressed interval. The simulated device holds 8 GiB of it.
+    length: u64,
     members: u64,
     region: u64,
     walk_slots: Option<u32>,
@@ -48,6 +50,9 @@ struct Ran {
     refused: (u64, u64),
     least_left: u64,
     begun: Vec<u64>,
+    /// Of each pass that began beside the load, the blocks left to the capacity at its start and the microseconds from
+    /// its first unit command to its end.
+    passes: Vec<(u64, u64)>,
     /// The time from the request to the tenure's end.
     stopped_us: Option<u64>,
     resumed: u32,
@@ -76,8 +81,21 @@ fn ran(scene: Scene) -> Ran {
             recorded_on(&config, Some(DeviceKind::Hdd), &recorded)
         }
     };
-    let plan = plan.expect("the sizing plans");
+    let mut plan = plan.expect("the sizing plans");
     assert_eq!(delta_blocks(&plan.layout()), scene.region, "premise");
+    let whole = Config {
+        volume_bytes: scene.length,
+        keys_max: scene.members,
+        engine_bytes: 32 * ENGINE_BYTES,
+        ..configured()
+    };
+    let whole = planned_on(&whole, DeviceKind::Hdd).expect("the whole volume plans");
+    assert_eq!(
+        (plan.capture.paced_unit_ns, plan.capture.fast_unit_ns),
+        (whole.capture.paced_unit_ns, 122_071),
+        "premise"
+    );
+    plan.capture.fast_unit_ns = whole.capture.fast_unit_ns;
     let volume = rotating(&plan, config.volume_bytes);
     let _projected = Projected;
     project_members(Some(scene.members));
@@ -95,16 +113,26 @@ fn ran(scene: Scene) -> Ran {
     let mut asked = None::<(u64, u64)>;
     let mut commands = UnitCommands::of(scene.one_arm);
     let mut passing = false;
+    let (mut passes, mut first_unit) = (Vec::<(u64, u64)>::new(), None::<u64>);
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = round.now;
         ended_us = now;
         let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
-        if running && !passing {
+        let begins = running && !passing;
+        if begins {
             commands.stall_us = scene.late_us;
         }
+        let ends = passing && !running;
         passing = running;
+        let written = commands.written;
         if open {
             commands.answer(round, scene.unit_us, true);
+        }
+        if commands.written > written {
+            first_unit.get_or_insert(now);
+        }
+        if ends && let (Some(at), Some(pass)) = (first_unit.take(), passes.last_mut()) {
+            pass.1 = now - at;
         }
         round.control.clear_capture();
         if round.stop.load(Ordering::Relaxed) {
@@ -125,6 +153,9 @@ fn ran(scene: Scene) -> Ran {
         let elapsed = now - *from.get_or_insert(now);
         volume.blank_behind(&plan.layout(), now);
         least_left = least_left.min(left);
+        if begins {
+            passes.push((left, 0));
+        }
         let above = head - volume.shard().cut;
         let met = (scene.stop).is_some_and(|blocks| running && above > blocks);
         if asked.is_none() && met {
@@ -170,6 +201,7 @@ fn ran(scene: Scene) -> Ran {
             .filter(|now| *now >= from)
             .map(|now| now - from)
             .collect(),
+        passes,
         stopped_us: asked.map(|(at, _)| ended_us - at),
         resumed: roll_tests::resumes(),
         published: asked.is_some_and(|(_, cut)| volume.shard().cut != cut),
@@ -182,6 +214,7 @@ fn each<const N: usize>(scenes: [Scene; N]) -> [(Scene, Ran); N] {
 }
 
 const LARGE: Scene = Scene {
+    length: 8 << 30,
     members: 480_000,
     region: REGION,
     walk_slots: None,
@@ -239,6 +272,7 @@ fn an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_s
     };
     let new = planned_on(&new, DeviceKind::Hdd).expect("the new volume plans");
     let scene = Scene {
+        length: 12_800 << 30,
         members: 3_000_000,
         region: delta_blocks(&new.layout()),
         // 119 slots a turn of 100 us take the plan's 840 ns each.
@@ -330,6 +364,57 @@ fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_on_a_ro
             "{scene:?}: {run:?}"
         );
     }
+}
+
+/// Passes of 480,000 objects under a journal that presses them, on a volume of `length` bytes.
+fn pressed_on(length: u64) -> Scene {
+    Scene {
+        length,
+        // 119 slots a turn of 100 us take the plan's 840 ns each.
+        walk_slots: Some(4 * 119),
+        fills: &[(0, 60_000)],
+        span_us: 75_000_000,
+        unit_us: 10_000,
+        ..LARGE
+    }
+}
+
+/// By hand: 480,000 objects fill 11,708 units and a last one, in 46 runs of up to 256. The last run leaves at least 45
+/// times 256 intervals behind the first: 1,406 ms at the 122,071 ns of 64 MiB a second and 1,022 ms at the 88,779 ns of
+/// 88 MiB.
+#[test]
+fn a_pressed_pass_of_a_rotating_volume_of_12_800_gib_ends_sooner_than_64_mib_a_second_allow_and_one_of_9_309_gib_does_not()
+ {
+    let runs = each([12_800, 9_309].map(|gib| pressed_on(gib << 30)));
+    let [large, small] = runs.map(|(scene, run)| {
+        let whole = (&run.exit, run.refused);
+        assert_eq!(whole, (&Exit::Stopped, (0, 0)), "{scene:?}: {run:?}");
+        assert!(run.passes.len() >= 3, "premise, {scene:?}: {run:?}");
+        let timed = run.passes[1..].iter().map(|(_, us)| us / 1_000);
+        timed.collect::<Vec<_>>()
+    });
+    assert!(
+        large.iter().all(|ms| (1_022..1_406).contains(ms)) && small.iter().all(|ms| *ms >= 1_406),
+        "milliseconds from a pass's first unit command to its end: {large:?} {small:?}"
+    );
+}
+
+/// By hand: 60,000 fills a second seal some 2,570 blocks, and a pass of 3 s at the most lets in 7,710 beside the margin
+/// of 1,024. Half of the region is 32,769 blocks.
+#[test]
+fn a_timed_pass_of_a_rotating_volume_of_12_800_gib_starts_by_the_blocks_it_lets_in_and_not_with_half_the_region_left()
+ {
+    let [(scene, run)] = each([pressed_on(12_800 << 30)]);
+    assert!(run.passes.len() >= 3, "premise, {scene:?}: {run:?}");
+    let left: Vec<u64> = run.passes.iter().map(|(left, _)| *left).collect();
+    assert!(
+        (REGION / 2 - 2_570..=REGION / 2).contains(&left[0]),
+        "premise: the tenure has timed no pass beside its changes ahead of the first: {left:?}"
+    );
+    assert!(
+        left[1..].iter().all(|left| *left < REGION / 4),
+        "blocks left to the capacity at the start of each pass: {left:?}"
+    );
 }
 
 /// The passes ahead of the step leave the long interval between their runs. The first pass behind it starts in time

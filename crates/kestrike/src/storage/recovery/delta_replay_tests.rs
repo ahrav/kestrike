@@ -1294,6 +1294,7 @@ fn an_oversized_or_misshapen_record_is_a_content_hole() {
             seq: 0,
             index,
             count: u16::MAX,
+            run: None,
         };
         (head, &zeros[..len])
     };
@@ -3651,19 +3652,24 @@ fn the_report_keeps_the_lowest_lsn_whose_read_failed_and_no_end_of_an_overlong_s
 /// identities of 56, a key of 32 and a word twice over, a slot pair twice over, four sort words, a fate, a filter
 /// word of 16, two bucket ends and 64. An extent holds 120. An INSERT of `e` extents takes `88 + 8 * e` payload
 /// bytes, so a block's 3,980 payload bytes hold `3,980 * (865 + 120 * e) / (88 + 8 * e)` bytes, rounded up. A
-/// block's parts are at most 249, each of 32 bytes, counted twice and once a suffix.
+/// block's parts are at most 436, each of 56 bytes, counted twice and once a suffix.
+/// The dearest block is one run of removals. The test inventory names the case by the rate that held before runs.
 #[test]
 fn a_suffix_s_charge_counts_every_block_at_the_rate_of_an_insert_of_the_reader_s_most_extents() {
-    const PARTS: usize = 2 * 249 * 32;
+    const PARTS: usize = 2 * 436 * 56;
     assert_eq!(bytes(0, 1), Some(0));
-    assert_eq!(bytes(1, 1), Some(4_096 + PARTS + 40_837));
-    assert_eq!(bytes(1, 4), Some(4_096 + PARTS + 44_610));
-    assert_eq!(bytes(1, 2_115), Some(4_096 + PARTS + 59_594));
+    for extents in [1, 4, 2_115] {
+        assert_eq!(
+            bytes(1, extents),
+            Some(4_096 + PARTS + 382_523),
+            "{extents}"
+        );
+    }
     // The region of a sizing of 64 keys, and of 4,096 keys or more: no block is charged less than another.
-    assert_eq!(bytes(259, 1), Some(259 * 4_096 + PARTS + 10_576_643));
+    assert_eq!(bytes(259, 1), Some(259 * 4_096 + PARTS + 99_073_256));
     let region = bytes(16_387, 1).unwrap();
-    assert_eq!(region, 16_387 * 4_096 + PARTS + 669_187_043);
-    assert_eq!(bytes(1_027, 1), Some(1_027 * 4_096 + PARTS + 41_939_043));
+    assert_eq!(region, 16_387 * 4_096 + PARTS + 6_268_391_656);
+    assert_eq!(bytes(1_027, 1), Some(1_027 * 4_096 + PARTS + 392_850_323));
     assert!(region - bytes(1_027, 1).unwrap() > 15_360 * 44_932);
     assert_eq!(bytes(u64::MAX, 1), None);
     assert_eq!(bytes(1, usize::MAX), None);

@@ -9,6 +9,7 @@ enum Sighted {
     Steps,
     FirstStepAlone,
     StepsBesideAFailedWriteBack,
+    SurveyBesideAnUnreadReceipt { restarts: bool },
 }
 
 impl Set {
@@ -49,6 +50,8 @@ fn a_host_marked_behind_the_survey_holds_the_last_write_for_a_settle_time_from_e
         Sighted::Steps,
         Sighted::FirstStepAlone,
         Sighted::StepsBesideAFailedWriteBack,
+        Sighted::SurveyBesideAnUnreadReceipt { restarts: false },
+        Sighted::SurveyBesideAnUnreadReceipt { restarts: true },
     ];
     for (paired, owner_first) in ORDERS {
         for sighted in each {
@@ -74,7 +77,10 @@ fn a_host_marked_behind_the_survey_holds_the_last_write_for_a_settle_time_from_e
             });
             assert!(set.complete(), "{name}");
             let at = seen.last().unwrap().0;
-            assert_eq!(at, from + tick_us + settle_us, "{name}: seen at {from}");
+            let again = sighted == Sighted::SurveyBesideAnUnreadReceipt { restarts: true };
+            let waits = if again { 2 } else { 1 };
+            let due = from + waits * (tick_us + settle_us);
+            assert_eq!(at, due, "{name}: seen at {from}");
             let verdicts = release_verdicts(&seen, last, from);
             let (landed, waits) = verdicts.split_last().unwrap();
             assert_eq!(*landed, Verdict::Advance, "{name}");
@@ -93,13 +99,20 @@ fn a_host_marked_behind_the_survey_holds_the_last_write_for_a_settle_time_from_e
 
 impl Set {
     fn sights(&mut self, first: Host, last: Host, sighted: Sighted) -> Vec<Outcome> {
-        if matches!(sighted, Sighted::Survey | Sighted::DiscardedSurvey) {
+        let receipt = matches!(sighted, Sighted::SurveyBesideAnUnreadReceipt { .. });
+        if receipt || matches!(sighted, Sighted::Survey | Sighted::DiscardedSurvey) {
             list(&mut self.cell, first);
         }
+        if sighted == (Sighted::SurveyBesideAnUnreadReceipt { restarts: true }) {
+            self.cell.restart();
+        }
+        let unread = receipt.then_some(Key::Replacement(shard(1)));
+        self.cell.faults.borrow_mut().unread = unread;
         let mut survey = self.surveyed();
+        self.cell.faults.borrow_mut().unread = None;
         self.lands(first);
         match sighted {
-            Sighted::Survey => {}
+            Sighted::Survey | Sighted::SurveyBesideAnUnreadReceipt { .. } => {}
             Sighted::DiscardedSurvey => {
                 unlist(&mut self.cell, first);
                 self.cell.after_actuate();

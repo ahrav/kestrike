@@ -65,7 +65,7 @@ fn the_cycles_world_holds_one_reservation_of_the_step_for_each_suffix_of_a_full_
 }
 
 #[test]
-fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_warm_reads_outstanding()
+fn seeded_cycles_over_two_maintenance_buffers_pass_their_verdicts_with_several_warm_reads_outstanding()
  {
     use crate::net::takeover_history_tests::{MAINTENANCE, WARM_READS_PEAK};
     struct Buffers;
@@ -83,9 +83,9 @@ fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_
         (report, WARM_READS_PEAK.get())
     };
     let unwound = std::panic::catch_unwind(|| {
-        MAINTENANCE.set(4);
+        MAINTENANCE.set(2);
         let _restored = Buffers;
-        panic!("a run over four buffers that unwinds");
+        panic!("a run over two buffers that unwinds");
     });
     assert!(unwound.is_err());
     assert_eq!(MAINTENANCE.get(), 1, "the count behind an unwound run");
@@ -96,22 +96,22 @@ fn seeded_cycles_over_four_maintenance_buffers_pass_their_verdicts_with_several_
             alone, 1,
             "seed {seed}: over one buffer each warm read lands before the next is submitted"
         );
-        let (four, together) = run_over(4, seed);
+        let (two, together) = run_over(2, seed);
         assert_eq!(
             MAINTENANCE.get(),
             1,
             "seed {seed}: the count behind the run"
         );
-        assert_eq!(four.oracle, [None, None], "seed {seed}");
-        admitted(&four).unwrap_or_else(|report| panic!("seed {seed}: {report}"));
+        assert_eq!(two.oracle, [None, None], "seed {seed}");
+        admitted(&two).unwrap_or_else(|report| panic!("seed {seed}: {report}"));
         assert!(
             together > 1,
-            "seed {seed}: a recovery over four buffers holds several warm reads outstanding: {together}"
+            "seed {seed}: a recovery over two buffers holds several warm reads outstanding: {together}"
         );
         assert_eq!(
-            four.lines(),
+            two.lines(),
             one.lines(),
-            "seed {seed}: the run over four buffers prints the lines of the run over one"
+            "seed {seed}: the run over two buffers prints the lines of the run over one"
         );
     }
 }

@@ -6,7 +6,9 @@
 //! one of its outer attributes, so a macro template's `#[test]` stays with the template's fn. Between those
 //! attributes and `fn` the read passes the qualifiers, a macro fragment such as `$vis` and a macro
 //! repetition such as `$(#[$meta])*`. It passes a repetition whole, with the attributes inside it, since a
-//! repetition can expand to nothing.
+//! repetition can expand to nothing. A `fn` inside an attribute's brackets is part of that attribute and
+//! declares nothing, and an `ignore` there marks a test where it is the path of the attribute or of an arm of a
+//! `cfg_attr`. An inner attribute, `#![ignore]` at the head of a fn's body, is not read.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -18,7 +20,7 @@ use regex::{Match, Regex};
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::control_text::outer_attributes;
 use crate::orderings::sites::opener;
-use crate::rust_text::{IGNORE, code};
+use crate::rust_text::{Lexeme, code, lexemes};
 use crate::text::words;
 
 use super::patterns::{REASON, SCOPE, text_of};
@@ -34,18 +36,172 @@ static MARK: LazyLock<Regex> =
 static GUARD: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A#{SPACE}*\[{SPACE}*(?:r#)?cfg\b")));
 
+/// The start of an outer or an inner attribute, up to its bracket.
+static ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*(?:!{SPACE}*)?\[")));
+
+/// A sign outside ASCII that is no white space of Rust's: a mark, a letter or another sign of a name.
+const BEYOND: &str = r"[^\x00-\x7f\x{85}\x{200e}\x{200f}\x{2028}\x{2029}]";
+
+/// A word, a bracket, the comma that parts the arms of a list, the joint of a path or the sign of a macro's variable. A
+/// word is read to its end, a mark that no `\w` of [`WORD`] holds among its signs.
+static PIECE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"(?:r#)?(?:{WORD}|{BEYOND})+|[\[\](){{}},$]|::")));
+
 const QUALIFIERS: [&str; 6] = ["pub", "const", "async", "unsafe", "safe", "extern"];
 
 /// Each entry groups one fn name's declarations in file order, with one attribute list per declaration.
 pub type Declarations = Vec<(String, Vec<Vec<String>>)>;
 
-/// `named` pairs each fn header in the [`code`] view with its name, in file order.
-fn named<'v>(view: &'v str, header: &Regex) -> Vec<(Match<'v>, String)> {
+/// `payloads` gives the span of each attribute of `text` in its [`code`] view, in file order, from its `#` to
+/// its closing bracket. A `#` and a bracket with a literal between them make no attribute. The list ends at an
+/// attribute that the text does not close.
+fn payloads(text: &str, view: &str) -> Vec<Range<usize>> {
+    let (mut spans, mut from) = (Vec::new(), 0);
+    while let Some(open) = ATTRIBUTE.find_at(view, from) {
+        if (lexemes(&text[open.range()]).iter()).any(|(kind, ..)| *kind != Lexeme::Comment) {
+            from = open.end();
+            continue;
+        }
+        let mut depth = 0_usize;
+        let closes = |&byte: &u8| {
+            match byte {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        };
+        let bracket = open.end() - 1;
+        let Some(length) = view.as_bytes()[bracket..].iter().position(closes) else {
+            break;
+        };
+        from = bracket + length + 1;
+        spans.push(open.start()..from);
+    }
+    spans
+}
+
+/// One open bracket of an attribute, as [`ignores`] reads it.
+#[derive(Clone, Copy, Default)]
+struct List {
+    /// Whether it holds attributes: the attribute's own brackets, and the list of a `cfg_attr` that is one.
+    holds: bool,
+    /// Whether the next word is the path of one of them.
+    next: bool,
+    /// Where the predicate that a `cfg_attr` opens with starts, and where the comma behind it ends it.
+    predicate: Option<(usize, usize)>,
+}
+
+/// The word of `piece` without the `r#` that can stand ahead of it.
+fn unraw<'h>(piece: &Match<'h>) -> &'h str {
+    let word = piece.as_str();
+    word.strip_prefix("r#").unwrap_or(word)
+}
+
+/// `text` with a blank in the place of each comment.
+fn bare(text: &str) -> String {
+    let (mut kept, mut from) = (String::with_capacity(text.len()), 0);
+    for (kind, start, end) in lexemes(text) {
+        if kind == Lexeme::Comment {
+            kept.push_str(&text[from..start]);
+            kept.push(' ');
+            from = end;
+        }
+    }
+    kept.push_str(&text[from..]);
+    kept
+}
+
+/// Each `ignore` that the outer attribute at `span` of `text` holds as an attribute of its own: as its path, or as the
+/// path of an arm of a `cfg_attr`. It is written with the predicate of each `cfg_attr` on the way to it, with no other
+/// arm, no comment and no `r#` ahead of its name, so a change of another arm or of a comment leaves it as it was. Any
+/// other word of that name, in a predicate, in an argument, in a longer path, in a macro's variable or in the token
+/// tree of another attribute, ignores no test.
+fn ignores(text: &str, view: &str, span: &Range<usize>) -> Vec<String> {
+    let pieces: Vec<Match<'_>> = PIECE.find_iter(&view[span.clone()]).collect();
+    let (mut inside, mut found) = (Vec::<List>::new(), Vec::new());
+    for (at, piece) in pieces.iter().enumerate() {
+        let path = inside.last().is_some_and(|list| list.holds && list.next);
+        let is = |at: usize, word: &str| pieces.get(at).is_some_and(|piece| unraw(piece) == word);
+        let own = |at: usize, word: &str| path && is(at, word) && !is(at + 1, "::");
+        let next = match unraw(piece) {
+            "[" if inside.is_empty() => {
+                inside.push(List {
+                    holds: true,
+                    ..List::default()
+                });
+                true
+            }
+            "[" | "(" | "{" => {
+                let arms = piece.as_str() == "(" && at > 0 && own(at - 1, "cfg_attr");
+                inside.push(List {
+                    holds: arms,
+                    predicate: arms.then_some((piece.end(), piece.end())),
+                    ..List::default()
+                });
+                false
+            }
+            "]" | ")" | "}" => {
+                inside.pop();
+                false
+            }
+            "," => {
+                if let Some((start, end)) =
+                    inside.last_mut().and_then(|list| list.predicate.as_mut())
+                    && start == end
+                {
+                    *end = piece.start();
+                }
+                true
+            }
+            "ignore" if own(at, "ignore") => {
+                let mut depth = 0_usize;
+                let ends = pieces[at..].iter().find(|piece| {
+                    match piece.as_str() {
+                        "[" | "(" | "{" => depth += 1,
+                        "]" | ")" | "}" if depth == 0 => return true,
+                        "]" | ")" | "}" => depth -= 1,
+                        "," => return depth == 0,
+                        _ => {}
+                    }
+                    false
+                });
+                let read =
+                    |start: usize, end: usize| bare(&text[span.start + start..][..end - start]);
+                let rest = read(piece.end(), ends.map_or(span.len(), Match::start));
+                let arm = format!("ignore{}", rest.trim_end());
+                let under = |arm: String, (start, end): (usize, usize)| {
+                    format!("cfg_attr({}, {arm})", read(start, end).trim())
+                };
+                let whole =
+                    (inside.iter().rev().filter_map(|list| list.predicate)).fold(arm, under);
+                found.push(words(&format!("#[{whole}]")).collect::<Vec<_>>().join(" "));
+                false
+            }
+            word => path && word == "cfg_attr",
+        };
+        if let Some(list) = inside.last_mut() {
+            list.next = next;
+        }
+    }
+    found
+}
+
+/// `named` pairs each fn header in the [`code`] view with its name, in file order. A match inside one of the
+/// attributes `payloads` is no header.
+fn named<'v>(view: &'v str, header: &Regex, payloads: &[Range<usize>]) -> Vec<(Match<'v>, String)> {
     let mut scopes = SCOPE.captures(view.as_bytes());
     let mut scope = scopes.next();
     let mut stack: Vec<&str> = Vec::new();
     let mut functions = Vec::new();
-    for header in header.find_iter(view) {
+    let declares = |header: &Match<'_>| {
+        let at = payloads.partition_point(|span| span.end <= header.start());
+        payloads
+            .get(at)
+            .is_none_or(|span| header.start() < span.start)
+    };
+    for header in header.find_iter(view).filter(declares) {
         while let Some(open) = scope
             .as_ref()
             .filter(|open| open.get(0).expect("group 0 is the match").end() <= header.start())
@@ -87,7 +243,10 @@ pub fn functions(text: &str) -> Vec<Function> {
             test: spans.iter().any(|span| holds(&MARK, span)),
         }
     };
-    named(&view, &HEADER).into_iter().map(read).collect()
+    let payloads = payloads(text, &view);
+    (named(&view, &HEADER, &payloads).into_iter())
+        .map(read)
+        .collect()
 }
 
 /// `attributes` returns the outer attribute spans for the `fn` at `header`, nearest first. It joins the
@@ -144,15 +303,16 @@ fn repetition(ahead: &str) -> Option<&str> {
 
 pub fn declarations(text: &str) -> Declarations {
     let view = code(text);
-    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &HEADER)
+    let payloads = payloads(text, &view);
+    let mut functions: Vec<(usize, String, Vec<String>)> = named(&view, &HEADER, &payloads)
         .into_iter()
         .map(|(header, name)| (header.end(), name, Vec::new()))
         .collect();
-    for attribute in IGNORE.find_iter(&view) {
-        let index = functions.partition_point(|(end, _, _)| *end <= attribute.end());
+    let outer = |span: &Range<usize>| !view[span.start + 1..].trim_start().starts_with('!');
+    for span in payloads.into_iter().filter(outer) {
+        let index = functions.partition_point(|(end, _, _)| *end <= span.end);
         if let Some((_, _, attributes)) = functions.get_mut(index) {
-            let written: Vec<&str> = words(&text[attribute.start()..attribute.end()]).collect();
-            attributes.push(written.join(" "));
+            attributes.extend(ignores(text, &view, &span));
         }
     }
     let mut found: Declarations = Vec::new();

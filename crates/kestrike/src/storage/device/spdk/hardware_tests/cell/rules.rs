@@ -181,7 +181,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, `format_id`, and `clock` with `load`. A warm `Composition::Fixture` open permits `format_id` as [`unstated`](super::owner::unstated) builds it for a nonzero ID. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; a record with neither yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, `installed` with `omitted`, `format_id`, and `clock` with `load`. A warm `Composition::Fixture` open permits `format_id` as [`unstated`](super::owner::unstated) builds it for a nonzero ID. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. A warm open alone permits `installed` and `omitted`, both or neither, each a whole number. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; a record with neither yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -207,6 +207,13 @@ impl Opening {
                 .filter(|peak| warm && (1..=u64::from(u32::MAX)).contains(peak))
                 .map(|_| 1),
         };
+        let counted = match (object.get("installed"), object.get("omitted")) {
+            (None, None) => Some(0),
+            (Some(installed), Some(omitted)) => {
+                (warm && installed.is_u64() && omitted.is_u64()).then_some(2)
+            }
+            _ => None,
+        };
         let format = match object.get("format_id") {
             None => Some(0),
             Some(stated) => (stated.get("volume").and_then(|read| read.as_str()))
@@ -226,7 +233,8 @@ impl Opening {
         let optional = launch
             .zip(peak)
             .zip(format)
-            .map(|((launch, peak), format)| launch + peak + format + clocked);
+            .zip(counted)
+            .map(|(((launch, peak), format), counted)| launch + peak + format + counted + clocked);
         if optional.map(|optional| MEMBERS + optional) != Some(object.len()) {
             return None;
         }

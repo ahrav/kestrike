@@ -245,7 +245,7 @@ pub enum Supervision {
     Controller(Controller),
 }
 
-/// The channel to the external controller that fences and contains this endpoint, in the containment channel's line framing: frames of at most [`FRAME`](super::super::FRAME) bytes, each ended by one line feed.
+/// The channel to the external controller that fences and contains this endpoint, in the containment channel's line framing: frames of at most [`FRAME`](super::super::FRAME) bytes, each ended by one line feed. The service makes the channel anew for each start of the process: an acknowledgement names the endpoint and no request, so one that an earlier start was still owed would be read as this start's.
 #[derive(Debug, Clone)]
 pub struct Controller {
     /// The endpoint's id, which the request `contain <endpoint>` and the acknowledgement `contained <endpoint>` name: a nonempty single line short enough for both frames.

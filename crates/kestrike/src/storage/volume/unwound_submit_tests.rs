@@ -23,13 +23,17 @@
 //! the closed volume: the set must still count the unwound command and its units, must not have failed, must
 //! keep its right and must not read ready.
 //!
+//! The last run unwinds a write's submit behind the driver's acceptance, at the loss query that the table makes of
+//! a command that the device holds. The device writes and ends it, no token maps that end, and the close then
+//! proves that every command came back with no reset of the device.
+//!
 //! Each run decides its readings into values, releases the volume and lets the fixtures go, and asserts
 //! afterwards.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::super::device::sim::{QuiesceMode, Unwind};
-use super::super::device::{PoolKind, QuiesceProgress, Quiesced};
+use super::super::device::{Operation, PoolKind, QuiesceProgress, Quiesced};
 use super::super::grace_tests::refs;
 use super::super::publication_tests::publish;
 use super::super::publish_tests::key;
@@ -390,5 +394,65 @@ fn an_unwound_write_submit_stays_counted_with_its_right_through_a_close_that_pro
         (run.closed, run.ready),
         (Some((1, 4, 4, false, 1)), Some(false)),
         "the first command's terminal applied on the closed volume, and the unwound command alone stays counted, with its four units, in an unfailed set that keeps its right and does not read ready: {run:?}"
+    );
+}
+
+/// A write that the device took and ended, whose submit unwound behind the acceptance, keeps its set's right until
+/// the close proves the stop, here with no reset. The first tick behind that proof fails the set, credits none of
+/// its units and releases the right.
+#[test]
+fn a_write_whose_submit_unwound_behind_its_acceptance_ends_failed_with_no_unit_behind_a_stop_without_a_reset()
+ {
+    let run = |skips: usize| {
+        let storage = storage(1);
+        let arena = arena();
+        let (mut volume, control) = attach(&storage, &arena, TICK);
+        let (reservation, set) = write_set(&storage, &mut volume, 4);
+        let slot = reservation.id().slot_index();
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).expect("free");
+        control.unwind_after(skips, Some(Unwind::LossQuery));
+        let unwound = catch_unwind(AssertUnwindSafe(|| volume.write_at(set, buffer, 0))).is_err();
+        let scripted = control.scripted_unwind().0.is_none();
+        control.unwind_next(None);
+        let met = unwound && scripted && control.accepted(Operation::Write) == 1;
+        let counted = |volume: &TestVolume<'_, '_>| {
+            let progress = volume.write_progress(set).expect("a live set");
+            (
+                progress.outstanding_commands,
+                progress.completed_units,
+                progress.failed,
+                refs(&storage, slot),
+            )
+        };
+        if met {
+            let held = (1, 0, false, 1);
+            assert_eq!(counted(&volume), held, "behind the unwound submit");
+            let mut out = Vec::with_capacity(8);
+            for _ in 0..TICKS {
+                step(&mut volume, &control, 0, &mut out);
+            }
+            assert_eq!(counted(&volume), held, "behind the command's own end");
+            assert_eq!(
+                (volume.close(), control.stopped()),
+                (QuiesceProgress::Quiesced(Quiesced::AllReturned), false),
+                "premise: every command came back, and the device was not reset"
+            );
+            assert_eq!(
+                (control.delivered(Operation::Write), counted(&volume)),
+                (1, held),
+                "behind the close: the write's own end is delivered, and no tick has read the proof yet"
+            );
+            step(&mut volume, &control, 0, &mut out);
+            assert_eq!(counted(&volume), (0, 0, true, 0), "behind the proven stop");
+        } else {
+            control.set_quiesce(QuiesceMode::Reset);
+        }
+        drop(volume.release());
+        drop(reservation);
+        met
+    };
+    assert!(
+        (0..8).any(run),
+        "premise: a loss query behind the acceptance unwinds"
     );
 }

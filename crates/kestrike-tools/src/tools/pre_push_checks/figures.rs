@@ -74,8 +74,9 @@ fn changes_pages(environ: &Environ, base: &Text, tip: &Text) -> Result<bool, Fai
     Ok(!listed.is_empty())
 }
 
-/// `passing` returns the commits below the tip of `line` that the push sends and that change a page, also one
-/// that an earlier line sends: a line's fork decides which figures are free, and two lines can have two forks.
+/// `passing` returns the commits between the base and the tip of `line`, both left out, that the push sends and
+/// that change a page, also one that an earlier line sends: a line's fork decides which figures are free, and
+/// two lines can have two forks.
 fn passing(plan: &Plan, line: &Line) -> Result<Vec<Text>, Failure> {
     let (tip, base) = (
         line.tip.to_string(),

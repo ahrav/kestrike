@@ -10,11 +10,12 @@ use super::super::prefetch::hint_read;
 use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
 use super::delta::{
-    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, Part,
+    COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, PARTS_AT, Part,
     REMOVE_LEN, Removed, SHORT_LEN, UNIT_LEN, name_of, removes_a_block, room, span,
 };
 use super::delta_replay::{Bucketed, Exclusions, Listed, SuffixReport, Unlisted, Whole, replayed};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
+use super::packed;
 
 const CHUNK: usize = 1 << 10;
 const GONE: u32 = 1 << 31;
@@ -43,19 +44,44 @@ const _: () = assert!(
     EXTENT >= LOCATOR + size_of::<Member>(),
     "a place is charged as an extent, with what the load's places hold of it"
 );
-const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
+const PARTS: usize = 2 * packed::most_records() * size_of::<Part>();
+/// What the removals of one block wait in behind a hole: whole identities, or the names that a run's removals give.
+const WAITS: usize = {
+    let whole = removes_a_block() as usize * WAITING;
+    let named = packed::most_records() * 3 * size_of::<Name>();
+    if whole > named { whole } else { named }
+};
 
 const _: () = assert!(size_of::<Held>() == 96 && NODE == 64);
+/// The least payload that a removal takes: its allocation, in a REPLACE of a run.
+const GIVEN: usize = size_of::<u64>();
 const _: () = assert!(
-    FOLDED * REMOVE_LEN <= EXCLUDED * (PART_HEADER + SHORT_LEN)
-        && NAMED * REMOVE_LEN <= EXCLUDED * SHORT_LEN,
-    "a short removal takes no more memory for a byte of payload than a removal of `REMOVE_LEN` bytes"
+    NAMED <= FOLDED && FOLDED <= EXCLUDED && GIVEN < packed::REMOVE_LEN,
+    "a removal by name alone is charged at the most it holds"
 );
 const _: () = assert!(
     3 * size_of::<Name>() * (PART_HEADER + REMOVE_LEN) <= WAITING * (PART_HEADER + SHORT_LEN),
     "a block's short removals wait in no more memory than its removals of `REMOVE_LEN` bytes"
 );
 
+/// The uploads whose records `blocks` full blocks hold at the most: each writes the INSERT of an object of one extent and
+/// a REMOVE for each of the `evicted` objects that leave for it, in the short form of an object of the log's own session
+/// where `short` holds.
+pub(crate) fn uploads_in(blocks: u64, evicted: u64, short: bool) -> u64 {
+    let insert = (PART_HEADER + INSERT_FIXED + LOCATOR) as u64;
+    let remove = if short { SHORT_LEN } else { REMOVE_LEN };
+    let removes = evicted * (PART_HEADER + remove) as u64;
+    blocks * (room() - PARTS_AT) as u64 / (insert + removes)
+}
+
+/// What the replay of a record's suffixes is charged for.
+///
+/// `entries` bounds the removals that leave a name in the table. A removal whose insert the table holds frees that
+/// entry and leaves none, and one whose name stands already leaves no second ([`Table::exclude`]). So a name stands for
+/// an object that the checkpoint held at the cut, or for one whose insert lay in a block that the replay lost. An owner
+/// removes an object once, in the suffix of its own tenure or in a later one, and a checkpoint holds at most
+/// [`LoadLimits::n_max`] entries. Behind a lost block a removal waits outside the table. It takes a name there once the
+/// hole is damage, and such a load installs nothing, whether the table is full or not.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Bound {
     pub blocks: u64,
@@ -90,7 +116,10 @@ impl Bound {
     fn nodes(&self) -> Option<usize> {
         let inserts = self.slots.checked_mul(self.levels)?;
         let named = inserts.checked_add(self.entries)?;
-        Some(named.min(self.payload()?.div_ceil(REMOVE_LEN)))
+        let payload = self.payload()?;
+        let removals = self.entries.min(payload.div_ceil(GIVEN));
+        let left = payload.saturating_sub(removals * GIVEN);
+        Some(named.min(removals + left.div_ceil(packed::INSERT_LEN)))
     }
 
     fn node(&self) -> usize {
@@ -105,12 +134,21 @@ impl Bound {
         let words = self.extents.checked_add(usize::from(self.tails))?;
         let held = words.checked_mul(EXTENT)?.checked_add(HELD)?;
         let insert = (words.checked_mul(LOCATOR)?).checked_add(PART_HEADER + INSERT_FIXED)?;
+        // An entry of one extent takes the least payload in a run. `least` gives the payload under which an entry of
+        // `held` bytes is charged at the dearer of the two rates: its own part's, or that of such an entry of `one`.
+        let place = usize::from(self.tails);
+        let one = HELD + (1 + place) * EXTENT;
+        let run = packed::INSERT_LEN + place * size_of::<u64>();
+        let least = |held: usize, one: usize| Some(insert.min(held.checked_mul(run)? / one));
+        let live = held.checked_add(LIVE)?;
         let later = self.slots.checked_mul(self.levels.saturating_sub(1))?;
         let mut kinds = [
             (EXTENT, LOCATOR, WIDE),
-            (held.checked_add(LIVE)?, insert, self.slots),
-            (self.node(), REMOVE_LEN, self.entries),
-            (held, insert, later),
+            (live, least(live, one + LIVE)?, self.slots),
+            // A removal by name alone, and what one that states the whole identity adds to it.
+            (FOLDED, GIVEN, self.entries),
+            (self.node() - FOLDED, REMOVE_LEN - GIVEN, self.entries),
+            (held, least(held, one)?, later),
         ];
         kinds.sort_by(|a, b| (b.0 as u128 * a.1 as u128).cmp(&(a.0 as u128 * b.1 as u128)));
         let (mut left, mut sum) = (self.payload()?, 0usize);
@@ -127,10 +165,10 @@ impl Bound {
             return Some(0);
         }
         let behind = (self.blocks - 1).min(COMMAND_BLOCKS_READ - 1) as usize;
-        let waiting = behind * removes_a_block() as usize * WAITING;
+        let waiting = behind * WAITS;
         let chunk = |most: usize, bytes: usize| most.min(CHUNK) * bytes;
         let nodes = self.nodes()?;
-        let inserts = nodes.min(self.payload()?.div_ceil(PART_HEADER + INSERT_FIXED));
+        let inserts = nodes.min(self.payload()?.div_ceil(packed::INSERT_LEN));
         let moves = if self.tails { size_of::<u64>() } else { 0 };
         let fixed =
             PARTS + waiting + chunk(inserts, size_of::<Held>()) + chunk(nodes, NODE + moves);

@@ -6,7 +6,7 @@ use std::ptr::NonNull;
 use spdk_sys as sys;
 
 use super::super::acceptance::DeviceAcceptance;
-use super::super::disk::{CommandToken, Disk, DmaRange};
+use super::super::disk::{CommandToken, Disk, DmaRange, RefusalReason};
 use super::super::geometry::DeviceRange;
 use super::super::identify::AttachFacts;
 use super::super::identify_tests::{SERIAL, padded};
@@ -208,6 +208,45 @@ fn the_connect_of_an_attach_of_each_kind_carries_the_changed_namespace_list_opti
         }
         assert!(free(&setup, &bdf), "{kind} {entry}");
     }
+}
+
+/// A change of the namespace that the controller tells while the attach makes its queue pairs waits for the driver's first admin poll, which refreshes the library's cache. The scripted layer plays what the driver assumes of the library there. The attach makes none on this kind: it returns a driver that sends commands under the facts it read, and that poll turns the driver gone.
+#[test]
+fn a_change_told_while_the_queue_pairs_are_made_ends_the_driver_at_its_first_admin_poll() {
+    let bdf = "0000:ca:00.0";
+    let setup = recorded(DeviceKind::Nvme, bdf);
+    notice_at_next_admin_poll(|script| {
+        script.facts = script.facts.map(|facts| NamespaceFacts {
+            max_transfer: facts.max_transfer / 2,
+            ..facts
+        });
+    });
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let mut registration = registration_tests::ready(&env, &arena);
+    let mut disk = attach(&setup, &mut registration).unwrap();
+    assert_eq!(count(&calls(), Call::Admin), 0, "the notice waits");
+    let mut pages = [[0u64; 512]; 2];
+    let whole = NonNull::from(&mut pages).cast::<u8>();
+    disk.mark_verified(DmaRange::new(whole, 0, 8192));
+    let write = |disk: &mut SpdkDisk<'_, Scripted>, token: u64| {
+        let at = token as usize * 4096;
+        // SAFETY: each token has a page of its own inside `pages`.
+        let memory = DmaRange::new(unsafe { whole.add(at) }, at, 4096);
+        let device = DeviceRange::new(token * 4096, 4096).unwrap();
+        // SAFETY: both pages outlive the driver, and nothing reads or writes them ahead of its stop.
+        let taken = unsafe { disk.submit_write(CommandToken::from_raw(token), device, memory) };
+        taken.map_err(|refusal| refusal.reason)
+    };
+    assert_eq!(write(&mut disk, 0), Ok(()), "ahead of the first admin poll");
+    disk.statistics().request();
+    disk.service();
+    assert!(!disk.lost(), "premise: the command of the page is out");
+    disk.service();
+    assert_eq!(count(&calls(), Call::Admin), 1);
+    assert!(disk.lost(), "the poll behind the notice reads the change");
+    assert_eq!(write(&mut disk, 1), Err(RefusalReason::DeviceGone));
+    stop(disk, registration);
+    assert!(free(&setup, bdf));
 }
 
 /// When `disable_read_changed_ns_list_log_page` is 0 at connect, `Scripted` counts a list read. It counts a write to

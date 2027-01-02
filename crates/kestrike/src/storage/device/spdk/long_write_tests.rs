@@ -19,6 +19,8 @@ const SECTORS: u32 = 128;
 const BODY: u32 = 241_664;
 const WRITE_FAULT: u16 = (2 << 9) | (0x80 << 1);
 const READ_ERROR: u16 = (2 << 9) | (0x81 << 1);
+const CONFLICT: u16 = 0x83 << 1;
+const PREEMPTED: u16 = 0x1b << 1;
 const TOKEN: CommandToken = CommandToken::from_raw(7);
 const ENTRIES: u32 = 256;
 
@@ -392,6 +394,60 @@ fn a_part_that_posts_an_error_fails_its_command_once_behind_the_last_part_and_on
 }
 
 #[test]
+fn a_part_s_status_that_deposes_the_owner_ends_the_command_whichever_error_or_unsent_part_stands_beside_it()
+ {
+    let plain = [READ_ERROR, WRITE_FAULT];
+    for deposing in [CONFLICT, PREEMPTED] {
+        assert!(DeviceStatus::Nvme(deposing).deposes(), "premise");
+        for (at, statuses) in [
+            (0, [deposing, plain[1]]),
+            (1, [plain[1], deposing]),
+            (2, [plain[0], plain[1]]),
+        ] {
+            let mut bytes = backing();
+            let mut disk = hdd(&format!("deposed-{deposing}-{at}"), 8, &mut bytes);
+            let command = range(0, BODY, &mut bytes);
+            assert_eq!(write(&mut disk, command), Ok(()));
+            SCRIPT.with_borrow_mut(|script| script.status.extend(statuses));
+            assert_eq!(pick(&mut disk, 2), [], "both errors stand, six are out");
+            let wanted = if at == 2 { plain[0] } else { deposing };
+            assert_eq!(pick(&mut disk, 6), ended(DeviceStatus::Nvme(wanted)));
+        }
+        let mut bytes = backing();
+        let mut disk = hdd(&format!("deposed-unsent-{deposing}"), 8, &mut bytes);
+        let command = range(0, BODY, &mut bytes);
+        SCRIPT.with_borrow_mut(|script| {
+            script.submit_rc.extend([0, 0, -libc::ENOMEM]);
+            script.status.push_back(deposing);
+        });
+        assert_eq!(write(&mut disk, command), Ok(()), "two parts are taken");
+        let done: Vec<Completion> = (0..2).flat_map(|_| pick(&mut disk, 1)).collect();
+        assert_eq!(
+            done,
+            ended(DeviceStatus::Nvme(deposing)),
+            "a part stayed unsent"
+        );
+    }
+}
+
+/// A part that the device refuses behind one that posts an error leaves the error as the command's end, so the caller
+/// keeps the place as it does behind any error that the device posted.
+#[test]
+fn an_error_that_a_part_posts_is_the_command_s_end_also_where_a_later_part_was_refused() {
+    let mut bytes = backing();
+    let mut disk = hdd("posted-unsent", 8, &mut bytes);
+    let command = range(0, BODY, &mut bytes);
+    SCRIPT.with_borrow_mut(|script| {
+        script.submit_rc.extend([0, 0, -libc::ENOMEM]);
+        script.status.push_back(WRITE_FAULT);
+    });
+    assert_eq!(write(&mut disk, command), Ok(()), "two parts are taken");
+    let done: Vec<Completion> = (0..2).flat_map(|_| pick(&mut disk, 1)).collect();
+    assert_eq!(done, ended(DeviceStatus::Nvme(WRITE_FAULT)));
+    assert!(!disk.lost(), "the refusal leaves the driver running");
+}
+
+#[test]
 fn a_read_whose_third_part_the_device_refuses_ends_unsent_behind_the_first_two_and_is_taken_whole_again()
  {
     let mut bytes = backing();
@@ -606,7 +662,9 @@ fn laid(name: &str, entries: u32, commands: &str) -> Vec<Result<Vec<u32>, Refusa
     let second = lay(&mut disk, commands, &places);
     assert_eq!(second, first, "{name}: every place came back");
     last_parts_behind(&second);
-    all_end(&mut disk, &second, 48);
+    // One poll takes no more ends than its queue pair's completion cap.
+    let cap = super::limits::completion_cap(entries) as usize;
+    all_end(&mut disk, &second, cap.min(48));
     first
 }
 
@@ -766,7 +824,8 @@ fn beside_a_write_of_the_journal_a_queue_of_64_entries_takes_nine_fills_and_the_
         Ok(1),
         "the place of the part that ended goes to the fill that waited"
     );
-    assert_eq!(tokens(&mut disk, 28).len(), 11, "every command ends");
+    let ended = [16, 12].map(|ends| tokens(&mut disk, ends).len());
+    assert_eq!(ended.iter().sum::<usize>(), 11, "every command ends");
 }
 
 #[test]
@@ -851,7 +910,9 @@ fn a_get_with_one_part_left_at_a_short_queue_counts_once_until_that_part_ends() 
     let gets = lay(&mut disk, "rrrrrrrr", &places);
     assert_eq!(gets, vec![parts(&[128; 4]); 8]);
     last_parts_behind(&gets);
-    assert_eq!(pick(&mut disk, 24), [], "one part of each get is out");
+    for ends in [16, 8] {
+        assert_eq!(pick(&mut disk, ends), [], "one part of each get is out");
+    }
     for raw in 8..15 {
         let fill = one(&mut disk, raw, 'w', &places);
         assert_eq!(fill, parts(&[128; 4]), "fill {raw}");
@@ -1418,5 +1479,33 @@ fn only_an_hdd_namespace_with_no_boundary_takes_a_write_or_a_read_above_one_tran
         parted.long_write(),
         4 * TRANSFER,
         "12 records hold the four parts"
+    );
+}
+
+/// Each poll entry completes one part. `pick_completions` delivers a single write completion when the fourth part finishes.
+#[test]
+fn a_poll_whose_entries_are_the_ends_of_a_write_s_parts_delivers_nothing_and_reads_the_queue_by_its_return()
+ {
+    let mut bytes = backing();
+    let mut disk = hdd("part-ends", 8, &mut bytes);
+    let command = range(8 * u64::from(TRANSFER), 4 * TRANSFER, &mut bytes);
+    assert_eq!(write(&mut disk, command), Ok(()));
+    assert_eq!(sent(0).len(), 4, "premise: four parts of one write");
+    let mut picked = |ends: usize| {
+        SCRIPT.with_borrow_mut(|script| script.finished.push_back(ends));
+        let mut out = Vec::with_capacity(2);
+        disk.pick_completions(&mut CompletionSink::new(&mut out, 2));
+        let (returned, parts) =
+            SCRIPT.with_borrow(|script| (script.poll_returns.last().copied(), script.queued.len()));
+        (returned, out.len(), parts, disk.drained())
+    };
+    assert_eq!(
+        [picked(2), picked(1), picked(1)],
+        [
+            (Some(2), 0, 2, false),
+            (Some(1), 0, 1, true),
+            (Some(1), 1, 0, true),
+        ],
+        "(the native poll's return, the completions delivered, the parts still at the device, whether the pick read the queue empty) for a poll of limit 2 that takes the ends of two parts, one that takes the third part's end, and one that takes the fourth's"
     );
 }

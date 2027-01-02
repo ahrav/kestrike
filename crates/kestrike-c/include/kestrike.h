@@ -536,7 +536,9 @@ extern "C" {
  * controller that fences and contains this endpoint, and holds each
  * asking thread until it reads the acknowledgement `contained <id>`, and
  * for good where none comes or the channel is lost. The configuration's
- * four members `controller_*` give the channel.
+ * four members `controller_*` give the channel, which the program makes
+ * anew for each start: an acknowledgement names no request, so one that
+ * an earlier start was still owed would be read as this start's.
  */
 #define KESTRIKE_SUPERVISOR_CONTROLLER 2
 

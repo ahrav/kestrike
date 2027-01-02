@@ -12,6 +12,7 @@
 //! | at the end, in each state | D's suffix, opened cold, or with no block | opens, applies nothing of it | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
 //! | just below the end, unreadable or disputed | D's suffix | holds | [`a_later_start_holds_on_a_block_below_the_end_another_session_closed`] |
 //! | at the end, unreadable | C's own extension, D's held start, D's start with no suffix | holds | [`a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed`] |
+//! | at the end or just below it, unreadable in a command of two blocks | D's start with no suffix | holds on both blocks of the command | [`control_over_a_suffix_no_other_session_closed_one_read_holds_the_blocks_below_and_at_the_end`] |
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens, the disputed block holds | [`a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one`] |
 //! | at the end, whole, written by the deposed C while nobody holds | D's suffix, opened warm | opens, applies nothing of it | [`a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed`] |
 //!
@@ -25,6 +26,7 @@ use super::readmitted::{
 };
 use super::*;
 use crate::failover::records::{CoveragePage, SuccessorRule};
+use crate::storage::DeviceRange;
 use crate::storage::checkpoint::{
     PossiblyNamed, SuffixBounds, WriteRefused, certify, reserve_unbound,
 };
@@ -105,6 +107,8 @@ struct Arm {
 #[derive(Debug)]
 struct Shown {
     tenured: Tenured,
+    /// `commands` groups LSNs from C's suffix by the start's read commands in submission order.
+    commands: Vec<Vec<u64>>,
     /// The device's write commands and the store's write requests from the tenure's fence to the load's end.
     wrote: (usize, u64),
     /// The record's manifest and the media's metadata prefix at the tenure's fence and behind the load.
@@ -127,6 +131,11 @@ pub(super) fn placed(serving: &Serving<'_>, n: u8) -> Option<(usize, u64)> {
     let mut slots = facts.iter().enumerate();
     let found = slots.find(|(_, fact)| fact.resident && fact.fingerprint == fingerprint);
     found.map(|(slot, fact)| (slot, fact.device_unit))
+}
+
+fn holds_block(read: &DeviceRange, lsn: u64) -> bool {
+    let unit = u64::from(block_unit(lsn)) * IO_UNIT as u64;
+    read.start() <= unit && unit < read.end()
 }
 
 fn lands(world: &World, from: u64, blocks: &[Vec<u8>]) {
@@ -221,14 +230,13 @@ impl Reads {
     /// media hold the block's bytes again behind it.
     fn round(&mut self, world: &World, serving: &mut Serving<'_>) {
         let events = serving.control.capture().events;
-        let unit = u64::from(block_unit(self.at)) * IO_UNIT as u64;
         let covers = |event: &Captured| match event {
             Captured::Submitted {
                 token,
                 operation: Operation::Read,
                 device,
                 ..
-            } => (device.start() <= unit && unit < device.end()).then_some(*token),
+            } => holds_block(device, self.at).then_some(*token),
             _ => None,
         };
         match self.state {
@@ -388,20 +396,25 @@ fn judged_start(world: &mut World, path: Path, (at, state): (u64, State), buffer
     let start = (taken, Source::Named);
     let shown = serve_reading(world, start, (at, state), |world, serving, outcome| {
         let reads = serving.control.capture().events.into_iter();
-        let widest = reads.filter_map(|event| match event {
+        let reads = reads.filter_map(|event| match event {
             Captured::Submitted {
                 operation: Operation::Read,
                 device,
                 ..
-            } => Some(device.byte_len()),
+            } => Some(device),
             _ => None,
         });
+        let reads: Vec<DeviceRange> = reads.collect();
         let asked = buffer.max(IO_UNIT as u32);
         assert_eq!(
-            widest.max(),
+            reads.iter().map(DeviceRange::byte_len).max(),
             Some(asked),
             "premise: the start's widest read"
         );
+        let held = |read| (0..BLOCKS).filter(|lsn| holds_block(read, *lsn)).collect();
+        let commands = reads.iter().map(held);
+        let commands = commands.filter(|blocks: &Vec<u64>| !blocks.is_empty());
+        let commands = commands.collect();
         let wrote = (
             serving.control.accepted(Operation::Write),
             restart_tests::writes(&world.records) - requests,
@@ -413,6 +426,7 @@ fn judged_start(world: &mut World, path: Path, (at, state): (u64, State), buffer
         }
         Shown {
             tenured,
+            commands,
             wrote,
             evidence,
         }
@@ -477,6 +491,7 @@ impl Arm {
             format!("{self:?}, displaced {displaced:?}: {why}: {start}")
         };
         opened(&ran.world, &ran.shown, stops, &served).map_err(told)?;
+        self.ends_its_reads(&ran.shown).map_err(told)?;
         // The history's rules refuse the cold start itself, over the cut the record still names.
         let ruled = match self.behind {
             Behind::Cold => Err("host loss replaced a retained cut with a cold start".to_string()),
@@ -488,11 +503,32 @@ impl Arm {
             .ok_or_else(|| told(&format!("the history's rules: {judged:?}")))
     }
 
+    /// A later suffix in the record makes `END` the exclusive upper bound of the start's read commands over C's suffix.
+    /// When C's suffix is last in the record and `buffer == TWO_BLOCKS`, the start reads `END - 1` and `END` in one
+    /// command.
+    fn ends_its_reads(self, shown: &Shown) -> Result<(), &'static str> {
+        let at_end = || shown.commands.iter().any(|blocks| blocks.contains(&END));
+        let across = || (shown.commands.iter()).any(|blocks| blocks.starts_with(&[END - 1, END]));
+        match (self.recorded().len() > 1, self.buffer == TWO_BLOCKS) {
+            (true, _) if at_end() => Err("a read command holds the block at the closed end"),
+            (false, true) if !across() => {
+                Err("no read command holds the blocks below and at the end")
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn holds(self) -> Result<(), String> {
         let Ran { world, shown, .. } = self.run();
         let named = world.checkpoint_named();
-        let blocks = 1.max(u64::from(self.buffer) / IO_UNIT as u64);
+        // For a closed suffix, only `END - 1` counts as unread. When C's suffix is last in the record, every block in
+        // the failed command counts as unread.
+        let blocks = match self.recorded().len() > 1 {
+            true => 1,
+            false => 1.max(u64::from(self.buffer) / IO_UNIT as u64),
+        };
         held(&shown, (blocks, u64::from(self.state == State::Disputed)))
+            .and_then(|()| self.ends_its_reads(&shown))
             .and_then(|()| match named == Some(world.a.named) {
                 true => Ok(()),
                 false => Err("the record names the cut"),
@@ -556,8 +592,7 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
             "it ends unreadable",
         ),
         (
-            (1..=blocks).contains(&unread)
-                && (warm.suffix_missed, warm.disputed_blocks) == (unread, disputed),
+            (unread, warm.suffix_missed, warm.disputed_blocks) == (blocks, blocks, disputed),
             "the command's blocks alone count unread",
         ),
         (
@@ -633,6 +668,14 @@ fn a_later_start_holds_on_a_block_below_the_end_another_session_closed() {
 fn a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed() {
     let arms = [Behind::SameSession, Behind::Held, Behind::NoSuffix]
         .map(|behind| (behind, END, State::Unreadable, 0));
+    each(&arms, Arm::holds);
+}
+
+/// C's suffix is last in the record, so the start reads it to its reserved end. With `TWO_BLOCKS`, one command reads
+/// `END - 1` and `END`, and its failure leaves both unread.
+#[test]
+fn control_over_a_suffix_no_other_session_closed_one_read_holds_the_blocks_below_and_at_the_end() {
+    let arms = [END - 1, END].map(|at| (Behind::NoSuffix, at, State::Unreadable, TWO_BLOCKS));
     each(&arms, Arm::holds);
 }
 

@@ -673,15 +673,19 @@ impl Window {
                 }
                 Phase::Wait => {
                     let tail = live.suffix_tail.load(Ordering::Acquire);
+                    let out = self.in_flight(live);
                     if (self.goes || self.names || self.ahead.lacks() > 0) && tail > 0 {
-                        self.ahead.named(tail);
+                        // A run with no holder in flight is free already or not made, and counts as none on its way.
+                        if out {
+                            self.ahead.named(tail);
+                        }
                         self.end();
                         if self.ahead.lacks() == 0 {
                             return (Stepped::Waiting, scanned, None);
                         }
                         continue;
                     }
-                    if self.in_flight(live) || scanned == steps {
+                    if out || scanned == steps {
                         return (Stepped::Waiting, scanned, None);
                     }
                     // A position that names no holder is free already: its window has no victim and no return to wait for, so the step ends with the window. The index of a volume of several parts can have dropped such a run.

@@ -1105,42 +1105,152 @@ fn each_changed_sector_fails_one_get_on_ebs_and_the_hit_share_stays_within_four_
     assert!(clean.hits - changed.hits >= 4);
 }
 
+/// The header of the record that `header` opens, sealed anew under twice the configured chunk length, over a chunk
+/// table of zeros.
+fn under_twice_the_chunk_length(storage: &Storage<TestPlatform>, header: &[u8]) -> Vec<u8> {
+    use super::record::{
+        Crc32c, ExtentPosition, RecordConfig, claim_header, put_chunk_crc, seal_header,
+    };
+    let crc = Crc32c::detect();
+    let identity =
+        (claim_header(crc, &storage.record, header).expect("premise: a whole header")).identity;
+    let chunk_len = 2 * storage.record.chunk_len();
+    let other = (RecordConfig { chunk_len }).validate().unwrap();
+    let layout = other.layout(0, PAYLOAD as u32);
+    let mut sealed = vec![0; layout.header_bytes()];
+    for index in 0..layout.chunk_count() {
+        put_chunk_crc(&mut sealed, &layout, index, 0);
+    }
+    seal_header(crc, &layout, &identity, ExtentPosition::FIRST, &mut sealed);
+    sealed
+}
+
 #[test]
 fn a_record_of_another_chunk_length_or_header_version_is_read_once_and_stays_on_every_kind() {
     const VERSION: usize = 8;
-    const CHUNK_LEN: usize = 80;
     for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
-        let storage = storage();
-        let other = [
-            (CHUNK_LEN, 2 * storage.record.chunk_len()),
-            (VERSION, crate::storage::RECORD_HEADER_VERSION + 1),
-        ];
-        for (field, value) in other {
+        for version in [None, Some(crate::storage::RECORD_HEADER_VERSION + 2)] {
             let buffers = arena();
             let _kind = held(kind);
             let storage = self::storage();
             let mut dev = Device::new(&storage, &buffers);
             let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
-            let at = start(&storage, lease.id().slot_index()) as usize + field;
-            let written = dev.control.device(at, 4);
-            dev.control.write_device(at, &value.to_le_bytes());
+            let at = start(&storage, lease.id().slot_index()) as usize;
+            let written = dev.control.device(at, 512);
+            let other = match version {
+                None => under_twice_the_chunk_length(&storage, &written),
+                Some(version) => {
+                    let mut header = written.clone();
+                    header[VERSION..VERSION + 4].copy_from_slice(&version.to_le_bytes());
+                    header
+                }
+            };
+            dev.control.write_device(at, &other);
             for get in 0..2 {
                 let from = reads(&dev.control).len();
                 dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
                 let ends = granted(&mut dev);
                 assert!(
                     matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
-                    "{kind} {field} {get}: {ends:?}"
+                    "{kind} {version:?} {get}: {ends:?}"
                 );
-                assert_eq!(reads(&dev.control).len() - from, 1, "{kind} {field} {get}");
-                assert_eq!(maintain(&storage).evicted, 0, "{kind} {field} {get}");
-                assert!(!missing(&storage, 1), "{kind} {field} {get}");
+                assert_eq!(
+                    reads(&dev.control).len() - from,
+                    1,
+                    "{kind} {version:?} {get}"
+                );
+                assert_eq!(maintain(&storage).evicted, 0, "{kind} {version:?} {get}");
+                assert!(!missing(&storage, 1), "{kind} {version:?} {get}");
             }
-            assert_eq!(defects(&dev), 2, "{kind} {field}");
+            assert_eq!(defects(&dev), 2, "{kind} {version:?}");
             dev.control.write_device(at, &written);
-            assert_eq!(dev.read(&lease), bytes(PAYLOAD, 1), "{kind} {field}");
-            assert_eq!(write_holds(&storage), (Vec::new(), 0), "{kind} {field}");
+            assert_eq!(dev.read(&lease), bytes(PAYLOAD, 1), "{kind} {version:?}");
+            assert_eq!(write_holds(&storage), (Vec::new(), 0), "{kind} {version:?}");
             drop(lease);
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+#[test]
+fn a_header_whose_chunk_length_alone_is_damaged_fails_one_get_and_its_object_leaves() {
+    const CHUNK_LEN: usize = 80;
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        let storage = storage();
+        let length = storage.record.chunk_len();
+        for damaged in [0, 1, length ^ (1 << 20), 2 * length] {
+            let buffers = arena();
+            let _kind = held(kind);
+            let storage = self::storage();
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(PAYLOAD, 1));
+            let at = start(&storage, lease.id().slot_index()) as usize + CHUNK_LEN;
+            dev.control.write_device(at, &damaged.to_le_bytes());
+            let from = reads(&dev.control).len();
+            dev.volume.read(lease, u64::MAX).unwrap();
+            let ends = granted(&mut dev);
+            assert!(
+                matches!(ends[..], [ReadStatus::HeaderMismatch(found)] if found != HeaderMismatch::Key),
+                "{kind} {damaged}: {ends:?}"
+            );
+            assert_eq!(reads(&dev.control).len() - from, 2, "{kind} {damaged}");
+            maintain(&storage);
+            assert!(missing(&storage, 1), "{kind} {damaged}");
+            settle(&mut dev.volume, &dev.control);
+        }
+    }
+}
+
+/// A read of a record whose last bytes the pool keeps takes the units ahead of them from the device and leaves the
+/// bytes behind the record's end as the buffer's last user wrote them. A sector changed at rest fails both reads
+/// alike, whatever those bytes are.
+#[test]
+fn a_changed_sector_ahead_of_kept_bytes_leaves_whatever_the_buffer_held_behind_the_record() {
+    const BODY: usize = 8_192;
+    for kind in [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd] {
+        for (sector, chunk) in [(0, None), (1, Some(0))] {
+            let mut config = wide_config(8, 128);
+            config.volume.maintenance = Some(watermarks(64, 1));
+            config.volume.kept_tails = 8;
+            let storage = wide_from(2, &config);
+            let buffers = arena();
+            let _kind = held(kind);
+            let mut dev = Device::new(&storage, &buffers);
+            let lease = published(&storage, &mut dev, &key(1), 0, &bytes(BODY, 1));
+            let other = published(&storage, &mut dev, &key(2), 0, &bytes(PAYLOAD, 2));
+            assert!(
+                (storage.live_pool().unwrap().kept())
+                    .len(lease.id())
+                    .is_some(),
+                "premise: the pool keeps the record's last bytes"
+            );
+            // The read buffer that the GETs take in turn holds bytes of the other object.
+            for _ in 0..DEPTH {
+                dev.volume.read(other.duplicate(), u64::MAX).unwrap();
+                granted(&mut dev);
+            }
+            let kept = dev.volume.report().reads_kept;
+            let at = start(&storage, lease.id().slot_index());
+            dev.control.damage(at + sector * 512, 512);
+            let from = reads(&dev.control).len();
+            dev.volume.read(lease, u64::MAX).unwrap();
+            let ends = granted(&mut dev);
+            let found = match (&ends[..], chunk) {
+                ([ReadStatus::HeaderMismatch(found)], None) => *found != HeaderMismatch::Key,
+                ([ReadStatus::ChunkMismatch { index }], Some(chunk)) => *index == chunk,
+                _ => false,
+            };
+            assert!(found, "{kind} {sector}: {ends:?}");
+            assert_eq!(
+                dev.volume.report().reads_kept - kept,
+                1,
+                "{kind} {sector}: premise: the GET read under kept bytes"
+            );
+            assert_eq!(reads(&dev.control).len() - from, 2, "{kind} {sector}");
+            maintain(&storage);
+            assert!(missing(&storage, 1), "{kind} {sector}: the object left");
+            assert_eq!(dev.read(&other), bytes(PAYLOAD, 2), "{kind} {sector}");
+            drop(other);
             settle(&mut dev.volume, &dev.control);
         }
     }

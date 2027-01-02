@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-fenced-end-of-an-entry-that-another-writer-ended-asks-its-clock-ahead-of-the-shard-s-write",
+  "kind": "contract-change",
+  "changed": "An item that a row of verification/models/links.json cites changed, Reconciler::end of crates/kestrike/src/failover/reconcile.rs. Where another writer ended the entry behind the survey, a fenced end asks its clock ahead of the write-back of the shard's record, and returns Stale with no write once the clock has passed. entry_exits, which the end calls over a volume whose record names another shard, returns that shard's record as it read it, and the end drops it. The row of tla/LossFence.tla's End keeps its pairing, and its digest is recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The action End stands for the volume record's write, which this arm sends none of, and the row's note leaves the shard's write-back out of the model. The step writes less than before, so the model still admits every commit that the code admits."
+  }
+}

@@ -383,7 +383,8 @@ const WARM_AN_ENTRY: usize = 136;
 const WARM_A_MEMBER: usize = 32;
 const CUT_AN_ENTRY: usize = 88;
 const TERMS_MARGIN: usize = 32;
-/// Shards of the index.
+/// Shards of the index. Above one, a thread that holds one shard's gate can keep the eviction that the hand leads from
+/// the members of every shard (`storage::evict`), so a plan of several shards answers that limit first.
 const SHARDS: usize = 1;
 /// The most visible entries the shards admit in all at a depth of one overflow link.
 const ONE_LINK: usize = 14_336;
@@ -1570,17 +1571,21 @@ impl Plan {
             Reach::Shared => Some(ReportShare::of(config.limits)),
             Reach::Instance | Reach::Attached => None,
         };
-        let grant = HostGrant {
+        let driver = DriverGrant::expected(kind, report);
+        let granted = |operations, bytes| HostGrant {
             clients: u16::try_from(config.clients.len()).unwrap_or(u16::MAX),
             // The storage holds objects of one extent ([`OBJECT_LIMIT`]).
             extents: 1,
             free_slots,
             owners: u16::from(config.owners),
-            ..HostGrant::stated(kind, config.volume_iops, config.volume_bytes_per_sec)
+            ..HostGrant::stated(kind, operations, bytes)
         };
-        let driver = DriverGrant::expected(kind, report);
-        let shaped = AttachShape::derive(Some(kind), &driver, CHUNK, &grant)
-            .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))?;
+        let derived = |grant: &HostGrant| {
+            AttachShape::derive(Some(kind), &driver, CHUNK, grant)
+                .map_err(|refusal| refused(&RATE)(shape_words(&refusal, &driver)))
+        };
+        let grant = granted(config.volume_iops, config.volume_bytes_per_sec);
+        let shaped = derived(&grant)?;
         let shape = shaped.shape;
         let uploads = uploads(
             AttachShape::facts(kind).follows,
@@ -1644,18 +1649,24 @@ impl Plan {
         // The reserve covers payload units and object slots that removals hold until the store acknowledges a
         // certified end above them.
         let above = (spare - SPARE) as usize;
-        let of_rate = |bytes: Option<u64>| {
-            let small = shaped.small_puts != 0;
-            AttachShape::rest_stated(bytes, small, payload as u64, slots - above)
+        let of_rate = |bytes: Option<u64>, small: u32| {
+            AttachShape::rest_stated(bytes, small != 0, payload as u64, slots - above)
+        };
+        // What the plan keeps with no rate stated follows the small places that the volume has with none: a stated rate
+        // can take the free slots of all of them for its large PUTs.
+        let states = config.volume_iops.is_some() || config.volume_bytes_per_sec.is_some();
+        let bare_small = match states {
+            true => derived(&granted(None, None))?.small_puts,
+            false => shaped.small_puts,
         };
         let bare = if AttachShape::takes_rate(kind) && mapped.is_none() {
-            of_rate(None)
+            of_rate(None, bare_small)
         } else {
             let rest = AttachShape::rest(kind, payload as u64, slots - above);
-            // A small record can occupy a slot for a single unit, so `small_puts > 0` requires at least
+            // A small record can occupy a slot for a single unit, so `bare_small > 0` requires at least
             // `min(rest.units, top(config.keys_max))` slots.
             let small = rest.units.min(u64::from(top(config.keys_max))) as usize;
-            match shaped.small_puts {
+            match bare_small {
                 0 => rest,
                 _ => Rest {
                     slots: rest.slots.max(small),
@@ -1677,7 +1688,7 @@ impl Plan {
         let rated = (config.volume_bytes_per_sec).filter(|_| AttachShape::takes_rate(kind));
         let (rest, kept) = match rated {
             Some(_) => {
-                let stated = of_rate(rated);
+                let stated = of_rate(rated, shaped.small_puts);
                 (stated.told().raised(bare), stated.raised(held))
             }
             None => (bare, held),
@@ -1768,7 +1779,8 @@ impl Plan {
             true => keeping(configured, storage, &index, total),
             false => (configured, storage),
         };
-        let pressed = AttachShape::pressed_share(kind, config.volume_bytes_per_sec);
+        let pressed =
+            AttachShape::pressed_share(kind, config.volume_bytes_per_sec, config.volume_bytes);
         let capture = capture(slots, (pass.0, pressed));
         let mut side = EngineBudget::new(usize::MAX);
         let sized = CapturePolicy::new(capture, 0, &mut side);
