@@ -191,16 +191,17 @@ fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::M
 }
 
 /// The head of the one table of `masked`, a text's masked code, as [`TABLE`] matches it:
-/// the one `const` that the compiler names `CASES`, among the declarations of [`declared`],
-/// where it stands in the plain spelling. A second one under the raw name, or behind a
-/// blank of the lexer's that is no space, is a second table.
+/// the one declaration that the compiler names `CASES`, among the declarations of
+/// [`declared`], where it is a `const` in the plain spelling. A second one under the raw
+/// name, or behind a blank of the lexer's that is no space, is a second table, and so is a
+/// `static` of the name, which the compiler holds in the same namespace: beside either,
+/// the text has no one table.
 ///
 /// # Errors
 ///
 /// A sentence for a text with no such table or with two.
 fn table(masked: &str) -> Result<regex::Match<'_>, String> {
-    let constants = declared(masked).filter(|(_, _, keyword)| keyword.as_str() == "const");
-    let mut tables = constants.filter(|(name, ..)| name == "CASES");
+    let mut tables = declared(masked).filter(|(name, ..)| name == "CASES");
     let plain = match (tables.next(), tables.next()) {
         (Some((_, _, keyword)), None) => {
             let at = keyword.start();
