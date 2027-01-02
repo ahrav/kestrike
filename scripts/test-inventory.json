@@ -6199,7 +6199,18 @@
             "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
             "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
             "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head",
-            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error"
+            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error",
+            "failover::rollout::tests::builds::this_build_s_entry_is_the_head_written_here_and_the_set_that_format_set_prints_and_reads_back",
+            "failover::rollout::tests::builds::an_entry_of_a_build_with_other_families_decodes_and_encodes_to_the_bytes_it_was_read_from",
+            "failover::rollout::tests::builds::a_key_holds_the_zone_the_kind_and_the_digest_and_a_text_of_another_form_is_no_key",
+            "failover::rollout::tests::builds::the_decoder_refuses_a_value_by_its_form_its_line_its_set_and_the_names_of_its_key",
+            "failover::rollout::tests::builds::the_origin_is_the_two_lines_written_here_and_each_other_value_is_refused_by_its_form_or_its_line",
+            "failover::rollout::tests::capture::the_lines_a_writer_gives_are_the_capture_written_here_and_read_back_as_its_items",
+            "failover::rollout::tests::capture::a_capture_that_lost_a_page_a_line_or_its_end_is_refused_by_the_line_that_shows_it",
+            "failover::rollout::tests::capture::a_capture_of_two_readings_of_wrong_counts_or_with_a_line_of_another_form_is_refused",
+            "failover::rollout::tests::capture::a_whole_capture_with_its_table_s_origin_lists_each_entry_s_set_and_reads_whole",
+            "failover::rollout::tests::capture::a_capture_without_its_table_s_origin_lists_its_entries_and_reads_not_whole_from_the_start",
+            "failover::rollout::tests::capture::an_entry_or_an_origin_of_a_form_this_build_does_not_know_is_named_and_the_list_is_not_whole"
           ]
         },
         "inspect_cli": {
@@ -8223,10 +8234,12 @@
         },
         "record_cli": {
           "modules": [
+            "builds",
             "format_set"
           ],
           "tests": [
-            "format_set::format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it"
+            "format_set::format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it",
+            "builds::builds_prints_the_sets_of_a_capture_and_ends_0_only_for_a_whole_list"
           ]
         },
         "sim_worker": {
@@ -11327,7 +11340,10 @@
             "sign::tests::the_signing_suite_cases_sign_to_their_published_answers",
             "wire::tests::a_certificate_from_no_trusted_root_is_refused_before_the_request",
             "wire::tests::a_send_lost_on_a_reused_connection_is_not_sent_again",
-            "wire::tests::a_wire_that_sends_again_after_a_reset_fails_the_one_attempt_check"
+            "wire::tests::a_wire_that_sends_again_after_a_reset_fails_the_one_attempt_check",
+            "dynamo::tests::keys_reads_a_table_page_by_page_behind_the_key_each_page_names_to_the_page_that_names_none",
+            "dynamo::tests::an_empty_page_that_names_a_key_to_go_on_from_does_not_end_the_table",
+            "dynamo::tests::a_scan_reply_that_is_no_page_of_keys_is_a_transport_fault_and_a_refusal_keeps_its_code"
           ]
         },
         "owner_cli": {
@@ -11463,6 +11479,7 @@
       "required": {
         "kestrike_reconciler": {
           "modules": [
+            "builds::tests",
             "cli::tests",
             "config::tests",
             "file::tests",
@@ -11492,11 +11509,24 @@
             "running_file::tests::the_manager_s_command_is_systemctl_by_its_absolute_path_with_the_unit_s_four_properties",
             "running_file::tests::the_manager_s_program_gets_an_empty_environment_and_no_standard_input",
             "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
-            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone"
+            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
+            "builds::tests::this_build_s_entry_is_keyed_by_the_digest_of_the_executable_that_runs",
+            "builds::tests::a_start_creates_its_entry_and_reads_it_back_and_the_next_start_meets_the_condition_and_reads_it",
+            "builds::tests::a_put_that_is_not_answered_or_is_refused_ends_the_start_by_the_entry_s_name_with_no_other_call",
+            "builds::tests::an_entry_that_stands_with_other_bytes_ends_the_start_and_is_not_written_over",
+            "builds::tests::two_starts_in_the_same_moment_each_go_on_with_their_entry_at_version_1_in_every_order_of_their_calls",
+            "builds::tests::the_run_s_one_read_says_whether_its_entry_stands_is_absent_holds_other_bytes_or_was_not_read",
+            "builds::tests::the_act_reads_every_page_then_leaves_its_entry_and_the_origin_standing_in_a_table_with_no_record",
+            "builds::tests::the_act_makes_nothing_for_a_table_that_holds_a_record_on_any_page",
+            "builds::tests::the_act_reads_on_behind_an_empty_page_that_names_a_key_and_makes_nothing_behind_a_page_it_did_not_read",
+            "builds::tests::the_capture_of_a_table_reads_whole_with_each_build_item_and_the_stamps_of_its_pages",
+            "builds::tests::a_capture_with_a_page_or_an_item_not_read_is_not_returned_and_a_gone_item_makes_it_not_whole",
+            "cli::tests::each_word_of_builds_takes_one_configuration_and_parses_as_its_own_command"
           ]
         },
         "service": {
           "modules": [
+            "builds",
             "format_set",
             "init",
             "long_ticks",
@@ -11554,7 +11584,11 @@
             "running_file::the_word_ends_0_with_its_lines_and_1_where_standard_output_refuses_them",
             "running_file::a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output",
             "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
-            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file"
+            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
+            "builds::builds_enter_puts_the_entry_once_and_a_run_over_that_table_says_that_its_entry_stands",
+            "builds::a_run_without_its_entry_says_so_in_one_line_goes_on_and_sends_no_put_and_no_page_read",
+            "builds::builds_origin_makes_the_origin_of_an_empty_table_alone_and_the_capture_of_it_reads_whole",
+            "builds::a_word_whose_table_does_not_open_ends_1_with_the_table_s_name_and_no_report"
           ]
         }
       }

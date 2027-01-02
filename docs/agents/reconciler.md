@@ -32,6 +32,9 @@ kestrike-reconciler sealed --config /etc/kestrike-reconciler/config.json --field
 kestrike-reconciler report --config /etc/kestrike-reconciler/config.json <the absolute path of a host report file>
 kestrike-reconciler running-file
 kestrike-reconciler running-file --kept <the absolute path of a kept executable>
+kestrike-reconciler builds-enter --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler builds-origin --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler builds-capture --config /etc/kestrike-reconciler/config.json
 ```
 
 `kestrike-reconciler --help`, or `-h`, prints the usage and this guide's
@@ -2705,12 +2708,127 @@ pages the formula gives fewer write units a second than one page takes,
 and the model's reserve admits no write of that page. The model is no
 measurement of a table.
 
+## Build entries
+
+A program that may write to the store table leaves an entry of its own
+build there ahead of its first write, so that the table names the builds
+that wrote to it. An entry is one item. Its `pk` is
+`build#<zone>#<kind>#<digest>`: the zone's number, the kind of the program,
+`reconciler` for this service, and the SHA-256 of the program's executable
+in lowercase hexadecimal digits, the digest that `format-set` states. Its
+`val` is text, each line ended by a line feed: `build-entry=1`,
+`kind=<kind>`, `zone=<zone>`, `revision=` with the source revision the
+build recorded or `unrecorded`, and then the format set as `format-set`
+prints it. An entry is created where the table holds none under its key
+and is never written over. It holds no time, no host name and no path.
+
+`run` writes nothing to the table and so puts no entry: it reads its own
+once and says one line ([Configuration file](#configuration-file)). Three
+words work on the entries, and `kestrike-record builds` reads what the
+third prints:
+
+```sh
+kestrike-reconciler builds-enter --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler builds-origin --config /etc/kestrike-reconciler/config.json
+kestrike-reconciler builds-capture --config /etc/kestrike-reconciler/config.json > capture
+kestrike-record builds < capture > sets
+```
+
+Each of the three loads the configuration file as `verdict` does, opens
+neither the state directory nor a zone listing, and opens the store table
+with `DescribeTable` as `run` does, signed with the instance role of the
+host it runs on. The role of the service's own host holds neither
+`dynamodb:PutItem` nor `dynamodb:Scan` ([Deployment](#deployment)), and
+this guide grants it none: run each word on a host whose role holds the
+actions the word names below, on the store table. A table that does not
+open ends the word at exit 1 with the line `run` prints for it. A report
+that standard output refuses ends the word at exit 1 with
+`kestrike-reconciler: standard output: <error>; what the word wrote to the store table stands`.
+
+- `builds-enter` puts this build's entry. It sends one `PutItem`
+  conditioned on the key's absence and, where that put committed or met
+  its condition, one strongly consistent `GetItem` of the key. Where the
+  read gives the entry's bytes, whether this run created them or an
+  earlier one did, it prints
+  `build entry <key>: stands in store table "<table>", TableId <id>` on
+  standard output and exits 0. Every other end is exit 1 with one line on
+  standard error that names the entry, and nothing else was written:
+  `not put: PutItem returned <fault>` for a put that was refused,
+  throttled or not answered, behind which the word reads nothing;
+  `not read back: GetItem returned <fault>`;
+  `the store holds no item under this key behind its put`; and
+  `the store holds other bytes under this key`, an item that the word
+  leaves as it stands. A put with no answer may have landed: run the word
+  again, and it meets the condition and reads the entry back. Run it ahead
+  of each program that may write to the table, with the executable that
+  program will run: the word puts the entry of the file it is started
+  from. Its role needs `dynamodb:DescribeTable`, `dynamodb:PutItem` and
+  `dynamodb:GetItem`.
+- `builds-origin` makes the item `build#origin`, once, for a table that
+  holds no record. The item says that the table held no record of a
+  shard, a volume or a standby when it was made, so every build that
+  wrote a record the table holds started behind it; its `val` is
+  `build-origin=1` and `table-id=<TableId>`, the table it was made in.
+  The word first reads every page of the table's keys, each with one
+  strongly consistent `Scan` that returns the keys alone, behind the key
+  the page ahead of it named, to the page that names none; a page that
+  holds no key and names a next one does not end the reading. It makes
+  nothing where a page is not read or holds a key that does not open with
+  `build#`, and exits 1 with the line
+  `build origin: not made: ` and the page or the item. Else it puts its
+  own build's entry as `builds-enter` does, creates the origin by the same
+  conditioned put and read, prints
+  `build origin build#origin: stands for TableId <id>; pages of keys read: <n>, none with a record; store table "<table>"`
+  and exits 0. Run again over a table that still holds entries alone, it
+  finds both items standing and writes over neither; over a table that
+  holds the origin of another TableId it ends 1 with
+  `the store holds other bytes under this key`. Nobody puts the item by
+  another road: for a table that holds a record the list stays not whole
+  from the start. An item that another program puts between the word's
+  last page and its create is not seen. Its role needs
+  `dynamodb:DescribeTable`, `dynamodb:Scan`, `dynamodb:PutItem` and
+  `dynamodb:GetItem`.
+- `builds-capture` prints a capture of the table's entries on standard
+  output and writes nothing to the table: the table's name and TableId,
+  a line for each page of keys with the key it was read behind, the key
+  it names for the next page, its counts and the host's wall clock in UTC
+  at the read, a line for each `build#` item of the page, read by one
+  `GetItem`, and an end line with the sums. It exits 0 where it read
+  every page and every item, and 1 with one line on standard error and no
+  part of a capture where one was not read. Its role needs
+  `dynamodb:DescribeTable`, `dynamodb:Scan` and `dynamodb:GetItem`.
+
+`kestrike-record builds` reads a capture from standard input with no
+store client, prints each entry's set on standard output, a file of sets
+that `kestrike-inspect formats listed` reads, and on standard error one
+line an entry, the count and the verdict; its help states each line. It
+exits 0 only for the verdict `whole`: the capture is one reading of the
+table from its first page to its last, every entry decodes, and the
+origin stands and names the capture's TableId. Without the origin, or
+with the origin of another table, as a table restored from a backup holds
+it, the verdict opens `not whole from the start`.
+
+What a whole list leaves unread:
+
+- A program that writes to the table and puts no entry: the owner's
+  program, the binder, a test build, a program from outside this
+  repository, and a reconciler build from before these words. The list
+  names the builds for which `builds-enter` or `builds-origin` ran.
+- An entry that was removed, until that build's word runs again, and an
+  origin that was put past `builds-origin`: the table keeps no mark of
+  either.
+- A build whose entry was put behind the capture's last page, or while its
+  pages were read: the pages are no one moment.
+- A start through another program that loads the executable, the ELF
+  loader by its name among them: its entry states that program's digest,
+  as `format-set` does.
+
 ## Exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, or `running-file` read every digest it names. For `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file`, standard output took the report. |
-| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, `running-file` read every digest it names, or a word of `builds` read its item back as it was to stand or printed a whole capture ([Build entries](#build-entries)). For `init`, `verdict`, `check`, `install`, `sealed`, `report`, `running-file` and the words of `builds`, standard output took the report. |
+| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). For a word of `builds`: its put, its read or a page of the table's keys ended otherwise than the word needs, the table holds other bytes under its key or a record where an origin was asked, or standard output refused its report; one line on standard error names the item ([Build entries](#build-entries)). |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data` where the file has another length than the run gave it, and `entity not found` where the name holds another file than the one the run wrote. Where it reads `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
@@ -3040,6 +3158,25 @@ made again ([State directory](#state-directory)) or restored
 ([Deployment](#deployment)). Another path behind `state` is a change of the
 configuration file too, and the run read the marks of another service or of
 an earlier time.
+
+Behind the line of the table `run` says one line of its own build's entry
+([Build entries](#build-entries)), behind one strongly consistent
+`GetItem` of the entry's key that it sends ahead of the store client's
+first read. The line names the key and reads one of four ways:
+
+```text
+kestrike-reconciler: build entry build#1#reconciler#<digest>: stands
+kestrike-reconciler: build entry build#1#reconciler#<digest>: absent, so the store's list of builds does not name this build; builds-enter puts it
+kestrike-reconciler: build entry build#1#reconciler#<digest>: the store holds other bytes under this key
+kestrike-reconciler: build entry build#1#reconciler#<digest>: not read: GetItem returned <fault>
+```
+
+Where the run could not read its own executable, the line reads
+`build entry: reading /proc/self/exe failed, so this build's key is unknown`
+and the run sends no such read. The run goes on as it does without the
+line in each case: it puts no entry and ends for none. A call of that read
+that ended before a complete reply is named in this line alone and in no
+tick's.
 
 ## Directory file
 
