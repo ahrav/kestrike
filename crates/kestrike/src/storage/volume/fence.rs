@@ -328,6 +328,15 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
         self.authority.now
     }
 
+    /// [`Self::serving_now`] for a hold that is asked of a sample: the sample, or `None` where the first reading
+    /// of the pass gave none, a failure of the serving clock or a step back, which the pass records as a clock
+    /// fault. The deadline sample that such a pass goes on with can be older than the call.
+    pub(crate) fn serving_sampled(&mut self) -> Option<u64> {
+        let faulted = self.authority_deadlines();
+        self.authority_effects();
+        (!faulted).then_some(self.authority.now)
+    }
+
     pub(crate) fn record_window_open(&mut self) -> bool {
         let now = self.serving_now();
         self.metadata_admitted(crate::failover::serving::MetadataKind::CheckpointRoot, now)

@@ -210,7 +210,11 @@
 //!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
 //!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the
 //!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
-//!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
+//!   bound of the reads' send. A listing's hold is asked of that clock at both ends
+//!   ([`Owner::serving_sampled`]): it counts from a sample taken at the listing's request, ahead of the submit,
+//!   and is judged on a sample taken at the adoption of the view that carries the listing. A pass that gives no
+//!   sample sends no listing on that turn, and at the adoption the listing counts as aged and goes unjudged.
+//!   The owner's poll is no such step: a turn whose poll ended behind a recovery of the
 //!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
 //!   The clock can answer a step with no reading: an incarnation's turn clock answers a failed boot clock with a
 //!   step ([`TurnTime::Stepped`]) and raises the stop that ends the tenure. Such an answer ends a wait and starts
@@ -907,7 +911,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.write(owner, now);
         }
         if now >= self.listing_at && self.plane.is_some() && !transferring {
-            self.list(now, owner.serving_sample(), clock);
+            self.list(owner, now, clock);
         }
         if let Some((read, pairs)) = self.reclaimed.take() {
             self.drop_pairs(owner, read, pairs);
@@ -1152,16 +1156,23 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     #[inline(never)]
-    fn list(&mut self, now: u64, serving_sample: u64, clock: &mut dyn FnMut() -> TurnTime) {
+    fn list<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+        now: u64,
+        clock: &mut dyn FnMut() -> TurnTime,
+    ) {
         if self.dropping {
             return;
         }
         let Some(plane) = self.plane.take() else {
             return;
         };
-        // STEP-READING: the listing deadline counts from this reading, taken ahead of the submit. An answer of the
-        // clock that is no reading stamps no request, and the listing waits for a later turn.
-        let Some(sent_at) = clock().reading() else {
+        // STEP-READING: the listing deadline counts from this reading of the turn clock, and the listing's hold
+        // from this sample of the serving clock, each taken ahead of the submit and neither turned into the
+        // other. A clock that gives none stamps no request, and the listing waits for a later turn.
+        let sent = (clock().reading()).and_then(|at| Some((at, owner.serving_sampled(now)?)));
+        let Some((sent_at, sent_on_serving_clock)) = sent else {
             self.plane = Some(plane);
             return;
         };
@@ -1173,7 +1184,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         match self.lane.list(listing) {
             Ok(()) => {
                 self.listing_at = now.saturating_add(self.periods.listing_us);
-                self.listing_sent_on_serving_clock = serving_sample;
+                self.listing_sent_on_serving_clock = sent_on_serving_clock;
             }
             Err(unsent) => self.plane = Some(unsent.plane),
         }
@@ -1543,9 +1554,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             // `act` applies the verdict and the cause judged here, also through an event whose own sample records a
             // later fault.
             let polled = owner.polled_since_fault(polled);
-            let behind_the_volume_read = owner.serving_now(now);
+            // STEP-READING: the listing's hold is asked of a sample of the serving clock taken here. A pass that
+            // gives none holds only an older number, which proves no listing young: the listing counts as aged.
+            let behind_the_volume_read = owner.serving_sampled(now);
             let within_hold = |sent: u64| {
-                let age = behind_the_volume_read.checked_sub(sent);
+                let age = behind_the_volume_read.and_then(|read| read.checked_sub(sent));
                 age.is_some_and(|age| age < LISTING_HOLD_US)
             };
             let carried = listed.is_some();

@@ -3652,6 +3652,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now
     }
 
+    /// [`Self::serving_now`] for a hold that is asked of a sample: the sample, or `None` where the serving clock
+    /// gave the pass's first reading none.
+    pub(crate) fn serving_sampled(&mut self, now_us: u64) -> Option<u64> {
+        let now = self.volume.serving_sampled();
+        self.observe_authority(now_us);
+        now
+    }
+
     pub(crate) fn record_window_open(&mut self, now_us: u64) -> bool {
         let open = self.volume.record_window_open();
         self.observe_authority(now_us);
