@@ -32,6 +32,8 @@
 
 #define SCRIPTED_HELD 77
 #define SCRIPTED_UNGUARDED 78
+/* A start's answer that the header defines no name for. */
+#define SCRIPTED_UNNAMED 99
 
 /* Whether the case scripted `word` for the call that reads `variable`. */
 static int scripted(const char *variable, const char *word)
@@ -103,6 +105,9 @@ int32_t kestrike_start(const kestrike_config *config,
 		result->held[1] = KESTRIKE_START_STAGE_ENVIRONMENT;
 		return KESTRIKE_START_CONTAINED;
 	}
+	/* A number that no row of the header's table names. */
+	if (scripted("KESTRIKE_SCRIPT_START", "unnamed"))
+		return SCRIPTED_UNNAMED;
 	if (scripted("KESTRIKE_SCRIPT_START", "refused"))
 		return KESTRIKE_START_CONFIG_MAPPINGS;
 	for (stage = 0; stage < sizeof stages / sizeof stages[0]; stage++)
@@ -179,7 +184,10 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
  * the registration's undo, where the stop contained the runtime;
  * `held-stopped`, the port's close held beside the stopped outcome, behind a
  * proven stop; and `noticed`, a stop that returned on a containment's
- * notice, with no release read and one stage of the start named.
+ * notice, with no release read and one stage of the start named, which
+ * returns KESTRIKE_STOP_CONTAINED. Under `noticed-ok` the stop writes that
+ * report and returns KESTRIKE_OK, which no stop of the library does: the
+ * case reads there what the program's own look at the stages decides.
  */
 int32_t kestrike_stop(kestrike_runtime_token runtime,
 		      kestrike_stop_report *report)
@@ -196,7 +204,8 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 	report->stages_present = KESTRIKE_ABSENT;
 	report->outcome_present = KESTRIKE_PRESENT;
 	report->outcome = KESTRIKE_OUTCOME_STOPPED;
-	if (scripted("KESTRIKE_SCRIPT_STOP", "noticed")) {
+	if (scripted("KESTRIKE_SCRIPT_STOP", "noticed") ||
+	    scripted("KESTRIKE_SCRIPT_STOP", "noticed-ok")) {
 		report->stages_present = KESTRIKE_PRESENT;
 		report->stages_count = 1;
 		report->stages[0] = KESTRIKE_START_STAGE_ARENA;
@@ -210,6 +219,8 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 		report->held = KESTRIKE_RELEASE_HEADER_POOL;
 		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
 	}
+	if (scripted("KESTRIKE_SCRIPT_STOP", "noticed"))
+		return KESTRIKE_STOP_CONTAINED;
 	return KESTRIKE_OK;
 }
 

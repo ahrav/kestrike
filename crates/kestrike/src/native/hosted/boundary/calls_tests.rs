@@ -21,7 +21,8 @@ use super::super::{
 };
 use super::abi::{
     self, ABSENT, CountersRecord, HandleToken, OK, PANICKED, PRESENT, REFUSED, RuntimeToken,
-    START_CONFIG_RECORD, START_CONTAINED, START_STARTED, StartResult, StopReport, VERSION,
+    START_CONFIG_RECORD, START_CONTAINED, START_STARTED, STOP_CONTAINED, StartResult, StopReport,
+    VERSION,
 };
 use super::configuration_tests::{Stated, stated};
 use super::{calls, tables};
@@ -778,38 +779,16 @@ fn a_stop_whose_polling_thread_panicked_returns_the_guard_s_value_and_spends_its
     assert_eq!(counters(token, COUNTERS, &mut record), OK);
 }
 
-/// A stop of a contained runtime writes its report at once, on the containment's notice: the call returns [`OK`] while the polling thread still stands at its close, which the case holds there until the report is read, so a stop that joined that thread never returns. The report holds the containment's outcome, no release stage, and, present, the stages the start completed, each by its stage's number among the start errors and in the start's order, with zero behind them. The token is spent: a second stop is refused with nothing written.
+/// A stop of a contained runtime writes its report at once, on the containment's notice: the call, made as the exported item makes it, under the boundary's guard, returns [`STOP_CONTAINED`] while the polling thread still stands at its close, which the case holds there until the report is read, so a stop that joined that thread never returns. The report holds the containment's outcome, no release stage, and, present, the stages the start completed, each by its stage's number among the start errors and in the start's order, with zero behind them. The token is spent: a second stop is refused with nothing written.
 ///
-/// The case rejects a stop that reports a containment's notice as a caught panic, with nothing written; one that writes the stages absent, which a caller reads as leave to end its process; and one that names the stages of a release it never read.
+/// The case rejects a stop that reports a containment's notice as a caught panic, with nothing written; one that answers the notice with [`OK`], which a caller that reads the number alone takes for leave to end its process; one that writes the stages absent, which a caller reads the same way; and one that names the stages of a release it never read.
 #[test]
 fn a_stop_of_a_contained_runtime_writes_its_report_at_once_with_each_stage_the_start_completed() {
-    let mut made = None;
-    let stated = stated(&config());
-    let mut result = sentinel::<StartResult>();
     let completed = [bringup::Stage::Arena, bringup::Stage::PortAttach];
-    let (release, held) = mpsc::channel::<()>();
-    let start = |config: Config| {
-        let shell = Shell::new(
-            Table::new(config.entries, config.limits()),
-            config.clients.len(),
-        );
-        made = Some(Arc::clone(&shell));
-        let timed = completed.map(|stage| (stage, 1)).to_vec();
-        // The polling thread stands at its close until the case lets it go.
-        polled_behind(
-            shell,
-            timed,
-            proven(),
-            |_, _, _| {},
-            move || {
-                let _ = held.recv();
-            },
-        )
-    };
-    assert_eq!(start_over(&stated.record, &mut result, start), OK);
-    made.expect("the start made the shell").contain();
+    let (runtime, release) = contained_ahead_of_its_stop(&completed);
     let mut report = sentinel::<StopReport>();
-    assert_eq!(stop(result.runtime, &mut report), OK);
+    let code = calls::guarded(|| stop(runtime, &mut report));
+    assert_eq!(code, STOP_CONTAINED, "a stop on the notice");
     let StartResult {
         held_count, held, ..
     } = contained_result(&completed);
@@ -825,8 +804,69 @@ fn a_stop_of_a_contained_runtime_writes_its_report_at_once_with_each_stage_the_s
     assert_eq!(report, noticed);
     drop(release);
     let mut second = Untouched::<StopReport>::new();
-    assert_eq!(stop(result.runtime, second.out()), REFUSED);
+    assert_eq!(stop(runtime, second.out()), REFUSED);
     assert!(second.untouched());
+}
+
+/// A runtime that is contained ahead of its stop, whose start completed `completed`: its token, and the sender that holds its polling thread at its close until it is dropped, so a stop that joined that thread does not return while the sender stands.
+fn contained_ahead_of_its_stop(completed: &[bringup::Stage]) -> (RuntimeToken, mpsc::Sender<()>) {
+    let mut made = None;
+    let stated = stated(&config());
+    let mut result = sentinel::<StartResult>();
+    let (release, held) = mpsc::channel::<()>();
+    let start = |config: Config| {
+        let shell = Shell::new(
+            Table::new(config.entries, config.limits()),
+            config.clients.len(),
+        );
+        made = Some(Arc::clone(&shell));
+        let timed = completed.iter().map(|stage| (*stage, 1)).collect();
+        // The polling thread stands at its close until the case lets it go.
+        polled_behind(
+            shell,
+            timed,
+            proven(),
+            |_, _, _| {},
+            move || {
+                let _ = held.recv();
+            },
+        )
+    };
+    assert_eq!(start_over(&stated.record, &mut result, start), OK);
+    made.expect("the start made the shell").contain();
+    (result.runtime, release)
+}
+
+/// [`OK`] from a stop says that the stop read its release, whatever else its report holds. A stop that read a release held at the port's close returns it, and so does a stop that read a release held at a pool behind no proven stop of the port, whose report reads the contained outcome; each writes the start's stages absent. A stop that returned on a containment's notice returns [`STOP_CONTAINED`], with the stages present and the same outcome. So a caller that reads the number alone reads what the report's `stages_present` says.
+///
+/// The case rejects a stop that answers the notice with [`OK`], and one that takes its number from the report's outcome, which answers a release it read with the notice's number.
+#[test]
+fn ok_from_a_stop_says_that_the_stop_read_its_release() {
+    let mut report = sentinel::<StopReport>();
+    let contained = abi::outcome(Outcome::Contained);
+    let held = started(Err(Held {
+        stage: ReleaseStage::PortClose,
+        cause: Cause::Expired,
+        ran: vec![ReleaseStage::PortStop, ReleaseStage::Undo],
+    }));
+    let code = stop(held, &mut report);
+    let read = (code, report.stages_present, report.held_present);
+    assert_eq!(read, (OK, ABSENT, PRESENT), "a held release");
+    let unproven = started(Err(Held {
+        stage: ReleaseStage::ReceivePool,
+        cause: Cause::Expired,
+        ran: vec![ReleaseStage::PortStop],
+    }));
+    let code = stop(unproven, &mut report);
+    let read = (code, report.stages_present, report.outcome);
+    let unproven = "a release that was read and shows no proven stop";
+    assert_eq!(read, (OK, ABSENT, contained), "{unproven}");
+    let (runtime, release) = contained_ahead_of_its_stop(&[bringup::Stage::Arena]);
+    let code = stop(runtime, &mut report);
+    let read = (code, report.stages_present, report.outcome);
+    assert_eq!(read, (STOP_CONTAINED, PRESENT, contained), "the notice");
+    assert_ne!(STOP_CONTAINED, OK, "the two numbers");
+    drop(release);
 }
 
 /// The result a contained start writes for `stages`, the stages it holds: the all-zero token, which names nothing, and each stage's own number among the start errors, in the order given, with zero behind them.

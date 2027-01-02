@@ -159,6 +159,13 @@ fn entries(directory: &Path) -> Vec<String> {
 /// The stand-in's start answers with no runtime behind it, and its `poll`
 /// holds back the answer for the service's first line as a run's script says.
 fn scripted(own: &Path) -> PathBuf {
+    scripted_of(own, &shipped::crate_dir().join("native/c_client.c"))
+}
+
+/// [`scripted`] with the service compiled from `service`: the program's own
+/// source, or a copy of it that a case changed, which finds the programs'
+/// shared words in the crate's `native` directory.
+fn scripted_of(own: &Path, service: &Path) -> PathBuf {
     let source = |name: &str| shipped::crate_dir().join(name);
     let compiler = || {
         let mut compile = Command::new("cc");
@@ -170,10 +177,10 @@ fn scripted(own: &Path) -> PathBuf {
     library.args(["-shared", "-fPIC"]);
     library.arg(source("tests/c_client/scripted.c"));
     shipped::output(library.arg("-o").arg(own.join("libkestrike_c.so")));
-    let mut service = compiler();
-    service.arg(source("native/c_client.c")).arg("-o");
-    service.arg(own.join("c_client")).arg("-L").arg(own);
-    shipped::output(service.args(["-lkestrike_c", "-pthread"]));
+    let mut built = compiler();
+    built.arg("-I").arg(source("native")).arg(service).arg("-o");
+    built.arg(own.join("c_client")).arg("-L").arg(own);
+    shipped::output(built.args(["-lkestrike_c", "-pthread"]));
     own.join("c_client")
 }
 
@@ -856,8 +863,8 @@ mod program {
     use super::{
         HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
         asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, reload_beside, replied, scripted, served, serving, sessionless, shipped,
-        symlink, to_the_word, unit, valued,
+        ran, reload, reload_beside, replied, scripted, scripted_of, served, serving, sessionless,
+        shipped, symlink, to_the_word, unit, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1318,7 +1325,7 @@ mod program {
     /// alive. The stand-in's stop, under its script `contained`, answers
     /// `KESTRIKE_OK` with a release held at the header pool beside the
     /// contained outcome, as a stop that contained its runtime does; under
-    /// its script `noticed` it answers `KESTRIKE_OK` with the contained
+    /// its script `noticed` it answers `KESTRIKE_STOP_CONTAINED` with the contained
     /// outcome, no release stage and a stage of the start named, as a stop
     /// that returned on a containment's notice does. The
     /// service is stopped where the service manager is told ready. It then
@@ -1363,11 +1370,15 @@ mod program {
         }
     }
 
-    /// A contained start keeps each of the two programs alive ahead of what
-    /// it does behind a start. The stand-in's start, under its script
-    /// `contained`, answers `KESTRIKE_START_CONTAINED`, 4 in the header,
-    /// with no runtime and two stages held, as a start that was contained
-    /// does. The service writes the line of that answer on its error stream
+    /// A start whose answer keeps the process alive holds each of the two
+    /// programs ahead of what it does behind a start: a contained start, and
+    /// a start that returns a number the header's table does not name, for
+    /// which the table reads "stays alive". The stand-in's start, under its
+    /// script `contained`, answers `KESTRIKE_START_CONTAINED`, 4 in the
+    /// header, with no runtime and two stages held, as a start that was
+    /// contained does, and under its script `unnamed` it answers 99, which
+    /// the header defines no name for. The service writes the line of that
+    /// answer on its error stream
     /// and stays ahead of its ready: the stand-in, in the call the service
     /// stays in, writes its word of the hold behind that line, no datagram
     /// reaches the notify socket within one look at it behind the word, the
@@ -1378,47 +1389,104 @@ mod program {
     /// no line of its own, so its error stream holds the word alone and its
     /// standard output no `RELOAD` line.
     ///
-    /// The case rejects a `start_holds` that leaves the contained start out:
+    /// The case rejects a `start_holds` that leaves the contained start out,
+    /// and one that holds behind the numbers it knows alone:
     /// the service then writes its line and ends, so its stream ends with no
     /// word, and the reload host goes on to its reload and to a second
     /// start, prints its `RELOAD` line and ends.
     #[test]
     fn a_contained_start_keeps_the_service_alive_ahead_of_its_ready_and_the_reload_host_ahead_of_its_reload()
      {
-        let scene = Scene::made();
-        let service = scripted(&scene.own);
-        let script = [("KESTRIKE_SCRIPT_START", "contained")];
-        let (mut unit, manager, mut out) = unit(&scene.words(&scene.key), &service, &script);
-        let said = to_the_word(&mut unit);
-        let told = manager.recv(&mut [0; 64]).is_ok();
-        let _ = unit.kill();
-        let _ = unit.wait();
-        let mut lines = String::new();
-        let read = out.read_to_string(&mut lines);
-        read.expect("the service's standard output is read");
-        let line = "c_client: the start returned 4, so the process stays alive";
-        assert_eq!(said, [line, HELD], "the start's line, then the word");
-        assert!(!told, "the service manager was told ahead of the hold");
-        assert_eq!(lines, "", "a line went out ahead of the hold");
-        let ready = scene.state.join("ready").exists();
-        assert!(!ready, "a `ready` record stands behind a contained start");
+        for (start, number) in [("contained", 4), ("unnamed", 99)] {
+            let scene = Scene::made();
+            let service = scripted(&scene.own);
+            let script = [("KESTRIKE_SCRIPT_START", start)];
+            let (mut unit, manager, mut out) = unit(&scene.words(&scene.key), &service, &script);
+            let said = to_the_word(&mut unit);
+            let told = manager.recv(&mut [0; 64]).is_ok();
+            let _ = unit.kill();
+            let _ = unit.wait();
+            let mut lines = String::new();
+            let read = out.read_to_string(&mut lines);
+            read.expect("the service's standard output is read");
+            let line = format!("c_client: the start returned {number}, so the process stays alive");
+            assert_eq!(
+                said,
+                [line.as_str(), HELD],
+                "the start's line, then the word"
+            );
+            assert!(
+                !told,
+                "{start}: the service manager was told ahead of the hold"
+            );
+            assert_eq!(lines, "", "{start}: a line went out ahead of the hold");
+            let ready = scene.state.join("ready").exists();
+            assert!(!ready, "{start}: a `ready` record stands behind the start");
 
-        let host = reload_beside(&scene.own);
-        let mut run = Command::new(&host);
-        run.args(scene.words(&scene.key)).env_clear();
-        run.env("LD_PRELOAD", scene.own.join("libkestrike_c.so"));
-        run.envs(script);
-        run.stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let mut run = run.spawn().expect("the reload host starts");
-        let said = to_the_word(&mut run);
-        let _ = run.kill();
-        let left = run.wait_with_output();
-        let left = left.expect("the reload host is waited for").stdout;
-        assert_eq!(said, [HELD], "the word alone: the host holds with no line");
-        let left = String::from_utf8_lossy(&left);
-        assert_eq!(left, "", "the host went on behind a contained start");
+            let host = reload_beside(&scene.own);
+            let mut run = Command::new(&host);
+            run.args(scene.words(&scene.key)).env_clear();
+            run.env("LD_PRELOAD", scene.own.join("libkestrike_c.so"));
+            run.envs(script);
+            run.stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let mut run = run.spawn().expect("the reload host starts");
+            let said = to_the_word(&mut run);
+            let _ = run.kill();
+            let left = run.wait_with_output();
+            let left = left.expect("the reload host is waited for").stdout;
+            assert_eq!(said, [HELD], "{start}: the word alone, and no line");
+            let left = String::from_utf8_lossy(&left);
+            assert_eq!(left, "", "{start}: the host went on behind the start");
+            fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+        }
+    }
+
+    /// A program that looks at the stop's number alone is right. The service
+    /// reads a stop on a containment's notice by its number,
+    /// `KESTRIKE_STOP_CONTAINED`, and reads the report as well: the stages
+    /// it names, and its outcome. A copy of the service's source with both
+    /// looks at the report taken out, built over the stand-in, still stays
+    /// alive behind such a stop: it writes the hold's line and stays, and the
+    /// stand-in writes its word behind the line. It writes no `end` record,
+    /// as the service itself does not.
+    ///
+    /// The case rejects a library whose stop answers a containment's notice
+    /// with `KESTRIKE_OK`: the copy then takes the report for a release that
+    /// was read, writes its `end` record and ends, and its stream ends with
+    /// no word.
+    #[test]
+    fn the_service_stays_alive_behind_a_contained_stop_by_the_stop_s_number_alone() {
+        let scene = Scene::made();
+        let source = shipped::crate_dir().join("native/c_client.c");
+        let source = fs::read_to_string(source).expect("the service's source is read");
+        let stages =
+            " ||\n\t    (answer == KESTRIKE_OK && report.stages_present == KESTRIKE_PRESENT)";
+        let outcome = "if (report.outcome == KESTRIKE_OUTCOME_CONTAINED) {";
+        assert!(source.contains(stages), "the service reads the stages");
+        assert!(source.contains(outcome), "the service reads the outcome");
+        let numbered = source
+            .replacen(stages, "", 1)
+            .replacen(outcome, "if (0) {", 1);
+        let copy = scene.own.join("numbered.c");
+        fs::write(&copy, numbered).expect("the copy is written");
+        let service = scripted_of(&scene.own, &copy);
+        let said = held(&scene, &service, "noticed");
+        let last: Vec<&str> = said
+            .iter()
+            .rev()
+            .take(2)
+            .rev()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            last,
+            [NOTICED, HELD],
+            "the hold's line, then the word: {said:?}"
+        );
+        let end = scene.state.join("end").exists();
+        assert!(!end, "an `end` record stands behind a contained stop");
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

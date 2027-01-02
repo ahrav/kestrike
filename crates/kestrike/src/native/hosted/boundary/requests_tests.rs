@@ -16,8 +16,8 @@ use super::super::lock::Report;
 use super::super::{Config, Outcome, Refusal, Rekeyed};
 use super::abi::{
     self, ABSENT, CANCEL_ENDED, CANCEL_NOTHING, Completion, CountersRecord, HandleToken,
-    LendResult, LoanToken, OK, PRESENT, Put, REFUSED, RekeyResult, StopReport, SubmitResult,
-    TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket,
+    LendResult, LoanToken, OK, PRESENT, Put, REFUSED, RekeyResult, STOP_CONTAINED, StopReport,
+    SubmitResult, TAKEN_DONE, TAKEN_GONE, TAKEN_PENDING, Taken, Ticket,
 };
 use super::calls_tests::{
     COUNTERS, PROMPT, Plain, counters, handle_of, now_us, proven, sentinel, started_over, stop,
@@ -1421,7 +1421,11 @@ fn a_rekey_reaches_its_caller_under_its_result_s_record_and_the_counters_hold_it
             false => stood,
         };
         assert_eq!(pair(handle), (key_epoch, decided), "{answer:?}");
-        ended(runtime);
+        // The row whose turn contains its runtime is stopped on that containment's notice, under the number of such a stop; each other row's stop reads its release.
+        let noticed = matches!(answer, Rekeyed::Unknown { .. });
+        let stopped = stop(runtime, &mut sentinel::<StopReport>());
+        let number = if noticed { STOP_CONTAINED } else { OK };
+        assert_eq!(stopped, number, "{answer:?}");
     }
 }
 

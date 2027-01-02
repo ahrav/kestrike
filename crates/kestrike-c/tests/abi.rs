@@ -21,7 +21,7 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! enforces that rule: the cases hold the table's number, 6, equal to the
+//! enforces that rule: the cases hold the table's number, 7, equal to the
 //! boundary's constant, the header's, its initializer's second head word and
 //! the version call's answer, and they pass a change that moves a row and
 //! not the number. The controls plant a defect for each check and show
@@ -573,7 +573,7 @@ macro_rules! values {
 /// no enumeration holds it. The rows of [`LITERAL`] stand on their literals
 /// and the two compilers.
 const VALUES: &[Value] = values! {
-    KESTRIKE_ABI_VERSION = 6, boundary::VERSION;
+    KESTRIKE_ABI_VERSION = 7, boundary::VERSION;
     KESTRIKE_OK = 0, boundary::OK;
     KESTRIKE_REFUSED = 1, boundary::REFUSED;
     KESTRIKE_PANICKED = 2, boundary::PANICKED;
@@ -636,6 +636,7 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_STAGE_BURST = 216, up(Up::Burst);
     KESTRIKE_START_STAGE_MEMORY = 217, stage(Stage::Memory);
     KESTRIKE_START_STAGE_DRIVER = 218, stage(Stage::Driver);
+    KESTRIKE_STOP_CONTAINED = 5, boundary::STOP_CONTAINED;
     KESTRIKE_ABSENT = 1, boundary::presence(false);
     KESTRIKE_PRESENT = 2, boundary::presence(true);
     KESTRIKE_OUTCOME_COMPLETE = 1, boundary::outcome(Outcome::Complete);

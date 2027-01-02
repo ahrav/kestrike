@@ -14,9 +14,11 @@
  * Every call but kestrike_version returns an int32_t: KESTRIKE_OK,
  * KESTRIKE_REFUSED for an argument the library refused, or KESTRIKE_PANICKED.
  * A call that returns anything but KESTRIKE_OK wrote no out-parameter, but
- * for one: kestrike_start writes its result where it returns
- * KESTRIKE_START_CONTAINED.
- * kestrike_start alone returns more: a start error's number. What else a
+ * for two: kestrike_start writes its result where it returns
+ * KESTRIKE_START_CONTAINED, and kestrike_stop writes its report where it
+ * returns KESTRIKE_STOP_CONTAINED.
+ * kestrike_start returns more, a start error's number, and kestrike_stop one
+ * number more, KESTRIKE_STOP_CONTAINED. What else a
  * call answers is a member of its out-record. A value that can be absent
  * stands beside a presence member, KESTRIKE_ABSENT or KESTRIKE_PRESENT, and
  * the number zero never marks absence: the library writes no zero into a
@@ -121,7 +123,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 6
+#define KESTRIKE_ABI_VERSION 7
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -144,8 +146,8 @@ extern "C" {
  * contained from outside.
  *
  * A containment is no panic and has numbers of its own:
- * KESTRIKE_START_CONTAINED from a start, a report whose `stages_present`
- * reads KESTRIKE_PRESENT from a stop, KESTRIKE_CAUSE_CONTAINED from a get,
+ * KESTRIKE_START_CONTAINED from a start, KESTRIKE_STOP_CONTAINED from a
+ * stop, KESTRIKE_CAUSE_CONTAINED from a get,
  * an invalidate, a lend, a put and a rekey, and KESTRIKE_OUTCOME_CONTAINED
  * in the completion that a take or a wait writes.
  */
@@ -350,6 +352,20 @@ extern "C" {
 /* The request driver with its engine client. */
 #define KESTRIKE_START_STAGE_DRIVER 218
 
+/*
+ * What kestrike_stop returns beside KESTRIKE_OK, KESTRIKE_REFUSED and
+ * KESTRIKE_PANICKED: the stop returned on a containment's notice, as
+ * kestrike_stop states. It read no release and joined no thread, its token
+ * is spent, and the process stays alive until the host or the device is
+ * confirmed contained from outside. It is, beside
+ * KESTRIKE_START_CONTAINED, the one answer other than KESTRIKE_OK whose
+ * call writes its record: the report holds KESTRIKE_OUTCOME_CONTAINED, no
+ * release stage and, present, the stages the start completed. So
+ * KESTRIKE_OK from kestrike_stop says that the stop read its release and
+ * the process may end, whatever else the report holds.
+ */
+#define KESTRIKE_STOP_CONTAINED 5
+
 /* A presence member's two values. Zero is neither. */
 #define KESTRIKE_ABSENT 1
 #define KESTRIKE_PRESENT 2
@@ -408,7 +424,7 @@ extern "C" {
  * wait writes the outcome in the request's completion. A stop writes the
  * outcome in its report where that stop contained the runtime, or found
  * it contained. The outcome does not say whether the process may end: the
- * table "When the process may end" reads that from the stop's report.
+ * table "When the process may end" reads that from the stop's return.
  */
 #define KESTRIKE_OUTCOME_CONTAINED 13
 
@@ -793,7 +809,10 @@ typedef struct kestrike_start_result {
  * contained, and each pending request ended with that outcome.
  * `outcome_present` reads KESTRIKE_PRESENT in every report.
  *
- * `stages_present` tells the two kinds of report apart. Where it reads
+ * `stages_present` tells the two kinds of report apart, as the stop's
+ * return does: it reads KESTRIKE_ABSENT in the report of a stop that
+ * returned KESTRIKE_OK and KESTRIKE_PRESENT in the report of one that
+ * returned KESTRIKE_STOP_CONTAINED. Where it reads
  * KESTRIKE_ABSENT the stop read its release: the network function is
  * stopped and the process may end. `held` is then the KESTRIKE_RELEASE_*
  * stage the release is held at, under `held_present`, and a held release
@@ -964,7 +983,7 @@ uint32_t kestrike_version(void);
  * from outside, which no return and no call of this header confirms. A row
  * speaks of its own call alone: a process that made another call of
  * kestrike_start, or has one under way on another thread, may end only
- * where that call's return, or the report of its stop, says so as well,
+ * where that call's return, or the return of its stop, says so as well,
  * and a caller orders its starts, its retries and its exit against each
  * other itself.
  *
@@ -976,7 +995,7 @@ uint32_t kestrike_version(void);
  *     KESTRIKE_START_STARTED    as before the call, which took no native
  *                               step. A process that made no earlier start
  *                               may end. Where it made one, that start's
- *                               return, or the report of its stop, says
+ *                               return, or the return of its stop, says
  *                               it, and a start still under way has said
  *                               nothing yet
  *     KESTRIKE_START_CONFIG_ENTRIES
@@ -1032,21 +1051,27 @@ uint32_t kestrike_version(void);
  *     KESTRIKE_PANICKED         stays alive: a panic the library caught
  *
  *   kestrike_stop returns
- *     KESTRIKE_OK, and the report's `stages_present` reads
- *       KESTRIKE_ABSENT         may end, whatever else the report reads:
+ *     KESTRIKE_OK               may end, whatever else the report reads:
  *                               the stop read its release, and the
  *                               network function's bus mastering read
  *                               off with no request of its own pending,
  *                               by a proven stop of the port or by the
  *                               library's own clear read back. `held`
  *                               names what the process keeps until it
- *                               ends
- *       KESTRIKE_PRESENT        stays alive: the stop returned on a
+ *                               ends, and `stages_present` reads
+ *                               KESTRIKE_ABSENT
+ *     KESTRIKE_STOP_CONTAINED   stays alive: the stop returned on a
  *                               containment's notice, with no release
- *                               read, and `stages` names what the start
- *                               completed
+ *                               read. `stages_present` reads
+ *                               KESTRIKE_PRESENT, and `stages` names
+ *                               what the start completed
  *     KESTRIKE_REFUSED          as before the call, which stopped nothing
  *     KESTRIKE_PANICKED         stays alive: a panic the library caught
+ *
+ *   A number that this table does not name, from either call, reads
+ *   "stays alive": a program that was written against an earlier header
+ *   and is compiled again holds its process behind a number it does not
+ *   know.
  */
 
 /*
@@ -1164,9 +1189,10 @@ int32_t kestrike_start(const kestrike_config *config,
  * into `report`. A second stop of one runtime is refused, at once: the
  * token is spent ahead of the stop's own work, so a refused stop does not
  * show that admission has closed. Only the stop that returned its report
- * shows it. The call returns behind the release, or on the notice of a
- * containment, and writes its report either way: the report says what
- * that return means, not the return. Admission is closed. The
+ * shows it. The call returns behind the release, with KESTRIKE_OK, or on
+ * the notice of a containment, with KESTRIKE_STOP_CONTAINED, and writes
+ * its report either way: the return says whether the process may end, and
+ * the report's `stages_present` says the same. Admission is closed. The
  * requests that had no terminal were given the report's `outcome`:
  * KESTRIKE_OUTCOME_STOPPED behind the port's proven stop, and
  * KESTRIKE_OUTCOME_CONTAINED where the release shows no proven stop of
@@ -1179,7 +1205,8 @@ int32_t kestrike_start(const kestrike_config *config,
  * that the network function is stopped and the process may end; `held`
  * names what the process keeps until then.
  *
- * On the notice of a containment the call returns KESTRIKE_OK with the
+ * On the notice of a containment the call returns KESTRIKE_STOP_CONTAINED
+ * with the
  * token spent and a report whose `stages_present` reads KESTRIKE_PRESENT:
  * it read no release, `held_present` reads KESTRIKE_ABSENT, and `stages`
  * names the stages the start completed, each of which counts as held. It

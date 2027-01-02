@@ -124,8 +124,10 @@ type Script = (
 /// and of the stop, read off the header's table "When the process may end".
 /// The process stays alive when start or stop returns `KESTRIKE_PANICKED`,
 /// the library's number for a caught panic, when the start returns
-/// `KESTRIKE_START_CONTAINED`, and when the stop's report names the start's
-/// stages, which a stop writes that returned on a containment's notice.
+/// `KESTRIKE_START_CONTAINED` or a number that the table does not name, when
+/// the stop returns `KESTRIKE_STOP_CONTAINED`, which a stop returns on a
+/// containment's notice, and when a stop's report names the start's
+/// stages beside `KESTRIKE_OK`, a report that no stop of this library writes.
 /// The process also stays alive when `kestrike_stop` returns
 /// `KESTRIKE_REFUSED`, since a refused stop leaves the runtime as it stood.
 /// The program enters each hold silently.
@@ -137,9 +139,10 @@ type Script = (
 /// with 1 behind a get the hosted client refused, whose cause it prints.
 /// The refused stages are the first and the last number of each row of
 /// stages in the table, and three between. The two scripts of a
-/// containment stand last, behind the rows the controls name by their
-/// place.
-const SCRIPTS: [Script; 18] = [
+/// containment stand behind the rows the controls name by their place, and
+/// behind them a stop's report that names the stages beside `KESTRIKE_OK` and
+/// a start's number that the table does not name.
+const SCRIPTS: [Script; 20] = [
     (&[("KESTRIKE_SCRIPT_START", "panicked")], HELD, &[]),
     (&[("KESTRIKE_SCRIPT_START", "refused")], 0, &["start"]),
     (&[], 0, &["start", "get-outcome", "stop-outcome-present"]),
@@ -182,6 +185,12 @@ const SCRIPTS: [Script; 18] = [
         HELD,
         &["start", "get-outcome"],
     ),
+    (
+        &[("KESTRIKE_SCRIPT_STOP", "noticed-ok")],
+        HELD,
+        &["start", "get-outcome"],
+    ),
+    (&[("KESTRIKE_SCRIPT_START", "unnamed")], HELD, &[]),
 ];
 
 /// What the program at `source` prints, compiled with `compiler` under
@@ -721,7 +730,9 @@ mod interface {
     /// contained start for a refusal ends with 0 behind one, the one that ends
     /// behind a stop that did not answer `KESTRIKE_OK` ends with 0 behind a
     /// panicked stop, the one that reads no stage of the stop's report ends
-    /// with 0 behind a stop that returned on a containment's notice, and each
+    /// with 0 behind a stop whose report names the stages beside `KESTRIKE_OK`,
+    /// the one with no hold behind a number the table does not name ends with
+    /// 0 behind such a start, and each
     /// of the four that set no action of one
     /// of `SIGPIPE`, `SIGXFSZ`, `SIGTERM` and `SIGINT` begins with its
     /// signal ignored, as every run does, and ends with the stand-in's
@@ -879,7 +890,9 @@ mod interface {
                 4,
                 0,
             ),
-            (" || report.stages_present == KESTRIKE_PRESENT", "", 17, 0),
+            // The report's stages decide where a report names them beside `KESTRIKE_OK`, and the number where the stop returned the contained stop's.
+            (" || report.stages_present == KESTRIKE_PRESENT", "", 18, 0),
+            ("if (unnamed(answer))", "if (0 && unnamed(answer))", 19, 0),
             ("signal(SIGPIPE, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGXFSZ, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
             ("signal(SIGTERM, SIG_IGN) == SIG_ERR", "0", 2, UNGUARDED),
@@ -902,6 +915,16 @@ mod interface {
             );
             let planted = scripted(&first.replacen(decision, without, 1));
             assert_eq!(planted[script].0, Some(status), "without `{decision}`");
+        }
+        // A program that looks at the stop's number alone is right: with its look at the report's stages taken out, the first program still stays alive behind a stop that returned on a containment's notice, and ends as before behind every stop that read its release.
+        let stages = " || report.stages_present == KESTRIKE_PRESENT";
+        let numbered = scripted(&first.replacen(stages, "", 1));
+        for script in [5, 6, 7, 17] {
+            let status = Some(SCRIPTS[script].1);
+            assert_eq!(
+                numbered[script].0, status,
+                "script {script}, by the number alone"
+            );
         }
 
         // The first program whose mappings' path counts its terminating NUL: the path's form is refused under the number of `mappings` ahead of the budget's check, so the copy with no budget prints two numbers that differ.

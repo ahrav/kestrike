@@ -29,11 +29,14 @@
  * shard and then its endpoints, a colon apart; the entries of a list stand a
  * comma apart. Under the script `contained` of the same word the start
  * answers as one that was contained: KESTRIKE_START_CONTAINED, the all-zero
- * token and two stages held. Under the script `contained`, the word of
+ * token and two stages held, and under the script `unnamed` it returns
+ * SCRIPTED_UNNAMED, a number that the header defines no name for, with
+ * nothing written. Under the script `contained`, the word of
  * KESTRIKE_SCRIPT_STOP, the stop answers as one that contained its runtime: a
  * release held at the header pool beside the contained outcome. Under the
  * script `noticed` it answers as one that returned on a containment's
- * notice: the contained outcome, no release stage, and one stage of the
+ * notice: KESTRIKE_STOP_CONTAINED beside the contained outcome, no
+ * release stage, and one stage of the
  * start named. The stand-in
  * tells a hold itself: its `pause`, the call a service stays in, writes one
  * word on the error stream and then stays.
@@ -144,6 +147,8 @@
 #define SCRIPTED_UNTOLD 78
 /* The word the stand-in writes on the error stream where the service stays. */
 #define SCRIPTED_HELD "scripted: held"
+/* A start's answer that the header defines no name for. */
+#define SCRIPTED_UNNAMED 99
 /* How long the script `inside` holds its answer back, in milliseconds. */
 #define INSIDE_MS 100
 /* How far a submitted request moves the scripted owner's clock on. */
@@ -463,6 +468,8 @@ int32_t kestrike_start(const kestrike_config *config,
 		result->held[1] = KESTRIKE_START_STAGE_ENVIRONMENT;
 		return KESTRIKE_START_CONTAINED;
 	}
+	if (script != NULL && strcmp(script, "unnamed") == 0)
+		return SCRIPTED_UNNAMED;
 	if (acts != NULL)
 		owner_started(acts, config->peers_count);
 	memset(result, 0, sizeof *result);
@@ -500,6 +507,7 @@ int32_t kestrike_stop(kestrike_runtime_token runtime,
 		report->stages_count = 1;
 		report->stages[0] = KESTRIKE_START_STAGE_ARENA;
 		report->outcome = KESTRIKE_OUTCOME_CONTAINED;
+		return KESTRIKE_STOP_CONTAINED;
 	}
 	return KESTRIKE_OK;
 }
