@@ -1412,7 +1412,7 @@ fn end_of(pid: u32, until: Instant) -> Result<Option<libc::c_int>, Option<i32>> 
 /// `a_check_refused_ahead_of_its_listings_finish_frees_the_route_step_lock_inside_the_cleanup_bound`,
 /// calls neither `run_within` nor `run_holding`. The bind of
 /// `a_bind_whose_rollback_meets_the_provided_run_holding_s_refusal_names_the_method_in_its_line`
-/// is none of those: its rollback replays a route and so calls
+/// is not such a bind: its rollback replays a route and so calls
 /// `run_holding` over this kernel, where it reaches the body that the
 /// trait provides and its refusal, which that case asks for.
 struct Withholding {

@@ -565,12 +565,12 @@ fn still_counts(mut counts: [u32; 7]) -> [u32; 7] {
 /// `TABLE_LISTINGS` listings, else refuses. With the text the answer gives the census that its listing stood
 /// under, the reading ahead of it, which the reading behind it equals: a capture holds the four counts of it
 /// that traffic leaves still to the reading behind the kept run of its IPv6 program (`net_state_pass`). The
-/// call takes two readings of the census for each listing and answers with the last listing alone, so beside
-/// the two the answer says whether those four counts ([`still_counts`]) differed between any two readings
-/// that the call took, the readings around a listing that agreed with none behind it and around one that the
-/// census moved across among them: counts that read otherwise around an earlier listing and as around the
-/// answering one again stood still by no reading of that listing. The three counts that traffic moves are
-/// in no compare of that answer. No reading is taken for it. That answer holds the readings of this one
+/// call takes two readings of the census for each listing and answers with the last listing alone. Beside
+/// the text and that census the answer therefore says whether those four counts ([`still_counts`]) differed
+/// between any two readings that the call took, among them the readings around a listing that agreed with
+/// none behind it and around one that the census moved across: the answering listing's own two readings do
+/// not show counts that read otherwise around an earlier listing of the call. The three counts that traffic
+/// moves are in no compare of that answer. No reading is taken for it. That answer holds the readings of this one
 /// call to each other and to nothing outside the call: it compares no count with the reading behind the
 /// kept run, which the capture does beside it, so it is one part of what the capture asks of the census and
 /// not the whole rule. A listing that the census moved across in one of the four counts, which the call
