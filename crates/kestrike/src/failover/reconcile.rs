@@ -4301,9 +4301,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let witness = match witness {
             Some(witness) => {
                 let held = active.value();
-                let enrolled = (held.live_hosts())
-                    .filter(|&host| host != owner && held.enrolled(host).is_some())
-                    .map(Some);
+                let enrolled = takers(held, owner).map(Some);
                 let kept: Vec<Option<Host>> = core::iter::once(standby).chain(enrolled).collect();
                 let mark = marked(held, witness, owner, &kept).ok_or(ReconcileError::Conflict)?;
                 Some((witness, mark))
@@ -6097,8 +6095,7 @@ fn attach_fits(
     host: Host,
     leaves: impl Fn(InstanceId) -> bool,
 ) -> bool {
-    let named = |&live: &Host| live != tenure.owner && next.enrolled(live).is_some();
-    let mut successors = next.live_hosts().filter(named).chain([host]);
+    let mut successors = takers(next, tenure.owner).chain([host]);
     let fits = |successor| marks_fit(next, |live| live == successor, &leaves);
     successors.all(fits)
 }

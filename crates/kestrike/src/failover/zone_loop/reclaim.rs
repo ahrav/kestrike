@@ -1385,8 +1385,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         // awaited whatever that host reads, beside the wait of this shard's own fence, as
         // `Reconciler::release_attach` decides on its own reads of the records.
         let read = |named| super::actuate::records(tick.view, named);
-        let named = held.shard.and_then(read).map(|named| named.record);
-        let fence = named.filter(|named| named.shard != shard && named.active == volume);
+        let other = held.shard.filter(|&named| named != shard);
+        let named = other.and_then(read).map(|named| named.record);
+        let fence = named.filter(|named| named.active == volume);
         let fence = fence.filter(|to| fence_waits(held, to.owner, host));
         let waits = fence_waits(held, record.owner, host);
         let own = sought.filter(|_| fenced || waits);
