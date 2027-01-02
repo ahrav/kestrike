@@ -21,10 +21,9 @@ use std::rc::Rc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Ended, Start, Supervised};
+use super::{Ended, READY_FILE, Start, Supervised};
 use crate::environ::Environ;
 use crate::hardware_host::{Clocks, ObserverError, System};
-use crate::hardware_run::case::READY_FILE;
 use crate::hardware_run::held::{Held, held};
 use crate::hardware_run::lane::failure;
 use crate::hardware_run::lane::tests::{
@@ -490,7 +489,6 @@ impl Run {
             ("TMPDIR".into(), place.scratch.0.clone().into_os_string()),
             (STARTED.into(), token.place().as_os_str().to_owned()),
             (ROLE.into(), directory.clone().into_os_string()),
-            (READY_FILE.into(), place.ready().into()),
         ];
         Self {
             _token: token,

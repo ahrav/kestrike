@@ -70,12 +70,14 @@
 //! a case with no mappings file starts without the variable whatever the lane's own environment
 //! holds under the name.
 //!
-//! Every case starts with [`READY_FILE`] set to the path of its readiness file, `<stem>.ready`
-//! of the run's directory, where the case's two transcripts stand. The lane sets the variable
-//! itself, as it sets `KESTRIKE_EPISODE`, and the entry's `inputs` do not hold it. It makes no
-//! file at the path: a run's directory is new and a role names each of its cases once, so nothing
-//! stands there when the case starts, and what a case makes there is the case's word of its
-//! readiness, which the supervision reads (`Search` of `hardware_run/supervise.rs`).
+//! Every case starts with `KESTRIKE_HARDWARE_READY` set to the path of its readiness file,
+//! `<stem>.ready` of the run's directory, where the case's two transcripts stand. This module
+//! names that path once, to the supervision, which sets the variable at the case's start
+//! (`READY_FILE` and `start_case` of `hardware_run/supervise.rs`), as the lane sets
+//! `KESTRIKE_EPISODE`; the entry's `inputs` do not hold it. The lane makes no file at the path:
+//! a run's directory is new and a role names each of its cases once, so nothing stands there
+//! when the case starts, and what a case makes there is the case's word of its readiness, which
+//! the supervision reads (`Search` of `hardware_run/supervise.rs`).
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -103,12 +105,6 @@ use crate::text::{Text, text};
 /// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
 /// or a role's `env` that names it.
 const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
-
-/// The variable under which the lane names each case its readiness file: a path in the run's
-/// directory, beside the case's two transcripts, at which the lane makes no file. The supervision
-/// reads the file a case makes there (`hardware_run/supervise.rs`), and the manifest check refuses
-/// a case or a role's `env` that names the variable.
-pub(super) const READY_FILE: &str = "KESTRIKE_HARDWARE_READY";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -457,7 +453,6 @@ impl Execution<'_> {
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
         let ready = dir.join(format!("{stem}.ready"));
-        crate::environ::set(&mut env, READY_FILE, ready.clone().into_os_string());
         if let Some(Value::Object(facts)) = entry.get("mappings")
             && let Some(Value::String(digest)) = facts.get("sha256")
             && let Some(digest) = digest.to_os()

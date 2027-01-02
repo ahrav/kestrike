@@ -51,6 +51,12 @@ const REAP: Duration = Duration::from_secs(10);
 /// check holds that rule: it is the manifest editor's to keep.
 pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
 
+/// The variable under which the lane names each case its readiness file: a path in the run's
+/// directory, beside the case's two transcripts, at which the lane makes no file. The start of a
+/// case sets it to [`Start::ready`], the path that the search then reads, and the manifest check
+/// refuses a case or a role's `env` that names the variable.
+pub(super) const READY_FILE: &str = "KESTRIKE_HARDWARE_READY";
+
 /// The shared start truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'c> {
@@ -59,8 +65,10 @@ pub struct Start<'c> {
     pub cwd: Option<&'c Path>,
     pub stdout: &'c Path,
     pub stderr: &'c Path,
-    /// The path of the case's readiness file, which the case is named in its environment. The
-    /// lane makes no file there and reads what the case makes, as [`Search`] states.
+    /// The path of the case's readiness file. The start sets [`READY_FILE`] to it in the case's
+    /// environment, in the place of any value `environ` holds under that name, so the path the
+    /// case is named and the path the lane reads are one. The lane makes no file there and reads
+    /// what the case makes, as [`Search`] states.
     pub ready: &'c Path,
 }
 
@@ -321,9 +329,10 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `start_case` makes the case's two transcripts, standard output's first, and starts the
-    /// case over them. Beside the child it returns a duplicate of each of the two descriptors,
-    /// taken ahead of the spawn: while the lane holds them, the files it made keep their device
-    /// and inode numbers, whatever the case puts at their names.
+    /// case over them, with [`READY_FILE`] set to `start.ready` in its environment. Beside the
+    /// child it returns a duplicate of each of the two descriptors, taken ahead of the spawn:
+    /// while the lane holds them, the files it made keep their device and inode numbers,
+    /// whatever the case puts at their names.
     fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<(Child, [File; 2]), Error> {
         if let Some(signal) = self.interrupt.recorded() {
             return Err(Error::Refused {
@@ -341,7 +350,9 @@ impl<C: Clocks> Lane<'_, C> {
         let err = truncated(start.stderr).map_err(Error::Start)?;
         let made = out.try_clone().and_then(|out| Ok([out, err.try_clone()?]));
         let made = made.map_err(Error::Unstarted)?;
-        match start_leader_on(start.argv, out, err, start.cwd, start.environ) {
+        let mut environ = start.environ.clone();
+        crate::environ::set(&mut environ, READY_FILE, start.ready.into());
+        match start_leader_on(start.argv, out, err, start.cwd, &environ) {
             Ok(Ok(child)) => Ok((child, made)),
             Ok(Err(error)) => Err(Error::Unstarted(error)),
             Err(stop) => Err(Error::Start(stop)),

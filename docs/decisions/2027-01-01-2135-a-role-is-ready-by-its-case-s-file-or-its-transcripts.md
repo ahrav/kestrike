@@ -17,8 +17,9 @@ error than a missing entry counts as an entry. The file's rule latches:
 it holds for the rest of the case, also where the entry is gone again.
 `Search` of
 `crates/kestrike-tools/src/hardware_run/supervise.rs` holds the switch,
-and `case_body` of `crates/kestrike-tools/src/hardware_run/case.rs`
-names the file.
+`case_body` of `crates/kestrike-tools/src/hardware_run/case.rs` names
+the file's path, once, and `start_case` of the same `supervise.rs` sets
+the variable from that path at the case's start.
 
 The invariant: a role's `ready` event stands only behind its case's own
 word of its readiness. A role that names another under `after` starts

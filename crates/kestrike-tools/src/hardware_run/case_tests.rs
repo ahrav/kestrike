@@ -26,7 +26,7 @@ use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
 use super::super::role::{Execution, Halt};
-use super::READY_FILE;
+use super::super::supervise::READY_FILE;
 use crate::environ::Environ;
 use crate::hardware_host::{Kernel, Observer, System};
 use crate::hardware_run::recorded::{COMMIT, INTERPRETER, SCRIPTS};
