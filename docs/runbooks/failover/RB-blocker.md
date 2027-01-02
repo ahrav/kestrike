@@ -5198,6 +5198,10 @@ name never leaves, so the reports that seal it carry what `record-uncompletable`
 
 ## A start turned down by a record it read again
 
+Behind a restart's or a takeover's turn-down over another layout, a restart of this owner can complete under
+that layout and say nothing more: read both records ahead of any restart of its process, as What to do below
+states.
+
 Six kinds of turn-down name a record that the start itself read a second time, and no fault of the store. Each
 carries the store class `successor`. Two are holds, and four ask to retire the volume:
 
@@ -5260,6 +5264,11 @@ What an operator sees for this park:
   step 1, publishes the entry of its own run and pages again.
 - A sealed entry of phase `parked` counts the owner's role as produced. At revision 278 of this runbook the
   park published nothing, and `producer-missing` ticketed the host at its third report.
+- Behind the park's end the reports hold the entry while the agent's last receipt of the status is at most
+  `STALE_US` (3 s) old, and omit it from then on: a parked status is no latch. Where the host still owns the
+  shard and no later start publishes, `producer-missing` tickets the host at the third report that omits the
+  entry. The ticket follows the page and never stands on one report with it, and the page fires no second
+  time: read the page first.
 - While the agent's receipt of the parked status is at most `STALE_US` (3 s) old, the status stands outside
   the agent's silence rule (`healthy` in `host/agent.rs`), so the park adds no silence to the host's health
   bit. At revision 278 the park's `Starting` status stayed under that rule, and past the restart grace the
