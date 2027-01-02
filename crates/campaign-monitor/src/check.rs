@@ -300,6 +300,19 @@ mod tests {
         assert_eq!(group["key"], json!(source.key()));
     }
 
+    #[test]
+    fn the_json_report_counts_the_finishes_of_the_last_hour() {
+        for (observed_ms, recent) in [(7_200_000, 2), (10_800_001, 0)] {
+            let report = json_report(&crate::state::tests::four_finishes(observed_ms), &[]);
+            let totals = &report["totals"];
+            assert_eq!(
+                json!([totals["attempts"], totals["finished_last_hour"]]),
+                json!([4, recent]),
+                "observed at {observed_ms}"
+            );
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cm-check-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

@@ -788,7 +788,7 @@ fn a_page_saturated_in_memory_answers_from_its_acknowledged_value() {
         fencing.hold((beside.next().unwrap(), interval(1, 1)));
         held += 1;
     }
-    assert!(page_len(1 + held) > 4096 && page_len(held) <= 4096);
+    assert!(page_len(1 + held) > 20_467 && page_len(held) <= 20_467);
     assert!(!fencing.known(at).unwrap().value().saturated);
     assert!(fencing.acknowledged_blocks(entry));
     assert!(!fencing.acknowledged_blocks(absent));

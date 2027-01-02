@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use crate::json::{Integer, Object, Value};
 use crate::judge_quint::{read_bounded, read_opened};
 use crate::process::{self, GroupStop, GroupStopped, Interrupt, Leader, POLL};
 use crate::text::{Text, newlines, text};
+use crate::tla_check::sole_entry;
 use crate::{python, shell, test_run};
 
 #[cfg(test)]
@@ -272,12 +273,12 @@ pub(super) fn mkdir(path: &Path) -> Result<(), String> {
         .map_err(|e| at(path, e))
 }
 
-pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), String> {
     let result = (|| {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         let wrote = file.write_all(bytes).and_then(|()| {
-            if executable {
-                file.set_permissions(fs::Permissions::from_mode(0o755))?;
+            if let Some(mode) = mode {
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
             }
             Ok(())
         });
@@ -320,10 +321,29 @@ fn replay_environment(
     Ok(environ)
 }
 
-/// The `java` shim prepends the jar from `TLA_TOOLS_JAR` to each `-cp` argument for `tlc2.TLC`
-/// invocations.
-fn tlc_environment(directory: &Path, environ: &Environ) -> Result<Environ, String> {
-    let jar = crate::tla_check::command::environment_jar(environ)?;
+/// The run's own copy of the TLA+ tools jar that `TLA_TOOLS_JAR` names. The copy holds the bytes whose
+/// SHA-256 equals the one that `verification/tlc/expected.json` declares.
+pub(super) struct ToolsJar {
+    path: PathBuf,
+    digest: String,
+}
+
+impl ToolsJar {
+    /// Writes the copy into the new file `tla2tools.jar` of `output`, a resolved path, at mode 0444. Java takes
+    /// the copy's path as one class-path entry, so [`sole_entry`] holds it as it holds the named jar's.
+    pub(super) fn copied(top: &Path, environ: &Environ, output: &Path) -> Result<Self, String> {
+        let named = crate::tla_check::command::environment_jar(environ)?;
+        let held = crate::judge_tlc::held_jar(top, &named);
+        let (bytes, digest) = held.map_err(|error| error.to_string())?;
+        let path = output.join("tla2tools.jar");
+        sole_entry(&path).map_err(|refusal| refusal.to_string())?;
+        write_new(&path, &bytes, Some(0o444))?;
+        Ok(Self { path, digest })
+    }
+}
+
+/// The `java` shim prepends `jar` to each `-cp` argument for `tlc2.TLC` invocations.
+fn tlc_environment(directory: &Path, jar: &Path, environ: &Environ) -> Result<Environ, String> {
     let jar = shell::join([&Text::from_os(jar.as_os_str())]);
     let script = text!(
         "#!/bin/sh\ncase \" $* \" in *' tlc2.TLC '*) jar=",
@@ -374,7 +394,7 @@ fn first_on_path_then(
     let bin = directory.join("bin");
     mkdir(&bin)?;
     let shim = bin.join(name);
-    write_new(&shim, script.as_encoded_bytes(), true)?;
+    write_new(&shim, script.as_encoded_bytes(), Some(0o755))?;
     after_write(&shim);
     crate::ownership::execute_access(&shim).map_err(|error| {
         let passed = "cannot be executed, so the search of the case's PATH would pass it over";
@@ -436,6 +456,7 @@ pub struct Runner<'a> {
     pub(crate) environ: &'a Environ,
     pub(crate) interrupt: &'a Interrupt,
     out: &'a mut dyn Write,
+    jar: Option<&'a ToolsJar>,
     seconds: u64,
     grace: Duration,
     #[cfg(test)]
@@ -450,6 +471,7 @@ impl<'a> Runner<'a> {
             environ,
             interrupt,
             out,
+            jar: None,
             seconds: CASE_SECONDS,
             grace: KILL_GRACE,
             #[cfg(test)]
@@ -457,6 +479,12 @@ impl<'a> Runner<'a> {
             #[cfg(test)]
             start_hook: None,
         }
+    }
+
+    /// A case with a temporal property runs under `jar`, and fails ahead of its start without one.
+    pub(super) fn with_jar(mut self, jar: Option<&'a ToolsJar>) -> Self {
+        self.jar = jar;
+        self
     }
 
     #[cfg(test)]
@@ -526,10 +554,10 @@ impl<'a> Runner<'a> {
         let dispatch = loaded.dispatch();
         let inputs = dispatch.inputs(case, source).map_err(|e| e.0)?;
         for (name, text) in &inputs {
-            write_new(&directory.join(plain(name)?), text.as_bytes(), false)?;
+            write_new(&directory.join(plain(name)?), text.as_bytes(), None)?;
         }
         let config = format!("{{\"workers\": {workers}}}\n");
-        write_new(&directory.join("tlc.json"), config.as_bytes(), false)?;
+        write_new(&directory.join("tlc.json"), config.as_bytes(), None)?;
         let claim = if f.command == Command::Tlc {
             match claim_port(free_port, self.interrupt)
                 .map_err(|e| format!("{}: cannot claim a loopback port: {e}", f.name))?
@@ -547,10 +575,15 @@ impl<'a> Runner<'a> {
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, f.family == "session", &directory, self.environ))
             .transpose()?;
-        let mut uncolored = if f.command == Command::Tlc && f.temporal.is_some() {
-            tlc_environment(&directory, self.environ).map_err(|e| format!("{}: {e}", f.name))?
-        } else {
-            self.environ.clone()
+        let jar = match self.jar {
+            _ if f.temporal().is_none() => None,
+            None => return Err(format!("{}: the run holds no TLA+ tools jar", f.name).into()),
+            held => held,
+        };
+        let mut uncolored = match jar {
+            Some(jar) => tlc_environment(&directory, &jar.path, self.environ)
+                .map_err(|e| format!("{}: {e}", f.name))?,
+            None => self.environ.clone(),
         };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
         if f.command == Command::Tlc {
@@ -691,6 +724,9 @@ impl<'a> Runner<'a> {
                 Value::Integer(Integer::from(u64::from(port)))
             }),
         );
+        if let Some(jar) = jar {
+            record.insert("tools_jar", string(&jar.digest));
+        }
         let (member, stated) = dispatch.stated(case).map_err(|e| e.0)?;
         record.insert(member, Value::Object(stated));
         for (key, value) in facts.into_members() {
