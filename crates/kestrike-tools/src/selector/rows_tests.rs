@@ -651,6 +651,46 @@ fn a_custom_harness_is_a_test_table_of_the_parsed_manifest_and_no_line_of_a_stri
     }
 }
 
+/// The listing of a `[[test]]` table that sets `harness = false` is skipped, so its
+/// `required-features` member is read where the skip is made: a member that is no array of
+/// strings is refused with its table, and an array of strings, empty or not, keeps the skip.
+/// The member of a table that runs libtest refuses nothing here: the rooting reads it.
+#[test]
+fn the_required_features_of_a_custom_harness_table_are_an_array_of_strings() {
+    let table = |features: &str| {
+        format!("[[test]]\nname = \"a\"\nharness = false\nrequired-features = {features}\n")
+    };
+    for features in ["[]", "[\"wide\"]", "[\"wide\", \"deep\"]"] {
+        let (_top, found) = composed(table(features).as_bytes());
+        assert_eq!(found, Ok(vec![Text::from("a")]), "{features}");
+    }
+    let words = "the [[test]] table a holds required-features that are no array of strings";
+    let untaken = [
+        "\"wide\"",
+        "5",
+        "true",
+        "[5]",
+        "[\"wide\", 5]",
+        "[[\"wide\"]]",
+        "{ wide = true }",
+    ];
+    for features in untaken {
+        let (top, found) = composed(table(features).as_bytes());
+        let told = found.map_err(|error| match error {
+            Error::Refused(refusal) => {
+                let reason = top.named(refusal.reason());
+                (refusal.code(), reason.to_str().map(str::to_owned))
+            }
+            Error::Fault(sentence) => (0, sentence.to_str().map(str::to_owned)),
+        });
+        let reason = format!("unreadable input <top>/crates/composed/Cargo.toml: {words}");
+        assert_eq!(told, Err((TOOL_FAILURE, Some(reason))), "{features}");
+    }
+    let libtest = "[[test]]\nname = \"a\"\nrequired-features = 5\n";
+    let (_top, found) = composed(libtest.as_bytes());
+    assert_eq!(found, Ok(Vec::new()));
+}
+
 #[test]
 fn libtest_lane_is_false_for_a_target_among_its_crate_s_custom_harnesses() {
     assert_eq!(compared("libtest_lane"), 29 - 14);

@@ -571,13 +571,17 @@ pub fn harnesses_at(path: &Path) -> Result<BTreeSet<Text>, Error> {
 }
 
 /// `harnessed` returns the `name` of each `[[test]]` table of the TOML text `manifest` whose
-/// `harness` member is the boolean `false`.
+/// `harness` member is the boolean `false`. The listing of such a table is skipped, so its
+/// `required-features` member is read here, where the skip is made: the rooting refuses
+/// each target whose list is not empty, and answers nothing of the member's type for a
+/// target that no reader roots.
 ///
 /// # Errors
 ///
 /// `harnessed` returns the parser's message for invalid TOML. It reports violations of these
-/// type requirements: `test` is an array of tables, a table's `name` is a string, and a
-/// table's `harness` is a boolean.
+/// type requirements: `test` is an array of tables, a table's `name` is a string, a
+/// table's `harness` is a boolean, and the `required-features` of a table whose `harness`
+/// is `false` is an array of strings.
 fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
     let document = DeTable::parse(manifest).map_err(|error| error.message().to_owned())?;
     let unread = || "test is no array of tables".to_owned();
@@ -597,6 +601,19 @@ fn harnessed(manifest: &str) -> Result<BTreeSet<Text>, String> {
         match table.get("harness").map(Spanned::get_ref) {
             None | Some(DeValue::Boolean(true)) => {}
             Some(DeValue::Boolean(false)) => {
+                let strings = match table.get("required-features").map(Spanned::get_ref) {
+                    None => true,
+                    Some(DeValue::Array(features)) => features
+                        .iter()
+                        .all(|feature| matches!(feature.get_ref(), DeValue::String(_))),
+                    Some(_) => false,
+                };
+                if !strings {
+                    return Err(format!(
+                        "the [[test]] table {name} holds required-features that are no array \
+                         of strings"
+                    ));
+                }
                 found.insert(Text::from(name.as_ref()));
             }
             Some(_) => {
