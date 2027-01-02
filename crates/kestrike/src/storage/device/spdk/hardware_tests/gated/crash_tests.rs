@@ -13582,6 +13582,94 @@ fn check_written(
     check_over(exercise, connect, ordinal)
 }
 
+/// A control host that lost a fill of its second round. Start 1 wrote the first round whole and stopped clean. The
+/// volume changed hands, and start 2 filled the first keys again at the second round's version, up to the first one
+/// that the first round left invalidated, and was killed; its record counts each of its acts but the last as owed.
+/// The key of that last act missed: no verdict, as in a first round, at the check of start 3 and, where the
+/// `reuse` of start 3 read the miss, at the check of a start 4 that serves the key again. With the count of every
+/// act the same miss fails, and with each key served the cycle passes.
+#[test]
+fn a_key_lost_above_a_low_count_of_the_second_round_gives_no_verdict_as_in_a_first_round() {
+    use super::super::cell::replace::{Change, GENERATION, Report, Side, change_record};
+    let (second, third, fourth) = ((2 << 32) | 2, (2 << 32) | 4, (2 << 32) | 6);
+    let pattern = Cycle::new().acts;
+    let gone = |key: &u64| pattern.fate(*key) == Fate::Invalidated;
+    let lost = (0..KEYS).find(gone).expect("a key left invalidated");
+    let acts = pattern.acts();
+    let version = acts.iter().map(|act| act.version).max().unwrap() + 1;
+    let first = acts
+        .iter()
+        .map(|act| (act.op, act.key, act.version, SESSION));
+    let rows = first.chain((0..=lost).map(|key| (Op::Fill, key, version, second)));
+    let cycle = written_cycle(&rows.collect::<Vec<_>>());
+    let dir = cycle.dir();
+    cycle.ended(1);
+    let side = |serial: &str, generation, attempts| Side {
+        serial: serial.to_owned(),
+        generation,
+        owner: 1,
+        attempts,
+    };
+    let change = Change {
+        former: side("vol0a", 1, 1),
+        successor: side("vol0b", 2, 0),
+        report: Report::Harness,
+    };
+    let change = change_record(cycle.base(), 2, &change);
+    state::publish(dir, &record_name(GENERATION, 2), change.as_bytes()).unwrap();
+    written_start(&cycle, (2, second), Opened::Warm);
+    written_start(&cycle, (3, third), Opened::Warm);
+    let control = Exercise {
+        event: Event::Return,
+        arm: Arm::Control,
+        ..cycle.exercise.clone()
+    };
+    let judged = |owed: u64, of: (u64, u64), missing: &[u64]| {
+        written_count(&cycle, (2, second), (lost + 1, owed));
+        check_written((&cycle, &control), of, missing)
+    };
+    let (exit, result, report) = judged(lost, (3, third), &[lost]);
+    let low = format!(
+        "start 2 is an answer that counts {lost} owed acts, and its session holds {} rows of the pattern",
+        lost + 1
+    );
+    let above = format!("{{{lost}}} were");
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, result),
+        (1, Value::Null),
+        "the scan's miss: {report}"
+    );
+    assert!(told.contains(&low) && told.contains(&above), "{told}");
+    let (exit, result, report) = judged(lost + 1, (3, third), &[lost]);
+    let failed = (0, &json!("check:missed-fill"));
+    assert_eq!((exit, &result["reason_code"]), failed, "{report}");
+    let (exit, result, report) = judged(lost, (3, third), &[]);
+    assert_eq!((exit, result["ok"].as_bool()), (0, Some(true)), "{report}");
+    // The pass of start 3, which read each filled key and missed the lost one, and the clean stop of its owner.
+    let (keys, rows) = (filled(&cycle.ledger()), cycle.ledger().lines.len() as u64);
+    let mut pass = reuse_record(0, 0);
+    (pass.earlier, pass.pass) = (Some(2), [rows; 2]);
+    pass.keys = keys.iter().map(|(key, _)| *key).collect();
+    pass.missed = vec![lost];
+    (pass.read, pass.exact) = (keys.len() as u64, keys.len() as u64 - 1);
+    let pass = stated_at(&pass, 3);
+    state::publish(dir, &record_name("reuse", 3), line(&pass).as_bytes()).unwrap();
+    cycle.ended(3);
+    written_start(&cycle, (4, fourth), Opened::Warm);
+    let (exit, result, report) = judged(lost, (4, fourth), &[]);
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, result),
+        (1, Value::Null),
+        "the recorded miss: {report}"
+    );
+    assert!(
+        told.contains(&low) && told.contains("cell-reuse.3"),
+        "{told}"
+    );
+}
+
 /// A miss above a low count that the `reuse` of an earlier recovery recorded is no evidence against a later
 /// failure. Start 1 was cut behind one fill, which its record leaves out of its debt, and the `reuse` of start 2
 /// missed the key. Start 3 serves it again: its check gives no verdict where the standing one holds, and where

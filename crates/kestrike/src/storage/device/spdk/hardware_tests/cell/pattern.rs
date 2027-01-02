@@ -198,4 +198,18 @@ impl Pattern {
     pub(crate) fn acts(&self) -> Vec<Act> {
         self.steps().collect()
     }
+
+    /// `first` is the former round alone, whole, and for a pattern of one round the pattern itself.
+    pub(crate) fn first(&self) -> Self {
+        Self {
+            base: self.former.map_or(self.base, |(base, _)| base),
+            former: None,
+            ..self.clone()
+        }
+    }
+
+    /// `round_acts` counts the acts of one whole round. Each round of a pattern holds as many.
+    pub(crate) fn round_acts(&self) -> u64 {
+        self.round(self.base).count() as u64
+    }
 }

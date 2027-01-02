@@ -2522,6 +2522,12 @@ What a verdict of `check` rests on, beside the rules above:
   later start refilled: start 1 filled the keys a and b, owes one act and may have sent the invalidation of a;
   start 2 hit and refilled a, answered that it owes nothing, served until the refill was durable and died. A
   refill is no act of the pattern, so the low number of start 2 leaves no act out.
+- **The second round of a returned or a control host.** The crash check judges a cycle by the pattern that the
+  cell's check used: behind a changed generation that is the former round's acts and a round of higher
+  versions behind them. So a miss in the second session is held to that session's own record, as in a first
+  round. One act keeps less than that: the act of the second round that has no row in the ledger. A miss of
+  its key fails where the act is a fill that the recovery owes and the first round stands whole. In every
+  other form, an invalidation that may have been in flight among them, the miss gives no pass.
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.

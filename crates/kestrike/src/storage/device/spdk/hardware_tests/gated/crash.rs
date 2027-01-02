@@ -2267,9 +2267,25 @@ pub(super) struct Reads {
     owed: BTreeSet<u64>,
     refill_sent: bool,
     silent: bool,
+    /// The pattern that the standing check judged the cycle by, once it held the ledger to it under the ledger's
+    /// lock.
+    pattern: Option<Pattern>,
 }
 
 impl Reads {
+    /// The pattern of the cycle's judgments: the one that the standing check used. Where that check ended ahead
+    /// of the ledger it is the exercise's first round, which `workload` gives.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the workload.
+    fn judged_by(&self, exercise: &Exercise, workload: &[u8]) -> Result<Pattern, String> {
+        match &self.pattern {
+            Some(used) => Ok(used.clone()),
+            None => Ok(exercise.shaped(workload, None)?.0),
+        }
+    }
+
     /// Whether the tap saw what a standing scan that finished shows: a connection, a read of each key of the
     /// pattern, and no key that a request named and that the standing check owes a read of. That check owes
     /// a read of a key behind a read of it that ended with no reply or with an answer it does not take, which
@@ -3190,7 +3206,7 @@ fn unfinished(
     // The ledger's lock is taken once here and held through the reads below and the one publication, as
     // `concluded` holds the lock that the standing check left it: no two `check` commands of a state
     // directory publish at one time, and the rules read no row of another command.
-    let (pattern, _) = exercise.shaped(&workload, None)?;
+    let pattern = tapped.judged_by(exercise, &workload)?;
     let opened = Book::open(dir, &exercise.header())?;
     let (ledger, book) = opened.ok_or("the cycle holds no ledger")?;
     let held = Held {
@@ -4171,7 +4187,7 @@ fn unserved(
     // The record is admitted against the interruptions that its misses are judged by, and not against an
     // earlier read of them alone, over the keys that the first admission held it to.
     admitted(latest, Some(reused), filled)?;
-    let unrowed = unplaced(dir, pattern, ledger, &interrupted)?;
+    let lacks = lacking(dir, pattern, ledger, &interrupted)?;
     let read = (ledger, stream_of(pattern, ledger));
     // Behind `late` the rules on the records cut in the late order of `ruled`, and no rule of the event is
     // asked: at the recovery's own `check` those cut only a cycle in which nothing fails.
@@ -4187,9 +4203,13 @@ fn unserved(
         )
     };
     // The refusal of a rule that withholds a result stands ahead of the error of the act in flight, as before.
-    let flight = match in_flight(pattern, ledger, &interrupted) {
-        Ok(flight) => flight,
+    let lacks = match lacks {
+        Ok(lacks) => lacks,
         Err(why) => return Err(cut.map_or(why, unjudged)),
+    };
+    let flight = match lacks.act {
+        Some(Lacking::Flight(rows, key)) => Some((rows, key)),
+        _ => None,
     };
     // The misses that the record names are charged by the rows that its pass could read, as its keys are
     // admitted by them: a row behind its first count, the invalidation of a later round among them, excuses
@@ -4201,16 +4221,17 @@ fn unserved(
     // a miss of an owed fill that fails with the invalidation's key excused is a loss that the recovery read.
     let placed = misplaced((&interrupted, opens), read, || None).is_none();
     let shown = if placed { charged.len() as u64 } else { 0 };
-    match beside(shown, cut.or(unrowed)) {
+    match beside(shown, cut.or(lacks.unrowed.clone())) {
         (Some(why), _) => Err(unjudged(why)),
         (None, unread) => {
             let reads = [(&seen, &missed)];
             let starts = (&interrupted[..], opens);
             let low = placed.then(|| lowered(starts, read, &reads, (flight, &charged)));
+            let doubt = lacks.undecided(&missed).or(low.flatten());
             Ok(Counted {
                 failing: charged.len() as u64,
                 unread,
-                doubt: low.flatten().map(unjudged),
+                doubt: doubt.map(unjudged),
             })
         }
     }
@@ -4366,21 +4387,83 @@ pub(super) fn unplaced(
     Ok(unrowed())
 }
 
-/// The shape of the cycle's stream as `ledger` holds the pattern's acts.
+/// The shape of the cycle's stream as `ledger` holds the pattern's acts. A stream stands behind the acts of one
+/// round, which one session wrote, so `acts` counts one round of a pattern of two.
 fn stream_of(pattern: &Pattern, ledger: &Ledger) -> Stream {
-    let acts = pattern.steps().count() as u64;
     let lacking = unwritten(pattern, ledger);
     let written = lacking.and_then(|act| pattern.steps().position(|step| step == act));
     Stream {
-        acts,
+        acts: pattern.round_acts(),
         refilled: instants::refilled(pattern),
-        written: written.map_or(acts, |written| written as u64),
+        written: written.unwrap_or_else(|| pattern.steps().count()) as u64,
     }
 }
 
 /// The count of acknowledged acts that the record of `start` states as owed: 0 where its owner left none.
 fn owed(start: &Interrupted) -> u64 {
     start.record.as_ref().map_or(0, |record| record.owed)
+}
+
+/// The act that the ledger lacks, as [`lacking`] reads it over the round or the two rounds of the cycle's pattern.
+struct Lacks {
+    /// The acknowledged invalidation that left no row, as [`unplaced`] names it.
+    unrowed: Option<String>,
+    /// What the act binds at a recovery.
+    act: Option<Lacking>,
+    /// The key of an act of the second round whose miss no rule decides.
+    left: Option<u64>,
+}
+
+impl Lacks {
+    /// Why a cycle in which nothing fails is no pass where the key that no rule decides is among `missed`.
+    fn undecided(&self, missed: &BTreeSet<u64>) -> Option<String> {
+        let key = self.left.filter(|key| missed.contains(key))?;
+        Some(format!(
+            "key {key} missed, and the ledger lacks the act of that key in the pattern's second round: no rule \
+             of this check decides whether the recovery owed the key"
+        ))
+    }
+}
+
+/// `lacking` reads the first act that `ledger` lacks, by [`unplaced`], [`in_flight`] and [`owing`], and for a
+/// pattern of two rounds the first act that each round lacks. The first round's act binds as in a cycle of one
+/// round. The second round's binds as well where it is a fill that a recovery owes and the first round stands whole.
+/// Every other act of the second round leaves its key undecided: a miss of the key gives no pass, and where a fill
+/// of the key fails it with no regard to that act, the failure stands.
+///
+/// # Errors
+///
+/// The outer error is [`unplaced`]'s. The inner one, [`in_flight`]'s, stands behind the rules on the records.
+fn lacking(
+    dir: &Path,
+    pattern: &Pattern,
+    ledger: &Ledger,
+    interrupted: &[Interrupted],
+) -> Result<Result<Lacks, String>, String> {
+    let first = pattern.first();
+    let doubled = first != *pattern;
+    let unrowed = unplaced(dir, &first, ledger, interrupted)?;
+    let unrowed = match doubled {
+        true => unrowed.or(unplaced(dir, pattern, ledger, interrupted)?),
+        false => unrowed,
+    };
+    let of = |round: &Pattern| -> Result<Option<Lacking>, String> {
+        let flight = in_flight(round, ledger, interrupted)?;
+        let flight = flight.map(|(rows, key)| Lacking::Flight(rows, key));
+        Ok(flight.or_else(|| owing(round, ledger, interrupted).map(Lacking::Owed)))
+    };
+    let read = || -> Result<Lacks, String> {
+        let act = of(&first)?;
+        let last = if doubled { of(pattern)? } else { None };
+        let (act, left) = match (act, last) {
+            (None, Some(Lacking::Owed(_))) => (last, None),
+            (None, Some(Lacking::Flight(_, key))) => (last, Some(key)),
+            (act, Some(Lacking::Flight(_, key) | Lacking::Owed(key))) => (act, Some(key)),
+            (act, None) => (act, None),
+        };
+        Ok(Lacks { unrowed, act, left })
+    };
+    Ok(read())
 }
 
 /// The sessions whose rows bind a recovery behind `interrupted`, as [`misses`] takes them: each interrupted
@@ -4532,7 +4615,7 @@ pub(super) fn judged(
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
-    let (pattern, _) = exercise.shaped(&workload, None)?;
+    let pattern = reads.judged_by(exercise, &workload)?;
     let (last, opening) = last_open(exercise, &workload)?;
     let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
     let answered = reads.session.is_some() && reads.session != opening.session;
@@ -4709,11 +4792,8 @@ pub(super) fn judged(
         let illegible = (!reasons.is_empty()).then(|| reasons.join("; "));
         let first = |why: String| illegible.clone().unwrap_or(why);
         let ledger = held.ledger().map_err(first)?;
-        let unrowed = unplaced(dir, &pattern, ledger, &interrupted).map_err(first)?;
-        let flight = in_flight(&pattern, ledger, &interrupted).map_err(first)?;
-        let lacking = flight
-            .map(|(rows, key)| Lacking::Flight(rows, key))
-            .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
+        let lacks = lacking(dir, &pattern, ledger, &interrupted).map_err(first)?;
+        let lacks = lacks.map_err(first)?;
         // `checking` hands the ledger with one row behind each refill that the standing check's owner
         // acknowledged, as its last rows. `ruled` reads the ledger as it stood ahead of them, so that no row
         // of that check backs a refill of a pass: behind an accepted open they stand under the judged
@@ -4727,7 +4807,7 @@ pub(super) fn judged(
         passed
             .lines
             .truncate(ledger.lines.len().saturating_sub(own));
-        let read = (&passed, stream_of(&pattern, ledger), lacking);
+        let read = (&passed, stream_of(&pattern, ledger), lacks.act);
         let opens = accepted_opens(dir, base, last).map_err(first)?;
         let taken = result.clone();
         let (mut report, verdict) = ruled(
@@ -4769,7 +4849,9 @@ pub(super) fn judged(
         }
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
         // the cycle read stands ahead of it: a miss of an owed fill fails with the invalidation's key excused.
-        let (report, verdict) = match (unrowed, verdict) {
+        let recorded = reused.iter().flat_map(|reused| &reused.missed);
+        let undecided = lacks.undecided(&missed.iter().chain(recorded).copied().collect());
+        let (report, verdict) = match (lacks.unrowed.or(undecided), verdict) {
             (Some(why), Ok(result)) if result["ok"].as_bool() == Some(true) => {
                 let mut report = report;
                 (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
@@ -5824,8 +5906,12 @@ pub(crate) fn checking<C: Call>(
     let publisher: commands::Publish<'_> = &mut hold;
     let mut kept = None;
     let mut marked = None;
-    let seam = commands::Seam::keeping(publisher, &mut kept).stating(&mut marked);
+    let mut used = None;
+    let seam = commands::Seam::keeping(publisher, &mut kept)
+        .stating(&mut marked)
+        .using(&mut used);
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, seam);
+    reads.borrow_mut().pattern = used;
     if unended_fill.get() {
         return 2;
     }

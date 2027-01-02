@@ -222,6 +222,14 @@ a version that no invalidation in the ledger asked for. Reason: that
 block shows that the ledger lacks an act, and the act can have removed
 the very key whose miss was counted from the ledger's rows.
 
+**The second round.** Behind a changed generation the cell's check judges
+a returned and a control host by the former round's acts with a round of
+higher versions behind them, and the crash check takes that same
+pattern, as the cell's check held the ledger to it under the ledger's
+lock. Reason: judged by the first round alone, every act of the second
+session read as a later command's row, so a low number left out no act
+of it, and a cycle that lost its last fill passed.
+
 One case that a credited statement cites asks for less:
 `a_fill_with_no_instant_ends_behind_owed_acts_and_the_check_behind_the_kill_judges_each_miss`.
 With the number set to zero, its planted miss at start 2 asked exit 0, a
@@ -310,6 +318,10 @@ do not read are a record that stands.
   nothing, served until the refill was durable and died. A refill is no
   act of the pattern, so the number of start 2 leaves no act out. A start
   that left no record states no number.
+- The act of the second round that has no row in the ledger is judged by
+  fewer rules than in a first round. A miss of its key fails where the act
+  is a fill that the recovery owes and the first round stands whole. In
+  every other form the miss gives no pass.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
   `pass`, so this check would read each of their cycles as no result,

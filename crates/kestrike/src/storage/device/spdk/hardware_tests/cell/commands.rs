@@ -101,6 +101,7 @@ pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
     marked: Option<&'p mut Option<super::boundary::Record>>,
+    used: Option<&'p mut Option<Pattern>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
@@ -109,6 +110,7 @@ impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
             publisher,
             kept: None,
             marked: None,
+            used: None,
         }
     }
 }
@@ -125,6 +127,18 @@ impl<'p> Seam<'p> {
             publisher: Some(publisher),
             kept: Some(kept),
             marked: None,
+            used: None,
+        }
+    }
+
+    /// `using` has `checked` leave in `used` the pattern that it judges the cycle by, as soon as it has held the ledger
+    /// to it under the ledger's lock, whichever way it ends from there: the round of a returned or a control host
+    /// behind the former round's rows, and the pattern of a successor above its peer's versions.
+    #[cfg(test)]
+    pub(crate) fn using(self, used: &'p mut Option<Pattern>) -> Self {
+        Self {
+            used: Some(used),
+            ..self
         }
     }
 
@@ -3943,6 +3957,7 @@ pub(crate) fn checked<'p, C: Call>(
         publisher,
         kept,
         marked: stated,
+        used,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -4016,6 +4031,9 @@ pub(crate) fn checked<'p, C: Call>(
         };
     if let Some(why) = strayed {
         return failed(&why);
+    }
+    if let Some(used) = used {
+        *used = Some(pattern.clone());
     }
     if let Err(reason) = super::replace::witnessed(exercise, last, &pattern, &ledger) {
         return usage(&reason);
