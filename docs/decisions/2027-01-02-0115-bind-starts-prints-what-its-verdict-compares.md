@@ -35,8 +35,8 @@ one.
 of `docs/runbooks/failover/RB-bind-volume.md` on the series of starts and
 its rule lists runs of the word with their spans and their window in whole
 milliseconds. Those numbers are what the earlier print gives: each is the
-value cut to a whole millisecond. This entry makes none of those runs
-again and changes no line of the runbook. A run of the present build
+value cut to a whole millisecond, and the runbook says so beside them.
+This entry makes none of those runs again. A run of the present build
 prints a part of a millisecond wherever the span or the window holds one,
 so its lines can differ in form from the lines listed there.
 

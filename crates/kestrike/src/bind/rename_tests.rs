@@ -194,8 +194,9 @@ impl Kernel for Reuse<'_> {
         }
     }
 
-    /// Each command of the batch is applied before this call returns and none runs behind it, so no write
-    /// outlives the call: the run drops the file and is [`run`](Self::run)'s.
+    /// Each write that this call makes is made before it returns, and none goes on behind it or behind
+    /// the caller's end; a command that is turned down ends the batch with the rest not made. So no
+    /// write outlives the call: the run drops the file and is [`run`](Self::run)'s.
     fn run_holding(
         &self,
         program: &str,

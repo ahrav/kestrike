@@ -56,8 +56,13 @@ opens stands above them. A host of the library that starts with a closed
 standard stream would.
 
 Limits: the refused file is not moved to a higher number; the caller
-opens it there. The start lets the program inherit the file across its
-exec and no more: a program may close it. The refusal of a file at
+opens it there. The start hands the file to the program at its exec and
+holds no program to it: a program that closed the file would run on
+without it. The program that writes a replay's routes has to keep the
+file until it has exited, as the entry of 2026-12-24 on the route-step
+lock and the entry of 2026-12-26 on the drop of a listing run in
+`docs/DECISIONS.md` ask and the trait's doc of `run_holding` states, and
+a replay starts no other program through this start. The refusal of a file at
 descriptor 0, 1 or 2 is a run's error to `Binder::restore_net` and takes
 the path of every such error: a lookup of the device and, where the
 device was renamed meanwhile, a second round of link and address

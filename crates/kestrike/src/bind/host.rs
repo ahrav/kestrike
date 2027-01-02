@@ -1261,10 +1261,13 @@ impl SysfsKernel {
     /// Starts `program` as [`spawn`](Self::spawn) does, with the open file
     /// `held` inherited by the program: the program's process has a
     /// descriptor of that file across its exec, at the number the caller's
-    /// descriptor has, and the program may close it. No other process the
-    /// caller starts takes one: the caller's own descriptor keeps its
-    /// close-on-exec flag, which the forked child clears in its own table
-    /// alone.
+    /// descriptor has. The start hands the file over at the exec and holds
+    /// no program to it. The program that writes a replay's routes has to
+    /// keep the file until it has exited, as [`Kernel::run_holding`]
+    /// states, and a replay starts no other program through this start. No
+    /// other process the caller starts takes the file where the caller's
+    /// own descriptor carries its close-on-exec flag, which the forked
+    /// child clears in its own table alone.
     ///
     /// `held` stands at descriptor 3 or above. The forked child puts the
     /// program's three standard streams at descriptors 0, 1 and 2 ahead of
