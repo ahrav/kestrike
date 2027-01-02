@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-child-s-table-holds-the-read-end-of-its-inbox-pipe",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/bind/supervise/child.rs",
+    "function": "launch"
+  },
+  "defect": "A launch makes an inbox pipe beside the child's status pipe and leaves that pipe's read end open across the exec, so the child's descriptor table holds one descriptor of its supervisor more than the record's sentence states, and the case's process holds that pipe's write end beside its one descriptor on the status pipe.",
+  "property": {
+    "text": "a child's descriptor table holds its three standard streams and the status pipe's write end, beside what the case's process held open across an exec ahead of the supervision, and the case's process holds one descriptor on that pipe, its read end",
+    "place": "obligation",
+    "pointer": "a-supervisor-restarts-a-killed-child"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case bind::supervise::tests::a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor plays that input: it reads the child's whole table and the case's process's descriptors on both pipes. The record a-nomination-reaches-the-running-child-by-the-supervisor-s-pipe cites it for what the inbox pipe promises, and the record this row points at cites it no more."
+}

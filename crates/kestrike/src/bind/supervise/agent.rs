@@ -27,12 +27,12 @@
 //!   sealed report, the seal's refusal and the time of the agent's next work (DUE-TURN) alone: it delivers
 //!   no heartbeat, probe, message or repair demand,
 //!   and the agent writes no ownership, durability or fencing state.
-//!   NOT KEPT for one output since the inbox pipe: the shell reads a turn's messages for the local
-//!   processes as well, and it writes each to the inbox pipe of the running child of its volume
-//!   (MESSAGES-TO-THE-RUNNING-CHILD of `shell`). The case
-//!   `a_nomination_the_agent_gave_back_reaches_the_inbox_of_the_running_child_by_the_supervisor_s_pipe`
-//!   holds it. An agent that hears no other host keeps no nomination and no peer read time, so its turns
-//!   give back no message of its own: the delivery carries what an agent with a sync gives.
+//!   NOT KEPT on the input that
+//!   `bind::supervise::tests::a_nomination_the_agent_gave_back_reaches_the_inbox_of_the_running_child_by_the_supervisor_s_pipe`
+//!   plays. The shell reads a turn's messages for the local processes as well, and it writes each to the
+//!   inbox pipe of the running child of its volume (MESSAGES-TO-THE-RUNNING-CHILD of `shell`). An agent
+//!   that hears no other host keeps no nomination and no peer read time, so its turns give back no message
+//!   of its own: the delivery carries what an agent with a sync gives.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
 //!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
 //!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a

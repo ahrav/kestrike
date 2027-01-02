@@ -110,10 +110,10 @@
 //! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
 //! end.
-//! NOT KEPT for one source since the inbox pipe: the link's inbox takes each message that the run's
-//! supervisor wrote to the run's inbox pipe, which the relay puts there, and no other message. The library's
-//! case `a_message_sent_to_the_inbox_pipe_reaches_the_link_s_inbox_in_the_order_of_the_writes_by_the_pipe_s_road`
-//! holds the delivery.
+//! NOT KEPT on the input that
+//! `bind::supervise::frames::tests::a_message_sent_to_the_inbox_pipe_reaches_the_link_s_inbox_in_the_order_of_the_writes_by_the_pipe_s_road`
+//! plays. The link's inbox takes each message that the run's supervisor wrote to the run's inbox pipe, which
+//! the relay puts there, and no other message.
 //! No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from
 //! this run's standard output, and reads this run's status against the table of `exits` (`exits::exited`).

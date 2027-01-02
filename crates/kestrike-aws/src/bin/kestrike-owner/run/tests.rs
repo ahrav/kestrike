@@ -498,10 +498,10 @@ fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
 /// open descriptor. The write end of a status pipe is taken: the run goes on to its configuration, whose
 /// refusal is then its line, it writes no frame, and its own descriptor on the pipe is closed by its
 /// return, so the pipe reads closed once the case has dropped its end.
-/// NOT KEPT for the first line of one run since the inbox pipe: a run that is named a status pipe and no
-/// inbox pipe says so in one line ahead of that refusal, which is then its second line. The case
-/// `a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name` holds that
-/// line for a status pipe alone and its absence for both pipes.
+/// NOT KEPT on the input that
+/// `run::tests::a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name`
+/// plays. A run that is named a status pipe and no inbox pipe says so in one line ahead of that refusal,
+/// which is then its second line.
 /// A run that judged no descriptor
 /// would load the configuration under a number that names nothing, and one that refused every descriptor
 /// could not be supervised.

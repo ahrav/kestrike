@@ -29,10 +29,10 @@
 //!   Both ends are made close-on-exec, as each descriptor the shell opens is, so a child takes the write
 //!   end and no other descriptor of its supervisor: its table holds its three standard streams and that
 //!   end.
-//!   NOT KEPT by one descriptor since the inbox pipe: the child takes the read end of its inbox pipe as
-//!   well (INBOX-END-TO-THE-CHILD), so its table holds its three standard streams and those two ends. The
-//!   case `a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor` reads that
-//!   table whole. The shell's
+//!   NOT KEPT on the input that
+//!   `bind::supervise::tests::a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor`
+//!   plays. The child takes the read end of its inbox pipe as well (INBOX-END-TO-THE-CHILD), so its table
+//!   holds its three standard streams and those two ends. The shell's
 //!   own copy of the write end closes behind the spawn, made or failed, so the read end reads closed once
 //!   the child and every process it gave the end to have ended.
 //! - INBOX-END-TO-THE-CHILD: a launch makes the child's inbox pipe by the same call and has the hook leave

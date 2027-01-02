@@ -3431,13 +3431,13 @@ fn access(process: &str, number: RawFd) -> libc::c_int {
 /// is a pipe's write end in the child, and this process holds one descriptor on the same pipe, its read
 /// end. A launch that made the pipe without close-on-exec would show the read end in the child's table, and
 /// one that kept its own copy of the write end would hold two descriptors on the pipe.
-/// NOT KEPT by one descriptor on each side since the inbox pipe (INBOX-END-TO-THE-CHILD): the child's table
-/// holds the read end of its inbox pipe as well, under the number its environment names, and this process
-/// holds one descriptor on that pipe, its write end. This case,
-/// `a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor`, reads both tables
-/// and holds each of the two numbers to a pipe of its own, in its direction on each side: a launch that
-/// left a third descriptor of the supervisor in the child's table, or kept a second one of its own on
-/// either pipe, fails it.
+/// NOT KEPT on the input that
+/// `bind::supervise::tests::a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor`
+/// plays. That case is this one. The child's table holds the read end of its inbox pipe as well
+/// (INBOX-END-TO-THE-CHILD), under the number its environment names, and this process holds one descriptor
+/// on that pipe, its write end. The case reads both tables and holds each of the two numbers to a pipe of
+/// its own, in its direction on each side: a launch that left a third descriptor of the supervisor in the
+/// child's table, or kept a second one of its own on either pipe, fails it.
 #[test]
 fn a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor() {
     exact_child::run(
