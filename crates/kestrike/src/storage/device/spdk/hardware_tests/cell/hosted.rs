@@ -723,7 +723,11 @@ pub(crate) fn provider_now() -> impl Fn() -> Option<(u64, u64)> {
     }
 }
 
-type Now<'n> = &'n dyn Fn() -> Option<(u64, u64)>;
+/// The earliest and the latest bound of one trusted reading of the provider, in nanoseconds; none for a reading that
+/// was not trusted.
+type Bounds = Option<(u64, u64)>;
+
+type Now<'n> = &'n dyn Fn() -> Bounds;
 
 /// What the lifetime record `cell-lifetime.<ordinal>` states of the key's last acknowledged fill: the end of its
 /// life by the run's clock, between the earliest bound of the fill's reading ahead of the act and the latest
@@ -1061,7 +1065,7 @@ struct Watch {
     rewritten: bool,
     /// The lifetime key's first read: the provider's reading ahead of the request and behind the reply, and what
     /// the read found.
-    lived: Option<(Option<(u64, u64)>, Option<(u64, u64)>, &'static str)>,
+    lived: Option<(Bounds, Bounds, &'static str)>,
 }
 
 struct Watched<'w, C> {
