@@ -4041,12 +4041,6 @@ impl<'m> PutCore<'m> {
                 if self.room_least == 0 {
                     continue;
                 }
-                if first_holds == Some(true) {
-                    self.room_again = true;
-                    continue;
-                }
-                #[cfg(test)]
-                PROGRESS_VISITS.with(|total| total.set(total.get() + 1));
                 let claim = requests
                     .live_put(slot)
                     .and_then(|(_, put)| match &put.stage {
@@ -4055,6 +4049,16 @@ impl<'m> PutCore<'m> {
                         }
                         _ => None,
                     });
+                if first_holds == Some(true) {
+                    // `room_waiting` names the longest wait also while the hold passes its upload over.
+                    if let Some((_, began)) = claim {
+                        self.room_began_us = self.room_began_us.min(began);
+                    }
+                    self.room_again = true;
+                    continue;
+                }
+                #[cfg(test)]
+                PROGRESS_VISITS.with(|total| total.set(total.get() + 1));
                 let Some((units, began)) = claim else {
                     continue;
                 };

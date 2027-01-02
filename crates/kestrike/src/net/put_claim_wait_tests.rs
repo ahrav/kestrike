@@ -4,6 +4,7 @@
 //! while its reply remains pending.
 
 use super::frame::{Kind, Status};
+use super::geometry::FRAGMENT_LEN;
 use super::owner::{DrainStage, OwnerConfig};
 use super::owner_drain_tests::{commits, fenced};
 use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
@@ -17,11 +18,12 @@ use super::put_waiter_bound_tests::settle;
 use super::upload::UploadOutcome;
 use crate::failover::records::{Layout, Suffix};
 use crate::storage::checkpoint::SuffixLimits;
+use crate::storage::owner_fixture::{Shape, sequence_storage_for_puts};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
-    CacheVersion, ExtentReservation, IO_UNIT, ReserveError, SuffixShort, WorkBudget,
+    CacheVersion, ExtentReservation, IO_UNIT, ReserveError, Storage, SuffixShort, WorkBudget,
 };
 
 type Lane = Client<Shared, MemLog>;
@@ -1117,6 +1119,15 @@ type Pins<'s> = Vec<ExtentReservation<'s, TestPlatform>>;
 
 fn full_table(config: OwnerConfig, removed: bool, body: impl FnOnce(Scene<'_, '_>, Pins<'_>)) {
     let storage = crate::storage::owner_fixture::storage_for_puts(8, config.put.puts);
+    full_table_over(storage, config, removed, body);
+}
+
+fn full_table_over(
+    storage: Storage<TestPlatform>,
+    config: OwnerConfig,
+    removed: bool,
+    body: impl FnOnce(Scene<'_, '_>, Pins<'_>),
+) {
     scene_over(storage, config, &PRINCIPALS, |mut scene| {
         scene.audit = Some(Box::new(|owner| {
             if let Err(defect) = owner.check_marked_waiters() {
@@ -1455,6 +1466,137 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         );
         drop(pins);
     });
+}
+
+/// Three uploads wait under a span of 4,000 us. The first waits for a run of units since 10,000 us and is past half of
+/// its span. The other two, in the order in which they began, wait for a slot, each since its time in `since_us`.
+/// `body` runs as a slot has come back, ahead of the poll that sees it.
+fn behind_a_hold_as_a_slot_comes_back(since_us: [u64; 2], body: impl FnOnce(&mut Scene<'_, '_>)) {
+    const HOLES: usize = 8;
+    let shape = Shape {
+        units: 512,
+        slots: 32,
+    };
+    let storage = sequence_storage_for_puts(33 * FRAGMENT_LEN as usize, shape, (8, 4, 4));
+    full_table_over(storage, four_puts(4_000), true, |mut scene, mut pins| {
+        let storage = scene.storage;
+        let claim = |bytes| storage.reserve(Some(0), Some(bytes), &mut WorkBudget::new(1 << 20));
+        let direct = |bytes| claim(bytes).expect("premise: a slot and its units are free");
+        // The pins claimed last lie beside the free run, so each wall lands behind its hole.
+        for pin in pins.drain(pins.len() - 2 * HOLES..) {
+            pin.cancel().unwrap();
+        }
+        let cut = [(); HOLES].map(|()| (direct(58 * IO_UNIT - 2048), direct(1_000)));
+        let walls = cut.map(|(hole, wall)| {
+            hole.cancel().unwrap();
+            wall
+        });
+        assert_eq!(
+            storage.domain_report().map(|domain| domain.longest_run),
+            Some(58),
+            "premise: no free run holds 60 units"
+        );
+        // With an object left to visit and none to evict, maintenance would rest and end the hold.
+        let emptied = (scene.owner).invalidate(&key(1), 4, &mut WorkBudget::new(1 << 12));
+        assert!(
+            emptied.is_ok_and(|done| done.removed.is_some()),
+            "premise: the volume holds no object"
+        );
+        let uploads = [(1, 1, 11), (0, 1, 12), (1, 2, 13)].map(|(peer, slot, name)| {
+            let at = request(slot, 1);
+            (peer, at, name, scene.begin(peer, at, name))
+        });
+        let prepare_at = |scene: &mut Scene<'_, '_>, now_us, upload, bytes| {
+            let (peer, at, name, serial) = upload;
+            assert!(scene.turn * 100 <= now_us, "premise: {} turns", scene.turn);
+            while scene.turn * 100 < now_us {
+                scene.polls(1);
+            }
+            let shape = prepare(serial, bytes, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, shape);
+            scene.inject(peer, &header);
+            scene.polls(2);
+            let report = scene.owner.put_report();
+            (report.room_waiters, report.run_waiters)
+        };
+        assert_eq!(
+            prepare_at(&mut scene, 10_000, uploads[0], 60 * IO_UNIT as u32 - 2048),
+            (0, 1),
+            "premise: with a slot free, the first upload finds no run of 60 units and waits for one"
+        );
+        let mut filled: Vec<_> = std::iter::from_fn(|| claim(0).ok()).collect();
+        let mut later = [(since_us[0], uploads[1]), (since_us[1], uploads[2])];
+        later.sort_unstable();
+        assert_eq!(
+            later.map(|(now_us, upload)| prepare_at(&mut scene, now_us, upload, 0)),
+            [(1, 2), (2, 3)],
+            "premise: the later two find no slot and wait for one"
+        );
+        while scene.turn * 100 < 12_100 {
+            scene.polls(1);
+        }
+        filled.pop().expect("a slot").cancel().unwrap();
+        body(&mut scene);
+        drop((pins, walls, filled));
+    });
+}
+
+fn line(scene: &Scene<'_, '_>) -> String {
+    let wait = crate::host::serve::fills_wait(&scene.owner);
+    wait.expect("what the fills wait for").to_string()
+}
+
+/// The poll at turn `n` reads the clock at `n * 100` us, and an upload waits since the poll that takes its PREPARE. So
+/// one of the two that wait for a slot has waited since poll 105, at 10,500 us, and the other since poll 108, at
+/// 10,800 us. The line names the longest wait, 10,500 us, whichever of the two began first.
+#[test]
+fn the_line_on_waiting_uploads_names_the_longest_wait_while_the_first_waiter_holds_the_later_ones()
+{
+    for since_us in [[10_500, 10_800], [10_800, 10_500]] {
+        behind_a_hold_as_a_slot_comes_back(since_us, |scene| {
+            let lines = [(); 3].map(|()| {
+                scene.polls(1);
+                line(scene)
+            });
+            assert_eq!(
+                lines,
+                ["fills: 2 uploads wait for room behind a removal that waits for the certified end, the first \
+                  since 10500 us"; 3],
+                "{since_us:?}: the wrong forms leave the time unset for the uploads that the hold passes over, or \
+                 take it from the first of them alone"
+            );
+            assert_eq!(
+                (answers(scene, 0), answers(scene, 1)),
+                (vec![], vec![]),
+                "{since_us:?}: the hold stands, so no upload takes the slot"
+            );
+        });
+    }
+}
+
+/// The upload that began first of the two takes the slot, and the line names the time of the one that waits on.
+#[test]
+fn the_line_on_waiting_uploads_names_the_one_that_waits_on_once_the_first_waiter_s_hold_has_ended()
+{
+    for (since_us, waits_on) in [([10_500, 10_800], 10_800), ([10_800, 10_500], 10_500)] {
+        behind_a_hold_as_a_slot_comes_back(since_us, |scene| {
+            scene.polls(1);
+            scene.owner.put_window_rests(true);
+            scene.polls(1);
+            assert_eq!(
+                (line(scene), answers(scene, 0), answers(scene, 1)),
+                (
+                    format!(
+                        "fills: 1 uploads wait for room behind a removal that waits for the certified end, the \
+                         first since {waits_on} us"
+                    ),
+                    vec![(Kind::PutReady, None)],
+                    vec![]
+                ),
+                "{since_us:?}"
+            );
+        });
+    }
 }
 
 #[test]
