@@ -8157,9 +8157,13 @@ What the model does not say of a boot's change:
   function, and no run of this repository shows it; the row
   LEFT-FUNCTION-STATE of `docs/storage-assumptions.md` states it.
 - A function leaves only while no call names its address, and once under one
-  record of this boot that names the address. A function that leaves under
-  a call meets the marks that the bind and the release compare ahead of
-  their writes, which are no step of this model.
+  record of this boot that names the address. NOT KEPT by the model in its
+  second half: `depart` guards by the address, so one function can leave at
+  each address that the record names, and both functions of one record can
+  be gone. The search covers those states, each property holds in them, and
+  `binder-reach-unlink-with-both-functions-gone` reaches one. A function
+  that leaves under a call meets the marks that the bind and the release
+  compare ahead of their writes, which are no step of this model.
 - A device stands at the one address of its kind, and one of two devices
   stands there. A device that stands at another address behind a reboot,
   which a bind over an earlier record takes by its serial, and a third
