@@ -157,12 +157,16 @@ struct Walk {
     waits: Vec<Option<u32>>,
     refused: Option<(Host, u64)>,
     fell: Vec<Option<u64>>,
-    /// Each nomination that [`Walk::attempt`] takes: the time, the nominating host, and whether its agent took a heartbeat
-    /// of the owner and the sync in that turn and read the owner's host as declared unhealthy.
+    /// Each nomination that [`Walk::attempt`] takes: the time, the nominating host, and whether that turn's mail of
+    /// its agent held a heartbeat of the owner, the turn refused none but heartbeats of hosts that the agent does not
+    /// track, and its detector then read the owner's host as declared unhealthy. The walk does not read which
+    /// heartbeat the detector admitted.
     nominated: Vec<(u64, Host, bool)>,
     /// Each nomination that an agent sends, whatever it names: the time, the agent's host and the target it names.
     sent: Vec<(u64, Host, Target)>,
-    /// Each target that an agent's sync takes in place of its last: the turn, the agent's host and the target.
+    /// Each target that an agent's sync takes in place of its last: the turn, the agent's host and the target. A sync
+    /// counts as taken where the turn refused none and the agent's detector then tracks the hosts that the record
+    /// names beside its own, and no other.
     synced: Vec<(u64, Host, Target)>,
     /// Each heartbeat of the owner to the standby its record names: the time it left, which it is, and its health bit.
     beats: Vec<(u64, Beat, bool)>,
@@ -365,8 +369,13 @@ impl Walk {
             // sync and each heartbeat of a tracked host.
             let untracked = WatchRefusal::Beat(BeatError::Sender);
             let took = out.refused.iter().all(|refusal| *refusal == untracked);
+            // A sync that the agent applied leaves its detector tracking each other host that the record names.
+            let named =
+                |of: Host| of != own && (records[0].owner == of || records[0].standby == Some(of));
+            let mut others = (1..=HOSTS).map(host);
+            let applied = others.all(|of| agent.watch().liveness(of).is_some() == named(of));
             let last = self.synced.iter().rfind(|&&(_, by, _)| by == own);
-            if took && last.is_none_or(|&(.., read)| read != target) {
+            if took && applied && last.is_none_or(|&(.., read)| read != target) {
                 self.synced.push((now, own, target));
             }
             let declared = matches!(
@@ -547,8 +556,8 @@ fn one_move(load_us: u64) -> Moved1 {
 }
 
 /// The agent of `moved.from`, which starts from `start` on and never serves, turns its host unhealthy at the eleventh
-/// start. `moved.to` nominates 3 to 10 windows behind that, in a turn in which its own detector took a heartbeat of the
-/// owner and reads the declared fall, and then takes over.
+/// start. `moved.to` nominates 3 to 10 windows behind that, in a turn whose mail held a heartbeat of the owner and
+/// behind which its own detector reads the declared fall, and then takes over.
 fn declared(walk: &Walk, start: u64, moved: Move) {
     let fall = start_at(start, 11);
     assert_eq!(fall, start + 68 * S);
@@ -559,7 +568,7 @@ fn declared(walk: &Walk, start: u64, moved: Move) {
     assert_eq!(by, moved.to);
     assert!(
         heard,
-        "the first nomination follows an admitted heartbeat of the owner and its declared fall"
+        "the first nomination follows a heartbeat of the owner in the turn's mail and the owner's declared fall"
     );
     let windows = fall + 3 * WINDOW..=fall + 10 * WINDOW;
     assert!(windows.contains(&nominated), "nominated at {nominated}");
@@ -1015,13 +1024,19 @@ fn new_loop(unread: bool) -> NewLoop {
         assert_eq!(named, (protected, first, Some(third)), "at {at}");
         let shows = (shown(walk, &survey, third), anybody_serves(&survey));
         assert_eq!(shows, (WAITS, false), "at {at}");
-        // The loop dates a wait by an entry that the record names and that reads its device (WAITS-SEEN).
+        // The loop dates a wait by an entry that the record names and that does not read its device detached
+        // (WAITS-SEEN). A readiness that the entry leaves unobserved passes, and the wait that the product builds from
+        // the records leaves it so.
         let wait = stated(walk, &survey, third).unwrap();
         let dated = (wait.named, wait.readiness == Some(Readiness::Detached));
         assert_eq!(dated, (Some(true), false), "at {at}");
         assert_eq!(pinned(walk), [pair], "at {at}");
     }
-    assert!(walk.served.iter().all(|&(at, _)| at < end - HOUR));
+    let taken = walk.moves[1].at;
+    let later: Vec<_> = (walk.served.iter())
+        .filter(|&&(at, _)| at > taken)
+        .collect();
+    assert!(later.is_empty(), "taken over at {taken}: {later:?}");
     NewLoop {
         back,
         named_us,
@@ -1043,8 +1058,10 @@ fn new_loop(unread: bool) -> NewLoop {
 ///
 /// A new loop holds no count and names `third`. The heartbeats of `first` read healthy under that mark (HOST-HEALTH in
 /// `host::agent`), `third` takes each of them in, and it sends no nomination, to whatever volume, shard or target. The
-/// same walk with the mark unread in its last tick reads the same up to that tick, in each nomination sent and each
-/// heartbeat of `first`, and in that tick `third` nominates.
+/// same walk with the mark unread in its last tick reads the same up to that tick in what the case compares: the moves,
+/// the tick that names `third`, each nomination sent by its time, its sender and its target, and each heartbeat of
+/// `first` to the standby that its record then names, by its time, boot, sequence and health bit. In that tick `third`
+/// nominates.
 ///
 /// Two readings rest on the run alone: the 59 minutes, and one tick as enough for that nomination. One heartbeat a
 /// window is the agent's own cadence (`host::agent`), and the case reads that it holds between these two hosts.
@@ -1086,7 +1103,12 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(pinned(&walk), [pair], "at {at}");
     }
     assert_eq!(walk.moves, moves);
-    assert!(walk.served.iter().all(|&(at, _)| at < last_us));
+    // No agent seals a report with a served tenure on a turn behind the takeover's write.
+    let taken = moves[1].at;
+    let later: Vec<_> = (walk.served.iter())
+        .filter(|&&(at, _)| at > taken)
+        .collect();
+    assert!(later.is_empty(), "taken over at {taken}: {later:?}");
 
     /// Sets the loop's count of moves back on this thread, where the control fails as well.
     struct Counting;
@@ -1145,6 +1167,10 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let each = windows.map(|window| (window, true));
     let healthy = beats.iter().map(|&(window, _, healthy)| (window, healthy));
     assert_eq!(Vec::from_iter(healthy), Vec::from_iter(each));
+    // One boot sends every heartbeat of the interval and its sequences rise, so each pair names one send.
+    let sends: Vec<Beat> = beats.iter().map(|&(_, beat, _)| beat).collect();
+    let rises = |pair: &[Beat]| pair[0].0 == pair[1].0 && pair[0].1 < pair[1].1;
+    assert_eq!(sends.windows(2).find(|pair| !rises(pair)), None);
     let acks: Vec<(u64, Beat)> = (marked.back.walk.acks.iter())
         .filter(|&&(at, _)| (marked.named_us + WINDOW..end + WINDOW).contains(&at))
         .map(|&(at, beat)| (at / WINDOW, beat))
