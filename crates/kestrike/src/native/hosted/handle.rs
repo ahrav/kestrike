@@ -365,7 +365,7 @@ pub struct Counters {
     pub refusals: Option<AdmissionRefusals>,
     /// Entries that hold something at this call, each once: lent, or holding a request, its unread completion, a taken completion not yet dropped, or what a request left to return. An entry outside the count is not thereby free: one that retired at its last generation, and one a proven stop discharged with its buffer gone, take no further request. A count, at the width the contract gives every count.
     ///
-    /// An entry can stay counted for what its request left to return behind that request's read or cancelled ticket and its dropped completion: `docs/agents/hosted-client.md` states when, under "An ended request can keep its entry".
+    /// An entry can stay counted for what its request left to return behind that request's read or cancelled ticket and its dropped completion, as `docs/agents/hosted-client.md` says under "An ended request can keep its entry".
     pub entries_in_use: u64,
     /// The lends, puts and submits refused `Busy`, and no rekey.
     pub busy: u64,

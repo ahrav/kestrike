@@ -813,8 +813,8 @@ typedef struct kestrike_stop_report {
  * not thereby free: one whose tickets are spent, and one a stop that gave
  * its outcome discharged with its buffer gone, take no further request.
  * What a request left to return can keep an entry in the first count
- * behind its released completion: `docs/agents/hosted-client.md` states
- * when, under "An ended request can keep its entry".
+ * behind its released completion, as `docs/agents/hosted-client.md`
+ * says under "An ended request can keep its entry".
  * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished

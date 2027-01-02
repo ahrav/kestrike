@@ -1,20 +1,23 @@
-//! A get that the client ended keeps its entry of the completion table while its first CANCEL is due. The runtime's body runs on the case's own thread over the simulated link, and the runtime's clock is the lock's script of it, one round of 100 microseconds a turn, so no thread and no clock of the host decide the case. The transport is the link's end behind a wrapper of the case's own, which takes every frame of a turn's sends, one frame or none, as the scene says, and writes down each GET and each CANCEL frame that a send call was offered: its request number, its key, its status and whether the link took it.
+//! A get that the client ended keeps its entry of the completion table while its first CANCEL is due, and behind each CANCEL that the transport takes exactly that get's entry is free. Each round starts a runtime whose polling thread runs the runtime's body over the simulated link, and the whole scene runs on that thread, between two turns. The runtime's clock there is the lock's script of it, one round of 100 microseconds a turn, so no thread and no clock of the host decide a reading of the scene. The case's own thread waits for the scene's last step and then reads the runtime's public stop. The transport is the link's end behind a wrapper of the case's own, which takes every frame of a turn's sends, one frame or none, as the scene says, and writes down each GET and each CANCEL frame that a send call was offered: its request number, its key, its status and whether the link took it.
 //!
 //! One scene runs in two rounds under an owner that takes no turn once the session is active. In the first the link takes each get's first GET frame ahead of every ending, and the transport takes no frame from there. In the second the transport takes no frame from ahead of the submit, so no GET frame of the four leaves the client. Four gets fill the table's four entries and the session's four request slots. One is cancelled, one has a deadline of 300 ms, and two have the longest deadline, one second: in the first round the engine's own wait ends those two 693 ms behind their first GET frame, and in the second, where no ladder runs for a get whose first GET frame was not taken, their deadline does.
 //!
-//! With every ticket read or cancelled and every completion dropped, the table counts four entries in use at each turn until the clock has passed the longest deadline, the link has taken no CANCEL, and a fifth get is refused `Busy`. The transport then takes one frame a turn: behind each turn the count is four less the CANCEL frames the link took, and each such frame bears the request number and the key of one get of the scene and the status of that get's ending, each get once.
+//! With every ticket read or cancelled and every completion dropped, the table counts four entries in use at each turn until the clock has passed the longest deadline, the link has taken no CANCEL, and a fifth get is refused `Busy`. The transport then takes one frame a turn, and the link takes the four CANCELs within [`DRAIN_TURNS`] turns. Behind each of those turns the count is four less the CANCEL frames the link took, each such frame bears the request number and the key of one get of the scene and the status of that get's ending, each get once, and the entries a get finds free are the entries of exactly the gets whose CANCEL the link took. The case reads the free entries by probes: gets submitted until one is refused `Busy`, whose tickets name the entries they took, each cancelled ahead of the next turn, while it still waits in its entry, so no probe reaches the driver. Behind the fourth CANCEL the transport takes every frame again, and one turn more offers it no CANCEL. The round ends with the runtime's stop, whose report reads `Stopped`.
 //!
-//! The expected values are worked by hand. A get that the engine's wait or its deadline ended counts under `timed_out` and sends its CANCEL with status 17, and one that a cancel ended counts under `cancelled` and sends status 18: three and one in each round. A get that the wait ended for want of an answer reads `Failed` with status 19, and one that its deadline ended reads `Expired` with no status.
+//! The expected values are worked by hand. A get that the engine's wait or its deadline ended counts under `timed_out` and sends its CANCEL with status 17, and one that a cancel ended counts under `cancelled` and sends status 18: three and one in each round. A get that the wait ended for want of an answer reads `Failed` with status 19, and one that its deadline ended reads `Expired` with no status. Four CANCELs at one frame a turn leave in four turns where each turn's one frame is a CANCEL.
 //!
-//! The case rejects an engine that retires a decided get while its CANCEL is still due, and, by its second round alone, one that does so for a get of which no GET frame left the client. It rejects a turn that drops a cancel, whose get then ends by the wait and counts four under `timed_out`, and a CANCEL that bears another get's request number or key.
+//! The case rejects an engine that retires a decided get while its CANCEL is still due, and, by its second round alone, one that does so for a get of which no GET frame left the client. It rejects a turn that drops a cancel, whose get then ends by the wait and counts four under `timed_out`, and a CANCEL that bears another get's request number or key. By its read of the free entries it rejects a turn that reports a retirement under the key of another start, which frees the entry of a get whose CANCEL is still due. By its quiet turn it rejects a CANCEL that is offered again behind its take, and by the phase's bound a drain that leaves a due CANCEL unoffered.
 
 use std::cell::{Cell, RefCell};
+use std::sync::mpsc;
 use std::task::Poll;
+use std::thread;
 
 use super::super::handle::{Handle, Shell, Taken, Ticket};
 use super::super::lock::SIMULATED_US;
-use super::super::runtime::{OnLoan, Parts, serve};
-use super::{SEED, link_config, one_row};
+use super::super::runtime::{OnLoan, Parts, serve, spawn};
+use super::{Gate, SEED, link_config, one_row, stop_returned};
+use crate::native::bringup::{ReleaseReport, ReleaseStage};
 use crate::net::driver::{Outcome, Refusal};
 use crate::net::driver_tests::{Linked, linked};
 use crate::net::rules::{Message, frames_of};
@@ -28,8 +31,14 @@ const GETS: usize = 4;
 /// One round of simulated time, in microseconds.
 const ROUND_US: u64 = 100;
 
-/// The turns a round ends within: two seconds of simulated time. A round that stands longer fails here, so no clock of the host bounds it.
+/// The turns a round's scene ends within: two seconds of simulated time. A scene that stands longer fails here, so no clock of the host bounds it.
 const TURNS: u64 = 20_000;
+
+/// The turns within which the link takes the four CANCELs once the transport takes one frame a turn: twice the four turns that four CANCELs take where each turn's one frame is a CANCEL, so four turns whose frame is another stand inside the bound.
+const DRAIN_TURNS: u64 = 8;
+
+/// The key of a probe, which no get of the scene bears.
+const PROBE: [u8; 32] = [0xB0; 32];
 
 /// The wait of the get that its deadline ends first, in microseconds. It is shorter than the engine's own wait for a get that draws no answer, which the link's client ends 693 ms behind its first GET frame: 30 resends from 3 ms, doubled three times, and one wait behind the last (`3 + 6 + 12 + 28 × 24`).
 const SHORT_US: u64 = 300_000;
@@ -147,74 +156,96 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Watched<'_, D> {
     }
 }
 
-/// Runs the runtime's body on this thread over the simulated link beside its owner, with four entries, in simulated time from zero. `step` runs behind each turn with the handle and the count of the turns finished; behind it the owner's side takes its turn unless `wire` says it is silent, and the clock moves one round on. The body ends behind the step that answers false.
-fn over_link(wire: &Wire, mut step: impl FnMut(&Handle, u64) -> bool) {
+/// One round of the scene, and the stop behind it. With `sent` the link takes each get's first GET frame ahead of every ending, and the transport takes no frame from there; without it the transport takes no frame from ahead of the submit.
+///
+/// The round starts a runtime of four entries whose polling thread runs the runtime's body over the simulated link beside its owner, in simulated time from zero, and reports a release of the port's proven stop alone, since the link has no stage to release. The scene's step runs on that thread behind each turn, with the handle and the count of the turns finished; behind it the owner's side takes its turn unless the wire says it is silent, and the clock moves one round on. Behind the step that answers false the thread tells this one, the clock stands, and the body turns with no step until the stop closes admission.
+fn round(sent: bool) {
+    let named = if sent { "sent" } else { "unsent" };
     let mut config = link_config();
     config.entries = GETS as u32;
     // The product's idle sleep, at which a turn asks for no wait.
     config.idle_sleep_us = 0;
     let valid = (config.validate()).expect("the link's configuration with four entries");
-    SIMULATED_US.set(Some(0));
     let (table, charged) = valid.table();
     let shell = Shell::new(table, charged.config.clients.len());
-    let handle = shell.handle();
-    let pools = charged.config.dataplane.pools.clone();
-    let sizes = (
-        charged.config.dataplane.reserve,
-        charged.config.clients[0].batch,
-    );
-    linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
-        let Linked {
-            mut end,
-            arena,
-            view,
-            releases,
-            mut owner,
-        } = link;
-        let nonce = |nonce: &mut [u8; 16]| {
-            *nonce = [0xC0; 16];
-            Ok(())
-        };
-        let parts = Parts {
-            view,
-            releases: std::slice::from_ref(releases),
-            arena,
-        };
-        let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
-        let mut watched = Watched {
-            end: &mut end,
-            wire,
-        };
-        let between = |_| {
-            turns += 1;
-            let more = step(&handle, turns);
-            if !wire.silent.get() {
-                owner.turn(handle.now_us());
-            }
-            SIMULATED_US.set(Some(turns * ROUND_US));
-            if !more {
-                closed = true;
-                shell.lock.close();
-            }
-        };
-        let loan = OnLoan::new(&mut watched);
-        let served = serve(
-            &charged,
-            &shell,
-            loan,
-            parts,
-            &mut budget,
-            nonce,
-            || {},
-            between,
+    let (ran, scene_ran) = mpsc::channel();
+    let started = spawn(shell, move |shell, tell| {
+        // The production timer's script on the polling thread: each reading that the body and the scene take there is the scene's.
+        SIMULATED_US.set(Some(0));
+        let wire = Wire::default();
+        let handle = shell.handle();
+        let mut step = steps(sent, &wire);
+        let pools = charged.config.dataplane.pools.clone();
+        let sizes = (
+            charged.config.dataplane.reserve,
+            charged.config.clients[0].batch,
         );
-        assert_eq!(served, Ok(()), "the body ran to the close of admission");
-        assert!(
-            closed,
-            "the body ended behind {turns} turns, ahead of the step that closes admission"
-        );
+        linked(SEED, &pools, sizes, charged.config.body_cap, |link| {
+            let Linked {
+                mut end,
+                arena,
+                view,
+                releases,
+                mut owner,
+            } = link;
+            let nonce = |nonce: &mut [u8; 16]| {
+                *nonce = [0xC0; 16];
+                Ok(())
+            };
+            let parts = Parts {
+                view,
+                releases: std::slice::from_ref(releases),
+                arena,
+            };
+            let (mut budget, mut turns, mut ran) = (charged.budget, 0, Some(ran));
+            let mut watched = Watched {
+                end: &mut end,
+                wire: &wire,
+            };
+            let between = |_| {
+                // Behind the scene's last step the clock stands, and the body turns until the stop closes admission.
+                if ran.is_none() {
+                    return;
+                }
+                turns += 1;
+                let more = step(&handle, turns);
+                if !wire.silent.get() {
+                    owner.turn(handle.now_us());
+                }
+                SIMULATED_US.set(Some(turns * ROUND_US));
+                if !more {
+                    // The case's thread waits on this word; where it is gone, the case has failed there.
+                    let _ = ran.take().map(|ran| ran.send(()));
+                }
+            };
+            let loan = OnLoan::new(&mut watched);
+            let lent = || tell.send(Ok(Vec::new()));
+            let served = serve(
+                &charged,
+                shell,
+                loan,
+                parts,
+                &mut budget,
+                nonce,
+                lent,
+                between,
+            );
+            assert_eq!(served, Ok(()), "the body ran to the close of admission");
+        });
+        Ok(ReleaseReport {
+            stages: vec![ReleaseStage::PortStop],
+        })
     });
-    SIMULATED_US.set(None);
+    let runtime = started.expect("the link starts");
+    if scene_ran.recv().is_err() {
+        // The scene failed on the polling thread, which dropped its end of the word as it unwound: the stop resumes that thread's panic here.
+        let _ = runtime.stop();
+        unreachable!("round {named}: the scene ended with no word and no panic");
+    }
+    // The table stands drained, with no ticket, loan or completion out: the runtime's stop returns, and its report reads the proven stop's outcome.
+    let stopper = thread::spawn(move || runtime.stop());
+    let report = stop_returned(&Gate::default(), stopper);
+    assert_eq!(report.outcome, Outcome::Stopped, "round {named}");
 }
 
 /// One get of the scene.
@@ -243,8 +274,30 @@ enum Scene {
     Ending,
     /// Nothing of the four is with the service, and the clock runs past the longest deadline.
     Held,
-    /// The transport takes one frame a turn.
-    Draining,
+    /// The transport takes one frame a turn, from the turn it holds.
+    Draining(u64),
+    /// The link took each get's CANCEL, and the transport takes every frame again. It holds the CANCEL frames that the send calls were offered by then.
+    Quiet(usize),
+}
+
+/// The entries a get finds free, in entry order. Probe gets are submitted until one is refused `Busy`, which a table of four entries does within five, and each probe is cancelled in this call, with no turn between. A probe adds no frame and no debt: it waits queued in its entry, which is owed nothing until a turn's `Table::next` hands its start out, and `Table::cancel` takes a queued request out of the inbox and settles its entry at once (`Phase::Queued => self.inbox.unlink(&mut self.entries, at)`), where it notes a cancel for the polling side for a driven request alone. So no turn is handed a probe's start or its cancel, and the driver forms no frame of one.
+fn free_entries(handle: &Handle) -> Vec<u32> {
+    let mut probes = Vec::new();
+    loop {
+        match handle.get(PROBE, 0, handle.now_us() + LONG_US) {
+            Ok(probe) => probes.push(probe.ticket),
+            Err(refused) => {
+                assert_eq!(refused.cause, Refusal::Busy, "a full table refuses a probe");
+                break;
+            }
+        }
+    }
+    let mut free: Vec<u32> = probes.iter().map(|probe| probe.entry).collect();
+    for probe in probes {
+        assert!(handle.cancel(probe), "the cancel ends its probe");
+    }
+    free.sort_unstable();
+    free
 }
 
 /// The fetch counters the scene reads, over the client's life, as the last finished turn left them: the first GET frames the transport took, the gets the wait ended, the gets a cancel ended, and every get decided.
@@ -260,14 +313,13 @@ fn counted(handle: &Handle) -> (u64, u64, u64, u64) {
     )
 }
 
-/// One round of the scene. With `sent` the link takes each get's first GET frame ahead of every ending, and the transport takes no frame from there; without it the transport takes no frame from ahead of the submit.
-fn round(sent: bool) {
-    let wire = Wire::default();
+/// The step of one round's scene, which runs behind each turn and answers whether the scene goes on. With `sent` the link takes each get's first GET frame ahead of every ending, and the transport takes no frame from there; without it the transport takes no frame from ahead of the submit.
+fn steps(sent: bool, wire: &Wire) -> impl FnMut(&Handle, u64) -> bool {
     let named = if sent { "sent" } else { "unsent" };
     let mut scene = Scene::Opens;
     let mut gets: Vec<Get> = Vec::new();
     let (mut base, mut submitted_us) = ((0, 0, 0, 0), 0);
-    over_link(&wire, |handle, turn| {
+    move |handle, turn| {
         assert!(
             turn < TURNS,
             "the round {named} stands at {scene:?} behind {turn} turns"
@@ -396,10 +448,10 @@ fn round(sent: bool) {
                 assert_eq!(refused.expect_err("no entry is free").cause, Refusal::Busy);
                 // The transport takes one frame a turn from here.
                 wire.room.set(Some(1));
-                scene = Scene::Draining;
+                scene = Scene::Draining(turn);
             }
             Scene::Held => {}
-            Scene::Draining => {
+            Scene::Draining(from) => {
                 assert_eq!(
                     in_use,
                     (GETS - told.len()) as u64,
@@ -421,6 +473,16 @@ fn round(sent: bool) {
                     assert_eq!(cancel.status, get.cancel, "{cancel:?}");
                     get.told = true;
                 }
+                // The entries a get finds free are the entries of exactly the gets whose CANCEL the link took: a retirement reported under another get's key frees that get's entry with its CANCEL still due, and leaves the count as it is.
+                let told_entries = gets.iter().filter(|get| get.told);
+                let mut retired: Vec<u32> = told_entries.map(|get| get.ticket.entry).collect();
+                retired.sort_unstable();
+                assert_eq!(
+                    free_entries(handle),
+                    retired,
+                    "round {named}: the free entries behind turn {turn}, with {} CANCEL frames taken, against the entries of the gets those frames name",
+                    told.len()
+                );
                 if told.len() == GETS {
                     // Where the round sends no GET frame, none left the client to its end.
                     let left = asked.iter().filter(|frame| frame.taken).count();
@@ -429,15 +491,33 @@ fn round(sent: bool) {
                         if sent { GETS } else { 0 },
                         "round {named}: {asked:?}"
                     );
-                    assert!(handle.lend().is_ok(), "an entry is free again");
-                    return false;
+                    // The transport takes every frame from here, and the owner stays silent.
+                    wire.room.set(None);
+                    scene = Scene::Quiet(wire.of(Kind::Cancel).len());
+                    return true;
                 }
+                assert!(
+                    turn < from + DRAIN_TURNS,
+                    "round {named}: the link took {} of the four CANCELs in {DRAIN_TURNS} turns of one frame each",
+                    told.len()
+                );
                 wire.room.set(Some(1));
+            }
+            Scene::Quiet(offered) => {
+                // One turn with room for every frame offered the transport no CANCEL, a taken one's second among them, and the table counts nothing.
+                assert_eq!(
+                    (wire.of(Kind::Cancel).len(), in_use),
+                    (offered, 0),
+                    "round {named}: a CANCEL was offered behind the take of the fourth, or an entry is counted"
+                );
+                // No send call was offered a GET or a CANCEL frame of a probe.
+                let probed = wire.frames.borrow().iter().any(|frame| frame.key == PROBE);
+                assert!(!probed, "round {named}: a frame of a probe was offered");
+                return false;
             }
         }
         true
-    });
-    assert_eq!(scene, Scene::Draining, "the round ran to its last turn");
+    }
 }
 
 /// The hold of an ended get's entry, in two rounds: behind each get's first GET frame, and with no GET frame taken.
