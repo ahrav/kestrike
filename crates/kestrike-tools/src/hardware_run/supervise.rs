@@ -833,7 +833,7 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
 }
 
 /// The readiness search of one case: its place in the case's readiness file and in each of the
-/// case's streams, and whether a turn has found an entry at the file's path.
+/// case's streams, and whether a look has found an entry at the file's path.
 ///
 /// A role's readiness is its case's own word. A case's streams also carry lines that the case
 /// forwards or quotes from the programs it starts, and such a line can hold the role's readiness
@@ -857,25 +857,49 @@ impl Search {
 
     /// Whether this turn finds the role's readiness `ready`. The turn looks first at the path of
     /// the readiness file: at the entry itself, through no link. Where the look shows that no
-    /// entry stands there, and no earlier turn found one, the turn searches the two streams, each
-    /// through its [`Sought`]. From the first turn whose look does not show that, the streams
-    /// count for nothing, also where the entry is gone again: the turn searches the file where
-    /// the entry is a regular file, and finds nothing at every other entry, a link, a directory
-    /// and a FIFO among them, and at a look that fails by another error than a missing entry,
-    /// which does not show the path empty.
+    /// entry stands there, and no earlier look found one, the turn searches the two streams, each
+    /// through its [`Sought`]. A string it finds there counts only where a second look, made
+    /// behind that search, still shows no entry: a case that made its file behind the first look
+    /// and then forwarded a line had its file ahead of the line, so the file rules, and the
+    /// second look finds the file of every such case that has not removed it. From the first
+    /// look that does not show the path empty, the streams count for nothing, also where the
+    /// entry is gone again: the turn searches the file where the entry is a regular file, and
+    /// finds nothing at every other entry, a link, a directory and a FIFO among them, and at a
+    /// look that fails by another error than a missing entry, which does not show the path
+    /// empty.
     ///
     /// The look and the read are two calls on the path, and the read, which is [`past`]'s,
     /// follows a link. A program that puts a link in the file's place between the two is read
     /// through the link; it holds the path in its environment and could as well have written
     /// the line.
     fn holds(&mut self, ready: &Text) -> bool {
+        self.holds_with(ready, || {})
+    }
+
+    /// [`Search::holds`] with `between` called in a turn whose first look shows no entry,
+    /// behind that look and ahead of the search of the streams.
+    fn holds_with(&mut self, ready: &Text, between: impl FnOnce()) -> bool {
+        let mut regular = self.looked();
+        if regular.is_none() {
+            between();
+            if !self.streams.iter_mut().any(|stream| stream.holds(ready)) {
+                return false;
+            }
+            regular = self.looked();
+        }
+        regular.is_none_or(|regular| regular && self.file.holds(ready))
+    }
+
+    /// One look at the path of the readiness file: `None` where it shows no entry and no
+    /// earlier look found one, and else whether the entry is a regular file.
+    fn looked(&mut self) -> Option<bool> {
         let entry = fs::symlink_metadata(&self.file.stream);
         let none = matches!(&entry, Err(error) if error.kind() == io::ErrorKind::NotFound);
         if none && !self.made {
-            return self.streams.iter_mut().any(|stream| stream.holds(ready));
+            return None;
         }
         self.made = true;
-        entry.is_ok_and(|entry| entry.file_type().is_file()) && self.file.holds(ready)
+        Some(entry.is_ok_and(|entry| entry.file_type().is_file()))
     }
 }
 

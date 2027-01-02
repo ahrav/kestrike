@@ -2778,6 +2778,50 @@ fn a_file_made_behind_the_readiness_of_a_stream_takes_nothing_back() {
     assert_eq!(observer_events(&place, "ready"), 1);
 }
 
+/// A case that made its readiness file is read from the file alone, also where the file is made
+/// between a turn's look at the path and that turn's search of the streams. The search stands
+/// over the three paths of a place, at which nothing stands. Its first turn's look shows no
+/// entry; behind that look the case's hand makes the file, with no byte in it, and then writes
+/// [`FORWARDED`] to standard output, as a case does that makes its file and then forwards a
+/// started program's line. That turn finds no readiness and the next finds none: the file stood
+/// ahead of the line. The line `READY` in the file is then the readiness. A search that takes
+/// the string of a turn's streams on the word of that turn's first look finds the readiness in
+/// the forwarded line.
+#[test]
+fn a_file_made_between_a_turn_s_look_and_its_search_of_the_streams_rules_from_that_turn() {
+    let place = Place::new("run-ready-between");
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: place.ready(),
+    };
+    let ready = Text::from("READY");
+    let mut search = super::Search::of(&start);
+    let forwards = || {
+        let made = File::options()
+            .write(true)
+            .create_new(true)
+            .open(place.ready());
+        made.expect("the case makes its file");
+        fs::write(place.stdout(), format!("{FORWARDED}\n")).expect("the line is forwarded");
+    };
+    assert!(
+        !search.holds_with(&ready, forwards),
+        "a line forwarded behind the file's making is the readiness"
+    );
+    assert!(
+        printed(place.stdout(), "READY")(),
+        "the case's hand ran behind the turn's first look"
+    );
+    assert!(!search.holds(&ready), "the next turn reads the streams");
+    fs::write(place.ready(), "READY\n").expect("the case writes its line");
+    assert!(search.holds(&ready), "the file's line is the readiness");
+}
+
 /// In a readiness file the string counts only where it opens a whole line, and a line that turns
 /// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
 /// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
