@@ -4915,8 +4915,8 @@ fn with_lines(row: &str, lines: &str) -> Result<Config, String> {
 /// FILE-CHOOSES and FILE-DEADLINE: a file that names a region chooses the provider's list of that region with
 /// the file's own listing deadline, here the 6,000 us of the lab host's file, and the client's settings hold
 /// that region's EC2 host, that deadline and EC2's body cap. A file without the key chooses the configured
-/// listing. A program that read the configured listing under a region, as every owner did while the file had
-/// no such key, fails the first comparison, and one that built its client with the service's own deadline
+/// listing. A program that read the configured listing under a region fails the first comparison, and one
+/// that built its client with the service's own deadline
 /// fails the settings. Each form of a region that the loader admits builds the client's settings, so the two
 /// rules of a region's form hold one form.
 #[test]

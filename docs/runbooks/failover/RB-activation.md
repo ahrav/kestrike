@@ -62,33 +62,7 @@ production artifact. A build made with the lab cfg that does not meet all three,
 is moved, released and run nowhere. Step 13 decides the change that would open a default build, and it waives
 none of the three for a lab build. The change that makes a lab
 constructor, or that binary's serving path, compile in a
-default build opens the gate, and step 13 decides it.
-
-A lab owner reads the list of its volume's attachments as its configuration names it. With the key `region` it
-asks the provider of that region, one `DescribeVolumes` call for each read under the file's
-`listing_deadline_us`, with the credentials of its host's instance role; that role needs the right
-`ec2:DescribeVolumes` and no other right of the provider. Without the key it reads the configured listing, one
-record of the file's own `attachment`. The start says which list it reads, on standard error and ahead of its
-first write of a record: under the configured listing the line ends `this run is no evidence of what a provider
-reports`, and a run whose start wrote that line shows nothing of a control plane that reports the loss of an
-attachment. The file chooses once: a provider that gives no answer gives no list, and the configured listing
-stands in for it at no time. A file of an owner of a local drive names no region, and the loader refuses a
-region beside `owners` above 1. What a lab takeover shows of its list is two lines of the owner's standard
-error (`crates/kestrike-aws/src/bin/kestrike-owner/run/listed.rs`): `takeover-begun` with the shard, the
-attempt of the tenure the takeover would take, the instant in microseconds of UTC and the host of the owner
-that the records name, written as the takeover asks for its list ahead of its compare-and-swap; and
-`takeover-list` with the same shard, attempt and an instant of its own, and then `listed=` with the instances
-the list held, or `unlisted=` with the reason the program can tell: `deadline` where the provider gave no
-answer inside the deadline, and `answer` where the call ended inside it with a fault or with a reply that is no
-whole list. A takeover that read no list goes on by the fence's marks alone, and its line says so. The lines
-state the call and not the takeover's decision: the takeover's own rule reads the list, and the shard record
-shows whether its write landed. No program of this tree runs a standby's wait, so no run prints these lines
-today. Under a `region` a list that holds an instance that no attach or ended entry of the volume's record
-binds retires a healthy owner at the first poll that judges it, which the configured listing never showed;
-[Sizing a zone](../../sizing.md#what-each-owner-and-each-standby-takes) names the two roads to such a list and
-holds the table of a former owner's entry, whose instance retires nobody while the entry reads ended. Whoever
-builds a lab cell attaches no further instance to the volume unless the volume's record holds an entry that
-binds it. Read the volume's record against the provider's list ahead of a lab run under a region.
+default build opens the gate, and step 13 decides it. A lab owner reads the list of its volume's attachments as its configuration names it. With the key `region` it asks the provider of that region, one `DescribeVolumes` call for each read under the file's `listing_deadline_us`, with the credentials of its host's instance role; that role needs the right `ec2:DescribeVolumes` and no other right of the provider. Without the key it reads the configured listing, one record of the file's own `attachment`. The start says which list it reads, on standard error and ahead of its first write of a record: under the configured listing the line ends `this run is no evidence of what a provider reports`, and a run whose start wrote that line shows nothing of a control plane that reports the loss of an attachment. The file chooses once: a provider that gives no answer gives no list, and the configured listing stands in for it at no time. A file of an owner of a local drive names no region, and the loader refuses a region beside `owners` above 1. What a lab takeover shows of its list is two lines of the owner's standard error (`crates/kestrike-aws/src/bin/kestrike-owner/run/listed.rs`): `takeover-begun` with the shard, the attempt of the tenure the takeover would take, the instant in microseconds of UTC and the host of the owner that the records name, written as the takeover asks for its list ahead of its compare-and-swap; and `takeover-list` with the same shard, attempt and an instant of its own, and then `listed=` with the instances the list held, or `unlisted=` with the reason the program can tell: `deadline` where the provider gave no answer inside the deadline, and `answer` where the call ended inside it with a fault or with a reply that is no whole list. A takeover that read no list goes on by the fence's marks alone, and its line says so. The lines state the call and not the takeover's decision: the takeover's own rule reads the list, and the shard record shows whether its write landed. No program of this tree runs a standby's wait, so no run prints these lines today. Under a `region` a list that holds an instance that no attach or ended entry of the volume's record binds retires a healthy owner at the first poll that judges it, which the configured listing never showed; [Sizing a zone](../../sizing.md#what-each-owner-and-each-standby-takes) names the two roads to such a list and holds the table of a former owner's entry, whose instance retires nobody while the entry reads ended. Whoever builds a lab cell attaches no further instance to the volume unless the volume's record holds an entry that binds it. Read the volume's record against the provider's list ahead of a lab run under a region.
 
 A lab host starts, stops and restarts its owner by the unit
 `crates/kestrike-aws/kestrike-owner@.service`, one instance a volume. The unit runs
