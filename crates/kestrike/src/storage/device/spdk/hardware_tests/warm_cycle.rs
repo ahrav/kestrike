@@ -20,12 +20,16 @@
 //!
 //! Each case prints its `observe: retained`, `observe: residual` and `observe: persisted` lines once its judge passed,
 //! so a cycle that breaks a rule fails its case and prints none of them.
+//!
+//! The module `damage` runs the cycles over a unit that is damaged at rest through the same rig.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::disk::SpdkDisk;
-use super::{CONFIG, PATIENCE, TICK, Unreachable, bound, shut, start_under, stop, teardown};
+use super::{
+    CONFIG, PATIENCE, TICK, Unreachable, bound, shut, shut_table, start_under, stop, teardown,
+};
 use crate::bind::OwnerLock;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::native::{ArenaRegistration, DmaPolicy, Environment, Watchdog};
@@ -36,14 +40,21 @@ use crate::storage::warm_cycle::{
     kill_witness, persisted, reset_witness, residuals, witness,
 };
 use crate::storage::{
-    BufferArena, EngineBudget, Quiesced, ReadEvent, ServingAuthority, Storage, Volume,
+    BufferArena, CommandTable, Disk, EngineBudget, Quiesced, ReadEvent, ServingAuthority, Storage,
+    Terminal, Volume,
 };
 
 mod bootstrap_deadline;
+mod damage;
 
 const CHILD: &str = "storage::device::spdk::hardware_tests::warm_cycle::the_killed_owners_child_writes_its_checkpoint";
 /// Bounds the parent's wait for the child's checkpoint and the child's park before it aborts.
 const CHILD_DEADLINE: Duration = Duration::from_secs(600);
+/// The depth of each command table over the volume, a tenure's and the one at rest. It is above the two commands that
+/// the driver's reservation limits reserve and within the queue that [`CONFIG`] asks for.
+const DEPTH: u16 = 8;
+/// The bytes that one driver's volume or table may charge.
+const BUDGET: usize = 1 << 25;
 
 /// One SPDK driver per tenure on the bound volume, and the package's fault.
 struct Spdk<'a, 'l> {
@@ -52,6 +63,57 @@ struct Spdk<'a, 'l> {
     arena: &'a BufferArena<TestPlatform>,
     registration: Option<ArenaRegistration<'a>>,
     fault: Fault,
+    /// Whether the latest driver attached behind the product's admission of the volume.
+    admitted: bool,
+}
+
+impl<'a, 'l> Spdk<'a, 'l> {
+    fn new(
+        lock: &'l OwnerLock,
+        env: &'a Environment,
+        arena: &'a BufferArena<TestPlatform>,
+        fault: Fault,
+    ) -> Self {
+        Self {
+            lock,
+            env,
+            arena,
+            registration: None,
+            fault,
+            admitted: false,
+        }
+    }
+
+    /// A fresh driver of the volume that the lock's mappings name, and its registration in the rig's place. Each
+    /// driver of the rig starts here, over the whole namespace, so a tenure's and one at rest place a range alike.
+    fn started(&mut self) -> SpdkDisk<'l> {
+        let (registration, disk) =
+            start_under(self.lock, self.env, self.arena, CONFIG, dma(self.fault));
+        self.registration = Some(registration);
+        self.admitted = disk.authority_pair().is_some();
+        disk
+    }
+}
+
+/// A tenure's volume over `disk`.
+fn tenured<'s, 'a, D: Disk>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    disk: D,
+    authority: ServingAuthority,
+) -> RigVolume<'s, 'a, D> {
+    Volume::attach(
+        storage,
+        arena,
+        disk,
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        authority,
+        DEPTH,
+        TICK,
+        &mut EngineBudget::new(BUDGET),
+    )
+    .map_err(|(error, _)| error)
+    .unwrap()
 }
 
 impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
@@ -64,21 +126,8 @@ impl<'a, 'l> Rig<'a> for Spdk<'a, 'l> {
         storage: &'s Storage<TestPlatform>,
         authority: ServingAuthority,
     ) -> RigVolume<'s, 'a, Self::Disk> {
-        let (registration, disk) =
-            start_under(self.lock, self.env, self.arena, CONFIG, dma(self.fault));
-        self.registration = Some(registration);
-        Volume::attach(
-            storage,
-            self.arena,
-            disk,
-            crate::storage::portable::scripted::ScriptedClock::trusted(),
-            authority,
-            8,
-            TICK,
-            &mut EngineBudget::new(1 << 25),
-        )
-        .map_err(|(error, _)| error)
-        .unwrap()
+        let disk = self.started();
+        tenured(storage, self.arena, disk, authority)
     }
 
     fn step(&mut self, volume: &mut RigVolume<'_, 'a, Self::Disk>, out: &mut Vec<ReadEvent<'a>>) {
@@ -172,13 +221,7 @@ fn a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm() {
     let first = crate::soak::tenure_authority(&mut lock);
     let second = crate::soak::tenure_authority(&mut lock);
     let arena = arena_on(TestPlatform::linux());
-    let mut rig = Spdk {
-        lock: &lock,
-        env: &env,
-        arena: &arena,
-        registration: None,
-        fault: Fault::ControllerReset,
-    };
+    let mut rig = Spdk::new(&lock, &env, &arena, Fault::ControllerReset);
     let captured = before(&mut rig, first);
     let retained = after(&mut rig, second, captured, Treatment::Warm);
     drop(rig);
@@ -230,13 +273,7 @@ fn a_killed_owner_keeps_the_retained_set_warm_for_its_restart() {
     let (mut lock, env) = bound();
     let authority = crate::soak::tenure_authority(&mut lock);
     let arena = arena_on(TestPlatform::linux());
-    let mut rig = Spdk {
-        lock: &lock,
-        env: &env,
-        arena: &arena,
-        registration: None,
-        fault: Fault::ProcessDeath,
-    };
+    let mut rig = Spdk::new(&lock, &env, &arena, Fault::ProcessDeath);
     let retained = after(&mut rig, authority, captured, Treatment::Warm);
     drop(rig);
     let episode = episode();
@@ -258,13 +295,7 @@ fn the_killed_owners_child_writes_its_checkpoint() {
     let (mut lock, env) = bound();
     let authority = crate::soak::tenure_authority(&mut lock);
     let arena = arena_on(TestPlatform::linux());
-    let mut rig = Spdk {
-        lock: &lock,
-        env: &env,
-        arena: &arena,
-        registration: None,
-        fault: Fault::ProcessDeath,
-    };
+    let mut rig = Spdk::new(&lock, &env, &arena, Fault::ProcessDeath);
     before(&mut rig, authority);
     unreachable!("the killed owner's fault parks until the parent's SIGKILL");
 }

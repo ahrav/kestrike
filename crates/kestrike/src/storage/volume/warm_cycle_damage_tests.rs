@@ -39,9 +39,9 @@
 //! its account show. The refusal's class is held to what the arm owes, and no cycle shows the rule by which the load
 //! chose it. The cut lies at LSN 0, so no cycle shows what a load does with a block below the cut.
 //!
-//! [`AtRest`] is what a rig adds to run a cycle, so the cycles name no device. The controls plant five wrong
-//! recoveries in what the simulated rig gives tenure two, and each serves the objects that its control states and
-//! fails by the rule of its own name.
+//! [`AtRest`] is what a rig adds to run a cycle, so the cycles name no device, and [`Run`] is what one case over a
+//! bound volume makes. The controls plant five wrong recoveries in what the simulated rig gives tenure two, and each
+//! serves the objects that its control states and fails by the rule of its own name.
 
 use std::rc::Rc;
 
@@ -96,6 +96,10 @@ pub(crate) trait AtRest<'a>: Rig<'a> {
 
     /// Ends the driver of `table`, which holds no command.
     fn end(&mut self, table: CommandTable<'a, Self::Disk>);
+
+    /// Whether the product's admission of the volume ran ahead of the rig's latest attach. A rig that attaches past it
+    /// gives `false`.
+    fn admitted(&self) -> bool;
 }
 
 impl<'a> AtRest<'a> for Simulated<'a> {
@@ -135,6 +139,10 @@ impl<'a> AtRest<'a> for Simulated<'a> {
     fn end(&mut self, table: CommandTable<'a, SimDisk>) {
         drop(table);
         self.control = None;
+    }
+
+    fn admitted(&self) -> bool {
+        false
     }
 }
 
@@ -264,6 +272,90 @@ pub(crate) const RUNS: [&[Arm]; 3] = [
     &[Arm::OneOfTwoUnits, Arm::OnlyUnit],
     &[Arm::UncertifiedBlock],
 ];
+
+/// The SHA-256 of the text that fixes the runs, their order, the seeds, the damage and every outcome.
+const SHEET: &str = "403ee09bc99bfd082956d9315d253c2f43ca581464dcfc2dd22e3ef23ea16e01";
+
+/// What one case runs over a volume, in one unbroken series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Run {
+    /// The order of the rows for each seed of [`ROWS`], with no damage and no load.
+    Rows,
+    /// The cycles of the arms at this index of [`RUNS`].
+    Arms(usize),
+}
+
+impl Run {
+    fn name(self) -> String {
+        match self {
+            Self::Rows => "rows".to_owned(),
+            Self::Arms(run) => format!("run-{}", run + 1),
+        }
+    }
+
+    /// How many cycles the run holds; the order of the rows counts one a seed.
+    fn count(self) -> usize {
+        match self {
+            Self::Rows => ROWS.len(),
+            Self::Arms(run) => cycles(RUNS[run]).count(),
+        }
+    }
+
+    /// How many authorities the run draws: two a cycle, and a third one where the cycle owes a refusal.
+    pub(crate) fn authorities(self) -> usize {
+        match self {
+            Self::Rows => 2 * ROWS.len(),
+            Self::Arms(run) => cycles(RUNS[run])
+                .map(|cycle| 2 + usize::from(cycle.owes().refuses))
+                .sum(),
+        }
+    }
+
+    /// Makes the run over the rig's one volume, each tenure under the next authority of `authority`, whose sessions
+    /// ascend. Gives `say` the run's first line ahead of its first cycle and its last line behind its last one, so a
+    /// run that ends ahead of its last cycle has no last line. Both name the run, [`SHEET`], the count of cycles, the
+    /// volume's capacity as a driver at rest reads it, and whether the product's admission of the volume ran.
+    ///
+    /// # Panics
+    ///
+    /// Ahead of the first line, when the driver at rest gives no table of the rig's depth or states that its blocks
+    /// are sealed: tenure one writes its checkpoint in the other form. At the first cycle that breaks a rule, and
+    /// where the rows of a seed stand in another order than the fixed one.
+    pub(crate) fn over<'a, R: AtRest<'a>>(
+        self,
+        rig: &mut R,
+        authority: impl FnMut() -> ServingAuthority,
+        mut say: impl FnMut(String),
+    ) {
+        let table = rig.table();
+        let capacity = table.geometry().capacity();
+        let form = table.attach_facts().map(|facts| facts.block_write);
+        rig.end(table);
+        assert_eq!(
+            form,
+            Some(BlockWrite::Atomic),
+            "the volume takes the blocks of the checkpoint that the cycle writes"
+        );
+        let admission = if rig.admitted() { "ran" } else { "passed-by" };
+        let line = |at: &str, cycles: usize| {
+            format!(
+                "damage-run {at} name {} sheet {SHEET} cycles {cycles} capacity {capacity} admission {admission}",
+                self.name()
+            )
+        };
+        say(line("first", self.count()));
+        let held = match self {
+            Self::Rows => ordered(rig, &ROWS, authority),
+            Self::Arms(run) => series(rig, RUNS[run], authority),
+        };
+        say(line("last", held));
+    }
+}
+
+/// The cycles of `arms`, each arm's in its own order.
+fn cycles(arms: &[Arm]) -> impl Iterator<Item = Cycle> {
+    arms.iter().flat_map(|arm| arm.order())
+}
 
 /// The damaged cycles of [`Arm::OneOfTwoUnits`] by seed from 1, each worked by hand from its list of [`ROWS`] and 41
 /// rows a data unit: the damaged unit, the covered object, its row, the entries the load omits for the INVALIDATE,
@@ -1202,26 +1294,29 @@ pub(crate) fn series<'a, R: AtRest<'a>>(
     arms: &[Arm],
     mut authority: impl FnMut() -> ServingAuthority,
 ) -> usize {
-    let cycles: Vec<Cycle> = arms.iter().flat_map(|arm| arm.order()).collect();
-    for cycle in &cycles {
+    let mut held = 0;
+    for cycle in cycles(arms) {
         let found = cycle.run(rig, &mut authority, |_, _, _| Treatment::Warm);
         eprintln!("{}", found.line());
         if let Err(rule) = found.verdict() {
             panic!("{rule}: {}", found.line());
         }
+        held += 1;
     }
-    cycles.len()
+    held
 }
 
 /// Reads the order of the rows once a seed with no damage behind it: tenure one of each seed of
 /// [`Arm::OneOfTwoUnits`] and, once it closed, the two data units of its checkpoint by commands of their own. Prints
-/// one line a seed, and returns the seeds whose order differs from [`ROWS`]. No tenure loads what it wrote.
+/// one line a seed, and returns the seeds whose order differs from `rows`, which are [`ROWS`]. No tenure loads what it
+/// wrote.
 pub(crate) fn orders<'a, R: AtRest<'a>>(
     rig: &mut R,
+    rows: &[[u8; 54]],
     mut authority: impl FnMut() -> ServingAuthority,
 ) -> Vec<u8> {
     let mut differ = Vec::new();
-    for (seed, fixed) in (1..).zip(&ROWS) {
+    for (seed, fixed) in (1..).zip(rows) {
         let workload = Arm::OneOfTwoUnits.workload(seed);
         let (first, next) = (authority(), authority());
         let wrote = wrote(rig, first, &workload);
@@ -1245,6 +1340,24 @@ pub(crate) fn orders<'a, R: AtRest<'a>>(
         }
     }
     differ
+}
+
+/// Holds the rows of each seed to `rows` by [`orders`] and returns how many seeds held.
+///
+/// # Panics
+///
+/// Behind the lines of every seed, where the order of one differs.
+fn ordered<'a, R: AtRest<'a>>(
+    rig: &mut R,
+    rows: &[[u8; 54]],
+    authority: impl FnMut() -> ServingAuthority,
+) -> usize {
+    let differ = orders(rig, rows, authority);
+    assert!(
+        differ.is_empty(),
+        "the rows of the seeds {differ:?} stand in another order than the fixed one"
+    );
+    rows.len()
 }
 
 /// Fixture authorities of ascending sessions, from the one the package cases' first tenure serves under.
@@ -1289,7 +1402,54 @@ fn a_damaged_block_above_the_certified_end_with_a_later_command_behind_it_refuse
 fn the_capture_pass_orders_the_rows_of_each_seed_as_fixed() {
     let arena = arena_on(TestPlatform::heap(4096));
     let mut rig = Simulated::new(&arena, Fault::ControllerReset);
-    assert_eq!(orders(&mut rig, authorities()), Vec::<u8>::new());
+    assert_eq!(orders(&mut rig, &ROWS, authorities()), Vec::<u8>::new());
+}
+
+/// The run of the rows fails where one seed's rows stand in another order than the fixed one, and names that seed: here
+/// the fixed rows of seed 3 name two objects in each other's place.
+#[test]
+fn a_seed_whose_rows_stand_in_another_order_fails_the_run_of_the_rows() {
+    let arena = arena_on(TestPlatform::heap(4096));
+    let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+    let mut rows = ROWS;
+    rows[2].swap(40, 41);
+    let message = failure(|| ordered(&mut rig, &rows, authorities()));
+    assert!(
+        message.contains("the rows of the seeds [3] stand"),
+        "{message}"
+    );
+}
+
+/// Each run names itself, its sheet, its cycles and its volume ahead of its first cycle and behind its last one. A run
+/// that fails in a cycle gives the first of the two lines alone: here every write at rest also turns a byte of another
+/// unit that the load reads, a blank journal block or, where the workload has no journal, data unit 2.
+#[test]
+fn a_run_gives_its_last_line_behind_its_last_cycle_alone() {
+    let lines = |run: Run, stray: Option<u64>| {
+        let arena = arena_on(TestPlatform::heap(4096));
+        let mut rig = Simulated::new(&arena, Fault::ControllerReset);
+        rig.stray = stray;
+        let mut lines = Vec::new();
+        let ran = std::panic::AssertUnwindSafe(|| {
+            run.over(&mut rig, authorities(), |line| lines.push(line));
+        });
+        (std::panic::catch_unwind(ran).is_ok(), lines)
+    };
+    let blank = Some(u64::from(block_unit(10)));
+    for (run, name, cycles, stray) in [
+        (Run::Rows, "rows", 12, None),
+        (Run::Arms(0), "run-1", 25, blank),
+        (Run::Arms(1), "run-2", 50, Some(11)),
+        (Run::Arms(2), "run-3", 21, blank),
+    ] {
+        let [first, last] = ["first", "last"].map(|at| {
+            format!("damage-run {at} name {name} sheet 403ee09bc99bfd082956d9315d253c2f43ca581464dcfc2dd22e3ef23ea16e01 cycles {cycles} capacity 4194304 admission passed-by")
+        });
+        assert_eq!(lines(run, None), (true, vec![first.clone(), last]));
+        if stray.is_some() {
+            assert_eq!(lines(run, stray), (false, vec![first]), "{name}");
+        }
+    }
 }
 
 /// A cycle's line states each quantity in its own place, for the damaged cycle of two data units under seed 2: unit 2
