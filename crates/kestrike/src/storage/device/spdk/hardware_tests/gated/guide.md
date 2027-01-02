@@ -1185,23 +1185,31 @@ where its tenure record stands, and also where that record is gone and an entry 
 under the name of one of these records that only its owner writes, each behind the tenure record:
 `cell-open`, `cell-ready`, `cell-took`, `cell-end`, `cell-endings`, `cell-pending`, `cell-fence`,
 `cell-overwrite`, `cell-readback`, `cell-late`, `cell-instant`, `cell-loaded`, `cell-successor`, `cell-returned`, `cell-gated`, the gated
-owner's record of its last status, `cell-status`, the fixture owner's `cell-hold`, or one of the two records
-that the first owner of a planned handoff writes, `cell-handoff` and `cell-handoff-fault`. The command `handoff`
+owner's record of its last status, `cell-status`, the fixture owner's `cell-hold`, one of the two records
+that the first owner of a planned handoff writes, `cell-handoff` and `cell-handoff-fault`, or `cell-cut-went`,
+which an owner that its cycle's cut gives a hold creates ahead of the submit of its Register. The command `handoff`
 publishes `cell-handoff` a second time, and only over that owner's record of its ask, so an entry at the name
 still shows the owner's write. Such an
 entry counts by its presence alone, a cut or empty one as well, and its absence shows nothing. The cell's own
 list for its admission of an owner, `OWNED` of `cell/exercise.rs`, holds the same kinds. The cell's own readers
 count each kind of that list
-by its name: its admission of an owner, whose list the check of a return and the owner's judgment of a refused
+by its name: its admission of an owner, whose list the check of a return, the check of a replace and the owner's
+judgment of a refused
 open read as well; its search for the tenure ahead of a start, which `fill`, `check` and `reuse` read, as do
 the verdict of the cell's held check (`verdict` of `cell/holds.rs`) and the gated check of a crash where it
 lists the cycle's interrupted starts (`Interrupted::all` of `gated/crash.rs`); and its
-refusal of a record above the last start. That refusal is read by `start` for its history; by each command
+refusal of a record above the last start. The check of a replace reads the admission in its walk (`recorded`
+of `cell/replace.rs`): below the start that it judges it passes each start that left neither an open record nor
+a tenure record, and for each start that it passes it reads the start record, which has to read as that
+start's, and asks the admission, so an entry at the name of the tenure record or of a record of the list
+refuses the check with exit 2, in both arms. The refusal of a record above the last start is read by `start`
+for its history; by each command
 that reads the last start's open through `last_open` of `cell/commands.rs`, which are `fill`, `check` and
 `reuse`, the gated steps `mark`, `refused` and `probe`, the takeover's commands `pending`,
 `successor`, `overwrite`, `readback` and `late`, the gated check of a covered fill (`covered_as` of `gated/covered.rs`) and the gated check of a crash (`judged` of `gated/crash.rs`); by each command that ends
 the cycle's units through `stop_exit` of `cell/units.rs`, which are `stop` and the gated `kill`; by the
-gated `replace` step; and by the owner's entry (`entered` of `cell/commands.rs`), the first of the four
+gated `replace` step; by the zone loop ahead of its row (`admitted` of `gated/zone.rs`); and by the owner's
+entry (`entered` of `cell/commands.rs`), the first of the four
 readers named below. The
 admission counts an entry of any type at the name and follows no link. The search and the refusal list each
 kind's names: a listing that holds a malformed name under the kind's prefix (one with no ordinal that is
@@ -1210,25 +1218,34 @@ that is no regular file, is refused, so they neither count such an entry nor rea
 reading holds a record's writer and the
 starts between the writer and itself by the same records. Four more readers read these names. The
 owner's entry reads the refusal of a record above its own start, under the owner lock and ahead of its
-tenure record. The lookup of the start that a gated start stands behind, which a gated `start` reads
+tenure record. An owner that its entry refuses publishes no open record: it tells the refusal's line and exits
+1. The lookup of the start that a gated start stands behind, which a gated `start` reads
 ahead of its launch and an owner ahead of its tenure, refuses an entry of an earlier start that holds no
-`cell-open`, unless the accepted open of a later start answers it. It counts eight kinds so: `cell-endings`,
+`cell-open`, unless the accepted open of a later start answers it. It counts the kinds of `witnesses` of
+`gated/instants.rs` so: `cell-endings`,
 the fixture owner's `cell-hold`, the recording disk's `cell-pending`, `cell-fence`, `cell-overwrite`,
-`cell-readback` and `cell-late`, and `cell-ready`. The writer of each leaves an entry only behind the record
+`cell-readback` and `cell-late`, the two records of a planned handoff's first owner, `cell-handoff` and
+`cell-handoff-fault`, and `cell-ready`. The writer of each leaves an entry only behind the record
 of its start's open, and the writer of each but `cell-ready` only behind an accepted open,
-and the record the lookup would answer with is gone. The refusal names the entry of
+and the record the lookup would answer with is gone. The first owner of a planned handoff publishes
+`cell-handoff` only for an ask that it takes once it read the publication of its open record as made; the
+command `handoff` writes its ask behind its read of the start's accepted open
+record. The hook of that owner's lane publishes `cell-handoff-fault` only behind the owner's `cell-handoff`.
+The refusal names the entry of
 the latest such start. The lookup lists these entries and then the open records. Where a start's open
-record is missing and no entry of the eight stands for it, the lookup passes the start over;
+record is missing and no entry of that list stands for it, the lookup passes the start over;
 on such a directory an older start or none answers,
 and the callers act on that answer: the stream check admits the start, the watch arms and the crash
 commands see no interruption. A result from such a directory is no evidence of a predecessor, a stream or
 a hold. A start that left a tenure,
-took, loaded, successor, gated, status, end, returned or instant entry and no open is passed over: an owner can
+took, loaded, successor, gated, status, end, returned, instant or cut-went entry and no open is passed over: an
+owner can
 leave each with no accepted open, or ahead of its open record. A ready entry is evidence that the open
 record of its start was published, since a gated
 owner writes it behind its accepted open alone and the cell's own owner behind the open record of its
 announcement, a refused one as well, and not that a request was served. With no open record of its start
-it refuses the lookup as the other seven do, also where the record that is gone read refused. And a successor's
+it refuses the lookup as the others of the list do, also where the record that is gone read refused. And a
+successor's
 restart refuses an entry at one of the names for a start between it and its takeover, as "The successor's
 cases" states. And `returned_start`, for the start it launched that left no `cell-returned`, reads the list
 of the cell's admission of an owner: it exits 1 only where no entry stands at the name of that start's
@@ -2362,6 +2379,13 @@ another fill wrote meanwhile. The second `fill` of a returned host alone is sent
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
 the next bind waits for the host's next boot.
+`kill` runs the standing stop's final scan of the start history behind its release, and a refusal of that
+scan is a cut of the kill: it prints its lines as before, tells the refusal on the error stream and exits 1.
+So it does over a record that stands with no open record of its start, as an endings record or a record of
+a planned handoff does where the directory lost that open record; `stop` refuses the same directory. No
+later command of the cycle reads that exit. Each reads the directory by its own rule: a gated `start` is
+refused ahead of its launch by the lookup of the start that it stands behind, and `fill`, `reuse` and
+`check` refuse a last start that left no open record.
 `reuse` is started behind the next `start` to read each filled key and refill the ones that kept their
 bytes, until the ranges that the interrupted start's hold recorded are covered. `check` counts a range of
 that record as covered only where the ledger holds, under the session of that `reuse`'s own start, the
@@ -2984,7 +3008,9 @@ no process, for a process of another start time than the record's, and for a pro
 its `stat` file shows ended by itself, in state `Z` or `X`. Where one unit of the cycle is refused so and
 another took the signal, the command prints `KILL` for the unit that took it and exits 1, since the refused
 unit is a cut; the exits 3 and 4 below stand ahead of that 1. It exits 1 where the process
-outlives the limit behind the signal. It exits 3, with `PROCESS` and no `KILL`, where the process took the
+outlives the limit behind the signal, and for each other cut of the crash exercise's `kill`, whose parts it
+runs behind the signal: a device that was not released, a custody mark that stands, or a refusal of the
+stop's final scan of the start history. It exits 3, with `PROCESS` and no `KILL`, where the process took the
 signal while it was ending by itself: the low seven bits of its wait status then name another signal than 9,
 as 6 or 134 for an abort, or no signal, for an owner that exited. It exits 4, with `PROCESS` and no `KILL`, where the wait status reads `null`:
 no status shows which signal ended the process, and the cell runs the cycle again.
@@ -3594,6 +3620,13 @@ same names and bytes.
   caller may ask a start whose bind was refused again, and a
   restart behind a start that entered a tenure and left no accepted takeover, another restart among them,
   is refused. So is a restart behind a takeover on a made mark, whose record holds the member `detach`.
+  These are the owner's refusals, and the command's own come first: `successor_restart` is a gated start and
+  takes, ahead of its launch, each refusal of a gated start in that start's order (`start_kinded` and
+  `ahead_of_launch` of `gated/commands.rs`), among them the lookup of the start that it stands behind.
+  So where a start between the restart and its takeover left no open record and an entry of a kind that the
+  lookup counts, as `cell-endings.<n>`, the command exits 2 with the lookup's line, launches no owner and
+  leaves no start record of its own. The owner's refusal under `carried` meets what the lookup passes: an
+  entry of a kind that it does not count, as a took, an end or a loaded record.
   `successor_start` reads no record of the starts ahead of it beyond what every gated start
   reads, so it may be asked again behind a
   refused bind of its own as well.
@@ -3654,8 +3687,9 @@ nothing of an attach between the two: the caller holds every attachment of the v
 more behind this act. A pass therefore shows the
 product's takeover from a standing mark, and leaves the zone loop's own ordering to its own cases.
 
-A start that is refused ahead of the gated tenure publishes the open record alone and leaves no
-`cell-successor`: a refusal at the owner's entry, its bind, its custody or its arena. A refusal inside the
+A start that is refused ahead of the gated tenure leaves no `cell-successor`. Refused at the owner's locked
+entry, it publishes no open record either: the owner tells the entry's refusal and exits 1. Refused behind that
+entry, at its bind, its custody or its arena, it publishes the open record alone. A refusal inside the
 tenure, the codes `carried`, `pair`, `local`, `store`, an act's name and a refused takeover among them,
 publishes the record ahead of the refused open. A store read that fails ahead of an act is recorded as
 `read`, the record's last entry, and ends the case under that code. A restart's record is accepted where
@@ -4121,7 +4155,9 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
 - **`handoff`** takes B's instance ID in `KESTRIKE_CELL_STANDBY_INSTANCE`. It reads the ledger's last row, the boundary,
   under the ledger's lock, and keeps that lock until it has published the record of the handoff for the second time. So no
   `fill` adds a row meanwhile. The line that it prints comes behind the lock. It leaves the ask in
-  `cell-handoff-ask.<ordinal>`. A's own process then plays the zone's four acts on the store that it holds open: B's
+  `cell-handoff-ask.<ordinal>`. A's own process takes an ask only once it read the publication of its open record as
+  made, whoever left the ask, so its record of one stands behind that open record. It then plays the zone's four acts on
+  the store that it holds open: B's
   attach record, B's enrollment, its slot and its designation. It publishes `cell-handoff.<ordinal>`, which holds the run,
   the cycle, the start, its session, B's instance, the boundary and the tries of each act, and delivers the sealed request
   to its own inbox. That record stands ahead of the request, so it states no outcome, and its `left` is null. `handoff`
