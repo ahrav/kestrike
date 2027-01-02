@@ -92,6 +92,8 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//!   NOT KEPT where a stop of a device stays unproven or the process is contained ahead of that end:
+//!   `docs/known-failures.md` states the act under "When a clean stop is not shown".
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

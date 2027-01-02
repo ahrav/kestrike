@@ -42,9 +42,11 @@ What still differs behind status 13 for the four ends that turn, each in `Core::
 told apart in it: the end of the body, which the run's line names; the end that the child reports, its
 exit status; and what the core receives, a label and a planned bit that the starter reads from that
 status (`exited` of `run/exits.rs`), with whether a status of a served tenure of that child reached the
-core (`Core::note`, over `Status::served` of `crates/kestrike/src/host/link.rs`). Each difference holds
-while the core holds the child as running (`State::Running`): behind a forwarded stop request the core
-exits at the child's end and starts no child, whatever the status (`State::Stopping`). Status 8 gives the
+core (`Core::note`, over `Status::served` of `crates/kestrike/src/host/link.rs`). The differences of the
+streak, the carry, the backoff and the next start hold while the core holds the child as running
+(`State::Running`): behind a forwarded stop request the core
+exits at the child's end and starts no child, whatever the status (`State::Stopping`). What the record
+holds differs behind a forwarded stop request too. Status 8 gives the
 core what status 13 gives it, no label and no planned bit.
 
 - A planned end of a run of 50 s or longer gets a backoff of zero from the core, and any planned end sets

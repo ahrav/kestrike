@@ -52,8 +52,8 @@ pub(crate) enum End {
     /// The records name this host standby or in no role: this build runs no standby's wait, and no recovery
     /// ran.
     Waits = 7,
-    /// A line of the run was not written whole: the last line on standard error names the two handoffs'
-    /// tallies, and the line ahead of it the end.
+    /// A line of the run was not written whole: the last line on standard error, if present, names the two
+    /// handoffs' tallies, and the line ahead of it, if present, the end.
     Unwritten = 8,
     /// A store request ended unknown or failed as unavailable, or no proof stands that none did (the
     /// incarnation returned no store client, an exit of it unwound, or the process kept a panic, also one
@@ -63,7 +63,8 @@ pub(crate) enum End {
     Marked = 10,
     Planned = 11,
     /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
-    /// behind an unwind: the start's files and the mark of the boot stay.
+    /// behind an unwind: the start's files and the mark of the boot stay. NOT KEPT for a containment that is
+    /// asked behind a release that already removed them.
     /// It is also the end of a single volume's bring-up that returned its report, a refused start among
     /// them, where the release left a device in reach of memory (`hold::in_reach`) and the report's own end
     /// is a stop, a deposal, a standby's wait or a planned end; a start that was refused
@@ -122,16 +123,17 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Unwritten,
         End::Unwritten.status(),
-        "a line of the run was not written whole; the last line on standard error names the tallies of \
-         the two streams, and the line ahead of it the end; act by that line only where it is whole and \
-         names the end of this start; else the end counts as unknown, start nothing and reset nothing on \
-         it, and escalate",
+        "a line of the run was not written whole; the last line on standard error, if present, names the \
+         tallies of the two streams, and the line ahead of it, if present, the end; act by that line only \
+         where it is whole and names the end of this start; else the end counts as unknown, start nothing \
+         and reset nothing on it, and escalate",
     ),
     (
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows a reset",
+         behind any panic the process contained; the next start follows a reset; NOT KEPT where a stop of \
+         a device stays unproven or the process is contained ahead of that end",
     ),
     (
         End::Marked,
