@@ -1,7 +1,7 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
-//! command line, the directory's path, an ignored SIGCHLD, the checkout, a commit that pins no
-//! single toolchain or an environment that selects another, and an environment or a Cargo
-//! configuration that shapes a build. Then it reads the checkout again, makes the directory,
+//! command line, the directory's path, an ignored SIGCHLD, an environment that shapes a build, the
+//! checkout, a commit that pins no single toolchain or an environment that selects another, and a
+//! Cargo configuration that shapes a build. Then it reads the checkout again, makes the directory,
 //! builds and takes each output with its digest, reads the checkout once more, starts the outputs
 //! for their prints, and writes the record last.
 
@@ -11,15 +11,17 @@ use std::io;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
+use sha2::{Digest as _, Sha256};
+
 use super::checkout::{self, Source};
 use super::{NAME, outputs, prints, record};
+use crate::chaos_contract::projection::Input;
 use crate::environ::{self, Environ};
 use crate::host_stop::Disk;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::escaped;
-use crate::tools::end_to_end_inputs::fresh::unshaped;
+use crate::tools::end_to_end_inputs::fresh::{unshaped, unshaped_variables};
 use crate::tools::json_field::document::{Stop, finish};
-use crate::tools::mutants_diff::stables;
 
 /// The file of the commit whose one line `STABLE: "VALUE"` pins the toolchain.
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
@@ -39,16 +41,19 @@ built reads the record and holds laid files and captured prints to it.
 write runs these steps in the checkout the tool is started for:
   1. It refuses a DIRECTORY that is no absolute UTF-8 path, holds a . or a .. component or a
      brace, which Cargo reads as a template, or at which an entry stands.
-  2. It refuses an ignored SIGCHLD. It reads the checkout's commit and whether a tracked file
+  2. It refuses an ignored SIGCHLD, and a variable of the environment that shapes a build: a
+     compiler or its wrapper, flags, a target or a profile. CARGO_TARGET_DIR and
+     CARGO_BUILD_BUILD_DIR pass, since the run assigns both itself. Behind both it starts Git: it
+     reads the checkout's commit and whether a tracked file
      differs from it, by the two reads the help of kestrike-bind gives for a build command, in
      the checkout's top with GIT_DIR=.git and no other variable whose name opens with GIT_.
   3. It refuses a commit that holds no file .github/workflows/agent-checks.yml or whose file
      pins no single STABLE toolchain. It takes the file out of the commit that the record will
-     name, and not from the disk, and splits it at its line feeds alone. It refuses a
-     RUSTUP_TOOLCHAIN of another value than that pin, and a variable of the environment or an
-     entry of the Cargo configuration that shapes a build: a compiler or its wrapper, flags, a
-     target, a profile or a source override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass,
-     since the run assigns both itself. Each start of Cargo by this tool gets the pin as
+     name, and not from the disk, and finds the pin by the rule of scripts/tool.sh: a line ends
+     at a line feed or a carriage return, one line alone pins, and the value is printable ASCII.
+     It refuses a RUSTUP_TOOLCHAIN of another value than that pin, and an entry of the Cargo
+     configuration that shapes a build, a source override among them. Each start of Cargo by
+     this tool gets the pin as
      RUSTUP_TOOLCHAIN. Behind Cargo's read of its configuration it makes both reads of the
      checkout again.
   4. It makes DIRECTORY with mode 0700 and starts, for each of the three packages,
@@ -168,6 +173,24 @@ fn directory(given: &OsStr) -> Result<&Path, String> {
     }
 }
 
+/// The toolchain that `workflow`, the bytes of [`WORKFLOW`], pins by the launcher's rule, and none
+/// where the launcher would refuse the file. [`Input::Pin`] is the one reader of that rule here: it
+/// refuses a file without one pin and gives the digest of the pin's line, by which the line is
+/// found.
+fn pin(workflow: &[u8]) -> Option<&str> {
+    let pinned = Input::Pin.sha256(workflow).ok()?;
+    let digest = |line: &[u8]| {
+        Sha256::new()
+            .chain_update(line)
+            .chain_update(b"\n")
+            .finalize()
+    };
+    let mut lines = workflow.split(|byte| matches!(byte, b'\n' | b'\r'));
+    let line = lines.find(|line| digest(line)[..] == pinned)?;
+    let value = line.split(|byte| *byte == b'"').nth(1)?;
+    std::str::from_utf8(value).ok()
+}
+
 /// `environ` with the toolchain that `commit` of the checkout at `top` pins as [`TOOLCHAIN`], so
 /// that each start of a rustup `cargo` under it takes that one and not the host's default. The
 /// pin is the commit's and not the disk's, since the record names the commit as the source of
@@ -178,16 +201,16 @@ fn directory(given: &OsStr) -> Result<&Path, String> {
 /// The sentences of [`checkout::file`] for [`WORKFLOW`], one for a file that pins no single
 /// toolchain, and one for an `environ` that selects another toolchain than the pin.
 fn pinned(environ: &Environ, top: &Path, commit: &str) -> Result<Environ, String> {
-    let text = checkout::file(environ, top, commit, WORKFLOW)?;
-    let [pin] = stables(&text)[..] else {
+    let workflow = checkout::file(environ, top, commit, WORKFLOW)?;
+    let Some(pin) = pin(&workflow) else {
         return Err(format!(
             "the workflow {WORKFLOW} pins no single STABLE toolchain"
         ));
     };
     if environ::get(environ, TOOLCHAIN).is_some_and(|given| given != pin) {
         return Err(format!(
-            "the environment sets {TOOLCHAIN} to another toolchain than {pin}, which the \
-             checkout pins"
+            "the environment sets {TOOLCHAIN} to another toolchain than the commit's file \
+             {WORKFLOW} pins"
         ));
     }
     let mut under = environ.clone();
@@ -245,6 +268,7 @@ fn write(
     refuse_ignored_sigchld()?;
     let top = fs::canonicalize(top)
         .map_err(|error| format!("the top {} is not resolved: {error}", top.display()))?;
+    unshaped_variables(environ)?;
     let commit = match checkout::read(environ, &top)? {
         Source::Commit(commit) => commit,
         Source::Uncommitted => {

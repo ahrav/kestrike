@@ -21,7 +21,7 @@
 //!   the run writes no record. The default owner prints no set and is seen to refuse the
 //!   word; the record gives it the inspector's print under both digests and says so.
 //! - NO BYTE OF CARGO'S OUTPUT: no line of the tool holds a byte that Cargo, Git or an output
-//!   printed, apart from a commit's name, from the pin that the commit states, from an entry of
+//!   printed, apart from a commit's name, from an entry of
 //!   Git's status, whose name a commit need
 //!   not hold yet, and from the lines of the screen of a shaped build,
 //!   which name the variables and the entries of Cargo's configuration that it refuses. What

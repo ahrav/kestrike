@@ -10,15 +10,18 @@ Four choices, each with its reason:
 1. **The pin is the commit's and not the disk's.** The tool reads the file at
    the root of the commit's tree, with replacement refs off and with no
    filter, and gives the pin to Cargo's configuration read and to each build
-   as `RUSTUP_TOOLCHAIN`. It refuses a commit that holds no such file, or a
-   link or a directory there, and a file that pins no single toolchain.
+   as `RUSTUP_TOOLCHAIN`. It finds the pin by the launcher's rule, by the one
+   reader of it that the chaos digests take too. It refuses a commit that
+   holds no such file, or a link or a directory there, and a file that pins no
+   single toolchain.
    Reason: with no variable set, rustup took an override or its default, so a
    release could come from a compiler under which no lane ran. The record
    names the commit as the source, and the file on the disk can hold another
    pin while Git's status reads clean.
 2. **Another `RUSTUP_TOOLCHAIN` of the caller is refused and not overridden.**
    After the initial clean-commit and pin checks the run ends at status 2
-   ahead of any start of Cargo by the tool. Reason: a
+   ahead of any start of Cargo by the tool, with a line that names the variable
+   and the workflow's path and no byte of the file. Reason: a
    caller who names a toolchain wants that one, and a release built with
    another in silence would be a surprise whichever of the two the tool took.
 3. **What Cargo said of a build that it ended with an error is kept** in

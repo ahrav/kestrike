@@ -24,6 +24,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Value};
 
 use crate::git_support::{git_under, unmaintained};
+use crate::launcher::{Pin, pin_rows};
 use crate::paths::tests::Scratch;
 use crate::plant_runner::roots::pinned_cargo;
 use crate::restart::bounded;
@@ -451,8 +452,8 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
         );
     }
     let single = "the workflow .github/workflows/agent-checks.yml pins no single STABLE toolchain";
-    let other = "the environment sets RUSTUP_TOOLCHAIN to another toolchain than 1.99.0, which the \
-                 checkout pins";
+    let other = "the environment sets RUSTUP_TOOLCHAIN to another toolchain than the commit's file \
+                 .github/workflows/agent-checks.yml pins";
     let lacks = "the commit HEAD holds no file .github/workflows/agent-checks.yml";
     let stable = Some(("RUSTUP_TOOLCHAIN", "stable"));
     let disk = Some(("RUSTUP_TOOLCHAIN", "1.97.2"));
@@ -486,12 +487,41 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
         }
         let line = line.replace("HEAD", &case.head());
         let words = ["write", "--directory", &case.text("built")];
-        assert_eq!(case.said(&words, set.as_slice()), fault(&line), "{label}");
+        let said = case.said(&words, set.as_slice());
+        assert_eq!(said, fault(&line), "{label}");
+        assert!(!said.2.contains("1.99.0"), "{label}: a value of the file");
         assert_eq!(case.words(), None, "{label}: Cargo did not start");
         assert!(
             !case.path("built").exists(),
             "{label}: no directory is made"
         );
+    }
+}
+
+/// The commit's pin is read by the launcher's own line rule, over the launcher's own texts: where the
+/// launcher reads a pin, each start of Cargo is under it, and where it reads none, the run ends 2
+/// ahead of Cargo. A reader that split the file at line feeds alone would refuse a file whose lines
+/// end at carriage returns, and pass over a second pin behind one; one that took any value up to the
+/// quote would hand rustup a blank or a control byte.
+#[test]
+fn the_commit_s_pin_is_read_by_the_launcher_s_line_rule() {
+    for (row, workflow, pin) in pin_rows() {
+        let case = Case::new("rule");
+        case.repinned(&workflow);
+        let (status, _, err) = case.written();
+        let read = match pin {
+            Pin::Read => "1.99.0",
+            Pin::NotInstalled(read) => read,
+            Pin::NoneSingle => {
+                let line = format!("the workflow {WORKFLOW_PATH} pins no single STABLE toolchain");
+                assert_eq!((status, err), (Some(2), fault(&line).2), "{row}");
+                assert_eq!(case.words(), None, "{row}: Cargo did not start");
+                continue;
+            }
+        };
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{row}");
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec![read.to_owned(); 4]), "{row}");
     }
 }
 
@@ -979,7 +1009,8 @@ fn an_output_that_is_not_this_build_s_one_file_of_its_program_is_refused() {
 /// standard output, and Cargo does not start, for the configuration read either: other words
 /// than the one command, each of them with the usage; a directory that is relative, holds a
 /// `.` or a `..` component or a brace, or at which an entry stands; and an environment that
-/// sets `RUSTFLAGS`. A writer that built ahead of its checks would have started the stand-in.
+/// sets `RUSTFLAGS`, also beside a tracked file that differs, whose refusal at exit 1 comes behind
+/// it. A writer that built ahead of its checks would have started the stand-in.
 #[test]
 fn a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_start() {
     let case = Case::new("checks");
@@ -1013,9 +1044,13 @@ fn a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_sta
     turned_back(&built, "an entry stands at that path");
     fs::remove_dir(case.path("built")).expect("the directory is removed");
     let set = [("RUSTFLAGS", "-C debuginfo=0")];
+    let shaped = fault("the environment sets RUSTFLAGS, which shapes a build");
+    assert_eq!(case.said(&["write", "--directory", &built], &set), shaped);
+    case.write("top/source", "another source\n");
     assert_eq!(
         case.said(&["write", "--directory", &built], &set),
-        fault("the environment sets RUSTFLAGS, which shapes a build")
+        shaped,
+        "beside a tracked file that differs"
     );
     assert_eq!(case.words(), None, "Cargo did not start");
     assert!(!case.path("built").exists(), "no directory is made");

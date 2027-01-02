@@ -21,6 +21,27 @@ use crate::tools::lane_read::built::{Unit, unit_record};
 /// target directory, by Cargo's option, and the build directory, in the build's environment.
 const ASSIGNED: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
 
+/// Whether `environ` leaves a build as the checkout states it: it holds no variable that
+/// [`shapes_as_variable`] names, [`ASSIGNED`] aside. The look starts no process.
+///
+/// # Errors
+///
+/// A sentence that names the variables.
+pub(crate) fn unshaped_variables(environ: &Environ) -> Result<(), String> {
+    let names = environ.iter().filter_map(|(name, _)| name.to_str());
+    let shapes = |name: &&str| shapes_as_variable(name) && !ASSIGNED.contains(name);
+    let mut set: Vec<&str> = names.filter(shapes).collect();
+    set.sort_unstable();
+    set.dedup();
+    match set.is_empty() {
+        true => Ok(()),
+        false => {
+            let set = set.join(", ");
+            Err(format!("the environment sets {set}, which shapes a build"))
+        }
+    }
+}
+
 /// Whether the environment and the Cargo configuration that a build at `top` reads leave the
 /// build as the checkout states it: no variable of `environ` that [`shapes_as_variable`] names,
 /// [`ASSIGNED`] aside, and no entry of the merged configuration that [`shaping`] names.
@@ -30,15 +51,7 @@ const ASSIGNED: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"];
 /// A sentence that names the variables, or with none of them the configuration's entries, and
 /// the sentence of a configuration that is not read or whose `build` or `env` is no table.
 pub(crate) fn unshaped(environ: &Environ, top: &Path) -> Result<(), String> {
-    let names = environ.iter().filter_map(|(name, _)| name.to_str());
-    let shapes = |name: &&str| shapes_as_variable(name) && !ASSIGNED.contains(name);
-    let mut set: Vec<&str> = names.filter(shapes).collect();
-    set.sort_unstable();
-    set.dedup();
-    if !set.is_empty() {
-        let set = set.join(", ");
-        return Err(format!("the environment sets {set}, which shapes a build"));
-    }
+    unshaped_variables(environ)?;
     let config = cargo_config::merged(environ, top.as_os_str(), None, cargo_config::LIMIT)?;
     let entries = shaping(&config).map_err(|NotTable(key)| {
         format!("the cargo configuration's {key} is a value other than a table")

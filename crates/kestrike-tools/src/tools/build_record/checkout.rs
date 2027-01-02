@@ -112,20 +112,20 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     Ok(Source::Differing { commit, files })
 }
 
-/// The text of the file `path` of the root of `commit`'s tree, by `git ls-tree` and
+/// The bytes of the file `path` of the root of `commit`'s tree, by `git ls-tree` and
 /// `git cat-file blob`, which run no filter and follow no link.
 ///
 /// # Errors
 ///
 /// The sentences of [`git`]; one with Git's status for a read that ends otherwise than at status
-/// 0; one for a commit that has no entry at `path` or another one than a file, such as a link or a
-/// directory; and one for a file that is no UTF-8.
+/// 0; and one for a commit that has no entry at `path` or another one than a file, such as a link or
+/// a directory.
 pub(super) fn file(
     environ: &Environ,
     top: &Path,
     commit: &str,
     path: &str,
-) -> Result<String, String> {
+) -> Result<Vec<u8>, String> {
     let read = |words: &[&str]| {
         let done = git(environ, top, words)?;
         match done.status.success() {
@@ -144,7 +144,5 @@ pub(super) fn file(
     else {
         return Err(format!("the commit {commit} holds no file {path}"));
     };
-    let text = read(&["cat-file", "blob", object])?;
-    String::from_utf8(text)
-        .map_err(|_| format!("the file {path} of the commit {commit} is no UTF-8"))
+    read(&["cat-file", "blob", object])
 }
