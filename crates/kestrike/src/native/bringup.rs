@@ -1715,12 +1715,15 @@ impl<P: Platform> Stages<P> for Native {
 /// acquired. A started port stops as
 /// its drop stops it, which asks the supervisor to contain where that stop
 /// stays unproven, and no port is closed. A pause of that stop that the
-/// host's system call policy turns down, as the one in its wait for the
-/// function's pending request, hands the system's error back: the stop
-/// ends unproven with that error as its reason, with the clear of bus
-/// mastering read back and a request of the function's own not shown gone,
-/// and the port asks from its loss. A stop that itself panics ahead of that
-/// request ends in the drop's catch, and the drop then finishes the port's
+/// host's system call policy turns down hands the system's error back and
+/// ends that attempt. The one in the wait for the function's pending
+/// request ends the stop unproven with that error as its reason, with the
+/// clear of bus mastering read back and a request of the function's own
+/// not shown gone, and the port asks from its loss. One in the function's
+/// own reset ends that reset, the kernel's reset is tried behind it, and
+/// where that reset shows the stop nobody is asked. A stop that itself
+/// panics ahead of that request ends in the drop's catch, and the drop
+/// then finishes the port's
 /// loss and asks the supervisor in the stop's place, once. Where the
 /// supervisor returns or panics there, the unwind goes on with its own
 /// payload, and the port keeps its lease, so the arena stays registered and

@@ -67,9 +67,10 @@
 //!   by which the line states its act; a port that was lent no writer
 //!   writes no line and no reason. The environment's record of its first
 //!   lost address names the storage of the port's claim. Each wait is
-//!   `idle` of the bind module, which hands the answer of its `poll` back
-//!   and reads the monotonic clock, a read that makes no system call on
-//!   the platforms this crate builds for. One step on the road does ask:
+//!   `idle` of the bind module, which hands back the answer of its `poll`
+//!   and of its read of the monotonic clock: a read that is refused is no
+//!   time that passed and no stop that is shown. One step on the road
+//!   does ask:
 //!   the queue's copy of a line that a native library logs there, by a
 //!   call that hands its answer back. Turned down, it loses that one line,
 //!   which is counted, and changes nothing else (`log`). A stop that

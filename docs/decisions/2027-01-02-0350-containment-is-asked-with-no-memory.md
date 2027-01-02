@@ -47,9 +47,16 @@ of nothing more.
   pause between two reads behind the kernel's reset are `idle` of
   `crates/kestrike/src/bind/tool.rs`, which waits in `poll(2)` and hands
   the answer of that call back. A wait that is turned down ends that
-  walk as not shown, with the system's error as its reason, and the
+  attempt as not shown, with the system's error as its reason, and the
   kernel's reset is still tried behind a first reset whose wait was
-  turned down. The standard library's sleep panics there.
+  turned down. Where the kernel's reset then shows the stop, nobody is
+  asked. The standard library's sleep panics there.
+- **The clock of a wait.** `idle` reads the monotonic clock by
+  `clock_gettime` and hands the call's error back, as a value of fixed
+  size that carries the system's number. A read that is refused is no
+  time that passed and no stop that is shown: the wait ends there as a
+  wait whose `poll` was turned down ends. The standard library's clock
+  panics on that answer.
 - **The environment's record.** The record of an environment's first
   lost address names the storage of the port's claim of that address,
   which the port keeps for the life of the process. It stands ahead of
@@ -84,13 +91,24 @@ devices' memory stands in named files, a line and the process's own end.
   that was chosen, also where the process gets no memory. The line is
   made by `last_line` in a room that the run took ahead of its devices,
   and the queue in front of standard error takes the room as it stands.
-  The end's waits are bounded and hand their error back. Then the
+  The end's waits are bounded, and their pauses hand their error back.
+  Then the
   process leaves with its status. The last words can be lost, and the
   status stands: where the queue is full, where the handoff has ended,
   where the room could not be had, and where the host turns a wait down.
 - **What becomes of the memory** where an owner with named files ends in
-  the place of a park: the files and the mark stay, and the next start
-  proves the device quiet or is turned down.
+  the place of a park: that end removes nothing more. Its line states
+  neither the files nor the mark: the next start proves the devices
+  quiet or asks for a reboot of the host where it finds the mark of
+  this boot, and goes on where it finds none.
+- **The end of a store cycle.** An end with status 9 holds "no start
+  follows until an operator has made the reset" in the part of its line
+  that no cut reaches, once, ahead of what the next start does: the
+  supervisor starts no child behind that status, so the reset comes
+  first. The reason ahead of it names the cycle's end and leaves the
+  sentence to that part. One constant holds the sentence for the end of
+  one owner and of several (`RESET` of
+  `crates/kestrike/src/host/range_process.rs`).
 - **One line.** A line break inside a reason is written as a space.
 
 ## Open faults of the owner program
@@ -129,8 +147,15 @@ refuses with its mark kept
 - In the port's line, a reason that holds a code of the system, the
   clear's or a reset's, names the code by its kind's words and its
   number. On the main branch both named it by the system's text.
-- A wait of the stop that the host turns down ends the stop as not
-  shown. On the main branch it panicked.
+- A wait of the stop that the host turns down, or whose read of the
+  clock is refused, ends that attempt as not shown: the wait for the
+  function's pending request ends the stop so, and a wait of the
+  device's own reset ends that reset, behind which the kernel's reset is
+  tried. Where the kernel's reset shows the stop, nobody is asked. On
+  the main branch the wait panicked.
+- The line of several owners' end with status 9 holds the reset's
+  sentence behind its reason and ahead of its instruction, where the
+  reason held it, and a reason of any length leaves it whole.
 - A supervisor's answers on leaving and sharing are asked where the port
   is lent its writer, and never for a port with none. An implementor
   keeps one answer for the supervisor's life: where an answer changes
@@ -157,10 +182,13 @@ refuses with its mark kept
   request goes out, is its supervisor's rule. The controller supervisor
   states its own: NOTHING IS ALLOCATED IN A CONTAINMENT. A channel that
   takes no byte holds the asking thread.
-- **The clock of a wait.** `idle` reads the monotonic clock through the
-  standard library, which unwraps the answer of `clock_gettime`. On the
-  platforms this crate builds for the read is the vDSO's and makes no
-  system call. The waits hand back the answer of their `poll`.
+- **The clock of the two drains.** The wait of an owner's end for its
+  handoff (`Drained::within` of `crates/kestrike/src/native/handoff.rs`)
+  and the wait for the native libraries' last lines (`written` of
+  `crates/kestrike/src/native/log.rs`) read the time they began through
+  the standard library, which panics where `clock_gettime` answers an
+  error. Their pauses are `idle`'s. Neither wait stands between a
+  port's stop and its request.
 - **A start's release that finds a function with no port not shown
   stopped.** It makes its reasons as text and asks no supervisor there.
 
@@ -228,5 +256,5 @@ kernel crate over the functions it calls.
   supervisor may hold the asking thread for good, and a record or a line
   behind such a call would never be made.
 - Storage for the native log's whole queue, made ahead. See above.
-- A second wait beside `idle`, and a read of the clock by hand inside
-  it. `idle` is the bind module's, and one wait serves both.
+- A second wait beside `idle`. `idle` is the bind module's, and one
+  wait serves both.
