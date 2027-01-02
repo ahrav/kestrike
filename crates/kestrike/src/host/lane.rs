@@ -327,6 +327,21 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                 lost,
             }
         }
+        #[cfg(test)]
+        Job::Page { requests } if LANE_HOOK.get().is_some() => {
+            paged(
+                requests.iter().map(PageRequest::page),
+                Point::PageSubmitted,
+                client,
+            );
+            let replies = PageRequest::run_all(requests, client);
+            paged(
+                replies.iter().map(PageReply::page),
+                Point::PageReturned,
+                client,
+            );
+            Done::Page { replies }
+        }
         Job::Page { requests } => Done::Page {
             replies: PageRequest::run_all(requests, client),
         },
@@ -364,6 +379,12 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             holds,
         } => {
             let mut lost = LostTries::default();
+            #[cfg(test)]
+            paged(
+                requests.iter().map(PageRequest::page),
+                Point::PageSubmitted,
+                client,
+            );
             let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
                 client.again(holds, |client| {
                     checkpoint::suffix_step(
@@ -376,6 +397,12 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
                     )
                 })
             });
+            #[cfg(test)]
+            paged(
+                replies.iter().map(PageReply::page),
+                Point::PageReturned,
+                client,
+            );
             Done::PageStep {
                 replies,
                 possible,
@@ -487,7 +514,8 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
     contain(run).unwrap_or(Done::Panicked)
 }
 
-/// A point of a capture pass, of its Publish on the lane or of a transfer there, that a test build's hook is told of.
+/// A point of a capture pass, or of a Publish, a transfer or a page request on the lane, that a test build's hook is
+/// told of.
 #[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Point {
@@ -508,6 +536,10 @@ pub(crate) enum Point {
     TransferSubmitted,
     /// The lane's transfer ended, by its store write or by a refusal ahead of it.
     Transferred,
+    /// The lane runs a job that carries a request of this coverage page, ahead of each store request of the job.
+    PageSubmitted(u16),
+    /// The job's requests returned, that of this page with an answer of any kind, and its completion is not sent.
+    PageReturned(u16),
 }
 
 /// The hook of the pass takes the pass's point, `None` between two of them, and the checkpoint of this tenure that
@@ -522,8 +554,19 @@ pub(crate) type PassHook =
 #[cfg(test)]
 pub(crate) type LaneHook = &'static (dyn Fn(Point) + Sync);
 
+/// What the lane thread's hook asks for at a page's point: the read of the key through the lane's client, and the call
+/// that takes it. The thread runs the call as it runs the hook.
+#[cfg(test)]
+pub(crate) type PageAsk = (
+    Key,
+    Box<dyn FnOnce(Result<Read<crate::failover::records::CoveragePage>, StoreError>)>,
+);
+
 #[cfg(test)]
 thread_local! {
+    /// What the lane thread's hook left at the page's point it was last told of, which `paged` takes.
+    pub(crate) static PAGE_ASK: std::cell::Cell<Option<PageAsk>> =
+        const { std::cell::Cell::new(None) };
     /// The owner thread's hook of its capture pass, which `Duties::capture` reads once a turn.
     pub(crate) static PASS_HOOK: std::cell::Cell<Option<PassHook>> =
         const { std::cell::Cell::new(None) };
@@ -539,6 +582,25 @@ fn reached(point: impl FnOnce() -> Option<Point>) {
         && let Some(point) = point()
     {
         hook(point);
+    }
+}
+
+/// Tells the lane thread's hook the `point` of each of `pages` and answers what it asks there. A thread with no hook
+/// reads [`LANE_HOOK`] alone.
+#[cfg(test)]
+fn paged<S: Store, L: WatermarkLog>(
+    pages: impl Iterator<Item = u16>,
+    point: fn(u16) -> Point,
+    client: &mut Client<S, L>,
+) {
+    let Some(hook) = LANE_HOOK.get() else {
+        return;
+    };
+    for page in pages {
+        hook(point(page));
+        if let Some((key, ask)) = PAGE_ASK.take() {
+            ask(client.read(key));
+        }
     }
 }
 
