@@ -18,8 +18,11 @@
 //! history that applies such an effect to a member serves the member first.
 //! An entry that some of those orders keep and others take out is an unknown
 //! exclusion: it makes the judgment inconclusive where no fact row settles it,
-//! since the history records no evidence that the entry left. So is one that only
-//! effects of unknown outcome took out, also where another row proves that one of them
+//! since the history records no evidence that the entry left. Where each of those orders
+//! leaves some member unserved that no damage excuses, the judgment fails all the same,
+//! whichever member it is. In `B8? A1? B9? 0<A 0<B T<0 rB` the order that owes no A owes
+//! the later B, and no lookup serves either. An entry that only effects of unknown outcome
+//! took out is an unknown exclusion as well, also where another row proves that one of them
 //! landed: an acknowledged effect or a recorded end takes an entry out for certain. An order
 //! in which a
 //! capture stands ahead of every landing of its label counts only where each order
@@ -43,7 +46,9 @@
 //! retained set holds it in each order in which none of those of them that can take
 //! hold below the first tenure activated behind that row alone newly covers it, or
 //! lands ahead of it over its version, or in each of those in which one publication landed
-//! it. Such an invalidation may have landed for another version of the key. Where the key's
+//! it. The binding speaks of the entry whichever attempt of its label gave it, so the cut
+//! counts as holding one that came behind the capture, or behind an earlier landing, as well.
+//! Such an invalidation may have landed for another version of the key. Where the key's
 //! other rows admit no such order, they contradict the binding, and the entry is the
 //! member that the fact makes it. It is an unknown exclusion where the search of those
 //! orders stops, or where only a clock sample that two tenures could hold bars the last
@@ -120,9 +125,9 @@ use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::{
-    captured_in, damaged_before, damages, dropped_count, refusals, reports, sparing,
+    Joined, captured_in, damaged_before, damages, dropped_count, refusals, reports, sparing,
 };
-use super::retention_order::Member;
+use super::retention_order::{Member, Named};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Inconclusive, Verdict, Violation};
@@ -168,7 +173,8 @@ pub(crate) struct Preserved {
 ///
 /// The violation of `check`; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
-/// excused, in any activation; then the reason of a `check` that said neither; then
+/// excused, in any activation; then the same of a key whose every order leaves one so, whichever
+/// it is; then the reason of a `check` that said neither; then
 /// `UnknownExclusion` naming the first
 /// captured entry that is a member in some orders of its key alone, that only effects of
 /// unknown outcome took out, or that damage excuses in one reading of a restore alone.
@@ -192,6 +198,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let rows = in_order(all.iter().copied().chain(&ended));
     let log = ActivationLog::of(&rows).map_err(Verdict::Inconclusive)?;
     let mut judged = Vec::new();
+    // The captures that no fact row excludes, each with its activation.
+    let mut held: Vec<(usize, &Row)> = Vec::new();
     for (index, activation) in log.activations().iter().enumerate() {
         let Some(cut) = activation.cut else {
             continue;
@@ -212,6 +220,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 None => (unknown.is_some() && nothing_removes(&rows, entry), false),
             };
             let doubt = (ever && !always).then_some(left(entry.op));
+            if !excluded {
+                held.push((index, entry));
+            }
             if excluded {
                 let revived = revived(&rows, &live, &log, activation, entry);
                 if let Some(row) = revived.map_err(Verdict::Inconclusive)? {
@@ -277,10 +288,48 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
         }
         judged.push(account);
     }
+    if let Some(violation) = unserved_in_each(&rows, &log, &joined, &held) {
+        return Err(Verdict::Violation(violation));
+    }
     match unknown {
         Some(reason) => Err(Verdict::Inconclusive(reason)),
         None => Ok(judged),
     }
+}
+
+/// The failure of a key whose every order leaves a member unserved that no damage excuses,
+/// though no one member is left in all of them. It names the first one left in the order that
+/// gets furthest. `held` are the captures that can be members.
+fn unserved_in_each(
+    rows: &[&Row],
+    log: &ActivationLog,
+    joined: &Joined,
+    held: &[(usize, &Row)],
+) -> Option<Violation> {
+    let first = |set: Vec<Named>| {
+        let of_set = |of: &&(usize, &Row)| set.contains(&(of.0, of.1.responded));
+        let of_order: Vec<(usize, &Row)> = held.iter().filter(of_set).copied().collect();
+        of_order.iter().copied().find(|&(index, entry)| {
+            let activation = &log.activations()[index];
+            let beside = of_order.iter().filter(|of| of.0 == index);
+            let beside: Vec<&Row> = beside.map(|of| of.1).collect();
+            let refused = refusals(rows, log, activation);
+            served_by(rows, log, activation, entry).is_none()
+                && !excused_by_damage(rows, log, activation, &refused, (entry, &beside, false))
+        })
+    };
+    let left = joined.kept().filter_map(|kept| {
+        let firsts: Option<Vec<_>> = kept.each().into_iter().map(first).collect();
+        firsts?
+            .into_iter()
+            .max_by_key(|&(index, entry)| (index, entry.responded))
+    });
+    let (_, entry) = left.min_by_key(|&(index, entry)| (index, entry.responded))?;
+    Some(Violation {
+        obligation: Obligation::Restart,
+        op: entry.op,
+        rule: rule!(NEVER_SERVED),
+    })
 }
 
 fn among(set: &[&Row], row: &Row) -> bool {

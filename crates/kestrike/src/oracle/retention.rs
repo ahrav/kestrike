@@ -81,7 +81,8 @@
 //! Where the readings part otherwise the sample is the reason. Where there are more than 64
 //! ways, the key is read once, with each sample read wherever an end asks for it and keeping
 //! no attempt from landing. Every order that some place of the samples allows is one there, so
-//! a key with none fails, and one that has an order has no verdict. In
+//! a key with none fails. So does one that loses an entry there under a publication that no
+//! such order lands without a loss, and any other has no verdict. In
 //! `(1C3?~@10 T<0 A1<5 C2?~@6 nxA )1 B4?<9 1<B T<1 rB`, in the
 //! [notation](super::retention_notation), the end needs second 6 in the later tenure, and B
 //! can only land there if second 10 was read in the earlier one.
@@ -97,10 +98,7 @@
 //! search alone. That search gives an end by expiry no sample of the other key that is still
 //! open at the end's answer, so there such an end can fail wrongly.
 //!
-//! Three limits stand. Two of them let a loss or a wrong use pass. A visibility end that is recorded behind a
-//! restore is read as an end of its own. Where it tells of a removal ahead of that restore,
-//! as `neA` can in `A1 0<A T<0 rA eA rA neA T<0`, the removal counts twice, and the loss at
-//! the next cut is hidden. No recorder of the tree writes such an end beside a restore. And a
+//! Three limits stand. The first lets a loss or a wrong use pass. A
 //! sample that no row places, and that the clocks leave to one tenure alone, sets no floor for
 //! the clock of a capture, a restore or a use that is requested behind it.
 //! So `m@11 T A1<5 (1dA@9 C3?~@10 0<A )1 T<0` and
@@ -109,7 +107,7 @@
 //! `m@11 A1 0<A T<0 eA (1hA C3?~@9 rA )1` passes, where the hit at second 1 stands ahead of the
 //! restore and finds an evicted entry.
 //!
-//! The third is that a key with no such end is judged without the samples that two tenures
+//! The second is that a key with no such end is judged without the samples that two tenures
 //! could hold, since each alone can have been read elsewhere. Two of them need not have been,
 //! where no one clock holds both, as second 8 and behind its answer second 6. So
 //! `B1w 0<B (1C3?~@10 T<0 )1 C2?~@6 A2<5` passes wrongly, and
@@ -118,7 +116,7 @@
 //! No recorder of the tree writes a sample that no row places, since each files an upload as
 //! its owner's.
 //!
-//! A third limit goes both ways. Each such sample is asked alone whether another tenure can
+//! The third goes both ways. Each such sample is asked alone whether another tenure can
 //! have held it. Where no one clock holds two of them, as second 8 and behind its answer
 //! second 6, each tenure read one, and the check does not see it. In
 //! `B1w 0<B T<0 A5w?<9 C2?~@8 C3?~@6 A4?<5 1<A T<1` either one keeps the second attempt from
@@ -128,24 +126,45 @@
 //! # Where the rows fit two runs
 //!
 //! The same rows can be those of a right run and of a wrong one. Then neither word is the
-//! check's to say. A key that passes is read again in each of three ways that its rows allow
+//! check's to say. A key that passes is read again in each of five ways that its rows allow
 //! as well ([`Doubt`]), and where it fails in one it has no verdict. A failure stands
 //! whatever another reading says.
 //!
-//! - An attempt of unknown outcome lands behind a removal of an entry of its own label. In
-//!   `A3? hA x3 A5? 0<A T<0` the cut can hold the first landing, which the invalidation
-//!   covers, or a second one, which the tenure lost. An acknowledged publication of the label
-//!   refuses every other attempt of it. And an attempt behind the capture is in no cut, so
-//!   the omission in `A3? 0<A x3 A5? T<0` is right in both runs, and the key passes.
+//! - An attempt of unknown outcome lands though an entry of its own label had: a removal that
+//!   no row records freed the label. In `A1? hA A2? 0<A x1 T<0` the hit shows that the first
+//!   attempt landed. It does not show that the same copy was there at the capture. The cut
+//!   can hold the first landing, which the invalidation covers, or a second one, which the
+//!   tenure lost. An acknowledged publication of the label refuses every other attempt of it.
+//!   And an attempt behind the capture, or one that the clock of its fill's own tenure bars,
+//!   is in no cut, so the omission in `A3? 0<A x3 A5? T<0` is right in both runs, and the key
+//!   passes.
+//! - A visibility end behind an earlier end in its tenure that a restore undid tells of that
+//!   earlier one. In `A1 0<A T<0 rA eA rA 1<A ngA T<1` the end of the grace can be that of the
+//!   evicted copy. Then nothing took the restored one out of the cut, and the tenure lost it.
+//! - An eviction, an expiry or a visibility end that was open across an activation took hold
+//!   behind it, and the entry was owed there. In `A3 (1eA 0<A T<0 )1` the eviction can stand on
+//!   either side of the takeover. This reading asks for a loss alone.
 //! - An end by expiry read no sample of the other key that was still open at its answer, and
 //!   none that no row places. In `A1<5 0<A (1C3@9 nxA )1 T<0` the end read second 9 from the
 //!   same clock, or came a moment ahead of its deadline. A sample of the end's tenure that is
 //!   answered ahead of the end's own answer bears the second out.
 //! - A restore that can have read a damaged row unit or another one read the damaged one,
 //!   whole. Then each capture that the cut held answers for its unit, one that an end took
-//!   out among them. Only damage of its own units excuses a sibling, and a fill of one number
-//!   was read by the restore. The sample of a recovered lookup orders a delivery against the
-//!   damage there.
+//!   out among them. Only damage of its own units excuses a sibling, and a capture that bears
+//!   one number was read by the restore. The sample of a recovered lookup orders a delivery
+//!   against the damage there.
+//!
+//! A binding of a captured entry makes it a member, and a load that leaves it out fails. So
+//! where a history holds one, the cut counts as holding its entry whichever attempt of the
+//! label gave it, also one behind the capture ([`Doubt::Bound`]), and a loss there is a loss:
+//! `A1? 0<A x1 A2? bA T<0` fails where `A1? 0<A x1 A2? T<0` passes.
+//!
+//! Nor does a cover excuse an omission that was sent behind an answer of the activated tenure on
+//! the key: the tenure had answered without the entry. What excuses it has to be able to lie
+//! ahead of that answer ([`Doubt::Replied`]), so `A1? 0<A T<0 m x1 A2?` fails. This is asked
+//! where the label has a second attempt. With one alone the older rule stands, by which the load
+//! can have been at work still and the cover made the restore needless. So `A1 0<A T<0 m x1`
+//! passes, and a loss can hide there.
 //!
 //! An entry that only effects of unknown outcome took out is an unknown exclusion of the
 //! account, also where another row proves that such an effect landed
@@ -178,8 +197,10 @@
 //! A damage row naming one of an entry's units stops
 //! excusing the entry once a read behind the row must have read that unit
 //! whole. A restore of the entry reads the row unit. Where a capture bears one number for
-//! both units, the entry is a fill that the load replays from the journal, and the number is
-//! its payload unit's: a restore of it read the journal's record. A restore counts where it
+//! both units, the entry can be a fill that the load replays from the journal, and the number
+//! its payload unit's: a restore of it read the journal's record then. It can be a checkpoint's
+//! as well. No row says which, so a restore retires no damage of that unit, and a history that
+//! rests on it has no verdict. A restore counts where it
 //! names the judged cut and began behind the row, where it answered before the
 //! judged activation or belongs to its tenure, and where the captures of the
 //! entry by that cut ahead of
@@ -232,10 +253,15 @@ use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
-use super::retention_order::{Claim, Doubt, Dropped, Failure, Kept, Member, Orders, orders};
+use super::retention_order::{
+    Claim, Doubt, Dropped, Failure, Kept, Member, Orders, orders, sent_behind_a_reply,
+};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog, Place};
 use super::verdict::{Activations, Inconclusive, RuleText, Violation};
+
+const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+const STALE: &str = "a recovery-time stale refusal stood in for a recorded eviction";
 
 const fn fail(op: OpId, rule: RuleText) -> Violation {
     Violation {
@@ -357,11 +383,12 @@ pub(super) fn damaged_before(
 ///   responded before the activation and whose lookup comes after the row,
 ///   where each copy that can have supplied the answer stands on the unit.
 ///
-/// A capture that bears one number twice names its payload unit alone. It is that of
-/// a fill that the load replays from the journal, and the capture names no unit of the
-/// fill's record there. So a restore of it read the record, and a delivery alone reads
+/// A capture that bears one number twice is taken to name its payload unit alone. It can be
+/// that of a fill that the load replays from the journal, and the capture names no unit of the
+/// fill's record there. Then a restore of it read the record, and a delivery alone reads
 /// the unit: no restore retires damage of it, whatever another capture bears. Nor does a
-/// restore that read the record alone retire damage of a row unit with the same number.
+/// restore that read the record alone retire damage of a row unit with the same number. It can
+/// be a checkpoint's row as well, and `surely` asks for that one.
 ///
 /// Captures on more than one row unit leave open which of them the restore
 /// read, so they are judged together, against `bounded`, the damage rows that
@@ -568,12 +595,12 @@ pub(super) fn damages(
                 && row.cut == activation.cut
                 && began(row) > damage.responded
                 && (row.responded < Some(activation.at) || log.tag(row) == activation.tenure)
-                && read().any(|of| of == Some((unit, false)))
+                && read().any(|of| of.is_some_and(|(at, one)| at == unit && (surely || !one)))
                 && read().all(unexcused)
         })
     };
     !(if unit == payload {
-        payload_read(damage)
+        payload_read(damage) || (unit == row_unit && row_read())
     } else {
         row_read()
     })
@@ -818,14 +845,19 @@ fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
 }
 
 /// What a key that passes as `kept` keeps beside another reading of its rows. Where it fails
-/// there, the rows fit a right run and a wrong one, and the key has no pass.
+/// there, the rows fit a right run and a wrong one, and the key has no pass. A loss of an entry
+/// that a binding makes a member is a loss.
 fn doubted(mut kept: Kept, doubt: Doubt, read: Judged) -> Judged {
     match read? {
         Ok(other) => return Ok(Ok(kept.in_doubt(&other))),
+        Err(failure) if matches!(doubt, Doubt::Bound | Doubt::Replied) => return Ok(Err(failure)),
+        // An end that took hold late can break another rule than by a loss. Then it did not.
+        Err((_, Violation { rule, .. }))
+            if doubt == Doubt::Late && ![LOST, STALE].contains(&rule.text()) => {}
         Err((_, Violation { op, .. })) => {
             let reason = match doubt {
                 Doubt::Beside | Doubt::Wherever => Inconclusive::UnplacedSample { op },
-                Doubt::Again | Doubt::Read | Doubt::Barred => Inconclusive::UnknownExclusion { op },
+                _ => Inconclusive::UnknownExclusion { op },
             };
             kept.doubt = kept.doubt.or(Some(reason));
         }
@@ -885,11 +917,15 @@ impl Joined {
     /// an eviction, an expiry or a visibility end, an acknowledged invalidation or a
     /// replacement took it out, or its landing is live-only.
     pub(super) fn retained_set(&self) -> impl Iterator<Item = &Member> {
-        let kept = self.keys.iter().filter_map(|(_, judged)| match judged {
-            Ok(Ok(kept)) => Some(&kept.claims),
+        self.kept().flat_map(|kept| &kept.claims)
+    }
+
+    /// What each key keeps that stands.
+    pub(super) fn kept(&self) -> impl Iterator<Item = &Kept> {
+        self.keys.iter().filter_map(|(_, judged)| match judged {
+            Ok(Ok(kept)) => Some(kept),
             _ => None,
-        });
-        kept.flatten()
+        })
     }
 }
 
@@ -950,7 +986,10 @@ pub(super) fn sparing(
         log,
         &drops(rows, log),
         (entry.key(), false),
-        |orders| orders.sparing(entry.label, settled),
+        |orders| {
+            orders.doubt = Some(Doubt::Bound);
+            orders.sparing(entry.label, settled)
+        },
     );
     let judged = keys.into_iter().next().map(|(_, judged)| judged);
     let kept = judged.transpose()?.and_then(Result::ok);
@@ -1115,12 +1154,45 @@ fn each_key(
             let mut effects = live.iter();
             effects.any(|effect| beside(effect, row) && asks(effect, row).0)
         });
+        let ends = |row: &Row| {
+            let kind = matches!(
+                row.kind,
+                ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
+            );
+            kind && row.records_event()
+        };
+        // A notice behind an end and a restore of its label in one tenure.
+        let notice = ops.iter().any(|notice| {
+            let ahead = |row: &Row| {
+                let of_it = (row.label, log.tag(row)) == (notice.label, log.tag(notice));
+                of_it && row.op != notice.op && row.interval().0 < notice.interval().1
+            };
+            let mut ahead = live.iter().filter(|row| ahead(row));
+            notice.kind == ActionKind::VisibilityEnded
+                && ahead.clone().any(|row| ends(row))
+                && ahead.any(|row| row.kind == ActionKind::Restore)
+        });
+        let late = ops.iter().any(|row| {
+            let (from, to) = row.interval();
+            let mut starts = log.activations().iter().map(|of| of.at.0);
+            ends(row) && starts.any(|at| from < at && at < to)
+        });
         let mut of_key = claims.iter().filter(|of| of.entry.key() == Some(key));
         let read = damaged && of_key.any(|of| !of.surely);
+        let bound = rows
+            .iter()
+            .any(|row| row.key() == Some(key) && row.is_binding());
+        let replied = ops.iter().any(|row| {
+            row.kind == ActionKind::Invalidate && sent_behind_a_reply(rows, log, row, log.tag(row))
+        });
         let asked = [
+            (bound, Doubt::Bound),
+            (replied, Doubt::Replied),
             (again, Doubt::Again),
             (open, Doubt::Beside),
             (read, Doubt::Read),
+            (notice, Doubt::Notice),
+            (late, Doubt::Late),
         ];
         asked.map(|(asks, doubt)| asks.then_some(doubt))
     };
@@ -1164,7 +1236,9 @@ fn each_key(
                 let holds = |effect: &Row, row: &Row| {
                     let (here, elsewhere) = asks(effect, row);
                     let read = doubt != Some(Doubt::Beside) || !beside(effect, row);
-                    let wherever = doubt == Some(Doubt::Wherever) && row.ends_by_expiry();
+                    let wherever = doubt == Some(Doubt::Wherever)
+                        && row.ends_by_expiry()
+                        && effect.interval().1 < row.interval().1;
                     let lands = doubt == Some(Doubt::Barred) && !row.ends_by_expiry();
                     here && read && !lands && (!elsewhere || wherever)
                 };
@@ -1180,7 +1254,9 @@ fn each_key(
             let placings = rests.map_or_else(|| Some(Vec::new()), |_| placings(&live, key, log));
             let judged = match (rests, placings) {
                 (Some(end), None) => {
+                    // What the base rule names at this bound stands, on a loss as on an end.
                     let judged = judge(&live, Some(Doubt::Wherever));
+                    let judged = judged.and_then(|one| joined(vec![one]));
                     let unread = |_| Err(Inconclusive::UnreadPlaces { op: end.op });
                     judged.and_then(|judged| judged.map_or_else(|failure| Ok(Err(failure)), unread))
                 }

@@ -228,8 +228,20 @@ struct GivenUp {
 /// run and a wrong one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Doubt {
-    /// "An attempt of unknown outcome behind a removal of its own label" landed.
+    /// An attempt without an answer landed though an entry of its own label had: a removal
+    /// that no row records can have freed the label.
     Again,
+    /// The same of a label with a binding, where the captures ahead of it hold that landing. "A
+    /// binding makes the entry a member, and a load that leaves it out fails."
+    Bound,
+    /// A visibility end behind an earlier end in its tenure that a restore undid tells of that
+    /// one.
+    Notice,
+    /// A recorded end that was open across an activation took hold behind it.
+    Late,
+    /// "What excuses a miss has to be able to lie ahead of it": a cover sent behind an answer of the
+    /// tenure on the key is no reason that the tenure had left the entry out.
+    Replied,
     /// An end by expiry read no second of a row of another key that answered behind it, or
     /// whose tenure no row records.
     Beside,
@@ -241,7 +253,13 @@ enum Doubt {
     Barred,
 }
 
-const DOUBTS: [Doubt; 3] = [Doubt::Again, Doubt::Beside, Doubt::Read];
+const DOUBTS: [Doubt; 5] = [
+    Doubt::Again,
+    Doubt::Notice,
+    Doubt::Late,
+    Doubt::Beside,
+    Doubt::Read,
+];
 
 #[derive(Clone)]
 struct Landing {
@@ -274,6 +292,10 @@ struct State {
     beside: Vec<(u32, u64)>,
     /// The labels that ended in this tenure and that it has not restored since.
     gone: Vec<Label>,
+    /// The labels that an end took out in the current tenure, also where a restore undid it.
+    removed: Vec<Label>,
+    /// The landings that a cover sent behind an answer of this tenure took out.
+    late: Vec<usize>,
     /// The labels whose capture is placed.
     seen: Vec<Label>,
     /// The held captures that are placed, each by its number with the landing that
@@ -317,8 +339,21 @@ impl State {
         self.landings.iter().rfind(|landing| landing.label == label)
     }
 
+    /// The last landing of each label.
+    fn standing(&self) -> impl Iterator<Item = &Landing> {
+        let last = |landing: &&Landing| {
+            let of_it = self.landing(landing.label);
+            of_it.is_some_and(|of| of.attempt == landing.attempt)
+        };
+        self.landings.iter().filter(last)
+    }
+
     fn is_covered(&self, landing: &Landing) -> bool {
         self.is_covered_by(landing, &[true, false])
+    }
+
+    fn is_taken(&self, landing: &Landing) -> bool {
+        self.is_covered(landing) && !self.late.contains(&landing.attempt)
     }
 
     /// Whether a cover whose answer is among `answered` covers `landing`.
@@ -794,7 +829,8 @@ impl<'r> Judge<'r> {
                         })
                 })
             };
-            damaged < start && read.contains(&(unit, false)) && read.iter().all(leaves_one)
+            let read_it = read.contains(&(unit, false)) || (surely && read.contains(&(unit, true)));
+            damaged < start && read_it && read.iter().all(leaves_one)
         };
         let retired = |unit: u32, damaged: u32| {
             let of_entry = |row: &&Row| {
@@ -808,11 +844,26 @@ impl<'r> Judge<'r> {
         damage.iter().any(|row| {
             let of_its_units = |unit: u32| {
                 units.is_some_and(|(row_unit, payload_unit)| {
-                    unit == payload_unit || (unit == row_unit && !retired(unit, instant(row)))
+                    let stays = || !retired(unit, instant(row));
+                    (unit == payload_unit && (!surely || unit != row_unit || stays()))
+                        || (unit == row_unit && stays())
                 })
             };
             of_refusal(row, at) || (at < instant(row) && row.damaged_unit.is_none_or(of_its_units))
         })
+    }
+
+    /// Takes the rows in the reading of `doubt`. In that of [`Doubt::Late`] each end stands
+    /// behind the last activation that it was open across.
+    fn read_as(&mut self, doubt: Option<Doubt>) {
+        self.doubt = doubt;
+        for unit in self.units.iter_mut().filter(|unit| unit.what == What::End) {
+            let (from, to) = unit.row.interval();
+            let starts = self.started.iter().map(|start| start.at);
+            let across = starts.filter(|&at| from < at && at < to).max();
+            let late = across.filter(|_| doubt == Some(Doubt::Late));
+            unit.from = late.map_or(from, |at| at + 1);
+        }
     }
 
     /// Whether `first` takes effect ahead of `second` in every order that holds
@@ -886,6 +937,8 @@ impl<'r> Judge<'r> {
             revoked.push(Cover::All);
         }
         state.gone.clear();
+        state.removed.clear();
+        state.late.clear();
         state.passed.clear();
         state.restored.clear();
         state.refused.clear();
@@ -915,7 +968,7 @@ impl<'r> Judge<'r> {
         let counts =
             |row: &Row| first.is_none_or(|first| row.responded.map_or(0, |at| at.0) < first);
         let taken = |place: Option<usize>| {
-            place.is_some_and(|place| state.is_covered(&state.landings[place]))
+            place.is_some_and(|place| state.is_taken(&state.landings[place]))
         };
         let standing = owed.iter().copied().filter(|of| !taken(of.1));
         let standing: Vec<_> = standing.collect();
@@ -928,7 +981,7 @@ impl<'r> Judge<'r> {
         for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
-            let taken = landing.is_some_and(|landing| state.is_covered(landing));
+            let taken = landing.is_some_and(|landing| state.is_taken(landing));
             if state.restored.contains(&held.label) || !(taken || state.unsure.contains(&number)) {
                 state.members.push(number);
             }
@@ -1005,6 +1058,29 @@ impl<'r> Judge<'r> {
                         .covered
                         .extend(present.map(|attempt| (attempt, answered))),
                     Some(cover) => covered.covers.push((cover, answered)),
+                }
+                let replied = self.first_look(&|look| {
+                    let of_key = [look.key(), look.acquired_key()].contains(&Some(self.key));
+                    of_key && !look.evidence.is_recovery() && self.tag(look) == state.tenure
+                });
+                let behind = replied.is_some_and(|replied| replied < unit.from);
+                let twice = |label: Label| {
+                    let publications = self
+                        .units
+                        .iter()
+                        .filter(|unit| unit.what == What::Publication);
+                    publications
+                        .filter(|unit| unit.row.label == Some(label))
+                        .count()
+                        > 1
+                };
+                if behind && self.doubt == Some(Doubt::Replied) {
+                    let landings = state.landings.iter();
+                    let newly = landings.filter(|of| {
+                        !state.is_covered(of) && covered.is_covered(of) && twice(of.label)
+                    });
+                    let newly: Vec<usize> = newly.map(|landing| landing.attempt).collect();
+                    covered.late.extend(newly);
                 }
                 for (_, _, revoked) in &mut covered.fills {
                     revoked.push(row.covers.unwrap_or(Cover::All));
@@ -1093,6 +1169,26 @@ impl<'r> Judge<'r> {
             return if answered { Vec::new() } else { vec![state] };
         }
         let mut landed = state.clone();
+        if again && self.doubt == Some(Doubt::Bound) {
+            // The cut of a tenure to come can hold this landing, and so can what this one owes.
+            let place = Some(landed.landings.len());
+            let of_it = |&number: &usize| {
+                let owes = state.owed.iter().any(|of| of.0 == number);
+                let held = &self.held[number];
+                held.label == label
+                    && !state.ended.contains(&number)
+                    && (owes || held.by > state.tenure)
+            };
+            let captured = landed.captured.iter_mut().chain(&mut landed.owed);
+            for (_, stood) in captured.filter(|of| of_it(&of.0) && of.1.is_some()) {
+                *stood = place;
+            }
+        } else if again {
+            // A removal that no row records freed the label, and took the captured copy out. A
+            // later notice may tell of it.
+            landed.removed.push(label);
+            self.mark(&mut landed, label, true);
+        }
         landed.landings.push(Landing {
             label,
             attempt: (self.units.iter())
@@ -1116,34 +1212,20 @@ impl<'r> Judge<'r> {
     }
 
     /// Whether an attempt of `label` can land though one of its entries had, where that
-    /// reading is asked: the entry is out, by a cover, another landing or an end, or since a
-    /// later tenure restored none. "An acknowledged publication of the label refuses every
-    /// cancelled or timed-out publication of it, in whichever tenure."
+    /// reading is asked. "An acknowledged publication of the label refuses every cancelled or
+    /// timed-out publication of it, in whichever tenure."
     fn lands_again(&self, label: Label, state: &State) -> bool {
-        let of_it = |kinds: &[ActionKind]| {
-            let rows = self.rows.iter().filter(|row| row.label == Some(label));
-            rows.filter(|row| kinds.contains(&row.kind))
-                .collect::<Vec<_>>()
+        let of_it = || self.rows.iter().filter(|row| row.label == Some(label));
+        let publishes = |row: &&Row| matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
+        let asked = match self.doubt {
+            Some(Doubt::Again) => true,
+            Some(Doubt::Bound) => {
+                let spared = self.spared.as_ref().is_some_and(|of| of.0 == label);
+                spared || of_it().any(Row::is_binding)
+            }
+            _ => false,
         };
-        let attempts = of_it(&[ActionKind::Publish, ActionKind::Replace]);
-        let restores = of_it(&[ActionKind::Restore]);
-        let restored = |row: &&Row| {
-            row.records_event()
-                && self.tag(row) == state.tenure
-                && row.cut == self.started[state.tenure].cut
-        };
-        let out = |landing: &Landing| {
-            state.is_covered(landing)
-                || state.gone.contains(&label)
-                || state
-                    .landings
-                    .last()
-                    .is_some_and(|last| last.label != label)
-                || (landing.tenure < state.tenure && !restores.iter().any(restored))
-        };
-        self.doubt == Some(Doubt::Again)
-            && attempts.iter().all(|row| unanswered(row))
-            && state.landing(label).is_some_and(out)
+        asked && of_it().filter(publishes).all(unanswered) && state.landing(label).is_some()
     }
 
     /// Whether the invalidation of `row` is one that the entry was spared from.
@@ -1231,6 +1313,11 @@ impl<'r> Judge<'r> {
             }
             return state.fail_by(selects.then_some((text, 2)), unit);
         }
+        let notice = matches!(self.doubt, Some(Doubt::Notice | Doubt::Again))
+            && row.kind == ActionKind::VisibilityEnded;
+        if notice && state.removed.contains(&label) {
+            return;
+        }
         let eviction = row.is_logical_eviction();
         let current = |fill: &(OpId, Label, Vec<Cover>)| !fill.2.contains(&Cover::All);
         let answered = state.beside.iter().filter(|read| read.0 < unit.to);
@@ -1257,6 +1344,9 @@ impl<'r> Judge<'r> {
         state.obtained.retain(|&other| other != label);
         state.kept.retain(|kept| kept.1 != label);
         state.gone.push(label);
+        if self.doubt == Some(Doubt::Notice) {
+            state.removed.push(label);
+        }
         self.mark(state, label, true);
         if eviction && !state.resumed {
             state.refused.push(label);
@@ -1302,6 +1392,8 @@ struct Kept {
     /// The members in every one of them, and in some.
     always: Vec<usize>,
     ever: Vec<usize>,
+    /// The members of each one.
+    each: Vec<Vec<usize>>,
     /// For each attempt that landed a label without the witness, the members in every one of
     /// them that it landed in.
     under: Vec<(Label, usize, Vec<usize>)>,
@@ -1342,6 +1434,7 @@ impl Tally {
                 hollow: order.hollow,
                 always: order.members.clone(),
                 ever: Vec::new(),
+                each: Vec::new(),
                 under: Vec::new(),
             });
         }
@@ -1349,8 +1442,11 @@ impl Tally {
         if let Some(kept) = self.members.as_mut().filter(counts) {
             kept.always.retain(|member| order.members.contains(member));
             kept.ever.extend(&order.members);
+            if !kept.each.contains(&order.members) {
+                kept.each.push(order.members.clone());
+            }
             kept.ever.extend(&order.unsure);
-            for landing in order.landings.iter().filter(|landing| !landing.witness) {
+            for landing in order.standing().filter(|landing| !landing.witness) {
                 let of = (landing.label, landing.attempt);
                 match kept.under.iter_mut().find(|under| (under.0, under.1) == of) {
                     Some(under) => under.2.retain(|member| order.members.contains(member)),
@@ -1383,7 +1479,7 @@ impl Tally {
         }
         if order.faults.is_empty() {
             self.passes = true;
-            let landings = order.landings.iter();
+            let landings = order.standing();
             (self.borne).extend(landings.map(|landing| (landing.label, Some(landing.attempt))));
         } else if order.faults.iter().all(|fault| fault.lost.is_some()) {
             let landed = |fault: &&Fault| fault.lost.is_some_and(|(_, landing)| landing.is_some());
@@ -1441,7 +1537,7 @@ pub(super) fn memberships(
     let bound = spared.as_ref().map(|of| of.0);
     judge.spared = spared;
     let mut told = |doubt| {
-        judge.doubt = doubt;
+        judge.read_as(doubt);
         let tally = judge.tally();
         let bears_out = tally.passes;
         let kept = tally.members.filter(|of| !(binds && of.hollow == 2));
@@ -1451,8 +1547,9 @@ pub(super) fn memberships(
             (bears_out, kept.always, kept.ever)
         })
     };
-    let (_, always, mut ever) = told(None)?;
-    for doubt in DOUBTS.into_iter().filter(|_| !binds) {
+    let (_, always, mut ever) = told(binds.then_some(Doubt::Bound))?;
+    let readings = DOUBTS.into_iter().chain([Doubt::Bound]);
+    for doubt in readings.filter(|_| !binds) {
         ever.extend(
             told(Some(doubt))
                 .into_iter()
@@ -1471,6 +1568,17 @@ pub(super) fn memberships(
         ever: ever.contains(&number),
     });
     Some(members.collect())
+}
+
+/// The members of each order of `key` that breaks no rule but by a loss, each as the activation
+/// that claims it and the answer of its capture. "Where every order leaves some member unserved
+/// and unexcused, the account fails, whichever member it is."
+pub(super) fn of_each_order(rows: &[Row], key: KeyId) -> Vec<Vec<(usize, u32)>> {
+    let judge = Judge::of(rows, key);
+    let each = judge.tally().members.map_or_else(Vec::new, |of| of.each);
+    let named = |&number: &usize| (judge.held[number].by, judge.held[number].at);
+    let set = |set: &Vec<usize>| set.iter().map(named).collect();
+    each.iter().map(set).collect()
 }
 
 /// Whether damage accounts for an entry that activation `by` claims, captured at `at`, and that
@@ -1556,21 +1664,32 @@ pub(super) fn judged(rows: &[Row], keys: &[KeyId]) -> Option<Fault> {
 /// The rule that the legal orders of `key`'s operations among `rows` break, with
 /// the row that breaks it, or `None` where they bear the history out.
 pub(super) fn definition(rows: &[Row], key: KeyId) -> Option<Fault> {
-    in_reading(rows, key, None)
+    let bound = rows
+        .iter()
+        .any(|row| row.is_binding() && row.key() == Some(key));
+    let readings = [None, bound.then_some(Doubt::Bound), Some(Doubt::Replied)];
+    (readings.into_iter()).find_map(|reading| in_reading(rows, key, reading))
 }
 
 /// Whether the orders of some key of `keys` bear it out and fail it in another reading of the
 /// same rows.
 pub(super) fn is_doubted(rows: &[Row], keys: &[KeyId]) -> bool {
-    let fails = |key: KeyId, doubt| in_reading(rows, key, doubt).is_some();
+    let counts =
+        |doubt, fault: &Fault| doubt != Some(Doubt::Late) || [LOST, STALE].contains(&fault.text);
+    let fails =
+        |key: KeyId, doubt| in_reading(rows, key, doubt).is_some_and(|fault| counts(doubt, &fault));
     (keys.iter())
         .any(|&key| !fails(key, None) && DOUBTS.iter().any(|&doubt| fails(key, Some(doubt))))
 }
 
 fn in_reading(rows: &[Row], key: KeyId, doubt: Option<Doubt>) -> Option<Fault> {
     let mut judge = Judge::of(rows, key);
-    judge.doubt = doubt;
-    let tally = judge.tally();
+    judge.read_as(doubt);
+    let mut tally = judge.tally();
+    if doubt == Some(Doubt::Late) {
+        // An order that breaks a rule of the key model shows no late end.
+        tally.any = None;
+    }
     let first = rows.iter().min_by_key(|row| row.interval());
     let first = first.map(|row| (row.op, row.kind));
     tally.answer(first.unwrap_or((OpId(0), ActionKind::Restart)))

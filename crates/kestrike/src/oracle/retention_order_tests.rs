@@ -15,7 +15,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, VisibilityCause};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{
-    EARLY_END, LIVE_ONLY, LOST, STALE, UNCAPTURED, UNRECORDED_CUT, definition, judged,
+    EARLY_END, LIVE_ONLY, LOST, STALE, UNCAPTURED, UNRECORDED_CUT, definition, is_doubted, judged,
 };
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
@@ -221,8 +221,10 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // An acknowledged cover had taken A out, so no order keeps it, whatever the range that
         // B's end shows did. That one covers nothing new, and the binding stands beside it.
         ("B1<5 A2 0<A x2 x1-2? nxB bA T<0 m", members(0)),
-        // A was superseded where B at version 9 landed, and is owed where B at 8 did.
-        ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
+        // A was superseded where B at version 9 landed, and is owed where B at 8 did. Where the
+        // cut holds B too, the order that owes no A owes B, which nothing served.
+        ("B8? A1? B9? 0<A 0<B T<0 rB hB", unserved(5)),
+        ("B8? A1? B9? 0<A 0<B T<0 rB", unserved(5)),
         ("B8? A1? B9? 0<A T<0", unknown(4)),
         ("B8? A1? 0<A B9 T<0", members(0)),
         // Two acknowledged publications that overlap: either may have superseded.
@@ -260,19 +262,22 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unserved(3)),
         ("A1? 0<A A1 1<A x1? bA T<1 m", unserved(4)),
         ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
-        // B superseded A behind its capture, and the second attempt of A lands nowhere, since a
-        // label lands once. So the binding has nothing to hold.
-        ("A2? 0<A B1<5 A2? x1-2? bA T<0 m", members(0)),
         // An acknowledged cover took out the first attempt of A. The cut can hold the second
         // one, and by the binding each order in which that one landed keeps it. So it is a
-        // member, as it is a loss with no invalidation left open. A capture ahead of the
-        // second attempt holds the first one alone. With one on either side of it the first
-        // landed, and nobody can tell whether the second did.
+        // member, as it is a loss with no invalidation left open.
         ("A1? x1 A2? 0<A x2? bA T<0 m", unserved(4)),
         ("A1? x1 A2? 0<A x2? T<0 m", unknown(4)),
-        ("A1? x1 0<A A2? x2? bA T<0 m", members(0)),
-        ("(1A1? 0<A )1 x1 A2? x2? bA T<0 m", members(0)),
-        ("A1? x1 0<A A2? 0<A x2? bA T<0 m", unknown(5)),
+        // A binding makes the entry a member whichever attempt gave it, so a capture ahead of
+        // the second attempt counts for it too. In the first B superseded the first attempt.
+        ("A2? 0<A B1<5 A2? x1-2? bA T<0 m", unserved(2)),
+        ("A1? x1 0<A A2? x2? bA T<0 m", unserved(3)),
+        ("(1A1? 0<A )1 x1 A2? x2? bA T<0 m", unserved(2)),
+        ("A1? x1 0<A A2? 0<A x2? bA T<0 m", unserved(3)),
+        // Without one the capture holds the first attempt alone.
+        ("A1? 0<A x1 A2? T<0 m", members(0)),
+        // The binding speaks of the covers ahead of it. The later one can have taken out the
+        // first attempt, and not the second.
+        ("A1? 0<A A2? x2? bA x1? T<0 m", unserved(2)),
     ] {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);
@@ -471,8 +476,8 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 /// sample of one tenure: one records
 /// its tenure, one bears it out alone, and in the second only the earlier tenure can have
 /// read it, from behind the activation, so the end that it makes legal stands behind the
-/// activation too and takes nothing out of the cut. In the next a later second of the
-/// tenure refuses the sample.
+/// activation too and takes nothing out of the cut. In the last three no order loses the entry
+/// but one in which the plain attempt landed a second time, so the check says neither.
 #[test]
 fn a_landing_that_only_a_sample_of_either_tenure_admits_is_lost() {
     for history in [
@@ -497,15 +502,17 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_is_lost() {
     ] {
         assert_eq!(word(&steps(placed)), Ok(Some(LOST)), "{placed}");
     }
-    let refused = steps("T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1");
-    assert_eq!(failure(&refused), Ok(None));
-    // At second 7 the plain attempt is ahead of its deadline, so the pass stands, with the
-    // sample ahead of the end and open across it.
+    // At second 7 the plain attempt is ahead of its deadline, so the end is that of the live-only
+    // copy, with the sample ahead of it and open across it. The plain attempt can have landed
+    // behind it all the same, and nobody can tell whether the cut holds that one.
     for history in [
+        "T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1",
         "A1w?<5 A2?<9 m@5 C3@7 nxA 0<A T<0",
         "A1w?<5 A2?<9 m@5 (1C3@7 nxA )1 0<A T<0",
     ] {
-        assert_eq!(failure(&steps(history)), Ok(None), "{history}");
+        let said = failure(&steps(history));
+        let neither = matches!(said, Err(Inconclusive::UnknownExclusion { .. }));
+        assert!(neither, "{history}: {said:?}");
     }
 }
 
@@ -638,16 +645,13 @@ fn a_reply_ahead_of_the_record_of_a_damage_bounds_it_whenever_its_request_went_o
     }
 }
 
-/// A capture that bears one number twice is that of a fill in the journal, and the number is its
-/// payload unit's. So damage of that unit between two such captures excuses the first one,
-/// and no restore retires it. The second one is lost. With a row unit of its own in each, the
-/// restore read that unit whole behind the damage, and the first one is lost as well. So is the
-/// first of two where it has a row unit and the other one is such a fill's: the restore read
-/// that unit whole, or the journal's record.
-///
-/// A later capture of the cut can have a row unit of the same number. The restore ahead of it
-/// read the journal's record alone, so it retires no damage of that row unit, and the damage
-/// excuses both.
+/// A capture that bears one number twice can be that of a fill in the journal, and the number is
+/// its payload unit's. Then a restore read the journal's record, and damage of the unit excuses
+/// the capture ahead of it. It can be a checkpoint's as well, whose row unit the restore read
+/// whole behind the damage, and then it does not. No row says which, so where the two part the
+/// check says neither. The capture behind the damage is lost in both. With a row unit of its own
+/// in each the first one is lost as well, and so is the first of two where the other one is a
+/// capture on a third unit.
 #[test]
 fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
     let (between, behind) = ("A1 0<A uA 0<A T<0 rA T<0", "A1 0<A 0<A uA T<0 rA T<0");
@@ -656,6 +660,7 @@ fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
         (between, [(7, 8), (7, 8)], 7, Some(2)),
         (behind, [(0, 1), (7, 7)], 0, Some(2)),
         ("A1 0<A T<0 0<A uA rA T<0", [(7, 7), (7, 8)], 7, None),
+        ("A1 0<A uA T<0 rA T<0", [(7, 7), (0, 0)], 7, None),
     ] {
         let steps = steps(history);
         let mut rows = rows(&steps).expect(history);
@@ -668,8 +673,9 @@ fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
         }
         let defined = definition(&rows, K).map(|fault| (fault.text, step_of(&steps, fault.op)));
         assert_eq!(defined, due.map(|due| (LOST, due)), "{units:?}");
+        assert_eq!(is_doubted(&rows, &[K]), due.is_none(), "{units:?}");
         let said = match check(&stored(&rows)) {
-            Verdict::Pass(_) => None,
+            Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. }) => None,
             Verdict::Violation(said) => Some((said.rule.text(), step_of(&steps, said.op))),
             verdict => panic!("{units:?}: {verdict:?}"),
         };

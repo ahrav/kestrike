@@ -399,6 +399,12 @@ impl Row {
         self.outcome.is_none_or(Outcome::carries_information)
     }
 
+    /// Whether the row records that an entry is bound in the durable state.
+    pub(crate) fn is_binding(&self) -> bool {
+        let states = self.fact == Some(DurableFact::Binding) && self.records_event();
+        self.kind == ActionKind::Persistence && states
+    }
+
     pub(crate) fn pending_effect(&self) -> bool {
         matches!(
             self.kind,

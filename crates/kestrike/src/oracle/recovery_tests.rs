@@ -1580,10 +1580,11 @@ enum UnitStep {
 /// copy can have answered unless the lookup comes before the restore, and the own copy unless it comes after one or
 /// after the tenure's eviction of the entry. A row
 /// unit is a unit of its cut's checkpoint, so another cut's restore reads another unit, and captures on two payload
-/// units leave open which one was read. A capture that bears one number twice is that of a fill which the load replays
-/// from the journal: the number is its payload unit's, and a restore read the journal's record. Where the restore may
-/// have read that record or a damaged row unit of the cut, the excuse stands in one run and not in the other, and the
-/// judgment says neither.
+/// units leave open which one was read. A capture that bears one number twice can be that of a fill which the load
+/// replays from the journal: the number is its payload unit's, and a restore read the journal's record. It can be a
+/// checkpoint's as well, whose row unit the restore read. No row says which, so where that restore is the one read
+/// behind the damage, the excuse stands in one run and not in the other, and the judgment says neither. So it is where
+/// the restore may have read the journal's record or a damaged row unit of the cut.
 ///
 /// The controls stand last. Each has a read that retires the excuse of at least one capture, so the entry reads lost.
 /// Each names a rule that doubts too much and excuses the loss. The first rejects a rule that reads captures up to the
@@ -1775,14 +1776,14 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             excused(),
         ),
         (
-            "a restore of a fill that the journal holds, whose one number is its payload unit's",
+            "a restore of a capture that bears one number, of a fill in the journal or of a checkpoint's",
             &[
                 Captured(cut, (7, 7)),
                 Damaged(7),
                 Activated(cut),
                 Restored(cut),
             ],
-            excused(),
+            neither(),
         ),
         (
             "the same, with a capture on a row unit of the checkpoint behind the activation",
@@ -1793,7 +1794,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Damaged(7),
                 Restored(cut),
             ],
-            excused(),
+            neither(),
         ),
         (
             "a restore that may have read the journal's record of a fill, on a damaged payload unit",
@@ -2766,6 +2767,54 @@ fn an_effect_after_the_restore_leaves_an_unserved_member_failing() {
         s.invalidate(K, ACK);
     });
     assert_eq!(unrestored.unwrap()[0].members, 0);
+}
+
+/// The owner served A whole, evicted it, restored it and captured it again. Then the end of the
+/// first copy's grace was recorded. It took nothing out of the second cut, so the next load
+/// lost the second copy, and the account served its one member ahead of that. The rows fit a run
+/// in which the notice is the second copy's as well, so the judgment says neither. With no
+/// notice the entry is lost.
+#[test]
+fn a_notice_of_an_evicted_copy_is_no_removal_of_the_one_restored_behind_it() {
+    use super::preservation::preserved;
+    let (first, second) = (CutId(1), CutId(2));
+    let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    let judged = |noticed: bool| {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), first, (0, 1));
+        s.activate(RECOVERED, Some(t1), Some(first));
+        s.in_tenure(Some(t1));
+        s.restore(K, A, first);
+        hit(&mut s, K, A);
+        s.evict(K, A);
+        s.restore(K, A, first);
+        s.captured(RECOVERED, (K, A), second, (2, 1));
+        if noticed {
+            s.ended(K, A, VisibilityCause::GraceEnd);
+        }
+        s.activate(RECOVERED, Some(t2), Some(second));
+        s.in_tenure(Some(t2));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        (check(&history), preserved(&history).map(|of| of.len()))
+    };
+    let neither = |verdict: &Verdict| {
+        matches!(
+            verdict,
+            Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. })
+        )
+    };
+    let (checked, account) = judged(true);
+    assert!(neither(&checked), "{checked:?}");
+    assert!(neither(&account.unwrap_err()));
+    let lost = Some((
+        Obligation::Restart,
+        "a retained entry outside every damage set was lost on host loss",
+    ));
+    let (checked, account) = judged(false);
+    assert_eq!(checked.violated(), lost);
+    assert_eq!(account.unwrap_err().violated(), lost);
 }
 
 /// The client high-water rule spans every key of the shard. A client that
