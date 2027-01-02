@@ -194,9 +194,9 @@ fn alone(name: &str) -> bool {
 /// The admission starts the measure with `--help` alone and lets the run go on where the measure ends within
 /// ten seconds, at the status of the program's line, with a line on standard error that has the program's
 /// opening and names `measure` and `kinds-measure`. Each other answer is refused ahead of the first condition,
-/// so no condition says a line: the cell's own line and the program's at status 0, another program's line,
-/// each of the two lines where it comes late, and the opening with `measure` alone and with `kinds-measure`
-/// alone.
+/// so no condition says a line: the cell's own line and the program's at status 0, the cell's line at status
+/// 1, the cell's line on standard output, another program's line, the two words behind another opening, each
+/// of the two lines where it comes late, and the opening with `measure` alone and with `kinds-measure` alone.
 #[test]
 fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_condition() {
     const NAME: &str =
@@ -209,7 +209,16 @@ fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_co
     for (image, why) in [
         (answers("", cell, "0"), "exit status: 0"),
         (answers("", LINE, "0"), "exit status: 0"),
+        (answers("", cell, "1"), "exit status: 1"),
+        (
+            answers("", cell, LISTED).replace(" >&2", ""),
+            "exit status: 2 and \"\"",
+        ),
         (answers("", "another program", LISTED), "another program"),
+        (
+            answers("", "another program of measure, kinds-measure", LISTED),
+            "another program of measure, kinds-measure",
+        ),
         (answers(late, cell, LISTED), "--help ran past 10 s"),
         (answers(late, LINE, LISTED), "--help ran past 10 s"),
         (
