@@ -69,11 +69,19 @@ entry binds an instance that no listing shows, holds the asking shard's
 gone mark at least until the named shard's own release writes it. The
 hold ends as well where that standby's entry is no longer live, where a
 listing shows its instance again, where the named shard's record names
-another standby or another volume active, and where the named owner
-holds a live attach on the volume (`standby_awaited`, `fence_waits`).
+another standby or another volume active, where the named owner holds a
+live attach on the volume, and where the entry's host is fenced for the
+takeover (`standby_awaited`, `fence_waits`).
 The loop's step reads the named shard's record from the survey and
-the reconciler from the store; where the two differ, the reconciler's
-refusal reads `Wait(Moved)` and takes one of the tick's writes.
+the reconciler from the store, and the two can differ in two ways.
+Where the stored record names a standby that the survey's does not, and
+the newest listing omits that standby's row, `release_attach` refuses
+`Stale`, which reads `Wait(Moved)` and takes one of the tick's writes.
+Where the stored record gives the entry's host a role that the survey's
+does not, the exit's check refuses `ForeignVolume`. At
+`Reconciler::detachable` the step reads that alarm ahead of the write's
+spend; where the role lands behind that call, `release_attach` gives it
+behind the spend. No `Wait(Moved)` follows either.
 
 The cases: four rows of
 `a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard`
