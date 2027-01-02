@@ -6083,7 +6083,12 @@ that root makes beside the path to the digest read at the path ahead of
 any start: follow it there. On a zone whose gate is open the entry also
 compares the staged executable's declared format set with the release's
 target and with the builds of the zone's hosts ahead of the rename, and a
-comparison that fails or cannot be read holds the install.
+comparison that fails or cannot be read holds the install. On a closed gate
+and on an open one the entry also holds the staged executable's receipt read
+range against the format of each stored receipt and against each receipt
+format that a build of the store's history declares writes of: a format
+outside that range, or a read that cannot be made, holds the install, ends
+no run and holds no start.
 
 A first deployment then makes the input files, ahead of `init`, which
 reads each of them. The directory of the configuration file belongs to
