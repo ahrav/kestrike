@@ -1016,6 +1016,33 @@ fn a_route_read_takes_the_eni_s_name_whole_where_it_holds_an_at_sign() {
     );
 }
 
+/// The replacement character is a character of a name as any other is:
+/// the link listing gives the name in a member of its own, as one string,
+/// and a listing whose bytes are no UTF-8 has failed its run ahead of the
+/// read. A release of an ENI named `data\u{fffd}blue`, in both its link
+/// listings, reads the route under that name in the complete listing as
+/// the ENI's own, replaces the recorded route and removes the record. A
+/// read that took no name out of such a word would leave that route to
+/// another device and run no command for the recorded one.
+#[test]
+fn a_release_takes_the_eni_s_name_whole_where_it_holds_the_replacement_character() {
+    let named = links_naming(6, "data\u{fffd}blue");
+    let seen = released_listing(&named, &named, |outputs| {
+        outputs.insert(
+            OWN_ROUTES.into(),
+            Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+        );
+        let complete = OWN_PREFIX.replace("dev ens6", "dev data\u{fffd}blue");
+        outputs.insert(HOST_ROUTES.into(), Some(format!("{complete}{OTHER_LOCAL}")));
+    });
+    assert_eq!(
+        (seen.answer.clone(), seen.kept, seen.route_commands()),
+        (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
+        "{:?}",
+        seen.runs
+    );
+}
+
 /// The one route of the table a host names `all`, as a listing narrowed to
 /// that table prints it: no line of such a listing lists a `table`.
 const NAMED_TABLE_ROUTE: &str = "10.200.0.0/16 via 10.0.2.1 dev ens7 \n";
