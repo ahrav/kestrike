@@ -1276,7 +1276,10 @@ A reader takes the record by these rules.
   So a whole line behind a whole `held` line refuses the record, and so do bytes with no line feed behind
   one, which are no torn append of the wrapper's. A `held` line that is itself cut reads as absent, as any
   torn last line does. A `held` line whose `status` is not null for a kept write, or no whole transfer
-  of the write's `len` for a landed one, is no line of the record.
+  of the write's `len` for a landed one, is no line of the record. A `held` line states the hold of
+  the record's own tenure: one that names another instant than the header, or whose `kept` is not what
+  the header's instant states, true for a `-write` state and false for a `-landed` one, refuses the
+  record ahead of any use of the hold.
 - A landed hold's line is taken only where the last `write` line the record states over a byte of the
   hold's range is of the hold's `start` and `len` and has neither a `completed` nor a `refused` line:
   that write is the one whose completion the hold withheld, and while the hold waits for that
@@ -1289,7 +1292,9 @@ A reader takes the record by these rules.
   first behind the header: the first byte of the delta region and the first byte of the payload, under
   the header's instant. The record states them itself, bound to its tenure by its header, and no reader
   sizes them again from a later start's words. An `armed` line at another place, one that names another
-  instant than the header, one whose `delta` or `payload` is no first byte of a unit and one whose
+  instant than the header, one that names a state its kind does not have, which is a state of the
+  instant's word where the line states no `behind` and a point's state where it states one, one whose
+  `delta` or `payload` is no first byte of a unit and one whose
   `payload` lies below its `delta` refuse the
   record. A record whose last line is a `held` line and that states no `armed` line does not replay.
 - A hold's write is the first its state names, and a record whose lines state otherwise does not replay:
@@ -1337,14 +1342,20 @@ A reader takes the record by these rules.
   payload write refuses a held suffix block, at whatever start. An earlier
   write that the regions place
   in the checkpoint slots or the delta region refuses no held segment and no held header.
-- A record of one attach states no hold over a write with no terminal: a record with one `attach`
-  line whose last line is a `held` line, kept or landed, does not replay where a `write` line ahead
-  of the held write has no terminal and shares a byte with the held range. The wrapper ends its
-  arming behind an `unheld` line where an earlier write over the range is still with a driver, and
-  a driver lets go of a write only by its refusal, its completion or its proven stop. The one
-  driver of such a record read the range at the hold, so it had not stopped. With more than one
-  `attach` line the rule is not asked: a proven stop lets go of a driver's writes with no line, and
-  the record states no stop.
+- A record states no hold over an earlier write that was with a driver at the hold: a record whose
+  last line is a `held` line, kept or landed, does not replay where a `write` line ahead of the held
+  write shares a byte with the held range and the record shows that write with its driver then. The
+  wrapper ends its arming behind an `unheld` line where an earlier write over the range is still
+  with a driver. A driver lets go of a write by its refusal, by its completion, whose line the
+  wrapper states ahead of handing it on, or by its proven stop, behind which it takes no write and
+  reports no completion. So the record shows such a write in two forms. Its `completed` line stands
+  behind the held write's line, whatever the count of `attach` lines: no stop leaves a completion.
+  Or it has no terminal and names the attach of the hold, whose driver took the held write and so
+  had not stopped: the held write's `attach` for a landed hold, and the record's one attach for a
+  kept hold, whose write has no line. A write with no terminal under another attach than the held
+  write's refuses nothing: a proven stop lets go of a driver's writes with no line, and the record
+  states no stop. Behind a second `attach` line the record does not say which driver made a kept
+  hold, so the overlap of a kept hold with a write that has no terminal is not proven there.
 - A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,
   or, where its `why` is the reuse of the held write's token, that the record latched behind it;
   a reader judges nothing by it. Every other line behind it replays as it does elsewhere, and a torn last

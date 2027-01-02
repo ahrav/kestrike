@@ -1221,16 +1221,23 @@ impl Retained {
 /// that
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
 /// which [`settled`] refuses. The reason as well, for a line that states the regions of an arming at
-/// another place than the record's first behind its header or under another instant than the header's,
+/// another place than the record's first behind its header, under another instant than the header's,
+/// or under a name that no instant has where the line states no `behind` and no point has where it
+/// states one, for a hold's line that states another instant than the header's or a `kept` that is
+/// not what that instant states,
 /// for a record whose last line states a hold and that states no regions its hold was armed by, and
 /// for a record whose last line states a hold behind a
 /// write, stated ahead of the hold's write, that the hold's state names ahead of it
 /// under those regions, whatever came of that write, or the hold of a write that its state does not
 /// name behind the writes ahead that a driver took ([`preempted`], and [`publications`] for a record
 /// that a point armed): the wrapper asks its hold at each write's submit, and the hold takes the
-/// first write its state names. The reason as well, for a record of one attach whose last line states
-/// a hold over a write, stated ahead of the hold's write with no terminal, that shares a byte with the
-/// held range: the wrapper ends its arming where such a write is still with a driver.
+/// first write its state names. The reason as well, for a record whose last line states a hold over
+/// a write, stated ahead of the hold's write, that shares a byte with the held range and was with a
+/// driver at the hold: one whose completion's line stands behind the held write's line, whatever the
+/// count of attaches, and one with no terminal that names the attach of the hold, which is the held
+/// write's attach for a landed hold and the record's one attach for a kept hold. The wrapper ends
+/// its arming where such a write is still with a driver. A kept hold in a record of more than one
+/// attach is not asked of a write with no terminal: the record does not state which driver made it.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1276,17 +1283,37 @@ pub(crate) fn replay_within(
         let ends = stated.as_ref().and_then(ended);
         // The wrapper states the regions its hold was armed by once, behind the header and ahead of its
         // first attach's line, under the instant of its record: a line of them at another place, or
-        // of another instant, is none of its lines.
+        // of another instant, is none of its lines. A point arms a state of its own list, which the
+        // line states with `behind`, and a tenure with no point arms an instant of the other list: a
+        // line that names a state of neither list for its kind is none of the wrapper's either.
         if let Some((instant, armed, behind)) = stated.as_ref().and_then(armed_by) {
-            if at > 0 || instant != header.instant {
+            let named = match behind {
+                true => Instant::POINTS.contains(&instant),
+                false => Instant::ALL.contains(&instant),
+            };
+            if at > 0 || instant != header.instant || !named {
                 let line = at + 2;
                 return Err(format!(
                     "line {line} of {WRITES} states the regions of an arming, and is not the \
-                     record's first line behind its header or states another instant than the \
-                     header"
+                     record's first line behind its header, states another instant than the \
+                     header, or names a state that no instant has, or with `behind` no point"
                 ));
             }
             regions = Some((armed, behind));
+        }
+        // A hold's line states the hold of the record's own tenure: the header's instant, and whether
+        // that instant keeps its write. A line that states another is none of the wrapper's, and is
+        // refused ahead of every use of the hold: taken, a landed hold under a state that keeps its
+        // write would take a write's line for the held write and be held to that state's rule.
+        if let Some(hold) = stated.as_ref().and_then(parked) {
+            let (of, keeps) = (header.instant, header.instant.keeps());
+            if (hold.instant, hold.kept) != (of, keeps) {
+                let line = at + 2;
+                return Err(format!(
+                    "line {line} of {WRITES} states a hold of another instant than the header, or \
+                     one that keeps its write where the header's instant lands it, or the reverse"
+                ));
+            }
         }
         let taken = match &stated {
             Some(line) => retained.take(line, (pieces, attaches, writes)),
@@ -1391,22 +1418,36 @@ pub(crate) fn replay_within(
             ));
         }
         // The wrapper ends its arming where an earlier write over the range of the write its hold takes
-        // is still with a driver, and a driver lets go of a write only by its refusal, its completion or
-        // its proven stop. A record of one attach is one driver's, which read the range at the hold and
-        // so had not stopped: a write ahead with no terminal that shares a byte with the held range was
-        // still with it, and the wrapper made no hold there. Behind a second attach a stop may have let
-        // go of that write with no line, and the rule is not asked.
+        // is still with a driver. A driver lets go of a write by its refusal, by its completion, whose
+        // line the wrapper states ahead of handing it on, or by its proven stop, behind which it takes
+        // no write and reports no completion. So the record shows such a write in two forms. A write
+        // whose completion's line stands behind the held write's line was with its driver at the
+        // hold, whatever the count of attaches: a stop that let go of it would have left no such
+        // line. A write with no terminal that names the held write's attach was with that driver,
+        // which took the held write and so had not stopped. A kept write has no line and names no
+        // attach: in a record of one attach it is that attach's, and behind a second attach the
+        // record does not say which driver made the hold, so the second form is not asked there.
         let (start, end) = (hold.start, hold.start + u64::from(hold.len));
-        let over = |write: &Stated| {
-            let meets = write.start < end && start < write.start + write.len;
-            meets && matches!(write.fate, Fate::Flying)
+        let holder = match landed {
+            Some(held) => Some(writes[held].attach),
+            None => (profiles.len() == 1).then_some(0),
         };
-        if profiles.len() == 1 && ahead.iter().any(over) {
-            return Err(format!(
-                "{WRITES} states a hold over a write with no terminal that shares a byte with its \
-                 range, in a record of one attach: the wrapper ends its arming where an earlier \
-                 write over the range is still with a driver"
-            ));
+        let meets = |write: &&Stated| write.start < end && start < write.start + write.len;
+        for write in ahead.iter().filter(meets) {
+            if write.done.is_some_and(|(stated, _)| stated > ahead.len()) {
+                return Err(format!(
+                    "{WRITES} states a hold over a write that shares a byte with its range and \
+                     whose completion's line stands behind the held write's line: the wrapper \
+                     ends its arming where an earlier write over the range is still with a driver"
+                ));
+            }
+            if matches!(write.fate, Fate::Flying) && Some(write.attach) == holder {
+                return Err(format!(
+                    "{WRITES} states a hold over a write with no terminal that shares a byte \
+                     with its range and that the attach of the hold passed on: the wrapper ends \
+                     its arming where an earlier write over the range is still with a driver"
+                ));
+            }
         }
     }
     // A landed hold's write is the last the record states at its range: the writes ahead of it state what

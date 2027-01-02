@@ -11174,6 +11174,289 @@ fn a_kept_hold_counts_a_write_with_no_terminal_as_one_a_driver_took_and_a_refuse
     }
 }
 
+/// The wrapper ends its arming where an earlier write over the range of the write its hold takes is
+/// still with a driver. A driver lets go of a write by its refusal, by its completion, whose line the
+/// wrapper states ahead of handing it on, or by its proven stop, behind which it takes no write and
+/// reports no completion. So a record shows such a write in two forms, and the replay refuses its
+/// hold for each. The regions begin the delta region at unit 21 and the payload at unit 32; each
+/// record states a payload write at unit 36, a payload write at unit 40 that completes, and the hold
+/// of a header at unit 36.
+///
+/// A landed header, whose write has a line. The completion of the first write at unit 36 behind the
+/// held write's line: that write was with its driver at the hold, since no stop leaves a completion.
+/// The record does not replay, and the same lines with that completion ahead of the held write's
+/// line do. The first write with no terminal under the held write's attach, behind an attach that
+/// passed nothing on: the driver that took the held write had not stopped, and the record does not
+/// replay. The same write under an earlier attach than the held write's replays: a proven stop of
+/// that driver lets go of its write with no line.
+///
+/// A kept header, whose write has no line and names no attach. The first write with no terminal
+/// refuses the hold in a record of one attach. Behind a second attach the record does not say which
+/// driver made the hold, so it replays, whichever attach passed that write on: the overlap is not
+/// proven there.
+#[test]
+fn a_hold_over_a_write_that_was_with_a_driver_at_the_hold_is_no_history_of_a_hold() {
+    let regions = (21 * UNIT, 32 * UNIT);
+    let (at, above) = (36 * UNIT, 40 * UNIT);
+    let by = |attach: u64, mut line: Value| {
+        line["attach"] = json!(attach);
+        line
+    };
+    let held = |instant: Instant| {
+        let kept = instant.keeps();
+        let status = (!kept).then(|| json!({ "kernel": PIECE }));
+        json!({ "held": {
+            "instant": instant.name(), "kept": kept, "start": at, "len": PIECE, "status": status,
+        } })
+    };
+    let (landed, kept) = (Instant::HeaderLanded, Instant::HeaderWrite);
+    let (first, fill) = (write(0, at, &piece(1)), write(1, above, &piece(2)));
+    let landing = write(2, at, &piece(3));
+    let behind = "whose completion's line stands behind the held write's line";
+    let flying = "over a write with no terminal";
+    type Row<'r> = (&'r str, Instant, Vec<Value>, Option<&'r str>);
+    let rows: [Row<'_>; 8] = [
+        (
+            "a completion behind the held write's line",
+            landed,
+            vec![
+                first.clone(),
+                fill.clone(),
+                completed(1, true),
+                landing.clone(),
+                completed(0, true),
+            ],
+            Some(behind),
+        ),
+        (
+            "a failed completion behind the held write's line",
+            landed,
+            vec![
+                first.clone(),
+                fill.clone(),
+                completed(1, true),
+                landing.clone(),
+                completed(0, false),
+            ],
+            Some(behind),
+        ),
+        (
+            "that completion ahead of the held write's line",
+            landed,
+            vec![
+                first.clone(),
+                fill.clone(),
+                completed(1, true),
+                completed(0, true),
+                landing.clone(),
+            ],
+            None,
+        ),
+        (
+            "no terminal, under the held write's attach behind an unused one",
+            landed,
+            vec![
+                attach_at(1),
+                by(1, first.clone()),
+                by(1, fill.clone()),
+                completed(1, true),
+                by(1, landing.clone()),
+            ],
+            Some(flying),
+        ),
+        (
+            "no terminal, under an earlier attach than the held write's",
+            landed,
+            vec![
+                first.clone(),
+                attach_at(1),
+                by(1, fill.clone()),
+                completed(1, true),
+                by(1, landing.clone()),
+            ],
+            None,
+        ),
+        (
+            "a kept hold: no terminal, in a record of one attach",
+            kept,
+            vec![first.clone(), fill.clone(), completed(1, true)],
+            Some(flying),
+        ),
+        (
+            "a kept hold: no terminal under the first of two attaches",
+            kept,
+            vec![
+                first.clone(),
+                attach_at(1),
+                by(1, fill.clone()),
+                completed(1, true),
+            ],
+            None,
+        ),
+        (
+            "a kept hold: no terminal under the second of two attaches",
+            kept,
+            vec![
+                attach_at(1),
+                by(1, first.clone()),
+                by(1, fill.clone()),
+                completed(1, true),
+            ],
+            None,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, instant, ahead, refusal) in rows {
+        let lines = [&ahead[..], &[held(instant)]].concat();
+        let text = String::from_utf8(record_under(regions, &lines)).unwrap();
+        let replayed = replay(text.replace(HELD.name(), instant.name()).as_bytes());
+        let parked = replayed.map(|replay| replay.parked.map(|hold| (hold.kept, hold.start)));
+        let held = match (&parked, refusal) {
+            (Ok(hold), None) => *hold == Some((instant.keeps(), at)),
+            (Err(why), Some(reason)) => why.contains(reason),
+            _ => false,
+        };
+        if !held {
+            wrong.push(format!("{what}: {parked:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A hold's line states the hold of its record's own tenure: the header's instant, and whether that
+/// instant keeps its write. The replay refuses a line that states another, ahead of any use of the
+/// hold. Under `segment-write`, a record of the first payload write with no terminal and a `held`
+/// line of that range whose `kept` is false, with a whole transfer's status: taken, the replay would
+/// take the write's line for the held write and hold it to the kept state's rule. Under
+/// `segment-landed`, a `held` line whose `kept` is true. Under `segment-write`, a kept `held` line
+/// that names `header-write`. Each names a hold that the header's tenure did not arm, and the line
+/// that agrees with the header replays.
+///
+/// The line of an arming names a state that its kind has: an instant where it states no `behind`,
+/// and a point where it states one. `checkpoint-write` is a point's state and no instant, and
+/// `activation-write` an instant and no point: a record that arms the first with no `behind`, or the
+/// second behind a publication, does not replay, and each replays the other way round. A name of no
+/// state is no line of the record.
+#[test]
+fn a_hold_s_line_and_an_arming_s_line_agree_with_the_record_s_header() {
+    let regions = (21 * UNIT, 32 * UNIT);
+    let at = 44 * UNIT;
+    let held = |instant: &str, kept: bool| {
+        let status = (!kept).then(|| json!({ "kernel": PIECE }));
+        json!({ "held": {
+            "instant": instant, "kept": kept, "start": at, "len": PIECE, "status": status,
+        } })
+    };
+    let landing = write(0, at, &piece(7));
+    let (kept, landed) = (Instant::SegmentWrite, Instant::SegmentLanded);
+    // The record of the header's instant `of`, with `lines` behind its attach's line.
+    let under = |of: Instant, lines: &[Value]| {
+        let text = String::from_utf8(record_under(regions, lines)).unwrap();
+        let header = HELD.name();
+        // The header's line and the arming's line name the cases' instant; a hold's line names its own.
+        let (head, behind) = text.split_at(text.find("{\"attach\"").expect("the attach's line"));
+        let stated = format!("{}{behind}", head.replace(header, of.name()));
+        replay(stated.as_bytes()).map(|replay| replay.parked.map(|hold| (hold.kept, hold.start)))
+    };
+    let another = "states a hold of another instant than the header";
+    let rows = [
+        (
+            "a landed line under a state that keeps its write",
+            (kept, vec![landing.clone(), held(kept.name(), false)]),
+            Some(another),
+        ),
+        (
+            "a kept line under a state that lands its write",
+            (landed, vec![held(landed.name(), true)]),
+            Some(another),
+        ),
+        (
+            "a kept line that names another state that keeps its write",
+            (kept, vec![held(Instant::HeaderWrite.name(), true)]),
+            Some(another),
+        ),
+        (
+            "the kept state's own line",
+            (kept, vec![held(kept.name(), true)]),
+            None,
+        ),
+        (
+            "the landed state's own line",
+            (landed, vec![landing.clone(), held(landed.name(), false)]),
+            None,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, (of, lines), refusal) in rows {
+        let parked = under(of, &lines);
+        let held = match (&parked, refusal) {
+            (Ok(hold), None) => *hold == Some((of.keeps(), at)),
+            (Err(why), Some(reason)) => why.contains(reason),
+            _ => false,
+        };
+        if !held {
+            wrong.push(format!("{what}: {parked:?}"));
+        }
+    }
+    // The arming's line, with no `behind` and with one, under a state of each list and of neither:
+    // the line names `name`, and the header names it too where `of` is set.
+    let armed_as = |name: &str, behind: bool, of: bool| {
+        let stated = match behind {
+            true => record_pointed(regions, &[]),
+            false => record_under(regions, &[]),
+        };
+        let text = String::from_utf8(stated).unwrap();
+        let (head, lines) = text.split_once('\n').expect("the header's line");
+        let head = match of {
+            true => head.replace(HELD.name(), name),
+            false => head.to_owned(),
+        };
+        let lines = lines.replacen(HELD.name(), name, 1);
+        replay(format!("{head}\n{lines}").as_bytes()).map(|replay| replay.pointed)
+    };
+    let (point, instant) = (
+        Instant::CheckpointWrite.name(),
+        Instant::ActivationWrite.name(),
+    );
+    let arming = "states the regions of an arming";
+    let no_line = format!("line 2 of {WRITES} is no line of the record");
+    let arms = [
+        ("an instant", armed_as(instant, false, true), Ok(false)),
+        ("a point", armed_as(point, true, true), Ok(true)),
+        (
+            "a point's state with no `behind`",
+            armed_as(point, false, true),
+            Err(arming),
+        ),
+        (
+            "an instant behind a publication",
+            armed_as(instant, true, true),
+            Err(arming),
+        ),
+        (
+            "a name of no state",
+            armed_as("segment-held", false, false),
+            Err(&no_line[..]),
+        ),
+        (
+            "a name of no state behind a publication",
+            armed_as("segment-held", true, false),
+            Err(&no_line[..]),
+        ),
+    ];
+    for (what, replayed, expected) in arms {
+        let held = match (&replayed, expected) {
+            (Ok(pointed), Ok(behind)) => *pointed == behind,
+            (Err(why), Err(reason)) => why.contains(reason),
+            _ => false,
+        };
+        if !held {
+            wrong.push(format!("{what}: {replayed:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The gated check receives the refusal once the cell's own check has returned. Under
 /// `header-write` and the same regions the record states a write of two pieces at unit 12, below the
 /// delta region, that the device failed; a payload write at unit 40 with no terminal; and the kept
@@ -11182,6 +11465,14 @@ fn a_kept_hold_counts_a_write_with_no_terminal_as_one_a_driver_took_and_a_refuse
 /// refused payload write at
 /// unit 38 ahead of the hold's line, the wrapper's hold had taken that write: the reading replays no
 /// record and states no unit, and the check reads `check:reading`.
+///
+/// The check refuses that record by its own replay, whatever report stands beside it. The refused
+/// write changes no piece, so the plan of the changed record is the plan of the passing one. The
+/// passing row's report, with the reads it keeps, is laid beside the changed record and states that
+/// record by the digest of its bytes: every count and every read of it holds against the changed
+/// record, and the check reads `check:reading` all the same. The same report laid beside the record
+/// that it was made from passes, so the hold's rule alone is the reason. A check that took the
+/// report's word for the record where its own replay refuses would pass the changed one.
 #[test]
 fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading() {
     let regions = (21 * UNIT, 32 * UNIT);
@@ -11197,9 +11488,7 @@ fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading()
     let turned_down = [write(2, 38 * UNIT, &piece(4)), refused(2)];
     // The medium holds the held unit as it stood, and bytes of another content around it.
     let image = medium_with(&[], at, &old);
-    for (between, passes) in [(&[][..], true), (&turned_down[..], false)] {
-        let scratch = Scratch::new();
-        let dir = scratch.path();
+    let laid = |dir: &Path, between: &[Value]| {
         tenured(dir, 1);
         started(dir, 2);
         let lines = [&failed[..], &flying, between].concat();
@@ -11209,6 +11498,12 @@ fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading()
             record_under(regions, &lines),
             (at, &old, &new),
         );
+    };
+    let mut whole = None;
+    for (between, passes) in [(&[][..], true), (&turned_down[..], false)] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        laid(dir, between);
         let stored = |settled: &[Judged]| observed(&mut Stored::of(&image), settled);
         let report = taken(dir, &start(2), Road::Kernel, stored).unwrap();
         let (result, _) = checked_at(dir, instant, &passing_cell());
@@ -11223,6 +11518,31 @@ fn a_kept_header_behind_a_refused_write_its_hold_had_taken_reads_check_reading()
         assert_eq!(replayed, (passes, passes), "{why}");
         let named = why.contains(not_first) && why.contains(taken_ahead);
         assert_eq!(named, !passes, "{why}");
+        if passes {
+            whole = Some(report);
+        }
+    }
+    // The passing row's report beside each record, bound to it by the digest of the record's bytes.
+    let whole = whole.expect("the passing row's report");
+    for (what, between, printed) in [
+        ("the record it was made from", &[][..], (true, "Warm")),
+        (
+            "the changed record",
+            &turned_down[..],
+            (false, "check:reading"),
+        ),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        laid(dir, between);
+        let record = std::fs::read(dir.join(WRITES)).unwrap();
+        let bound = Report {
+            writes: Some(sha256_of(&record)),
+            ..whole.clone()
+        };
+        state::publish(dir, READING, bound.filed().as_bytes()).unwrap();
+        let (result, _) = checked_at(dir, instant, &passing_cell());
+        assert_eq!(verdict(&result), printed, "the report beside {what}");
     }
 }
 

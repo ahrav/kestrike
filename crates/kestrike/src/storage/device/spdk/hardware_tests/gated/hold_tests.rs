@@ -3377,10 +3377,11 @@ fn the_hold_owns_its_range_against_a_later_write_and_ends_under_an_earlier_one()
 /// line. A replay that asked only what each write ahead was, and not whether it still lay over the
 /// held range, would read the cycle's held unit from a hold that the wrapper cannot have made.
 ///
-/// With more than one attach the rule is not asked: a proven stop lets go of a driver's writes with
-/// no completion's line. The first driver takes the write of the units 7 and 8 and stops, a second
-/// driver attaches, and the wrapper's hold keeps its write at unit 8. That record, which the wrapper
-/// wrote, states the same write with no terminal ahead of the same hold, and replays with it.
+/// A proven stop lets go of a driver's writes with no completion's line. The first driver takes the
+/// write of the units 7 and 8 and stops, a second driver attaches, and the wrapper's hold keeps its
+/// write at unit 8. That record, which the wrapper wrote, states the same write with no terminal
+/// ahead of the same hold, and replays with it: a kept write names no attach, and behind a second
+/// attach the record does not say which driver made the hold.
 #[test]
 fn a_record_of_one_attach_states_no_hold_over_a_write_with_no_terminal() {
     let over = "over a write with no terminal";

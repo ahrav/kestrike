@@ -167,7 +167,7 @@ its state does not name behind the writes ahead refuses the record with the
 words that such a hold takes no such write. A point's record keeps its one
 reason.
 
-The line `armed` needs no rule of its own. It is the record's first line
+For this selection the line `armed` needs no rule of its own. It is the record's first line
 behind its header and stands ahead of the first attach's line, a write's line
 names an attach's line ahead of it, and the replay refuses an `armed` line at
 another place. So no write is stated ahead of the arming, and the replay's
@@ -200,19 +200,14 @@ of a kept hold at unit 8 replayed, where the wrapper's own answer to that
 submit is an `unheld` line, and a trip record beside that record would have
 been read as the cycle's held unit.
 
-With more than one attach the rule is not asked. A proven stop lets go of a
-driver's writes with no completion's line, and the record has no line for a
-stop, so a write with no terminal of an earlier driver may lie under a hold
-that a later driver made.
+What the replay asks of a record of more than one attach, and of a write
+whose `completed` line stands behind a landed hold's write's line, stands in
+[the entry on the hold's minute](2027-01-02-0745-hold-taken-only-where-the-wrapper-could-write-it.md).
+It replaces two limits that this section stated: that the rule was not asked
+with more than one attach, and that such a `completed` line refused nothing.
 
 What the rule does not show:
 
-- In a record of more than one attach, a hold over a write with no terminal
-  that its own driver still held is not refused: the record does not state
-  which driver stopped.
-- A write ahead whose `completed` line stands behind a landed hold's write's
-  line was with its driver at that write's submit too. The rule asks for a
-  write with no terminal in the whole record and does not refuse that one.
 - The cases take the records' lines ahead of the hold from the wrapper over
   the simulated driver, and lay the lines of the two holds that the wrapper
   does not make by hand. No exercise on a device stands behind the rule.
