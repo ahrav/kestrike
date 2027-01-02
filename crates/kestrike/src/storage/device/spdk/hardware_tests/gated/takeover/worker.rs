@@ -15,6 +15,9 @@
 //!   the reading was acknowledged ahead of the preempt. An answer to a later ask that finds another reading states null,
 //!   and so does each record of that stream behind it: no one length then stands ahead of both answers. A record of the
 //!   stream's end takes no reading.
+//! - OWN-LAUNCH: in those forms each record of a stream states the launch that this tenure's owner was given, where it
+//!   was given one. The record holds the digest of its start's record too, so it binds that start to the launch, and
+//!   `mark` holds the open record's launch to it.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -192,8 +195,8 @@ impl Worker {
         Ok(Some(ask))
     }
 
-    /// `listing` puts the store's listing and the ledger's reading into a record of the stream, in a start whose records
-    /// state them, and leaves every
+    /// `listing` puts the store's listing, the ledger's reading and the owner's launch into a record of the stream, in a
+    /// start whose records state them, and leaves every
     /// other record as it came. It lists the store directly ahead of the publication: for each record of a stream that
     /// runs, and for the first one of a stream's end, whose listing each later one of that end repeats. So the second
     /// listing is as near to the stream's end as this thread comes. A look for an ask waits behind a listing.
@@ -217,6 +220,7 @@ impl Worker {
         record.store_files = Some(listing);
         let (ledger, unread) = self.read(record.first, record.ended.is_none());
         record.ledger = Some(ledger);
+        record.launch = self.base.launch.as_ref().map(|launch| launch.id.clone());
         (instants::line(&record), unlisted.or(unread))
     }
 

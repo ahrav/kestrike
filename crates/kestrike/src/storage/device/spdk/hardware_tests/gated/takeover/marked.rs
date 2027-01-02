@@ -142,7 +142,7 @@ fn awaited(base: &Base, last: u64, (clock, pause): Timing<'_>) -> Result<(), Str
 ///
 /// 2 for a start that began behind the wait, another form, a ledger that another writer holds and one whose last row has no
 /// line feed ([`Book::whole`]). 1 for a refused open; for a pending
-/// record that is no evidence of the start, that is of a further stream of its tenure, that states no one reading of the ledger, no end of its stream or no four
+/// record that is no evidence of the start, that states another launch than the start's open record, that is of a further stream of its tenure, that states no one reading of the ledger, no end of its stream or no four
 /// writes out together, or whose stream ended with no write on its way ([`Pending::in_flight`]); for a write with no
 /// terminal where no end of the start is on record, since the disk states the stream's end once more behind the last one
 /// and the boundary names that record by its digest; in the form `refused` for a late record that is absent, no late
@@ -173,6 +173,15 @@ fn marked<'e>(
     let pending = taken::<Pending>(base, last, bound).map_err(unmet)?;
     let pending = pending.ok_or_else(|| absent(Pending::KIND))?;
     pending.listed(form).map_err(unmet)?;
+    // The record holds the digest of its start's record beside the launch of the disk that wrote it, and the boundary
+    // states that digest beside the launch of the open record. So the two launches are one, or the open record is
+    // another launch's. A record of an earlier build states no launch, and is held to none.
+    if pending.launch.is_some() && pending.launch != waited.launch {
+        return Err(unmet(format!(
+            "{} is of another launch than the open record of start {last}",
+            record_name(Pending::KIND, last)
+        )));
+    }
     // The second host starts behind the first stream's answer, and a further stream takes a reading of its own there. The
     // tenure numbers its blocks from 1, so the first block of a further one has a later number.
     if pending.first != 1 {

@@ -1252,6 +1252,7 @@ fn stream_of(of: Of) -> String {
         ended: None,
         store_files: None,
         ledger: None,
+        launch: None,
     })
 }
 

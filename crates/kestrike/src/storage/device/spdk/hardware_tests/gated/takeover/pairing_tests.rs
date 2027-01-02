@@ -1344,6 +1344,92 @@ fn another_launch_of_the_former_is_another_start_by_its_end_and_by_its_open() {
     });
 }
 
+/// The pending record holds the digest of its start's record beside the launch of the disk that wrote it. With the open
+/// record and the caused end of another launch laid beside the former's start record and pending record, `mark` gives no
+/// boundary: one that went on would join that start's digest with the other launch, and each later comparison would hold
+/// one half alone. Beside an open record and an end of its own launch `mark` passes, and the check says that the launch
+/// was compared; a carried pending record of another launch than the boundary's is `check:former` there. A pending record
+/// that states no launch, as a disk of an earlier build wrote it, is held to none, and the check says so.
+#[test]
+fn a_pending_record_of_another_launch_than_the_open_record_bounds_no_takeover() {
+    let crossing = Crossing::unmarked(Form::Foreign, Plant::Aborts);
+    let dir = crossing.former().dir();
+    let (own, other) = ("a".repeat(32), "b".repeat(32));
+    let ends = |launch: &String| {
+        let base = Base {
+            launch: Some(Launch {
+                id: launch.clone(),
+                state: (1, 1),
+            }),
+            ..crossing.former().base().clone()
+        };
+        let record = caused_end_record(&base, 1, &crossing.cause()).unwrap();
+        state::publish(dir, &record_name("end", 1), record.as_bytes()).unwrap();
+    };
+    let opened = |launch: &String| {
+        let launch = launch.clone();
+        move |text: &str| changing(text, |record| record["launch"] = launch.clone().into())
+    };
+    let streamed = |text: &str| {
+        let mut record: Pending = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            record.launch, None,
+            "premise: the rig's owner has no launch"
+        );
+        record.launch = Some(own.clone());
+        Some(line(&record))
+    };
+    let launched = |judged: &Judged| {
+        let result = judged.1.as_ref().expect("a result");
+        assert_eq!(
+            result["former_launch"],
+            judged.2["takeover"]["former_launch"]
+        );
+        result["former_launch"].clone()
+    };
+    without(dir, ("pending", 1), &streamed, || {
+        without(dir, ("open", 1), &opened(&other), || {
+            ends(&other);
+            for _ in 0..2 {
+                let ran = crossing.marks();
+                assert_eq!(ran, (1, String::new()), "another launch's open and end");
+                assert_eq!(crossing.boundary(), None);
+            }
+        });
+        without(dir, ("open", 1), &opened(&own), || {
+            ends(&own);
+            assert_eq!(crossing.marks().0, 0);
+            assert_eq!(crossing.probes().0, 0);
+            let passed = crossing.checks(|_| {});
+            assert_eq!(told(&passed), "pass");
+            assert_eq!(launched(&passed), json!("compared"));
+            let copied = crossing.checks(|all| all.pending["launch"] = other.clone().into());
+            assert_eq!(told(&copied), "check:former");
+            let older = crossing.checks(|all| {
+                assert!(
+                    all.pending
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("launch")
+                        .is_some()
+                );
+            });
+            assert_eq!(told(&older), "pass");
+            assert_eq!(launched(&older), json!("not-compared"));
+            std::fs::remove_file(dir.join(record_name("boundary", 1))).unwrap();
+        });
+    });
+    // The pending record as the rig's disk wrote it states no launch: `mark` holds the open record to none.
+    without(dir, ("open", 1), &opened(&own), || {
+        ends(&own);
+        assert_eq!(crossing.marks().0, 0);
+        assert_eq!(crossing.probes().0, 0);
+        let passed = crossing.checks(|_| {});
+        assert_eq!(told(&passed), "pass");
+        assert_eq!(launched(&passed), json!("not-compared"));
+    });
+}
+
 /// The bytes behind the ledger's last line feed are a row whose act the former may have acknowledged: here one more fill of
 /// the last row's key, at the version above that key's last and under the number behind the last row's. `mark` and `probe`
 /// give no result over them and leave them as they stood, so a second try meets them too; one that cut them would find a

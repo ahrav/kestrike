@@ -588,7 +588,8 @@ no line as well where the record states no whole listing of the store or no one 
 reading is of no whole rows of this cycle's ledger. A further
 `pending` gets a listing of its own. The ledger's reading is the first answer's for the whole stream, stated under
 `ledger` as `bytes` and `sha256`: a stream whose answers found two, or none, states null from then on, and no further
-`pending` of it mends that. It exits 2 where
+`pending` of it mends that. In those two forms the record states `launch` as well, the launch that its owner was given
+and that the owner's open record states, and no such member where the owner has none. It exits 2 where
 `KESTRIKE_CELL_TAKEOVER`
 is unset or names another form than the start it asks was given, and for a workload that lies in the state
 directory. It takes no record for an answer that does not state the four writes out together. The command's own sync of
@@ -871,6 +872,10 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
   a fill, for which `probe` could ask.
 
 It decides the rules on the start itself ahead of its wait. A start that began behind the wait is exit 2, also one that
+- the pending record states another launch than the start's open record. That record holds the digest of its start's
+  record beside the launch of the disk that wrote it, so a `mark` that went on would join that digest with another
+  launch's open record and end record. A pending record that states no launch, as a disk of an earlier build wrote it,
+  is held to none, and `check` then says `not-compared`;
 repeats the number behind a `wipe`. So is a ledger with bytes behind its last line feed: the act of that row may have
 been acknowledged. `mark` and `probe` read the ledger under its lock and write nothing there. They leave those bytes as
 they stand and give no result over them, a second time too.
@@ -936,7 +941,7 @@ report.
 | the boundary's `form` is not that of the judged start, or its `excluded_by` is `listing` | exit 2 |
 | the peer's ledger does not open with the bytes of `pending`, `last_seq` is not the last row inside them, or the whole file is not the one of `ledger` | exit 2 |
 | the fence record shows no takeover by this host: no Preempt-and-Abort that names the former's key and succeeded, between a Report that shows the former alone holding and one that shows nothing of it left, or another command there that can change the reservation and has no refusal on record, one with no terminal among them. This host's own Register that laid its key and was granted is none of those: the preempt is granted to a registrant alone. The way in which this host opened is no part of that | no result. The reason names the first command that did not succeed, or the other command. No row below is asked, but `check:1` and `check:2` stand ahead of it |
-| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal, its start record or, where the boundary and the open record are held to one another, its launch | `check:former`, in the place of each finding below. A failure under `check:3` with no key missed, as of a second host that opened cold, is that host's own and stays |
+| the boundary's former is another start than the one that the second host's `cell-successor.<start>`, the peer's open record or the pending record names, by its host, its session, its ordinal, its start record or, where the boundary and the open record are held to one another, its launch; or the pending record states another launch than the boundary, where each states one | `check:former`, in the place of each finding below. A failure under `check:3` with no key missed, as of a second host that opened cold, is that host's own and stays |
 | the ledger holds a row behind `pending`, or the replies hold an acknowledged fill, a hit or a mismatched get | `check:6` |
 | a key whose last row inside `pending` is a fill answers no hit | `check:missed-fill` |
 | the former gave fewer than two replies, and its end states a cause that is no loss of its registration | `check:6-silent` |
@@ -1013,6 +1018,14 @@ A pass says this: behind the fence that the device granted, no acknowledgment of
 ask of the former got none. The order comes from the exercise's own steps and from the device's Reports: no time of the
 two hosts is compared. The exercise made the mark with no detach, so the cycle shows what the device answers to a
 preemption of a live registrant's key and nothing of the takeover's fence.
+**Whether the former's launch was compared.** Beside `at_preempt`, `RESULT` and the report's `takeover` hold
+`former_launch`, which is told and judges nothing too. `compared`: the carried pending record and the boundary each state
+a launch, and the check held the two to one another, so the start whose digest the boundary states is the one whose
+launch it states. `not-compared`: one of the two states no launch, as a disk or a `mark` of an earlier build leaves
+it. The boundary's launch is then held to the peer's open record alone, and an open record and an end record of another
+launch of that ordinal and session, laid beside the former's start record and pending record, are not told. The word is
+absent or null where the pending record does not read.
+
 
 No run on the io2 cell takes over on a second host from an owner that a crash ended at a held instant: in the forms `foreign` and `refused` the former owner is alive and answers at the preempt, and in the form `self` the former ends by a kill or by the cell's interruption and the restart runs on the same host behind that host's reboot. No run on the cell fences twice in a row. A takeover behind a kill of the owner with a device write outstanding is exercised by the simulated takeover histories alone, over the simulated device and the simulated store; their result is a simulation result and no result of a real device.
 

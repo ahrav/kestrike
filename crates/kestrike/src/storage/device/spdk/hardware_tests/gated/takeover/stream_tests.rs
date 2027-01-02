@@ -1,8 +1,10 @@
-//! Cases of the ledger's reading that the answers of one stream share.
+//! Cases of what the records of one stream state beside its writes: the ledger's reading that its answers share, and
+//! the launch of its owner.
 
 use serde_json::{Value, json};
 
 use super::super::super::cell::exercise::record_name;
+use super::super::super::cell::inputs::Launch;
 use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::state;
 use super::super::super::cell::tools::sha256_of;
@@ -209,4 +211,62 @@ fn a_stream_that_was_answered_with_no_ledger_states_none() {
         );
     }
     drop(disk.returned());
+}
+
+/// In the forms of a made mark each record of a stream states the launch that its owner was given, at an answer and at the
+/// stream's end, and no such member for an owner of no launch or in the form `self`. `mark` holds the open record's launch
+/// to it: a worker that stated none would leave the boundary's launch held to the open record alone.
+#[test]
+fn a_stream_s_record_states_its_owner_s_launch_in_the_forms_of_a_made_mark() {
+    for (form, launch) in [
+        (Form::Foreign, Some("a")),
+        (Form::Refused, Some("b")),
+        (Form::Foreign, None),
+        (Form::Own, Some("a")),
+    ] {
+        let setup = owner_setup();
+        std::fs::create_dir(setup.state.join(crate::soak::STORE_DIR)).unwrap();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let inner = Handle::default();
+        let mut armed = Armed {
+            form,
+            ..arms(&setup, 0)
+        };
+        let id = launch.map(|id| id.repeat(32));
+        if let Some(id) = &id {
+            // The owner's open record names the launch that its unit was given.
+            let open = setup.state.join(record_name("open", 1));
+            let text = std::fs::read_to_string(&open).unwrap();
+            let mut record: Value = serde_json::from_str(&text).unwrap();
+            record["launch"] = id.as_str().into();
+            std::fs::write(open, format!("{record}\n")).unwrap();
+            armed.base.launch = Some(Launch {
+                id: id.clone(),
+                state: (1, 1),
+            });
+        }
+        let mut disk = Recorder::new(inner.clone(), own(), served(armed), &arena, Kept::default());
+        passed(&mut disk);
+        std::fs::write(setup.state.join(LEDGER), "header\nrow 0\n").unwrap();
+        let expected = id.filter(|_| form.made()).map(Value::from);
+        let states = |ended: bool| {
+            let text = state::read(&setup.state, &record_name("pending", 1)).unwrap();
+            let record: Value = serde_json::from_str(text.as_ref().unwrap()).unwrap();
+            assert_eq!(record["ended"].is_null(), !ended, "{form:?} {launch:?}");
+            assert_eq!(
+                record.get("launch"),
+                expected.as_ref(),
+                "{form:?} {launch:?}"
+            );
+        };
+        asks(&setup.state, 1, Act::Pending);
+        turned(&mut disk, 8);
+        states(false);
+        for token in inner.own(0) {
+            inner.ends(token, CONFLICT);
+        }
+        turned(&mut disk, 8);
+        states(true);
+        drop(disk.returned());
+    }
 }

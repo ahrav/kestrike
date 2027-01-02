@@ -709,6 +709,7 @@ impl<'a, D: Disk> Recorder<'a, D> {
             ended: ended.then(left),
             store_files: None,
             ledger: None,
+            launch: None,
         };
         self.desk.borrow_mut().put(&record);
     }

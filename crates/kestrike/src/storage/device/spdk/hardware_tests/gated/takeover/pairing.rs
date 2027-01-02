@@ -9,7 +9,8 @@
 //! - FENCE-FIRST: behind a fence that shows no takeover of the former no other rule here is asked.
 //! - FINDING-AHEAD: behind that fence a failure stands ahead of each reason that withholds a pass.
 //! - TOLD-NOT-JUDGED: whether a write of the former was on its way at the preempt is a word of the result
-//!   ([`Pending::at_preempt`]). No rule fails or withholds by it.
+//!   ([`Pending::at_preempt`]), and so is whether the former's launch was compared. No rule fails or withholds by
+//!   either.
 
 use std::io::BufReader;
 use std::path::Path;
@@ -125,6 +126,17 @@ impl Carried {
             pending: stream.and_then(|path| stream_of(&path, &exercise.base)),
             ledger,
         })
+    }
+
+    /// `launched` is the word on the former's launch: `compared` where `stream`, the carried pending record, and the
+    /// boundary each state one, so that [`Pairing::other_start`] held the two to one another, and `not-compared` where
+    /// either states none, as a disk or a `mark` of an earlier build leaves it. Nothing then holds the launch of the
+    /// former's open record to the start whose digest the boundary states. The word is told and judges nothing.
+    fn launched(&self, stream: &Pending) -> &'static str {
+        match stream.launch.is_some() && self.preempt.launch.is_some() {
+            true => "compared",
+            false => "not-compared",
+        }
     }
 
     /// `inside` is the former's ledger up to the boundary's last row.
@@ -263,7 +275,9 @@ impl Pairing {
 
     /// `other_start` names the record that states another former than the boundary does. Each states one start of one host:
     /// the successor's record its host and session, the open record its session and ordinal, and the pending record both of
-    /// these with the digest of the start's record, which parts two launches of one ordinal and session.
+    /// these with the digest of the start's record, which parts two launches of one ordinal and session, and with its
+    /// disk's launch where it states one: a boundary of another launch joins that digest with another launch's open
+    /// record.
     ///
     /// Limit: the successor's record holds no such digest. A whole set of the former's files from another launch of that
     /// ordinal and session, as a wipe that left copies behind can give one, agrees with itself and is not told.
@@ -278,9 +292,14 @@ impl Pairing {
         } = &carried.preempt;
         let (_, taken) = self.overtaken.as_ref().ok()?;
         let (host, tenure) = (taken.former_instance.as_ref(), taken.former);
-        let streamed = carried.pending.as_ref().ok().map(|pending| &pending.of);
-        let streams =
-            |of: &Of| (of.ordinal, &of.started, of.session) == (*ordinal, started, *session);
+        let streamed = carried.pending.as_ref().ok();
+        // The pending record holds the start's digest beside its disk's launch. Where it and the boundary each state a
+        // launch, the two are one.
+        let streams = |stream: &Pending| {
+            let of = &stream.of;
+            let launched = stream.launch.is_none() || launch.is_none() || stream.launch == *launch;
+            (of.ordinal, &of.started, of.session) == (*ordinal, started, *session) && launched
+        };
         let named = [
             (
                 (host, tenure) == (Some(cell), Some(*session)),
@@ -311,7 +330,8 @@ impl Pairing {
     }
 
     /// `judged` puts the former's rules into `result`, the standing verdict behind a fence that [`fenced`](Self::fenced)
-    /// takes, with the word on the stream as its member `at_preempt`. Each rule stands ahead of the ones behind it:
+    /// takes, with the word on the stream as its member `at_preempt` and the word on the former's launch as
+    /// `former_launch` ([`Carried::launched`]). Each rule stands ahead of the ones behind it:
     ///
     /// - A boundary of another start is `check:former`, in the place of a verdict that holds and of each standing failure that
     ///   rests on the former's records. A hit of wrong bytes, `check:1` and `check:2`, stays, and so does the standing rule on
@@ -335,6 +355,7 @@ impl Pairing {
         };
         if let Ok(stream) = &carried.pending {
             result["at_preempt"] = json!(stream.at_preempt());
+            result["former_launch"] = carried.launched(stream).into();
         }
         let code = result["reason_code"].clone();
         let holds = result["ok"] == true;
@@ -487,7 +508,8 @@ impl Pairing {
     }
 
     /// `stated` puts the former's records into `takeover`, the member of the report: the boundary record that the standing
-    /// check read and the pending record, which is null where it did not read, and the word on the stream.
+    /// check read and the pending record, which is null where it did not read, the word on the stream and the word on the
+    /// former's launch.
     pub(super) fn stated(&self, takeover: &mut Value) {
         let carried = self.carried.as_ref().ok();
         let boundary = self.marked.as_ref().map(Record::line);
@@ -496,5 +518,8 @@ impl Pairing {
         takeover["boundary"] = boundary.into();
         takeover["former_pending"] = json!(stream);
         takeover["at_preempt"] = json!(stream.map(Pending::at_preempt));
+        let launched = carried.zip(stream);
+        takeover["former_launch"] =
+            json!(launched.map(|(carried, stream)| carried.launched(stream)));
     }
 }

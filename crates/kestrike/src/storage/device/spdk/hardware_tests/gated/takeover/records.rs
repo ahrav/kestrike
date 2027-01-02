@@ -134,7 +134,10 @@ pub(super) struct Terminals {
 /// submit. `store_files` stands in a start on a made mark alone: the listing of this state directory's store that the
 /// disk's worker took directly ahead of the record, or, in a later record of the stream's end, ahead of the first one.
 /// `ledger` stands there alone too: the one reading of the ledger that the stream's answers share, or null for a stream
-/// that had none and for one whose answers found two (ONE-LEDGER of `worker.rs`).
+/// that had none and for one whose answers found two (ONE-LEDGER of `worker.rs`). `launch` stands there alone as well: the
+/// launch of the owner whose disk wrote the record, as that owner's open record states it. The record holds the digest of
+/// its start's record beside it, so it is the one record that binds a start to a launch. A record of an earlier build, and
+/// of an owner of no launch, states none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Pending {
     #[serde(flatten)]
@@ -155,6 +158,8 @@ pub(super) struct Pending {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) ledger: Option<Option<LedgerRead>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) launch: Option<String>,
 }
 
 impl Pending {
