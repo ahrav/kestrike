@@ -6233,7 +6233,7 @@
             "formats::compare_ends_2_for_a_file_its_reader_refuses",
             "formats::compare_judges_each_printed_build_against_every_listed_entry_of_its_digest",
             "formats::listed_and_compare_read_a_valid_file_of_prints_above_a_mebibyte",
-            "formats::compare_writes_each_verdict_as_it_decides_it_and_holds_no_report",
+            "formats::compare_delivers_every_verdict_of_a_report_above_its_memory_limit",
             "formats::a_refused_command_line_and_an_unreadable_file_end_2",
             "formats::a_pipe_with_no_writer_as_a_file_ends_2_and_waits_for_no_writer",
             "formats::a_report_that_cannot_be_written_ends_2",

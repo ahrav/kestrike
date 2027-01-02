@@ -6188,13 +6188,15 @@ family=SuffixBound reads=1-2 writes=2-2
         );
     }
 
-    /// `compare` writes each verdict as it decides it and holds no report: over two files within the bound
-    /// whose verdicts together exceed the memory the process may hold, it ends 1 with every verdict
+    /// `compare` delivers every verdict of a report that exceeds the memory the process may hold: over two
+    /// files within the bound whose verdicts together exceed that memory, it ends 1 with every verdict
     /// written. The listed entry names a family beyond the 26 by 262,144 letters, and each of the printed
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
-    /// allocation, with no status. The control shows that the program starts under that limit, apart from
+    /// allocation, with no status. The case holds that the whole report is delivered under the limit and
+    /// claims no instant of a write: a `compare` that held a bounded part of its report ahead of its
+    /// writes would pass it. The control shows that the program starts under that limit, apart from
     /// the `formats` dispatch and from what `compare` makes of the two files: its answer to `--version`,
     /// which it gives ahead of that dispatch, is under the limit the answer it gives with none.
     /// Where it is not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
@@ -6202,7 +6204,7 @@ family=SuffixBound reads=1-2 writes=2-2
     /// `formats` its usage with status 2, so a dispatch that passes the limit fails the case and is no
     /// `not run`, and every other end of `compare` fails the case, a refusal of the long name among them.
     #[test]
-    fn compare_writes_each_verdict_as_it_decides_it_and_holds_no_report() {
+    fn compare_delivers_every_verdict_of_a_report_above_its_memory_limit() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
         let files = Files::new("streamed");
         let long = format!("family={} reads=1-1 writes=1-1", "x".repeat(1 << 18));
