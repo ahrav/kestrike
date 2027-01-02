@@ -94,6 +94,10 @@ pub(super) struct Fake {
     unopened: bool,
     ticking: Option<Rc<Cell<u64>>>,
     slept: u64,
+    /// The nanoseconds by which somebody has set the realtime clock, ahead where positive.
+    set: i64,
+    /// When `ticking` is `Some`, the clock advances by the first ahead of each realtime sample and by the second behind it.
+    lags: (u64, u64),
     /// When `ticking` is `Some`, body reads advance the clock by `stall_ns` if `stall_closing` is `false`; otherwise, header reads immediately following a body read advance it.
     stall_ns: u64,
     stall_closing: bool,
@@ -139,7 +143,7 @@ impl Fake {
 
     /// Queues one tight bracket at monotonic `mono` with the unchanged boot offset.
     fn at(&mut self, mono: u64) {
-        self.clock_queue(ClockId::Monotonic, &[mono, mono]);
+        self.clock_queue(ClockId::Monotonic, &[mono, mono, mono]);
         self.clock_queue(ClockId::Boottime, &[mono + BOOT_OFFSET]);
     }
 
@@ -152,9 +156,14 @@ impl Fake {
         self.clocks[slot(clock)].extend(samples.iter().copied());
     }
 
-    /// Queues the monotonic samples of one attempt at `first` and of its bracket from `first` to `second`.
+    /// Queues the monotonic samples of one attempt at `first`, of the sample ahead of its realtime one, and of its bracket from `first` to `second`.
     fn bracketed(&mut self, first: u64, second: u64) {
-        self.clock_queue(ClockId::Monotonic, &[first, first, first, second]);
+        self.clock_queue(ClockId::Monotonic, &[first, first, first, first, second]);
+    }
+
+    /// The realtime clock at monotonic `mono`: both run alike, and `set` alone moves their distance.
+    fn real(&self, mono: u64) -> u64 {
+        (REAL - MONO + mono).wrapping_add_signed(self.set)
     }
 
     fn ended(&self) -> bool {
@@ -202,7 +211,12 @@ impl Host for Fake {
         }
         if let Some(now) = &self.ticking {
             return Some(match clock {
-                ClockId::Realtime => REAL + now.get().saturating_sub(MONO),
+                ClockId::Realtime => {
+                    now.set(now.get() + self.lags.0);
+                    let real = self.real(now.get());
+                    now.set(now.get() + self.lags.1);
+                    real
+                }
                 ClockId::Monotonic => now.get(),
                 ClockId::Boottime => {
                     now.set(now.get() + self.jitter.pop_front().unwrap_or(0));
@@ -211,6 +225,9 @@ impl Host for Fake {
             });
         }
         let at = slot(clock);
+        if clock == ClockId::Realtime {
+            self.last[at] = self.real(self.last[slot(ClockId::Monotonic)]);
+        }
         if let Some(sample) = self.clocks[at].pop_front() {
             self.last[at] = sample;
         }
@@ -702,7 +719,7 @@ fn a_bracket_wider_than_its_limit_fails_the_attempt() {
     for _ in 0..3 {
         host.bracketed(wide[0], wide[1]);
     }
-    host.clock_queue(ClockId::Monotonic, &wide);
+    host.clock_queue(ClockId::Monotonic, &[wide[0], wide[0], wide[1]]);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
 }
 
@@ -715,7 +732,10 @@ fn a_zero_boot_offset_stays_trusted_across_read_gaps() {
         last: [REAL, MONO, MONO],
         ..Fake::default()
     };
-    host.clock_queue(ClockId::Monotonic, &[CONSTRUCTED, CONSTRUCTED + 40_000]);
+    host.clock_queue(
+        ClockId::Monotonic,
+        &[CONSTRUCTED, CONSTRUCTED, CONSTRUCTED + 40_000],
+    );
     host.clock_queue(ClockId::Boottime, &[CONSTRUCTED + 20_000]);
     host.bracketed(MONO, MONO + 40_000);
     host.clock_queue(ClockId::Boottime, &[MONO + 20_000]);
@@ -1150,7 +1170,7 @@ fn a_newer_body_replaces_the_cache_when_its_brackets_fail() {
     for _ in 0..3 {
         host.bracketed(wide[0], wide[1]);
     }
-    host.clock_queue(ClockId::Monotonic, &wide);
+    host.clock_queue(ClockId::Monotonic, &[wide[0], wide[0], wide[1]]);
     assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
     reader.host_mut().at(MONO + 2 * NANOS_PER_SECOND);
     assert_eq!(cause(reader.read()), Some(Untrusted::Unknown));
@@ -1688,9 +1708,16 @@ fn ticking(fields: Fields, now: &Rc<Cell<u64>>) -> Fake {
 }
 
 fn recorded(fields: Fields) -> (Reader<Fake>, Rc<Cell<u64>>) {
+    recorded_under(fields, (0, 0))
+}
+
+fn recorded_under(fields: Fields, lags: (u64, u64)) -> (Reader<Fake>, Rc<Cell<u64>>) {
     let now = Rc::new(Cell::new(CONSTRUCTED));
-    let reader = Reader::new(ticking(fields, &now), ClockScale::UtcSmeared, 3, LIMIT)
-        .expect("a valid reader");
+    let host = Fake {
+        lags,
+        ..ticking(fields, &now)
+    };
+    let reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
     now.set(MONO);
     (reader, now)
 }
@@ -1705,7 +1732,12 @@ fn update(generation: u16, as_of: u64) -> Fields {
 }
 
 fn trusting() -> (Reader<Fake>, Rc<Cell<u64>>) {
-    let (mut reader, now) = recorded(SYNCED);
+    trusting_under((0, 0))
+}
+
+/// A reader that trusts its snapshot, each of whose brackets had `lags`.
+fn trusting_under(lags: (u64, u64)) -> (Reader<Fake>, Rc<Cell<u64>>) {
+    let (mut reader, now) = recorded_under(SYNCED, lags);
     assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
     reader.host_mut().current = Some(image(update(6, MONO + MS)));
     now.set(MONO + 2 * MS);
@@ -1838,6 +1870,122 @@ fn the_hold_is_dated_from_the_clock_sample_ahead_of_the_attempt_s_opening_check(
     );
 }
 
+const HOUR: i64 = 3_600 * NANOS_PER_SECOND as i64;
+
+/// The realtime clock is set between the record and the sample that the reading lays the record's bound around.
+/// A reader that compares the two steady clocks alone goes on trusting, with both bounds off by the whole step.
+#[test]
+fn a_realtime_clock_set_behind_the_snapshot_ends_trust_in_it() {
+    let mut trusted = Vec::new();
+    for set in [HOUR, -HOUR] {
+        for (later, reads, sample) in [(4 * MS, 0, "held"), (150 * MS, 3, "new")] {
+            let (mut reader, now) = trusting();
+            now.set(MONO + 3 * MS);
+            assert_eq!(cause(reader.read()), None, "premise: both clocks went on");
+            let sampled = reader.host_mut().segment_reads;
+            reader.host_mut().set = set;
+            now.set(MONO + later);
+            let reading = reader.read();
+            assert_eq!(reader.host_mut().segment_reads - sampled, reads, "{sample}");
+            if cause(reading) != Some(Untrusted::NoWriterUpdate) {
+                trusted.push((set, sample, reading));
+            }
+
+            let behind = MONO + 200 * MS;
+            reader.host_mut().current = Some(image(update(8, behind)));
+            now.set(behind + MS);
+            let anew = reader.read();
+            assert_eq!(cause(anew), None, "a record written behind the step");
+            let real = (REAL + 201 * MS).wrapping_add_signed(set);
+            assert!((anew.earliest..=anew.latest).contains(&real), "{anew:?}");
+        }
+    }
+    assert_eq!(trusted, [], "(set by, sample, reading)");
+}
+
+/// A time service's correction moves both clocks on by more or less than true time and alike, and a thread can stand
+/// still on either side of the realtime sample. A reader that compares two distances as points, or that fails an
+/// attempt over a slow read, ends its trust here.
+#[test]
+fn a_steered_clock_and_a_slow_read_beside_the_realtime_sample_end_no_trust() {
+    let (mut reader, now) = trusting();
+    for turn in 0..200_u64 {
+        now.set(now.get() + MS + turn * 997);
+        reader.host_mut().lags = match turn % 10 {
+            3 => (40 * MS, 0),
+            6 => (0, 40 * MS),
+            _ => (turn % 7 * 50, turn % 3 * 70),
+        };
+        assert_eq!(cause(reader.read()), None, "turn {turn}");
+    }
+}
+
+/// A reader that keeps the last bracket in place of what all of them share takes a slow read's width for the
+/// distance of the clocks.
+#[test]
+fn a_step_shorter_than_an_earlier_slow_read_ends_trust() {
+    for (lags, set) in [((20 * MS, 0), 5), ((0, 20 * MS), -5)] {
+        let (mut reader, now) = trusting();
+        reader.host_mut().lags = lags;
+        assert_eq!(cause(reader.read()), None, "premise: the slow read");
+        reader.host_mut().lags = (0, 0);
+        reader.host_mut().set = set * MS as i64;
+        now.set(now.get() + MS);
+        let reading = reader.read();
+        assert_eq!(
+            cause(reading),
+            Some(Untrusted::NoWriterUpdate),
+            "{set} ms behind {lags:?}: {reading:?}"
+        );
+    }
+}
+
+/// The realtime clock goes on through a suspend, so the suspend alone moves its distance by its own length.
+#[test]
+fn a_suspend_with_and_without_a_step_reads_suspended_until_a_record_behind_it() {
+    for step in [0, 5 * NANOS_PER_SECOND as i64, -HOUR] {
+        let (mut reader, now) = trusting();
+        reader.host_mut().slept = HOUR as u64;
+        reader.host_mut().set = HOUR + step;
+        now.set(now.get() + MS);
+        assert_eq!(cause(reader.read()), Some(Untrusted::Suspended), "{step}");
+        let behind = MONO + 200 * MS;
+        reader.host_mut().current = Some(image(update(8, behind)));
+        now.set(behind + MS);
+        assert_eq!(cause(reader.read()), None, "{step}");
+    }
+}
+
+const WIDE: u64 = 30_000;
+
+/// What the brackets leave unseen: a step as long as the reading's own bracket and the share of the earlier ones are
+/// wide together. One nanosecond more ends trust.
+#[test]
+fn a_step_no_longer_than_its_brackets_are_wide_stays_unseen_and_a_nanosecond_more_ends_trust() {
+    let bound = 2 * WIDE as i64;
+    for (ahead, earlier, own) in [(1, (WIDE, 0), (0, WIDE)), (-1, (0, WIDE), (WIDE, 0))] {
+        for (step, expected) in [(bound, None), (bound + 1, Some(Untrusted::NoWriterUpdate))] {
+            let (mut reader, now) = trusting_under(earlier);
+            reader.host_mut().lags = own;
+            reader.host_mut().set = ahead * step;
+            now.set(now.get() + MS);
+            assert_eq!(cause(reader.read()), expected, "{} ns", ahead * step);
+        }
+    }
+}
+
+/// Each of these steps is shorter than one bracket, and every bracket meets the one before it.
+#[test]
+fn steps_that_each_stay_unseen_end_trust_once_their_sum_passes_the_brackets() {
+    let (mut reader, now) = trusting_under((WIDE, 0));
+    let read = [1, 2, 3].map(|step| {
+        reader.host_mut().set = step * WIDE as i64 / 2;
+        now.set(now.get() + MS);
+        cause(reader.read())
+    });
+    assert_eq!(read, [None, None, Some(Untrusted::NoWriterUpdate)]);
+}
+
 #[test]
 fn a_reversed_monotonic_clock_refuses_a_held_snapshot() {
     let (mut reader, now) = trusting();
@@ -1876,14 +2024,14 @@ fn a_clock_sample_that_fails_trusts_no_attempt_holds_no_sample_and_ends_the_star
     );
 
     let failing = |now: &Rc<Cell<u64>>| Fake {
-        failing: vec![5],
+        failing: vec![6],
         ..ticking(SYNCED, now)
     };
     let (mut reader, pauses) = waited(failing, Duration::from_millis(30), true);
     assert_eq!(
         (pauses, reader.host_mut().segment_reads),
         (Vec::new(), 3),
-        "the wait's first sample, behind the four of the reader's construction"
+        "the wait's first sample, behind the five of the reader's construction"
     );
 }
 
@@ -2212,8 +2360,8 @@ fn an_attempt_longer_than_one_second_fails_on_a_host_with_no_recorded_writer() {
     );
     assert_eq!(
         reader.host_mut().clock_reads - clock_reads,
-        6,
-        "the attempt's two samples, the realtime clock and one bracket"
+        7,
+        "the attempt's two samples, the realtime clock between two monotonic ones, and one bracket"
     );
 }
 
