@@ -35,9 +35,9 @@
 //! [`root`], this target's own build of the exported items.
 //!
 //! This target's own build is not the release build, so its Rust readings
-//! do not measure the library that ships. On AArch64 the cache crate holds
+//! do not measure the library that ships. On AArch64 Linux the cache crate holds
 //! the committed rows itself: its file `boundary/layout.rs` states them as
-//! constant items, which each AArch64 build of that crate evaluates, the
+//! constant items, which each build of that crate for that system evaluates, the
 //! release build of the library among them. There a build in which a
 //! record's size, its alignment, a member's offset or a member's width is
 //! another than its committed row does not compile. A case here holds that
@@ -51,9 +51,9 @@
 //! header's text, each value of the table and each call's type stay this
 //! target's own readings: no assertion of the release build holds them.
 //! The root is one text for each build, and the `header` target's rule of
-//! its form refuses an exported item under an attribute, so no build
-//! compiles a second definition of an export in the place of the one this
-//! target types.
+//! its form refuses an exported item under an attribute, so the root
+//! holds no second definition of an export for a build setting to choose
+//! in the place of the one this target types.
 //!
 //! The readings of the shipped library here are of this process's one
 //! copy, which [`shipped::library`] takes under the lock of the build's
@@ -441,8 +441,9 @@ fn listing(tool: &str, flags: &[&str], object: &Path) -> String {
 
 /// One reading of the shared object at `object`: the file's SHA-256, what
 /// `nm -D --defined-only` and `readelf -d` list for it, and what the C host
-/// prints of it. The shipped library's is of this process's copy, which no
-/// other run can change, so one object stands behind all four.
+/// prints of it. The shipped library's is of this process's copy, which
+/// no later build of the shared directory replaces, so one object stands
+/// behind all four.
 fn reading(object: &Path) -> [String; 4] {
     let symbols = listing("nm", &["-D", "--defined-only"], object);
     let dynamic = listing("readelf", &["-d"], object);
@@ -851,15 +852,20 @@ macro_rules! items {
 
 items! { () (A B) (A B C) (A B C D) (A B C D E) (A B C D E F G) }
 
-/// The lines of the cache crate's file of rows ([`LAYOUT`]) between its
-/// text and its block, as they should stand: the one condition of the
-/// whole file, its imports, the function that reads a member's width and
-/// the macro the block calls, each assertion of it with the numbers it
-/// holds. This copy is what holds those lines: a macro that asserts less,
-/// or a second condition, is another text.
-const ASSERTING: &str = r#"
-#![cfg(target_arch = "aarch64")]
+/// The architecture of the committed rows, as a condition names it and as
+/// `std::env::consts::ARCH` names the build's own. The cache crate's file
+/// of rows stands under it, and the case of the stored release-only
+/// exchange builds where the build's architecture is this one.
+const ROWS: &str = "aarch64";
 
+/// The lines of the cache crate's file of rows ([`LAYOUT`]) between its
+/// one condition, which [`asserting`] writes from [`ROWS`], and its block,
+/// as they should stand: its imports, the function that reads a member's
+/// width and
+/// the macro the block calls, each assertion of it with the numbers it
+/// holds. This copy is what holds those lines: a macro that asserts less
+/// is another text.
+const ASSERTING: &str = r#"
 use std::mem::offset_of;
 
 use super::abi;
@@ -910,7 +916,7 @@ fn asserting(rows: &str) -> String {
         format!("    {row} for abi::{rust};\n")
     };
     let rows: String = rows.lines().map(row).collect();
-    format!("{ASSERTING}\ncommitted! {{\n{rows}}}\n")
+    format!("\n#![cfg(target_arch = \"{ROWS}\")]\n{ASSERTING}\ncommitted! {{\n{rows}}}\n")
 }
 
 /// `source`, a module's text, behind its module text: from the first line
@@ -1192,10 +1198,10 @@ mod pins {
     use std::time::Duration;
 
     use super::{
-        BOUNDARY, EXPORTS, LANGUAGES, LAYOUT, Row, STRICT, alike, asserting, behind, compiled,
-        compiler_reads, declared, defined, digest, exported, git, header, include, kept, object,
-        passed, printed, private, probe, reading, rows, rust, shipped, symlink, table, uncommented,
-        unconditional, written,
+        BOUNDARY, EXPORTS, LANGUAGES, LAYOUT, ROWS, Row, STRICT, alike, asserting, behind,
+        compiled, compiler_reads, declared, defined, digest, exported, git, header, include, kept,
+        object, passed, printed, private, probe, reading, rows, rust, shipped, symlink, table,
+        uncommented, unconditional, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -1612,7 +1618,7 @@ mod pins {
         }
     }
 
-    /// What each AArch64 build of the cache crate asserts, the release
+    /// What each build of the cache crate for AArch64 Linux asserts, the release
     /// build of the library among them, is the committed rows. Behind its
     /// text the crate's file of rows is, byte for byte, what this target
     /// renders: its own copy of the lines ahead of the block, the file's one
@@ -1620,7 +1626,8 @@ mod pins {
     /// So no row stands without its line, and no line, condition or macro
     /// stands there that this target does not state. The boundary's root
     /// names the file's module in one line with no attribute ahead of it,
-    /// so no build setting leaves the file out. Where the file differs,
+    /// so no attribute there leaves the file out of a build. Where the file
+    /// differs,
     /// the case prints the text as it should stand.
     #[test]
     fn the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition() {
@@ -1674,8 +1681,13 @@ mod pins {
     }
 
     /// On AArch64 alone, the architecture of the committed rows: on another
-    /// one the cache crate holds no row, and the case builds nothing and
-    /// asks nothing. The case of [`EXCHANGED`]. The release build of a
+    /// one the cache crate holds no row, and the case makes no build, asks
+    /// nothing and prints one line that says so. Its condition is the one
+    /// at the head of the cache crate's file of rows, which it reads on
+    /// each architecture and holds to [`ROWS`]: the file's one condition is
+    /// that architecture's and no other stands beside it, so neither the
+    /// file's condition nor this case's changes alone. The case of
+    /// [`EXCHANGED`]. The release build of a
     /// private copy of the crate under that patch stops, and its error
     /// stream holds, as one line of the compiler's error, the failed
     /// assertion's message: the row of `busy` up to its type, the prefix of
@@ -1694,7 +1706,17 @@ mod pins {
     /// build of the library runs in the same minutes.
     #[test]
     fn on_aarch64_the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone() {
-        if !cfg!(target_arch = "aarch64") {
+        let (file, built) = (cached(LAYOUT), std::env::consts::ARCH);
+        let conditions = file.lines().filter(|line| line.starts_with("#!["));
+        assert_eq!(
+            conditions.collect::<Vec<_>>(),
+            [format!("#![cfg(target_arch = \"{ROWS}\")]")],
+            "the condition of `crates/{LAYOUT}`, which is this case's own"
+        );
+        if built != ROWS {
+            println!(
+                "abi: this build is for {built} and the committed rows are for {ROWS}: the case made no build and asked nothing of the release build"
+            );
             return;
         }
         let own = shipped::own_dir("abi");

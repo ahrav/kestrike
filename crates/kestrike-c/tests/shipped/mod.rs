@@ -13,7 +13,8 @@
 //!
 //! The build's directory is shared by the runs of one checkout, so the
 //! file a build leaves there can be replaced by the next run's build. A
-//! test process therefore reads no file that a build writes. [`snapshot`]
+//! test process therefore reads the shipped library from no file that a
+//! build writes there. [`snapshot`]
 //! holds one lock on a file of the directory from ahead of the build to
 //! behind the copy, copies the file that the build's own artifact message
 //! names ([`named`]) into a directory of the process's own below the
@@ -23,10 +24,17 @@
 //! file its loader maps. A run that waits for the lock
 //! builds behind the run that holds it, so its copy is of the file that its
 //! own Cargo invocation names, as that invocation built it or found it
-//! fresh. The lock orders the runs that
-//! take the library through this module. A writer that builds into the
-//! shared directory with no lock, as a Cargo started there by hand, is not
-//! held off, and a copy taken while it writes can be of its file.
+//! fresh.
+//!
+//! What the lock shows, and what it does not. It orders the runs that take
+//! the library through this module: of two, one builds and copies ahead of
+//! the other's build. It proves nothing about a build's inputs: Cargo finds
+//! a build fresh by its own record of its inputs, so where a run changes an
+//! input that the record does not hold, its copy is of the earlier build,
+//! and the copy is of the library alone, beside a checkout that a process
+//! reads as it stands at each reading. And it proves nothing about a
+//! writer that takes no lock, as a Cargo started in the shared directory by
+//! hand: a copy taken while such a writer writes can be of its file.
 
 use std::env;
 use std::fs::{self, File, OpenOptions};

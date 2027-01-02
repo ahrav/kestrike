@@ -9,9 +9,11 @@
  * `same <0 or 1>`, whether the object stayed mapped and the second load gave
  * the first one's handle and the first one's address of the call. The two
  * are compared only where it stayed mapped: behind an unload the first
- * load's pointers have no value to compare. The map is compared by the
- * path's own bytes: it writes a line feed of a path as an escape, so an
- * object under a path that holds one reads as not mapped. A failed load,
+ * load's pointers have no value to compare. The map is compared with the
+ * argument as a path, byte for byte, and not as a file by its device and
+ * number: two paths of one file read as two, so an object reached through
+ * a link reads as not mapped, and so does one under a path that holds a
+ * line feed, which the map writes as an escape. A failed load,
  * lookup or read of
  * the map prints its reason on standard error and exits 1.
  */

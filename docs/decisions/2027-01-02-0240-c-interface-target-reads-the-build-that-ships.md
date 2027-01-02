@@ -12,7 +12,7 @@ the boundary in the cache crate,
 `crates/kestrike/src/native/hosted/boundary/layout.rs`, beside the records
 they measure. The file stands under AArch64, the architecture of the rows,
 as its one condition, and the boundary's root names its module under none.
-Each AArch64 build of the cache crate evaluates the items, the release
+Each build of the cache crate for AArch64 Linux evaluates the items, the release
 build of the library among them, and they add no symbol. There a build in
 which a record's size, its alignment, a member's offset or a member's width
 is another than its committed row does not compile. The C crate's root
@@ -65,26 +65,39 @@ case. With no assertion in the cache crate the planted copy builds as
 well, so the case fails where the block is taken out. A copy is the
 workspace's manifest and lock, a link for each crate, and the cache crate
 mirrored by links down to the one file the plant changes, which is copied.
-On another architecture the case builds nothing and asks nothing. The
+On another architecture the case makes no build, asks nothing and prints
+one line that says so; it holds its condition to the one at the head of
+the file of rows on each architecture, so neither changes alone. The
 layout pin asks for the shipped library ahead of its own readings, so a
 run of that case alone starts the release build that stops at a wrong row.
 
-**What it does not show.**
+**What the release build is not held to.** The assertions hold the four
+numbers of a row and nothing else. The release build is held to none of
+these, and each is left to a later unit:
 
-- Nothing on an architecture other than aarch64: the file stands under
-  that architecture alone, and a release build for another one asserts no
-  row.
-- No member's type. A member retyped at an equal width, in the release
+- A row, on an architecture other than aarch64. The file stands under
+  that architecture alone, a release build for another one asserts no
+  row, and on x86-64 no case holds the release build to the rows.
+- A member's type. A member retyped at an equal width, in the release
   build alone, passes the assertions; the coverage case holds the types in
   the target's own build.
-- No number of the table of values and no exported name. The symbol pin
-  reads the names from the library that ships; the values are read in the
-  target's own build and by the two compilers.
-- No setting that changes the machine code and leaves each record's layout
-  and each item's type: what a call does with a record is the boundary's
-  cases' to hold.
-- One plant, of one record. The case that compares the file is what
-  holds each other row to its line.
+- A further member inside padding. A member that a build setting adds
+  where a record's padding stands moves no size, alignment, offset or
+  width of a row; the pattern that names each member of a record stands in
+  the target's own build.
+- The numbers that the header gives to the probes. The table's probes
+  print each number as their compiler reads it from the header, and Rust
+  reads each in the target's own build. The one value a probe takes from
+  the library is the version call's answer, so a release build that
+  numbered an outcome or a cause otherwise passes.
+- The machine code. A setting that changes it and leaves each record's
+  layout passes: what a call does with a record is the boundary's cases'
+  to hold.
+- A second plant. The one plant is of one record, and the case that
+  compares the file is what holds each other row to its line.
+
+The exported names and the version call's answer are read from the
+library that ships.
 
 Reason: the layout of a record is a property of one build, and the build a
 C caller links is the release build. An assertion that the release build
@@ -147,11 +160,17 @@ rename. Two runs of the target in one checkout at the same time are not
 held apart there: a program the earlier one starts behind the later one's
 renames is the later one's file, with the later one's library beside it.
 
-**What the lock does not hold off.** A writer that builds into the shared
-directory without the lock, as a Cargo started there by hand. Two
-checkouts build into two directories and take two locks, as before. Where
-two runs give Cargo variables that Cargo's own freshness does not tell
-apart, the second run's copy is of the first run's build.
+**What the lock shows, and what it does not.** The lock orders the runs
+that take it: of two, one builds and copies ahead of the other's build,
+and two checkouts build into two directories and take two locks. It
+proves nothing about a build's inputs. Cargo finds a build fresh by its
+own record of its inputs, so where a run changes an input that the record
+does not hold, as a variable that a build script reads and Cargo does not
+key, the run's copy is of the earlier build. The copy is of the library
+alone: the header and the sources that a test process reads beside it are
+the checkout's at each reading. And the lock proves nothing about a writer
+that takes no lock, as a Cargo started in the shared directory by hand: a
+copy taken while such a writer writes can be of its file.
 
 Reason: a digest, a symbol listing, a load and a link are evidence about
 one library only where all four read one file, and a path into a
