@@ -5134,6 +5134,10 @@ impl<S: Signals> Units for Killing<'_, S> {
         Ok(Stopped::Ended)
     }
 
+    fn kills(&self) -> bool {
+        true
+    }
+
     fn launched_over(
         &mut self,
         unit: &str,

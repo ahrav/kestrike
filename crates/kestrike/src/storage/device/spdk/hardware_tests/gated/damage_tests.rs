@@ -2522,6 +2522,8 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     };
     let stepped = |cell: &mut Cell<'_>, live| cell.freed(|cell| cell.stepped(word, live, ahead));
     ended(stepped(&mut cell, Ok(vec![active])), 2, "an active unit");
+    let gave_up = super::commands_tests::given_up("simulated-1-", "simulated-1-1");
+    ended(stepped(&mut cell, Ok(gave_up)), 2, "a unit given up");
     let unlisted = Err("the listing failed".to_owned());
     ended(stepped(&mut cell, unlisted), 1, "units that do not list");
     let held = lifecycle_once_free(cell.cycle.dir()).unwrap();

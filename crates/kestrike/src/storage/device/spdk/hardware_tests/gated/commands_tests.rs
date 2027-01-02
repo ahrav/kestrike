@@ -3714,6 +3714,37 @@ impl super::super::cell::units::Units for Shown {
     }
 }
 
+/// The census of a service manager that lists `unit` as failed, with no job, and still shows a control group
+/// for it: a unit whose stop the manager gave up.
+pub(super) fn given_up(prefix: &str, unit: &str) -> Vec<super::super::cell::units::Live> {
+    let listed = |_: &str, words: &[String]| {
+        Ok(match words[0].as_str() {
+            "list-jobs" => String::new(),
+            "list-units" => format!("{unit}.service loaded failed failed the owner\n"),
+            _ => format!(
+                "ControlGroup=/system.slice/{unit}.service\nActiveState=failed\nSubState=failed\nJob=\n"
+            ),
+        })
+    };
+    super::super::cell::units::census(prefix, listed).expect("a census that reads")
+}
+
+/// A wipe is turned down, with the unit's name, beside a unit that the service manager gave up.
+#[test]
+fn a_wipe_removes_nothing_beside_a_unit_the_service_manager_gave_up() {
+    use super::super::cell::units::{prefix, unit_name};
+    let _live = crate::bind::fixture::Live::enter();
+    let cycle = custody::Cycle::new();
+    let (base, dir) = (cycle.base(), cycle.state.as_path());
+    std::fs::remove_file(dir.join("mappings")).unwrap();
+    let held = std::fs::File::open(dir).unwrap();
+    let unit = unit_name(&base, 1);
+    let mut units = Shown(Ok(given_up(&prefix(&base), &unit)));
+    let why = super::commands::unused(&held, &base, &mut units, Some(FIRST_BOOT)).err();
+    let stands = "in state failed with a control group and no job is still active";
+    assert_eq!(why, Some(format!("the unit {unit} {stands}")));
+}
+
 #[test]
 fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_mark_of_this_boot()
 {
@@ -4390,6 +4421,10 @@ impl super::super::cell::units::Units for Lingering {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
     }
 }
 

@@ -14187,6 +14187,34 @@ impl Signals for Signalled {
     }
 }
 
+/// The units of [`Signalled`] under a service manager that gave each of them up: its census lists each as
+/// failed, with no job and with its control group, until the kill signals the unit.
+struct GaveUp(Signalled);
+
+impl Units for GaveUp {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        let mut live = Vec::new();
+        for unit in self.0.active(prefix, limit_us)? {
+            live.extend(super::commands_tests::given_up(prefix, &unit.unit));
+        }
+        Ok(live)
+    }
+
+    fn stop(&mut self, unit: &str, at: u64) -> Result<super::super::cell::units::Stopped, String> {
+        self.0.stop(unit, at)
+    }
+
+    fn launched_over(&mut self, unit: &str, state: (u64, u64), at: u64) -> Result<(), String> {
+        self.0.launched_over(unit, state, at)
+    }
+}
+
+impl Signals for GaveUp {
+    fn kill(&mut self, unit: &str, limit_us: u64) -> Result<(), String> {
+        self.0.kill(unit, limit_us)
+    }
+}
+
 /// A release's answer as `kill_run` takes it: `answer` beside the device and inode of `dir`. The standing
 /// release's settle step admits the state directory under the owner lock and answers with that pair, so a
 /// stand-in that released over the directory the kill holds answers with that directory's.
@@ -14249,6 +14277,38 @@ fn kill_exits_0_behind_a_signalled_unit_and_a_released_device_and_1_behind_no_re
         kill(false, true),
         (1, String::new()),
         "no unit took the signal"
+    );
+    // The kill signals a unit of the cycle that the service manager gave up as it signals any listed unit, and
+    // waits for it. A unit of another cycle that the manager gave up is no unit of its listing and gets no signal.
+    let mut ticks = 0;
+    let mut gave_up = |units: Vec<String>| {
+        let units = GaveUp(Signalled(units, true, launched.clone()));
+        let mut ticking = || {
+            ticks += 1;
+            Some(ticks)
+        };
+        let release = |_: &str, _: u64, _: &mut Vec<u8>| answered(dir, true);
+        let (custody, mut out) = ((Some(FIRST_BOOT), false), Vec::new());
+        let own = || Ok(release);
+        let exit = kill_run(base, &held, units, &mut ticking, own, custody, &mut out);
+        (exit, String::from_utf8(out).unwrap())
+    };
+    let (exit, out) = gave_up(vec![unit.clone()]);
+    let signal = json!({"unit": unit, "signal": "SIGKILL"});
+    assert_eq!(
+        (exit, tagged(&out, "KILL")),
+        (0, Some(signal)),
+        "a unit given up"
+    );
+    let next = Base {
+        cycle: base.cycle + 1,
+        ..base.clone()
+    };
+    let other = super::super::cell::units::unit_name(&next, 1);
+    assert_eq!(
+        gave_up(vec![other]),
+        (1, String::new()),
+        "a unit of another cycle"
     );
     let mut now = 0;
     let mut stepped = || {

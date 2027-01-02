@@ -50,8 +50,8 @@ use super::tools::{
 };
 use super::units::{
     OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    digest_formed, ended, kept, loaded_another, none_above, prefix, ready_name, ready_record,
+    stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -2214,10 +2214,19 @@ pub(crate) fn idle_with_room(
     }
 }
 
+/// `idle` is a start's look at the service manager, ahead of the lifecycle lock and again under it. Its first
+/// call to the units asks the manager's version, and [`kept`] turns the start away ahead of any listing under a
+/// manager that lists no unit whose stop it gave up (exit 2), or whose version does not read (exit 1). Then it
+/// turns the start away while the listing shows a unit of the cycle.
 fn idle(units: &mut dyn Units, base: &Base) -> Result<(), i32> {
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
         return Err(failed("the clock"));
     };
+    match kept(units.version()) {
+        Ok(()) => {}
+        Err((1, reason)) => return Err(failed(&reason)),
+        Err((_, reason)) => return Err(usage(&reason)),
+    }
     match units.active(&prefix(base), limit) {
         Ok(live) if live.is_empty() => Ok(()),
         Ok(live) => {

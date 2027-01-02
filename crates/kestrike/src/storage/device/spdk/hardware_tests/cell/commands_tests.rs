@@ -44,7 +44,7 @@ use super::state;
 use super::units::{
     Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
 };
-use super::units_tests::{Listed, Unlisted};
+use super::units_tests::{GIVEN_UP, Listed, Manager, Unlisted, given_up};
 use super::workload::{STEPS, Step};
 
 type Effect = fn(&Path);
@@ -79,6 +79,10 @@ impl Units for Fake {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
     }
 }
 
@@ -5509,6 +5513,14 @@ fn a_failed_start_releases_only_behind_a_unit_shown_ended_or_never_started() {
     let mut stuck = Stuck(Vec::new());
     kept(run(Ok(Unit::Own), &mut stuck, 1_000), "systemctl stop");
     assert_eq!(stuck.0, [UNIT]);
+    // A unit that the service manager gave up stays listed behind a stop request, so neither unwind releases.
+    let gave_up = || Manager::of(vec![vec![(UNIT, GIVEN_UP)]]);
+    let (mut own, mut past) = (gave_up(), gave_up());
+    kept(run(Ok(Unit::Own), &mut own, 30_000_000), "inside the limit");
+    assert_eq!(own.saw("stop"), [format!("stop -- {UNIT}.service")]);
+    let unshown = "is not shown as this start's";
+    kept(run(Ok(Unit::Past), &mut past, 1_000), unshown);
+    assert!(past.saw("stop").is_empty(), "{:?}", past.seen);
 
     let unknown = Unlaunched::Unknown("systemd-run: unfinished at the limit".to_owned());
     let foreign = "KESTRIKE_CELL_STATE=/var/lib/cell/other KESTRIKE_CELL_ORDINAL=1\n";
@@ -5612,6 +5624,10 @@ impl Units for Counted {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
     }
 }
 
@@ -9491,6 +9507,10 @@ impl Units for Marking<'_> {
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         panic!("a refused start read a unit's launch")
     }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
+    }
 }
 
 impl super::units::Runner for Marking<'_> {
@@ -10948,6 +10968,10 @@ fn a_start_whose_directory_grows_behind_its_preflight_is_refused_under_the_lifec
 
         fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
             panic!("start read a unit's launch")
+        }
+
+        fn version(&mut self) -> Result<String, String> {
+            Ok("250".to_owned())
         }
     }
     let _quiet = super::binding::spawn_quiet();
@@ -16159,6 +16183,18 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         places.windows(2).all(|pair| pair[0] < pair[1]),
         "{places:?}"
     );
+    // The look that stands there reads the clock, asks the service manager's version and then lists.
+    let look = body("\nfn idle(");
+    let looked = [
+        "window(&mutclock_us,base.limit_s)",
+        "matchkept(units.version()){Ok(())=>{}Err((1,reason))=>returnErr(failed(&reason)),Err((_,reason))=>returnErr(usage(&reason)),}",
+        "matchunits.active(&prefix(base),limit){",
+    ];
+    let places: Vec<Option<usize>> = looked.iter().map(|text| look.find(text)).collect();
+    assert!(
+        places[0].is_some() && places.is_sorted(),
+        "{places:?}: {look}"
+    );
     let from = "\npub(crate) fn launched(";
     let launched = &source[source.find(from).unwrap()..];
     let launched = &launched[..launched.find("\n}\n").unwrap()];
@@ -16811,6 +16847,10 @@ impl Units for Recording<'_> {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
     }
 }
 
@@ -19563,6 +19603,10 @@ impl Units for Spanned<'_> {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
     }
 }
 
@@ -25356,4 +25400,119 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
         (0, Some(clean)),
         "a clean tenure states no cause"
     );
+}
+
+/// A start's look at the service manager asks the manager's version as its first call and is turned away ahead
+/// of any listing below systemd 250, with exit 2, and where the version does not read or opens with no number,
+/// with exit 1, also where the listing behind it would have failed. Each reason names 250 and what was read.
+/// Under a manager of 250 or later the look lists the units, and a unit that the manager gave up turns the
+/// start away with its name.
+#[test]
+fn a_start_s_look_asks_the_manager_s_version_first_and_takes_a_unit_given_up_for_one_that_may_run()
+{
+    use super::commands::{closed, idle_with_room};
+    use super::exercise::USAGE;
+    let _quiet = super::binding::spawn_quiet();
+    let needs =
+        "a start needs systemd 250 or later, which keeps a unit listed whose stop it gave up";
+    let old = |major: u32| {
+        let told = format!("the service manager reads version {major}, and {needs}");
+        Some((2, told))
+    };
+    let unread = |why: &str| {
+        let told = format!("the service manager's version did not read ({why}), and {needs}");
+        Some((1, told))
+    };
+    let numberless = |shown: &str| unread(&format!("{shown} opens with no number"));
+    let failed = "systemctl show: exit status: 1";
+    let unlisted = (1, "systemctl list-jobs: exit status: 1".to_owned());
+    let standing =
+        format!("the unit {UNIT} in state failed with a control group and no job is still active");
+    // What the manager answers for its version, whether its listings fail, whether the unit stands given up,
+    // what the look comes to and the calls the manager took.
+    let rows = [
+        (Ok("252.23-16.amzn2023\n"), false, false, None, 3),
+        (Ok("250"), false, false, None, 3),
+        (Ok("v257~rc1\n"), false, false, None, 3),
+        (Ok(" 1000 "), false, false, None, 3),
+        (Ok("249.11-0ubuntu3.12\n"), false, false, old(249), 1),
+        (Ok("249"), true, false, old(249), 1),
+        (Ok("v25"), false, true, old(25), 1),
+        (Ok("0"), false, false, old(0), 1),
+        (Err(failed), false, false, unread(failed), 1),
+        (Err(failed), true, false, unread(failed), 1),
+        (Ok("\n"), false, false, numberless("\"\""), 1),
+        (
+            Ok("systemd 252\n"),
+            false,
+            false,
+            numberless("\"systemd 252\""),
+            1,
+        ),
+        (Ok("-250"), false, false, numberless("\"-250\""), 1),
+        (Ok("252\n"), true, false, Some(unlisted), 2),
+        (Ok("252\n"), false, true, Some((2, standing)), 4),
+    ];
+    for (answer, unlisted, stands, refused, calls) in rows {
+        let scratch = Scratch::new();
+        let (dir, base) = (scratch.path(), base(scratch.path()));
+        let units = if stands {
+            vec![(UNIT, GIVEN_UP)]
+        } else {
+            vec![]
+        };
+        let mut manager = Manager::of(vec![units]);
+        manager.version = answer.map(str::to_owned).map_err(str::to_owned);
+        if unlisted {
+            manager.fails = |words| words[0] == "list-jobs";
+        }
+        let cycle = lifecycle(dir).unwrap();
+        let said = super::said::Deferred::begin();
+        let looked = idle_with_room(cycle, &mut manager, &base).map(drop);
+        let told = super::said::waiting();
+        drop(said);
+        let row = format!("{answer:?}, listings fail: {unlisted}, a unit given up: {stands}");
+        let (exit, lines) = match refused {
+            None => (Ok(()), Vec::new()),
+            Some((1, why)) => (Err(1), vec![format!("cell: {why}")]),
+            Some((exit, why)) => (Err(exit), vec![format!("cell: {}", closed(&why, USAGE))]),
+        };
+        assert_eq!((looked, told), (exit, lines), "{row}");
+        assert_eq!(manager.seen.len(), calls, "{row}: {:?}", manager.seen);
+        let version = "show --property=Version --value";
+        assert_eq!(manager.seen[0], version, "{row}: the first call");
+    }
+}
+
+/// The stop command exits 1 over a unit that the service manager gave up: it names the unit, sends it no
+/// request and reads no launch of it. Its release runs behind that wait as behind each wait that failed.
+#[test]
+fn stop_exits_1_over_a_unit_the_manager_gave_up_names_it_and_sends_it_no_request() {
+    let _quiet = super::binding::spawn_quiet();
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    identified(&scratch.anchored());
+    let mut manager = Manager::of(vec![vec![(UNIT, GIVEN_UP)]]);
+    let mut released = Vec::new();
+    let release = |serial: &str, _| {
+        released.push(serial.to_owned());
+        (true, None)
+    };
+    let said = super::said::Deferred::begin();
+    let exit = stop_run(
+        &base,
+        &directory_held(&base.state),
+        &mut manager,
+        &mut counting(),
+        || Ok(release),
+        (Some(BOOT), false),
+    );
+    let told = super::said::waiting();
+    drop(said);
+    assert_eq!((exit, told), (1, vec![format!("cell: {}", given_up(UNIT))]));
+    let state =
+        "show --property=ActiveState --property=SubState --property=ControlGroup --property=Job";
+    assert_eq!(manager.saw("show"), [format!("{state} -- {UNIT}.service")]);
+    assert!(manager.saw("stop").is_empty(), "{:?}", manager.seen);
+    assert_eq!(released, ["vol-held"], "the release behind the failed wait");
 }

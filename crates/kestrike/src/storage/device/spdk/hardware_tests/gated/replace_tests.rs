@@ -1843,6 +1843,12 @@ fn replace_exits_2_for_its_words_a_busy_cycle_or_an_unread_device_and_1_for_a_ce
         (2, 0),
         "a unit is active"
     );
+    let gave_up = super::commands_tests::given_up("made-run-1-4-", "made-run-1-4-1");
+    assert_eq!(
+        run(&cycle, Ok(gave_up), true, true),
+        (2, 0),
+        "a unit the service manager gave up"
+    );
     let unlisted = Err("the listing failed".to_owned());
     assert_eq!(
         run(&cycle, unlisted, true, true),

@@ -3172,6 +3172,10 @@ impl Units for Unlisted {
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
     }
+
+    fn version(&mut self) -> Result<String, String> {
+        Ok("250".to_owned())
+    }
 }
 
 #[test]
@@ -4013,4 +4017,413 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     let request = ended.find("units.stop(&live.unit, limit_us)");
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
+}
+
+/// What the stand-in manager holds of a unit: its `ActiveState`, its `SubState` and whether it shows a control
+/// group for the unit. No unit of the stand-in has a job.
+pub(crate) type Held = (&'static str, &'static str, bool);
+
+pub(crate) const RUNS: Held = ("active", "running", true);
+pub(crate) const STOPS: Held = ("deactivating", "stop-sigterm", true);
+/// A unit whose stop the manager gave up: listed as failed, with its control group.
+pub(crate) const GIVEN_UP: Held = ("failed", "failed", true);
+
+/// A stand-in for the service manager and its `systemctl` over the units of a cycle, with a clock of its own in
+/// microseconds, which the command under test reads as its clock. Each call takes `Manager::TICK` of that clock.
+/// `rounds` holds the units of each census in turn, by name, and the last round stands for every later census;
+/// a unit that a round leaves out is not loaded. The manager takes a stop request and a kill of a loaded unit,
+/// which change nothing it holds, and answers one of a unit that is not loaded with exit 5. A loaded unit shows
+/// an environment that states the directory `STATE`. As a `systemctl` of [`Systemd`] does, a call that comes at
+/// or past its limit is not started.
+pub(crate) struct Manager {
+    pub(crate) now: Rc<Cell<u64>>,
+    /// What the manager prints as its version, or why that query fails.
+    pub(crate) version: Result<String, String>,
+    rounds: Vec<Vec<(&'static str, Held)>>,
+    /// The count of the censuses that began.
+    begun: usize,
+    /// Whether a call with these words exits 1.
+    pub(crate) fails: fn(&[String]) -> bool,
+    /// The words of each call the manager took.
+    pub(crate) seen: Vec<String>,
+}
+
+impl Manager {
+    pub(crate) const TICK: u64 = 10;
+
+    pub(crate) fn of(rounds: Vec<Vec<(&'static str, Held)>>) -> Self {
+        Self {
+            now: Rc::new(Cell::new(0)),
+            version: Ok("252.23-16.amzn2023\n".to_owned()),
+            rounds,
+            begun: 0,
+            fails: |_| false,
+            seen: Vec::new(),
+        }
+    }
+
+    /// The calls the manager took whose first word is `word`.
+    pub(crate) fn saw(&self, word: &str) -> Vec<&str> {
+        let first = |call: &&str| call.split(' ').next() == Some(word);
+        self.seen.iter().map(String::as_str).filter(first).collect()
+    }
+
+    /// One `systemctl` with `words` under the limit `limit_us`: its exit status and what it prints.
+    fn systemctl(&mut self, words: &[String], limit_us: u64) -> Result<(i32, String), String> {
+        let at = self.now.get();
+        if at >= limit_us {
+            return Err("systemctl: the limit passed ahead of its start".to_owned());
+        }
+        self.now.set(at + Self::TICK);
+        self.seen.push(words.join(" "));
+        if (self.fails)(words) {
+            return Ok((1, String::new()));
+        }
+        self.begun += usize::from(words[0] == "list-jobs");
+        let round = &self.rounds[self.begun.clamp(1, self.rounds.len()) - 1];
+        let asks = |name: &str| words.contains(&format!("--property={name}"));
+        let named = words.last().and_then(|word| word.strip_suffix(".service"));
+        let held = round.iter().find(|(unit, _)| Some(*unit) == named);
+        let held = held.map(|(_, held)| *held);
+        let row = |(unit, (active, sub, _)): &(&str, Held)| {
+            format!("{unit}.service loaded {active} {sub} the owner\n")
+        };
+        let printed = match words[0].as_str() {
+            "list-jobs" => String::new(),
+            "list-units" => round.iter().map(row).collect(),
+            "show" if asks("Version") => return self.version.clone().map(|text| (0, text)),
+            "show" if asks("Environment") => held.map(|_| launched_at(STATE)).unwrap_or_default(),
+            "show" => {
+                let (active, sub, group) = held.unwrap_or(("inactive", "dead", false));
+                let group = named.filter(|_| group);
+                let group = group.map_or(String::new(), |name| {
+                    format!("/system.slice/{name}.service")
+                });
+                format!("ControlGroup={group}\nActiveState={active}\nSubState={sub}\nJob=\n")
+            }
+            "stop" | "kill" if held.is_none() => return Ok((5, String::new())),
+            "stop" | "kill" => String::new(),
+            other => panic!("the stand-in manager holds no {other}"),
+        };
+        Ok((0, printed))
+    }
+}
+
+impl Units for Manager {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        census(prefix, |name, words| {
+            match self.systemctl(words, limit_us)? {
+                (0, text) => Ok(text),
+                (status, _) => Err(format!("{name}: exit status: {status}")),
+            }
+        })
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        let (status, _) = self.systemctl(&stop_words(unit), limit_us)?;
+        Ok(if status == 0 {
+            Stopped::Ended
+        } else {
+            Stopped::Absent
+        })
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        let (_, shown) = self.systemctl(&show_words(unit), limit_us)?;
+        stated_over(&shown, state)
+    }
+
+    fn version(&mut self) -> Result<String, String> {
+        let words = ["show", "--property=Version", "--value"].map(str::to_owned);
+        self.systemctl(&words, u64::MAX).map(|(_, text)| text)
+    }
+}
+
+/// A unit that the units' listing shows in an ended state is in the census as its one `show` reads it: gone
+/// where it has neither a control group nor a job, given up where it has a group and no job, and a unit that may
+/// run, listed with what was read, where it has a job or reads in another state. The census asks each such
+/// unit's state, group and job in one `show` and takes each by its name, whatever the order of the lines and
+/// whatever stands beside them. A row in another state, a row of another cycle and a row that names no unit get
+/// no `show`. A `show` that states one of the four in no one line fails the census, and so does a `show` that
+/// fails: neither reads as a unit that is gone.
+#[test]
+fn a_unit_listed_as_ended_is_in_the_census_as_its_one_show_reads_its_state_its_group_and_its_job() {
+    let prefix = "made-run-1-4-";
+    let units = "made-run-1-4-1.service loaded failed failed the owner\n\
+                 made-run-1-4-2.service loaded inactive dead the owner\n\
+                 made-run-1-4-3.service loaded active running the owner\n\
+                 made-run-1-4-4.service loaded failed failed the owner\n\
+                 made-run-1-4-5.service loaded inactive dead the owner\n\
+                 made-run-1-4-6.service loaded inactive dead the owner\n\
+                 made-run-1-4-7.service loaded inactive dead the owner\n\
+                 made-run-1-4-8.service loaded failed dead the owner\n\
+                 made-run-1-4-9.service loaded failed failed the owner\n\
+                 other-run-1-4-1.service loaded failed failed another\n\
+                 a row that names no unit\n";
+    let group = "ControlGroup=/system.slice/made-run-1-4.service";
+    let shows = RefCell::new(vec![
+        (
+            1,
+            format!("Job=\n{group}\nSubState=failed\nActiveState=failed\n"),
+        ),
+        (
+            2,
+            "ControlGroup=\nActiveState=inactive\nSubState=dead\nJob=\n".to_owned(),
+        ),
+        (
+            4,
+            format!("ActiveState=failed\nSubState=failed\n{group}\nJob=77\n"),
+        ),
+        (
+            5,
+            format!("SubState=start\nActiveState=activating\nJob=78\n{group}\n"),
+        ),
+        (
+            6,
+            "ActiveState=inactive\nSubState=dead\nControlGroup=\nJob=79\n".to_owned(),
+        ),
+        (
+            7,
+            format!(
+                "JobTimeoutUSec=infinity\n{group}\nActiveState=inactive\nSubState=dead\nJob=\n"
+            ),
+        ),
+        (
+            9,
+            "ControlGroup=\nActiveState=failed\nSubState=failed\nJob=\n".to_owned(),
+        ),
+    ]);
+    let (jobs, asked) = (Cell::new(""), RefCell::new(Vec::new()));
+    let listed = |name: &str, words: &[String]| match words[0].as_str() {
+        "list-units" => Ok(units.to_owned()),
+        "list-jobs" => Ok(jobs.get().to_owned()),
+        _ => {
+            asked.borrow_mut().push((name.to_owned(), words.join(" ")));
+            let shows = shows.borrow();
+            let of =
+                |(ordinal, _): &&(u32, String)| name == format!("systemctl show {prefix}{ordinal}");
+            Ok(shows
+                .iter()
+                .find(of)
+                .expect("a show of an ended unit")
+                .1
+                .clone())
+        }
+    };
+    let row = |ordinal: u32, state: &str| Live {
+        unit: format!("{prefix}{ordinal}"),
+        state: Some(state.to_owned()),
+        named: true,
+    };
+    let unnamed = Live {
+        unit: "a row that names no unit".to_owned(),
+        state: None,
+        named: false,
+    };
+    let census_of_eight = [
+        row(3, "active"),
+        row(8, "failed"),
+        unnamed,
+        row(1, "failed with a control group and no job"),
+        row(4, "failed with the job 77"),
+        row(5, "activating"),
+        row(6, "inactive with the job 79"),
+        row(7, "inactive with a control group and no job"),
+    ];
+    let live = census(prefix, listed).unwrap();
+    assert_eq!(live, census_of_eight);
+    assert!(live[3].may_be("made-run-1-4-1"), "a unit given up may run");
+    let shown = "made-run-1-4-1 in state failed with a control group and no job";
+    assert_eq!(live[3].to_string(), shown);
+    let one = |ordinal: u32| {
+        let properties =
+            "--property=ActiveState --property=SubState --property=ControlGroup --property=Job";
+        (
+            format!("systemctl show {prefix}{ordinal}"),
+            format!("show {properties} -- {prefix}{ordinal}.service"),
+        )
+    };
+    let each = [1, 2, 4, 5, 6, 7, 9].map(one);
+    assert_eq!(*asked.borrow(), each, "one show of each ended unit");
+
+    jobs.set("77 made-run-1-4-1.service stop running\n");
+    let merged = census(prefix, listed);
+    assert_eq!(merged, Ok(census_of_eight.to_vec()), "a job of that unit");
+    jobs.set("");
+    let lacking = "systemctl show made-run-1-4-1: no one line of Job";
+    shows.borrow_mut()[0].1 = format!("ActiveState=failed\nSubState=failed\n{group}\n");
+    let unread = census(prefix, listed);
+    assert_eq!(unread, Err(lacking.to_owned()), "a show with no job line");
+    let twice = "systemctl show made-run-1-4-1: no one line of ControlGroup";
+    shows.borrow_mut()[0].1 =
+        format!("ActiveState=failed\nSubState=failed\n{group}\n{group}\nJob=\n");
+    let unread = census(prefix, listed);
+    assert_eq!(unread, Err(twice.to_owned()), "a show with two group lines");
+    let failed = |name: &str, words: &[String]| match words[0].as_str() {
+        "list-units" => Ok(units.to_owned()),
+        "list-jobs" => Ok(String::new()),
+        _ => Err(format!("{name}: exit status: 1")),
+    };
+    let unshown = Err("systemctl show made-run-1-4-1: exit status: 1".to_owned());
+    assert_eq!(census(prefix, failed), unshown, "a show that fails");
+}
+
+/// What a stop says of a unit that the service manager gave up.
+pub(crate) fn given_up(unit: &str) -> String {
+    format!("the service manager lists the unit {unit} as ended and still shows its control group")
+}
+
+/// `ended_by` over the stand-in manager, on the manager's clock, which each pause moves on.
+fn stopped_under(manager: &mut Manager, limit_us: u64) -> Result<bool, String> {
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let (now, paused) = (Rc::clone(&manager.now), Rc::clone(&manager.now));
+    let mut clock = || Some(now.get());
+    let mut pause = |pause: Duration| {
+        let pause = u64::try_from(pause.as_micros()).unwrap();
+        paused.set(paused.get() + pause);
+    };
+    ended_by(&base, STATE, manager, (&mut clock, limit_us), &mut pause)
+}
+
+/// A stop sends a unit that the service manager gave up no request and reads no launch of it, names it and
+/// fails, at once where it waits for no other unit. It does so for a unit it meets given up, beside a unit it
+/// stops, and for a unit that its own request met running and that the manager then gave up: that unit is
+/// waited for no longer and gets no second request. A unit that leaves the listing is named no longer, and one
+/// that runs again is met as any listed unit.
+#[test]
+fn a_stop_sends_a_unit_the_manager_gave_up_no_request_names_it_and_fails() {
+    let (own, other) = ("made-run-1-4-1", "made-run-1-4-2");
+    let state =
+        "show --property=ActiveState --property=SubState --property=ControlGroup --property=Job";
+    let a_census = |shown: &[&str]| {
+        let jobs = "list-jobs --plain --no-legend --full -- made-run-1-4-*".to_owned();
+        let units = "list-units --all --plain --no-legend --full --type=service -- made-run-1-4-*";
+        let shows = shown
+            .iter()
+            .map(|unit| format!("{state} -- {unit}.service"));
+        let calls = [jobs, units.to_owned()].into_iter().chain(shows);
+        calls.collect::<Vec<String>>()
+    };
+    let launch = |unit: &str| format!("show --property=Environment --value -- {unit}.service");
+    let request = |unit: &str| format!("stop -- {unit}.service");
+    let (far, given) = (u64::MAX, || vec![(own, GIVEN_UP)]);
+
+    let mut alone = Manager::of(vec![given()]);
+    assert_eq!(stopped_under(&mut alone, far), Err(given_up(own)));
+    assert_eq!(alone.seen, a_census(&[own]), "one census and no request");
+
+    let mut late = Manager::of(vec![given()]);
+    let listed = "the cycle's units were listed at or past the limit";
+    let at_the_limit = Err(format!("{listed}; {}", given_up(own)));
+    assert_eq!(stopped_under(&mut late, 3 * Manager::TICK), at_the_limit);
+    assert_eq!(late.seen, a_census(&[own]), "the census ends at the limit");
+
+    let mut beside = Manager::of(vec![vec![(own, GIVEN_UP), (other, RUNS)], given()]);
+    assert_eq!(stopped_under(&mut beside, far), Err(given_up(own)));
+    let calls: Vec<String> = (a_census(&[own]).into_iter())
+        .chain([launch(other), request(other)])
+        .chain(a_census(&[own]))
+        .collect();
+    assert_eq!(beside.seen, calls, "the other unit alone is read and asked");
+
+    let asked = vec![vec![(own, RUNS)], vec![(own, STOPS)], given()];
+    let mut asked = Manager::of(asked);
+    assert_eq!(stopped_under(&mut asked, far), Err(given_up(own)));
+    assert_eq!(asked.saw("stop"), [request(own)], "one request");
+    let shows = [launch(own), format!("{state} -- {own}.service")];
+    assert_eq!(asked.saw("show"), shows, "no second read of its launch");
+    assert_eq!(
+        asked.saw("list-jobs").len(),
+        3,
+        "no wait for a unit given up"
+    );
+
+    let stopping = || vec![(own, GIVEN_UP), (other, RUNS)];
+    let leaves = vec![stopping(), vec![(own, GIVEN_UP), (other, STOPS)], vec![]];
+    let mut gone = Manager::of(leaves);
+    assert_eq!(stopped_under(&mut gone, far), Ok(true), "a unit that left");
+    assert_eq!(gone.saw("stop"), [request(other)]);
+
+    let runs = vec![stopping(), vec![(own, RUNS), (other, STOPS)], vec![]];
+    let mut again = Manager::of(runs);
+    assert_eq!(
+        stopped_under(&mut again, far),
+        Ok(true),
+        "a unit that runs again"
+    );
+    assert_eq!(again.saw("stop"), [request(other), request(own)]);
+
+    let mut unshown = Manager::of(vec![given()]);
+    unshown.fails = |words| words.contains(&"--property=Job".to_owned());
+    let failed = Err(format!("systemctl show {own}: exit status: 1"));
+    assert_eq!(
+        stopped_under(&mut unshown, far),
+        failed,
+        "a show that fails"
+    );
+    let mut cut = Manager::of(vec![given()]);
+    let unstarted = Err("systemctl: the limit passed ahead of its start".to_owned());
+    let at_the_show = 2 * Manager::TICK;
+    assert_eq!(stopped_under(&mut cut, at_the_show), unstarted);
+    assert_eq!(cut.seen, a_census(&[]), "the show is not started");
+}
+
+/// A start's wait for its open record takes its unit for one that may run while the service manager, which
+/// gave the unit up, still shows a control group for it: the wait goes on to its limit and reads no record as
+/// the record of an ended owner.
+#[test]
+fn a_start_waits_on_for_its_unit_while_the_manager_that_gave_it_up_shows_its_control_group() {
+    let scratch = Scratch::new();
+    let (dir, base) = (scratch.path(), base(scratch.path()));
+    let unit = "made-run-1-4-1";
+    assert_eq!(unit_name(&base, 1), unit);
+    let mut manager = Manager::of(vec![vec![(unit, GIVEN_UP)]]);
+    let (now, paused) = (Rc::clone(&manager.now), Rc::clone(&manager.now));
+    let mut clock = || Some(now.get());
+    let mut pause = |pause: Duration| {
+        let pause = u64::try_from(pause.as_micros()).unwrap();
+        paused.set(paused.get() + pause);
+    };
+    let limit = 3 * u64::try_from(POLL.as_micros()).unwrap();
+    let at = (dir, &base, 1);
+    let waited = awaited_by(at, SNAPSHOT, &mut manager, (&mut clock, limit), &mut pause);
+    let late = "the open record did not stand inside the limit".to_owned();
+    assert_eq!(waited, Err(late));
+    assert_eq!(manager.saw("list-units").len(), 3, "a listing each poll");
+    assert_eq!(
+        manager.saw("show").len(),
+        3,
+        "one show of the unit each listing"
+    );
+}
+
+/// The units of systemd ask the service manager's version of one `systemctl show --property=Version --value`
+/// and answer with what it prints, or with its status where it exits with another than 0.
+#[test]
+fn the_units_of_systemd_ask_the_manager_s_version_of_one_systemctl_show() {
+    let source = include_str!("units.rs");
+    let tokens = |text: &str| crate::oracle::guard_tests::tokens(text).concat();
+    let units = &source[source.find("\nimpl Units for Systemd {").unwrap()..];
+    let from = &units[units.find("\n    fn version(").unwrap()..];
+    let raw = &from[..from.find("\n    }\n").unwrap()];
+    let body = concat!(
+        "fnversion(&mutself)->Result<String,String>{",
+        "letwords=[\"\",\"\",\"\"].map(str::to_owned);",
+        "matchself.ran(\"\",&words,(true,u64::MAX))?{",
+        "(status,text)ifstatus.success()=>Ok(text),",
+        "(status,_)=>Err(format!(\"\")),}",
+    );
+    assert_eq!(tokens(raw), body);
+    let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
+    let query = ["show", "--property=Version", "--value", "systemctl"];
+    assert_eq!(
+        literals,
+        [&query[..], &["systemctl show: {status}"]].concat()
+    );
 }

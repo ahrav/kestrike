@@ -23,6 +23,8 @@ pub(crate) const OWNER_CASE: &str = "storage::device::spdk::hardware_tests::cell
 /// `system_tool` searches only this path for the systemd tools.
 pub(crate) const TOOL_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const ENDED: [(&str, &str); 2] = [("inactive", "dead"), ("failed", "failed")];
+/// The words behind the state of a unit that one `show` reads as ended with a control group and with no job.
+const HELD: &str = " with a control group and no job";
 const LOADS: [&str; 7] = [
     "loaded",
     "not-found",
@@ -63,6 +65,14 @@ impl Live {
     pub(crate) fn may_be(&self, unit: &str) -> bool {
         !self.named || self.unit == unit
     }
+
+    /// Whether one `show` read the unit as given up ([`ended_as`]): the service manager lists it in an ended
+    /// state with no job and still shows its control group. Every reader of a listing takes such a unit for one
+    /// that may run.
+    pub(crate) fn gave_up(&self) -> bool {
+        let held = |state: &str| state.ends_with(HELD);
+        self.named && self.state.as_deref().is_some_and(held)
+    }
 }
 
 impl std::fmt::Display for Live {
@@ -96,6 +106,23 @@ pub(crate) trait Units {
     /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.
     fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)
     -> Result<(), String>;
+
+    /// The service manager's version in the manager's own words, which a start holds to [`kept`] ahead of its
+    /// first listing.
+    ///
+    /// # Errors
+    ///
+    /// `version` returns why the version did not read. Units that ask no service manager state none, so a
+    /// start over them is turned away.
+    fn version(&mut self) -> Result<String, String> {
+        Err("these units ask no service manager".to_owned())
+    }
+
+    /// Whether [`Units::stop`] signals the unit's processes itself, as the units of the crash exercise's kill
+    /// do. Every other `stop` asks the service manager to stop the unit.
+    fn kills(&self) -> bool {
+        false
+    }
 }
 
 /// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
@@ -255,16 +282,29 @@ pub(crate) fn live_units(listing: &str, prefix: &str) -> Vec<Live> {
             return Some(unnamed(&columns));
         }
         let unit = cycle_unit(first, prefix)?;
-        let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
-        let ended = load.is_some_and(|load| LOADS.contains(load))
-            && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)));
-        (!ended).then(|| Live {
+        (!row_ended(&columns)).then(|| Live {
             unit: unit.to_owned(),
-            state: state.map(|state| (*state).to_owned()),
+            state: columns.get(2).map(|state| (*state).to_owned()),
             named: true,
         })
     };
     listing.lines().filter_map(live).collect()
+}
+
+fn row_ended(columns: &[&str]) -> bool {
+    let (load, state, sub) = (columns.get(1), columns.get(2), columns.get(3));
+    load.is_some_and(|load| LOADS.contains(load))
+        && (state.zip(sub)).is_some_and(|(state, sub)| ENDED.contains(&(*state, *sub)))
+}
+
+/// Each unit of the cycle that `listing` shows in a state of `ENDED`, which [`live_units`] leaves out.
+fn ended_units(listing: &str, prefix: &str) -> Vec<String> {
+    let ended = |line: &str| {
+        let columns: Vec<&str> = line.split_whitespace().collect();
+        let unit = cycle_unit(columns.first()?, prefix)?;
+        row_ended(&columns).then(|| unit.to_owned())
+    };
+    listing.lines().filter_map(ended).collect()
 }
 
 /// A unit with a queued job counts as live whatever its state, since a queued start job can still launch the
@@ -288,7 +328,14 @@ pub(crate) fn queued_units(jobs: &str, prefix: &str) -> Vec<Live> {
 }
 
 /// `census` reads the cycle's jobs ahead of its units: a unit whose queued start job completes between the two
-/// readings shows in the unit listing if it remains live.
+/// readings shows in the unit listing if it remains live. Of each unit that the units' listing shows in a state
+/// of `ENDED` it then reads one `show` ([`state_words`]) and lists the unit as [`ended_as`] reads that `show`, so
+/// no reader takes a unit for gone while the service manager still shows a control group for it. `listed` runs
+/// one `systemctl` with the given words, which the first value names, and returns its output.
+///
+/// # Errors
+///
+/// `census` returns the first error of `listed` or of [`ended_as`].
 pub(crate) fn census(
     prefix: &str,
     mut listed: impl FnMut(&str, &[String]) -> Result<String, String>,
@@ -296,6 +343,10 @@ pub(crate) fn census(
     let jobs = listed("systemctl list-jobs", &jobs_words(prefix))?;
     let units = listed("systemctl list-units", &list_words(prefix))?;
     let mut live = live_units(&units, prefix);
+    for unit in ended_units(&units, prefix) {
+        let shown = listed(&format!("systemctl show {unit}"), &state_words(&unit))?;
+        live.extend(ended_as(&unit, &shown)?);
+    }
     for job in queued_units(&jobs, prefix) {
         let merged = job.named && live.iter().any(|unit| unit.named && unit.unit == job.unit);
         if !live.contains(&job) && !merged {
@@ -303,6 +354,42 @@ pub(crate) fn census(
         }
     }
     Ok(live)
+}
+
+/// The value of the one line `name=` among `shown`, the lines of a `systemctl show` without `--value`.
+fn property<'s>(shown: &'s str, name: &str) -> Option<&'s str> {
+    let value = |line: &'s str| line.strip_prefix(name)?.strip_prefix('=');
+    let mut values = shown.lines().filter_map(value);
+    let first = values.next()?;
+    values.next().is_none().then_some(first)
+}
+
+/// What `shown` says of `unit`, which the units' listing showed in a state of `ENDED`. `shown` is one `show` of
+/// the unit's `ActiveState`, `SubState`, `ControlGroup` and `Job`, so the four are of one moment. A unit in a
+/// state of `ENDED` with no job is gone where it has no control group and is given up ([`Live::gave_up`]) where
+/// it has one. With a job, or in another state, it is a unit that may run, listed with what was read.
+///
+/// # Errors
+///
+/// `ended_as` names the first of the four properties that `shown` does not state in exactly one line.
+fn ended_as(unit: &str, shown: &str) -> Result<Option<Live>, String> {
+    let read = |name: &str| {
+        let unread = || format!("systemctl show {unit}: no one line of {name}");
+        property(shown, name).ok_or_else(unread)
+    };
+    let (active, sub) = (read("ActiveState")?, read("SubState")?);
+    let (group, job) = (read("ControlGroup")?, read("Job")?);
+    let state = match (ENDED.contains(&(active, sub)), job, group) {
+        (false, _, _) => active.to_owned(),
+        (true, "", "") => return Ok(None),
+        (true, "", _) => format!("{active}{HELD}"),
+        (true, job, _) => format!("{active} with the job {job}"),
+    };
+    Ok(Some(Live {
+        unit: unit.to_owned(),
+        state: Some(state),
+        named: true,
+    }))
 }
 
 pub(crate) fn list_words(prefix: &str) -> Vec<String> {
@@ -336,6 +423,48 @@ pub(crate) fn shown_words(unit: &str, property: &str) -> Vec<String> {
     let mut words: Vec<String> = words.map(str::to_owned).to_vec();
     words.push(format!("{unit}.service"));
     words
+}
+
+/// The words of the one `show` that reads a unit's state, its control group and its job at one moment, each as
+/// one line `Name=value`.
+fn state_words(unit: &str) -> Vec<String> {
+    let properties = ["ActiveState", "SubState", "ControlGroup", "Job"];
+    let mut words = vec!["show".to_owned()];
+    words.extend(properties.map(|name| format!("--property={name}")));
+    words.extend(["--".to_owned(), format!("{unit}.service")]);
+    words
+}
+
+/// The first systemd that a start runs under. The census reads a unit whose stop the service manager gave up
+/// by that unit's row in the listing, and an older systemd lists no such unit.
+pub(crate) const KEEPS: u64 = 250;
+
+/// Whether a start may run under the service manager whose version `read` is.
+///
+/// # Errors
+///
+/// `kept` returns exit 2 with its reason for a version below `KEEPS`, and exit 1 for one that did not read or
+/// that opens with no number. Each reason holds `KEEPS` and the version read, or why none was.
+pub(crate) fn kept(read: Result<String, String>) -> Result<(), (i32, String)> {
+    let needs = format!(
+        "a start needs systemd {KEEPS} or later, which keeps a unit listed whose stop it gave up"
+    );
+    let unread = |why: String| {
+        let told = format!("the service manager's version did not read ({why}), and {needs}");
+        (1, told)
+    };
+    let version = read.map_err(unread)?;
+    let stated = version.trim();
+    let digits = stated.strip_prefix('v').unwrap_or(stated);
+    let digits: String = digits.chars().take_while(char::is_ascii_digit).collect();
+    match digits.parse::<u64>() {
+        Ok(major) if major >= KEEPS => Ok(()),
+        Ok(major) => {
+            let told = format!("the service manager reads version {major}, and {needs}");
+            Err((2, told))
+        }
+        Err(_) => Err(unread(format!("{stated:?} opens with no number"))),
+    }
 }
 
 /// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
@@ -885,6 +1014,14 @@ impl Units for Systemd {
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
         }
     }
+
+    fn version(&mut self) -> Result<String, String> {
+        let words = ["show", "--property=Version", "--value"].map(str::to_owned);
+        match self.ran("systemctl", &words, (true, u64::MAX))? {
+            (status, text) if status.success() => Ok(text),
+            (status, _) => Err(format!("systemctl show: {status}")),
+        }
+    }
 }
 
 /// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records or the
@@ -956,6 +1093,10 @@ pub(crate) fn awaited_by(
 /// names no unit ([`Live::may_be`]). `ended` applies the same rule to each name whose stop request returned
 /// [`Stopped::Ended`].
 ///
+/// A unit that a listing shows as given up ([`Live::gave_up`]) gets no read of its launch and no request. `ended`
+/// records it for as long as a listing shows it so and waits for it no longer. Units whose request is their own
+/// signal ([`Units::kills`]) take such a unit as any other listed unit.
+///
 /// `ended` returns `Ok(true)` when a stop request of the call returned [`Stopped::Ended`] and `Ok(false)` when none
 /// did.
 ///
@@ -963,7 +1104,8 @@ pub(crate) fn awaited_by(
 ///
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
-/// Each error names each recorded unit that the last listing may still show, with its reason.
+/// Each error names each recorded unit that the last listing may still show, with its reason, and each unit that
+/// the last listing showed as given up.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -981,23 +1123,33 @@ pub(crate) fn ended_by(
     pause: &mut dyn FnMut(Duration),
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
-    let mut left: Vec<(String, String)> = Vec::new();
-    let named = |left: &[(String, String)]| {
-        let kept = left
-            .iter()
-            .map(|(unit, why)| format!("stop left the unit {unit} running: {why}"));
+    // A recorded unit with the reason its launch was refused for, or with none where a listing shows it given up.
+    let mut left: Vec<(String, Option<String>)> = Vec::new();
+    let named = |left: &[(String, Option<String>)]| {
+        let kept = left.iter().map(|(unit, why)| match why {
+            Some(why) => format!("stop left the unit {unit} running: {why}"),
+            None => format!(
+                "the service manager lists the unit {unit} as ended and still shows its control group"
+            ),
+        });
         kept.collect::<Vec<String>>()
     };
-    let beside = |why: String, left: &[(String, String)]| {
+    let beside = |why: String, left: &[(String, Option<String>)]| {
         let all: Vec<String> = std::iter::once(why).chain(named(left)).collect();
         all.join("; ")
     };
+    let kills = units.kills();
     loop {
         let listed = units
             .active(&prefix(base), limit_us)
             .map_err(|error| beside(error, &left))?;
         let shown = |unit: &String| listed.iter().any(|live| live.may_be(unit));
-        left.retain(|(unit, _)| shown(unit));
+        left.retain(|(unit, why)| why.is_some() && shown(unit));
+        for live in listed.iter().filter(|live| !kills && live.gave_up()) {
+            if left.iter().all(|(unit, _)| *unit != live.unit) {
+                left.push((live.unit.clone(), None));
+            }
+        }
         asked.retain(shown);
         let kept = |live: &Live| live.named && left.iter().any(|(unit, _)| *unit == live.unit);
         let live: Vec<Live> = listed.into_iter().filter(|live| !kept(live)).collect();
@@ -1027,7 +1179,7 @@ pub(crate) fn ended_by(
                 continue;
             }
             if let Err(why) = units.launched_over(&live.unit, state, limit_us) {
-                left.push((live.unit, why));
+                left.push((live.unit, Some(why)));
                 continue;
             }
             match units.stop(&live.unit, limit_us) {
