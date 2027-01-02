@@ -144,9 +144,11 @@
  * "may end": the stage's number alone shows the program no proven stop.
  * It keeps itself alive as well behind a stop whose report reads the
  * contained outcome, whose `end` record it attempts first, behind a stop
- * whose report names the start's stages, which returned on a containment's
- * notice and for which it writes no record, and behind a stop
- * that did not return KESTRIKE_OK, which shows no runtime down. A process that
+ * that returned KESTRIKE_STOP_CONTAINED, on a containment's notice, for
+ * which it writes no record, and behind every other stop
+ * that did not return KESTRIKE_OK, which shows no runtime down. It reads
+ * the report's stages as well: a report that names the start's stages
+ * holds the process beside any number. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
  */
@@ -1684,18 +1686,22 @@ static int serve(struct start *start)
 	close(listener);
 
 	answer = kestrike_stop(result.runtime, &report);
+	/*
+	 * A stop that returned on a containment's notice read no release:
+	 * it returns KESTRIKE_STOP_CONTAINED, and its report names the
+	 * start's stages. No record is written for it, and the process
+	 * stays. The number alone says so; the report's stages are read as
+	 * well, behind KESTRIKE_OK, where no stop of this header's library
+	 * writes them.
+	 */
+	if (answer == KESTRIKE_STOP_CONTAINED ||
+	    (answer == KESTRIKE_OK && report.stages_present == KESTRIKE_PRESENT)) {
+		failed("the stop returned on a containment's notice, so the process stays alive", "");
+		stay_alive();
+	}
 	if (answer != KESTRIKE_OK) {
 		fprintf(stderr, "c_client: the stop returned %" PRId32 ", so the process stays alive\n",
 			answer);
-		stay_alive();
-	}
-	/*
-	 * A stop that returned on a containment's notice read no release, so
-	 * its report names the start's stages: no record is written for it,
-	 * and the process stays.
-	 */
-	if (report.stages_present == KESTRIKE_PRESENT) {
-		failed("the stop returned on a containment's notice, so the process stays alive", "");
 		stay_alive();
 	}
 	counted(kilobytes, counts[2]);

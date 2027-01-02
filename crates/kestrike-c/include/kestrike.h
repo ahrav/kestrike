@@ -16,7 +16,17 @@
  * A call that returns anything but KESTRIKE_OK wrote no out-parameter, but
  * for one: kestrike_start writes its result where it returns
  * KESTRIKE_START_CONTAINED.
- * kestrike_start alone returns more: a start error's number. What else a
+ * NOT KEPT: kestrike_stop of a runtime that a containment was told of ahead
+ * of the call returns KESTRIKE_STOP_CONTAINED and has written its report, in
+ * native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release.
+ * KESTRIKE_STOP_CONTAINED is the second number other than KESTRIKE_OK beside
+ * which a call wrote its out-parameter.
+ * kestrike_start alone returns more: a start error's number.
+ * NOT KEPT: kestrike_stop of a runtime that a containment was told of ahead
+ * of the call returns 5, in
+ * native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release.
+ * That number, KESTRIKE_STOP_CONTAINED, is one that kestrike_stop alone
+ * returns. What else a
  * call answers is a member of its out-record. A value that can be absent
  * stands beside a presence member, KESTRIKE_ABSENT or KESTRIKE_PRESENT, and
  * the number zero never marks absence: the library writes no zero into a
@@ -109,7 +119,7 @@ extern "C" {
  * The generation of the interface's ABI: this constant, the second head word
  * that KESTRIKE_CONFIG_INIT writes, and the number kestrike_version returns.
  */
-#define KESTRIKE_ABI_VERSION 6
+#define KESTRIKE_ABI_VERSION 7
 
 /* What a call returns. */
 #define KESTRIKE_OK 0
@@ -135,7 +145,8 @@ extern "C" {
  * KESTRIKE_START_CONTAINED from a start, a report whose `stages_present`
  * reads KESTRIKE_PRESENT from a stop, KESTRIKE_CAUSE_CONTAINED from a get,
  * an invalidate, a lend, a put and a rekey, and KESTRIKE_OUTCOME_CONTAINED
- * in the completion that a take or a wait writes.
+ * in the completion that a take or a wait writes. KESTRIKE_STOP_CONTAINED
+ * is the number of a stop that returned on a containment's notice.
  */
 #define KESTRIKE_PANICKED 2
 
@@ -336,6 +347,20 @@ extern "C" {
 /* The request driver with its engine client. */
 #define KESTRIKE_START_STAGE_DRIVER 218
 
+/*
+ * What kestrike_stop returns beside KESTRIKE_OK, KESTRIKE_REFUSED and
+ * KESTRIKE_PANICKED: the stop returned on a containment's notice, as
+ * kestrike_stop states. It read no release and joined no thread, its token
+ * is spent, and the process stays alive until the host or the device is
+ * confirmed contained from outside. It is, beside
+ * KESTRIKE_START_CONTAINED, the one answer other than KESTRIKE_OK whose
+ * call writes its record: the report holds KESTRIKE_OUTCOME_CONTAINED, no
+ * release stage and, present, the stages the start completed. So
+ * KESTRIKE_OK from kestrike_stop says that the stop read its release and
+ * the process may end, whatever else the report holds.
+ */
+#define KESTRIKE_STOP_CONTAINED 5
+
 /* A presence member's two values. Zero is neither. */
 #define KESTRIKE_ABSENT 1
 #define KESTRIKE_PRESENT 2
@@ -395,6 +420,10 @@ extern "C" {
  * outcome in its report where that stop contained the runtime, or found
  * it contained. The outcome does not say whether the process may end: the
  * table "When the process may end" reads that from the stop's report.
+ * NOT KEPT: kestrike_stop of a runtime that a containment was told of ahead
+ * of the call returns KESTRIKE_STOP_CONTAINED, in
+ * native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release.
+ * The table has a row for that number, which reads "stays alive".
  */
 #define KESTRIKE_OUTCOME_CONTAINED 13
 
@@ -779,7 +808,9 @@ typedef struct kestrike_start_result {
  * contained, and each pending request ended with that outcome.
  * `outcome_present` reads KESTRIKE_PRESENT in every report.
  *
- * `stages_present` tells the two kinds of report apart. Where it reads
+ * `stages_present` tells the two kinds of report apart. It reads
+ * KESTRIKE_PRESENT in the report of a stop that returned
+ * KESTRIKE_STOP_CONTAINED. Where it reads
  * KESTRIKE_ABSENT the stop read its release: the network function is
  * stopped and the process may end. `held` is then the KESTRIKE_RELEASE_*
  * stage the release is held at, under `held_present`, and a held release
@@ -1031,8 +1062,21 @@ uint32_t kestrike_version(void);
  *                               containment's notice, with no release
  *                               read, and `stages` names what the start
  *                               completed
+ *     NOT KEPT: kestrike_stop of a runtime that a containment was told of
+ *     ahead of the call returns KESTRIKE_STOP_CONTAINED, in
+ *     native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release
+ *     KESTRIKE_STOP_CONTAINED   stays alive: the stop returned on a
+ *                               containment's notice, with no release
+ *                               read. `stages_present` reads
+ *                               KESTRIKE_PRESENT, and `stages` names
+ *                               what the start completed
  *     KESTRIKE_REFUSED          as before the call, which stopped nothing
  *     KESTRIKE_PANICKED         stays alive: a panic the library caught
+ *
+ *   A number that this table does not name, from either call, reads
+ *   "stays alive": a program that was written against an earlier header
+ *   and is compiled again holds its process behind a number it does not
+ *   know.
  */
 
 /*
@@ -1147,7 +1191,12 @@ int32_t kestrike_start(const kestrike_config *config,
  * show that admission has closed. Only the stop that returned its report
  * shows it. The call returns behind the release, or on the notice of a
  * containment, and writes its report either way: the report says what
- * that return means, not the return. Admission is closed. The
+ * that return means, not the return.
+ * NOT KEPT: kestrike_stop of a runtime that a containment was told of ahead
+ * of the call returns KESTRIKE_STOP_CONTAINED, in
+ * native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release.
+ * KESTRIKE_STOP_CONTAINED says that the stop returned on a containment's
+ * notice and the process stays alive. Admission is closed. The
  * requests that had no terminal were given the report's `outcome`:
  * KESTRIKE_OUTCOME_STOPPED behind the port's proven stop, and
  * KESTRIKE_OUTCOME_CONTAINED where the release shows no proven stop of
@@ -1163,7 +1212,12 @@ int32_t kestrike_start(const kestrike_config *config,
  * On the notice of a containment the call returns KESTRIKE_OK with the
  * token spent and a report whose `stages_present` reads KESTRIKE_PRESENT:
  * it read no release, `held_present` reads KESTRIKE_ABSENT, and `stages`
- * names the stages the start completed, each of which counts as held. It
+ * names the stages the start completed, each of which counts as held.
+ * NOT KEPT: kestrike_stop of a runtime that a containment was told of ahead
+ * of the call returns KESTRIKE_STOP_CONTAINED, in
+ * native::hosted::boundary::calls_tests::ok_from_a_stop_says_that_the_stop_read_its_release.
+ * KESTRIKE_STOP_CONTAINED is the number of a stop that returned on the
+ * notice of a containment. It
  * does so in three cases. The first is the
  * supervisor's containment: the hosted client's supervisor, the one the
  * configuration's `supervisor` names, holds the

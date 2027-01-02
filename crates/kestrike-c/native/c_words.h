@@ -562,9 +562,12 @@ static const char *credential_read(struct start *start)
 
 /*
  * Whether the two programs keep their process alive behind `answer`, an
- * answer of kestrike_start other than KESTRIKE_OK. A contained start and a
- * panic are the answers for which the header's table "When the process may
- * end" reads "stays alive".
+ * answer of kestrike_start other than KESTRIKE_OK. A contained start, a
+ * panic and a number that the header's table "When the process may end"
+ * does not name are the answers for which that table reads "stays alive":
+ * the table names the five numbers from KESTRIKE_OK through
+ * KESTRIKE_START_CONTAINED, each refused configuration and each refused
+ * stage.
  * The programs hold beyond that table as well, behind a stage from the
  * environment's to the port's attach, where the table reads "may end": the
  * stage's number alone shows them no proven stop of a device the
@@ -572,7 +575,13 @@ static const char *credential_read(struct start *start)
  */
 static int start_holds(int32_t answer)
 {
-	return answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED ||
+	int named = (answer >= KESTRIKE_OK && answer <= KESTRIKE_START_CONTAINED) ||
+		    (answer >= KESTRIKE_START_CONFIG_RECORD &&
+		     answer <= KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES) ||
+		    (answer >= KESTRIKE_START_STAGE_THREAD &&
+		     answer <= KESTRIKE_START_STAGE_DRIVER);
+
+	return !named || answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED ||
 	       (answer >= KESTRIKE_START_STAGE_ENVIRONMENT &&
 		answer <= KESTRIKE_START_STAGE_PORT_ATTACH);
 }

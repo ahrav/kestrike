@@ -76,6 +76,23 @@ static void stay_alive(void)
 }
 
 /*
+ * Whether `answer`, an answer of kestrike_start, is a number that the
+ * header's table "When the process may end" does not name: none of the
+ * five from KESTRIKE_OK through KESTRIKE_START_CONTAINED, no refused
+ * configuration and no refused stage. The table reads "stays alive" for
+ * such a number, so a program built against this header holds its process
+ * behind a number that a later header defines.
+ */
+static int unnamed(int32_t answer)
+{
+	return !(answer >= KESTRIKE_OK && answer <= KESTRIKE_START_CONTAINED) &&
+	       !(answer >= KESTRIKE_START_CONFIG_RECORD &&
+		 answer <= KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES) &&
+	       !(answer >= KESTRIKE_START_STAGE_THREAD &&
+		 answer <= KESTRIKE_START_STAGE_DRIVER);
+}
+
+/*
  * One get through `handle`: a deadline as an instant on the runtime's
  * clock, the get, its completion and the completion's release. It prints
  * the get's outcome, or the call that did not answer, and returns whether
@@ -252,6 +269,9 @@ int main(void)
 	 */
 	if (answer == KESTRIKE_START_CONTAINED || answer == KESTRIKE_PANICKED)
 		stay_alive();
+	/* A number that the header's table does not name reads "stays alive" there. */
+	if (unnamed(answer))
+		stay_alive();
 	printf("start %" PRId32 " %d\n", answer, KESTRIKE_START_CONFIG_MAPPINGS);
 	/*
 	 * Every refusal that a first start returns lets the process end: one
@@ -274,16 +294,18 @@ int main(void)
 
 	/*
 	 * A program ends through the stop, in ordinary code, and reads the
-	 * stop's answer ahead of its exit. A stop that did not return
-	 * KESTRIKE_OK wrote no report: KESTRIKE_PANICKED, for a caught panic,
-	 * may have left the polling thread ended
-	 * with no release run, and a refused stop stopped
-	 * nothing. A stop whose report names the start's stages returned on
-	 * a containment's notice and read no release. The process stays
-	 * alive behind each, with no line written
-	 * ahead of the hold. Every other stop that returned KESTRIKE_OK left
-	 * the network function stopped, whatever else its report holds, and
-	 * the process may end.
+	 * stop's answer ahead of its exit. KESTRIKE_OK alone says that the
+	 * stop read its release: the network function is stopped, whatever
+	 * else the report holds, and the process may end. Every other
+	 * answer keeps the process alive, with no line written ahead of
+	 * the hold: KESTRIKE_STOP_CONTAINED, for a stop that returned on a
+	 * containment's notice and read no release, which wrote its
+	 * report; KESTRIKE_PANICKED, for a caught panic, which may have
+	 * left the polling thread ended with no release run; and a refused
+	 * stop, which stopped nothing. The report's `stages_present` says
+	 * of a contained stop what its number says, and the program reads
+	 * it as well: a report that names the start's stages holds the
+	 * process beside any number.
 	 */
 	answer = kestrike_stop(result.runtime, &report);
 	if (answer != KESTRIKE_OK || report.stages_present == KESTRIKE_PRESENT)

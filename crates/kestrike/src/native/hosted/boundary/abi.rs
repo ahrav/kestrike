@@ -15,7 +15,7 @@ use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, Session
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
@@ -26,6 +26,8 @@ pub const PANICKED: i32 = 2;
 pub const START_STARTED: i32 = 3;
 /// A start the hosted client returned as contained: the one start error whose call writes its out-parameter, the stages the start holds and no runtime's token. The process is to stay alive until the host or the device is confirmed contained from outside.
 pub const START_CONTAINED: i32 = 4;
+/// A stop that returned on a containment's notice and read no release: beside a contained start the one answer other than [`OK`] whose call writes its out-parameter, the report with the containment's outcome, no release stage and the stages the start completed. The process is to stay alive until the host or the device is confirmed contained from outside. [`OK`] from a stop therefore says that the stop read its release and the process may end.
+pub const STOP_CONTAINED: i32 = 5;
 /// A start whose configuration record's head words differ from the library's own size and version: the configuration's start error, under a number no field of the handle's configuration holds.
 pub const START_CONFIG_RECORD: i32 = 100;
 /// A start whose count of entries is refused: by the handle's checks of `entries`, or by the boundary where it could not reserve its own places for that many entries. The two share the number, and neither spent the process's start.
@@ -172,7 +174,7 @@ pub struct StartResult {
     pub held: [u32; STAGES],
 }
 
-/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`. `stages_present` reads present where the stop returned on a containment's notice, with no release read: `stages_count` numbers of the bring-up's stages the start completed stand in the first places of `stages`, each of which counts as held, and the process is to stay alive. Nothing is held only where both presence members read absent.
+/// What a stop left: `kestrike_stop_report`. `outcome` is the stop's outcome, under `outcome_present`, which reads present in every report: the stop's number behind the port's proven stop, the one the stop gave each request that had no terminal, but for a put that still waited in its entry, which ends as not started; and the containment's number where the release shows no proven stop, where the stop contained the runtime and those requests ended contained. `held` is the release stage the release is held at, under `held_present`. `stages_present` reads present where the stop returned on a containment's notice, with no release read, which is the stop that returns [`STOP_CONTAINED`]: `stages_count` numbers of the bring-up's stages the start completed stand in the first places of `stages`, each of which counts as held, and the process is to stay alive. Nothing is held only where both presence members read absent.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StopReport {

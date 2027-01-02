@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO PANIC CROSSES: an exported item's body is one call of [`guarded`], which catches a panic of the call it runs and returns the type's own value for it, so no unwind reaches a C frame.
-//! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answered`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it, but for one: a contained start, which writes what it holds beside its own number. The rows of [`counters_peers`] are the one write beside it: that call writes them behind its last check, where nothing can refuse it any more, and `answer` then writes its count.
+//! - A REFUSAL WRITES NOTHING: every out-parameter is written by [`answered`] alone, once, behind every check and every call of the handle, so a call that returns anything but [`OK`] has written no byte through it, but for two: a contained start, which writes what it holds beside its own number, and a stop that returned on a containment's notice, which writes its report beside its own. The rows of [`counters_peers`] are the one write beside it: that call writes them behind its last check, where nothing can refuse it any more, and `answer` then writes its count.
 //! - THE HEAD WORDS ARE READ FIRST AND ALONE: a start reads the record's size and then its version, and nothing else of the record, until both are the library's own, and it compares them ahead of every other refusal but one, a record pointer that cannot hold the two words. A start refused there has read no other byte, formed no reference to the record, called no start of the handle and written nothing, and it spends no start of the process.
 //! - THE PLACES STAND AHEAD OF THE NATIVE BRING-UP: a start prepares the places of its runtime's loans and kept completions, and the room of its slot, behind the hosted start's checks and its one reservation and ahead of the completion table, the polling thread and every stage, in the call that holds the reservation. A preparation the allocator refuses returns the number of `entries` with nothing written and nothing kept, and gives the reservation back: no port was started and the process's start is unspent.
 //! - A C HOST READS WHY ITS ENVIRONMENT DID NOT START: a start that ends with its environment's stage not completed echoes the log that stage kept to the stream the native libraries log to and waits that destination's one bounded wait behind it, on the polling thread and ahead of the call's return ([`Refused`]). A start whose environment's stage completed echoes nothing.
@@ -13,7 +13,7 @@ use super::super::runtime::{HeldStart, Observer, Rig, launched, native, start_re
 use super::super::{Config, Counters, PeerRow, Runtime, StartError, StopReport};
 use super::abi::{
     self, ABSENT, OK, PANICKED, PRESENT, REFUSED, STAGES, START_CONFIG_ENTRIES,
-    START_CONFIG_RECORD, START_CONTAINED,
+    START_CONFIG_RECORD, START_CONTAINED, STOP_CONTAINED,
 };
 use super::{checks, configuration, tables};
 use crate::net::ownership::{Shard, Tenure};
@@ -201,11 +201,11 @@ fn unstarted(error: StartError) -> Result<(abi::StartResult, i32), i32> {
     Ok((result, START_CONTAINED))
 }
 
-/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, or on the notice of a containment, with no release, in three cases: where the supervisor is asked to contain, behind an unproven stop of the port, where a step of the release passed the teardown watchdog's deadline or where a recovery of the port in place passed its own; where the polling thread parks for a network function in reach; and where a turn of the request driver unwound, while the stop waits or ahead of it, and the polling thread contained the runtime with no supervisor asked. A stop that returned on such a notice read no release: its report holds the containment's outcome, no release stage and, present, the stages the start completed, each of which counts as held; the token is spent, and the process is to stay alive until the host or the device is confirmed contained from outside. A stop that read its release writes those stages absent, and says what it left in the rest of the report alone: admission is closed; the requests that had no terminal were given the report's outcome, the stop's behind the port's proven stop and the containment's where the release shows none, which the stop then contained the runtime for; and what the process still holds follows the held stage, whether or not a handle was asked.
+/// Stops the runtime `runtime` names, which spends the token, and writes what the stop left through `report`. The stop runs with the tables' lock released, and returns as [`Runtime::stop`] does: behind the release, or on the notice of a containment, with no release, in three cases: where the supervisor is asked to contain, behind an unproven stop of the port, where a step of the release passed the teardown watchdog's deadline or where a recovery of the port in place passed its own; where the polling thread parks for a network function in reach; and where a turn of the request driver unwound, while the stop waits or ahead of it, and the polling thread contained the runtime with no supervisor asked. A stop that returned on such a notice read no release: it returns [`STOP_CONTAINED`], and its report holds the containment's outcome, no release stage and, present, the stages the start completed, each of which counts as held; the token is spent, and the process is to stay alive until the host or the device is confirmed contained from outside. A stop that read its release returns [`OK`], so [`OK`] from a stop says that the network function is stopped and the process may end; it writes those stages absent, and says what it left in the rest of the report alone: admission is closed; the requests that had no terminal were given the report's outcome, the stop's behind the port's proven stop and the containment's where the release shows none, which the stop then contained the runtime for; and what the process still holds follows the held stage, whether or not a handle was asked.
 ///
 /// The token is spent ahead of the hosted stop, which is what closes admission, so a second stop is refused without a wait. A refused stop therefore does not show that admission has closed: only the stop that returned its report shows it, and a request admitted between the two reaches its one terminal by that stop.
 ///
-/// Returns [`OK`], or [`REFUSED`] for a null or misplaced `report` and for a token that names no runtime, a stopped one among them.
+/// Returns [`OK`] behind a release that was read, [`STOP_CONTAINED`] on a containment's notice, each with the report written, or [`REFUSED`] for a null or misplaced `report` and for a token that names no runtime, a stopped one among them.
 ///
 /// # Safety
 ///
@@ -227,7 +227,7 @@ pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> 
             false => (0, [0; STAGES]),
         };
         let held = release.and_then(Result::err).map(|held| held.stage);
-        Ok(abi::StopReport {
+        let report = abi::StopReport {
             outcome_present: PRESENT,
             held_present: abi::presence(held.is_some()),
             held: held.map_or(0, abi::release_stage),
@@ -235,10 +235,12 @@ pub unsafe fn stop(runtime: abi::RuntimeToken, report: *mut abi::StopReport) -> 
             stages_count,
             stages,
             outcome: abi::outcome(outcome),
-        })
+        };
+        // A NUMBER OF ITS OWN FOR A STOP ON THE NOTICE: the number alone tells a caller whether its process may end, so a caller that reads no member of the report is right.
+        Ok((report, if noticed { STOP_CONTAINED } else { OK }))
     };
     // SAFETY: the caller's contract.
-    unsafe { answer(report, stopped) }
+    unsafe { answered(report, stopped) }
 }
 
 /// Writes the token of the handle of the runtime `runtime` names through `handle`.
