@@ -913,9 +913,9 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2 with its one sentence ahead of the usage line and prints nothing on standard output. Each line has a state directory and a mappings' directory of its own, the two apart, so a start that got past its words would lay its lock in each. The state directory holds the records an earlier start left there, the ready record as a `serve` publishes it, every pair to its last stage's time, and the end record; behind the run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise.
+/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2, prints nothing on standard output and writes its one sentence and the usage behind it: the usage's first words, a later clause of it, which says where the `--pool` words are judged, and its last line, by that line's first words and its last. Each line has a state directory and a mappings' directory of its own, the two apart, so a start that got past its words would lay its lock in each. The state directory holds the records an earlier start left there, the ready record as a `serve` publishes it, every pair to its last stage's time, and the end record; behind the run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise.
 ///
-/// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; and a program that holds its `--pool` words to the arena's validator inside its start alone, or at its words for `serve` alone, which takes its locks and removes the earlier start's records ahead of its end at 1.
+/// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; a program that holds its `--pool` words to the arena's validator inside its start alone, or at its words for `serve` alone, which takes its locks and removes the earlier start's records ahead of its end at 1; and a program that writes a part of the usage behind its sentence.
 #[test]
 fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directory_as_it_stood() {
     fn page_unvalued(mut line: Vec<&OsStr>) -> Vec<&OsStr> {
@@ -960,6 +960,12 @@ fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directo
             misaligned,
         ),
     ];
+    // The usage behind the sentence: a later clause of it, and the first and the last words of its last line.
+    let judged = "; the arena's validator judges the --pool words where they are read, and a start whose pools it refuses ends at 2 with this usage, as for any value a word does not take; ";
+    let last = (
+        "       --state and --mappings take absolute paths that read no entry of a proc file system, ",
+        "; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command",
+    );
     let mut faults = Vec::new();
     for (row, step, changed, sentence) in rows {
         let dir = scratch("named");
@@ -982,12 +988,18 @@ fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directo
         let output = client(&changed(start(step, &state, &mappings)));
         let stderr = String::from_utf8_lossy(&output.stderr);
         let opens = format!("kestrike-client: {sentence}\nusage: kestrike-client serve|start-fail");
+        let closes = stderr.lines().last().unwrap_or_default();
+        let whole = stderr.starts_with(&opens)
+            && stderr.contains(judged)
+            && stderr.ends_with('\n')
+            && closes.starts_with(last.0)
+            && closes.ends_with(last.1);
         let (status, left, beside) = (output.status.code(), entries(&state), entries(&bound));
         let untouched = left == ["end", "ready"] && beside.is_empty() && files(&state) == stood;
         let silent = output.stdout.is_empty();
-        if status != Some(2) || !stderr.starts_with(&opens) || !silent || !untouched {
+        if status != Some(2) || !whole || !silent || !untouched {
             faults.push(format!(
-                "{row}: status {status:?}, the state directory's entries {left:?}, the mappings' directory's entries {beside:?}, the records as they stood: {untouched}, no standard output: {silent}, and the error stream reads: {stderr}"
+                "{row}: status {status:?}, the state directory's entries {left:?}, the mappings' directory's entries {beside:?}, the records as they stood: {untouched}, no standard output: {silent}, the sentence and the usage whole: {whole}, and the error stream reads: {stderr}"
             ));
         }
         let _ = fs::remove_dir_all(&dir);
