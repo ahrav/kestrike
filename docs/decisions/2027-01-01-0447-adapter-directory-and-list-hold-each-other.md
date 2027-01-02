@@ -3,10 +3,13 @@
 The case `the_adapter_s_directory_and_the_list_name_the_same_measuring_files` of
 `crates/kestrike-tools/tests/listed_inputs.rs` holds the directory of the hosted adapter,
 `crates/kestrike/benches/end_to_end/`, and the rows below that directory under `inputs` of
-`verification/measurement/targets/workload-io2-served.json` to each other, in the checkout it runs
-in. It reads the list through the workload reader and compares paths. It compares no row's digest
-with its file; the tool `workload-inputs` does that. The case takes its lines from one function,
-`adapter_refusals`, which gives the lines of the comparison and, behind them, those of the floor.
+`verification/measurement/targets/workload-io2-served.json` to each other, below one top: that of
+the checkout it runs in, by the text of the tools crate's path. It passes only where the directory,
+the list and the manifest below that top agree. It reads the list through the workload reader and
+compares paths. It reads no record of a build and holds no row's digest against its file; the tool
+`workload-inputs` does the second. The case takes its lines from one function, `adapter_refusals`,
+which walks the directory once and gives the lines of the comparison and, behind them, those of
+the floor.
 
 ## What the case holds
 
@@ -23,28 +26,37 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
   root gets the floor's line as well, as a root that is no regular file. The cases plant a
   symbolic link with a row onto a regular file with a row, a second link with a row onto a file
   with none, a link with no row, one under a test file's name, one to a directory and one whose
-  target does not stand, and a Unix socket and a FIFO, each under a test file's name with no
-  row. The case reads an entry's kind as the directory gives it and does not walk a linked
-  directory. The helper gives such an entry its refusal and opens nothing through it. The
-  comparison takes the reader of a listed file's text as an argument and takes a file's text
-  from it alone: the checkout's case hands it the plain read of a file, and the link's case a
-  reader that holds the texts of its two regular files with a row itself, opens nothing, notes
-  each path that it is asked for and ends the case where it is asked for another path. Across
-  the calls of the link's case the notes are those two files and no link, whichever file a
-  link names. Reason: a row that names a link would pass as the file that the link names, and
-  the tool `workload-inputs` refuses such a row, so the case and the tool agree; a helper that
-  admits a listed link where its target has a row as well would pass the first link; an entry
-  of another kind under a test file's name would pass with no row; a read through a link that
-  is made and thrown away changes no line, and the note names it for each link, on each
-  platform; and a reader that opens nothing is held by no FIFO and no socket.
+  target does not stand, and a Unix socket under a test file's name with no row. The socket
+  stands for each entry that is neither a file, a directory nor a link, and no case plants a
+  FIFO: an open of a FIFO can hold a case with no bound, where an open of a socket ends at once.
+  The case reads an entry's kind as the directory gives it and does not walk a linked
+  directory. The comparison gives such an entry its refusal and asks its reader for no such
+  entry. The comparison takes the reader of a listed file's text as an argument and takes a
+  file's text from it alone: the checkout's case hands it the plain read of a file, and the
+  link's case a reader that holds the texts of its two regular files with a row itself, opens
+  nothing, notes each path that it is asked for and ends the case where it is asked for another
+  path. Across the calls of the link's case the notes are those two files and no link,
+  whichever file a link names. Reason: a row that names a link would pass as the file that the
+  link names, and the tool `workload-inputs` refuses such a row, so the case and the tool
+  agree; a helper that admits a listed link where its target has a row as well would pass the
+  first link; an entry of another kind under a test file's name would pass with no row; a read
+  of a link through the reader that is made and thrown away changes no line, and the note
+  names it for each link; and a reader that opens nothing is held by no entry whose open does
+  not end.
 - Ahead of its walk the case looks at each directory on the way from the tree's top down to the
   adapter's directory, that one among them, through no link. Where one of them is a link or no
-  directory, the comparison refuses the tree by that path's own name, in one line, and nothing
-  below the path is read: no entry, no file's text and, by the floor, no manifest, which stands
-  below two of those paths. The floor gives such a tree no line of its own. The top of the tree
-  is the caller's and is not looked at. Reason: a walk that opens the directory by its name
-  follows a link at that place or above it, and holds the list to the files of another
-  directory with nothing to tell of it.
+  directory, or cannot be looked at, the function that the checkout's case calls refuses the
+  tree by that path's own name, in one line, and reads nothing more: no entry, no file's text
+  and no manifest, which stands below two of those paths. The line tells the two causes apart.
+  A path that is a link or no directory, a plain file among them, gets one sentence. A path
+  that the system does not let the case look at, one that does not stand among them, gets
+  another, with the system's error behind the path's name. The top of the tree is the text of
+  the tools crate's path without its last two names: no name of it is resolved, and the top
+  itself is not looked at. Reason: a walk that opens the directory by its name follows a link
+  at that place or above it, and holds the list to the files of another directory with nothing
+  to tell of it; a top that the system resolves from the crate's directory and `../..` is the
+  top of a second checkout where `crates` is a link into it; and a look that fails tells
+  nothing of the tree, so it is no pass.
 - The floor: the file that `crates/kestrike/Cargo.toml` names as the root of the end-to-end
   program, by the `path` of its `bin` table named `kestrike-end-to-end`, is a regular file under
   the directory and has a row. The table is taken by its name, ahead of another `bin` table or
@@ -57,15 +69,22 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
   read that takes the first table of the name chooses between two roots where the manifest does
   not.
 - The checkout's case calls `adapter_refusals` and neither the comparison nor the floor by
-  itself. A planted tree of test files alone is held to the floor's two lines through that
-  function, and a planted tree with a list that is not empty to the comparison's line and,
-  behind it, the floor's two. An empty directory under a list of one row outside it is held
-  through it to the floor's two lines, and a root with its row beside a file with no row to the
+  itself. That function walks the directory once and hands the entries of the walk to both;
+  neither of the two walks. A planted tree of test files alone is held to the floor's two lines
+  through that function, and a planted tree with a list that is not empty to the comparison's
+  line and, behind it, the floor's two. An empty directory under a list of one row outside it
+  is held through it to the floor's two lines, and a root with its row beside a file with no
+  row to the
   comparison's one line. Reason: a case that joins the two by itself can lose the floor with no
   case failing, and a joining function that is held under an empty list alone can lose the
   comparison, or ask the floor under no other list, with no case failing. One that is held where
   the comparison refuses or the list is empty, and nowhere else, can return once the comparison
-  passes under a list of other rows.
+  passes under a list of other rows. A root that stands under a test file's name with no row is
+  held through the function to the floor's one line on the row: a join that hands the floor the
+  standing files in the place of the list finds the root among them. A tree whose reader moves
+  a directory of the way down aside, behind the walk, is held through it to the floor's two
+  lines: a floor that walks by itself can read another tree than the comparison read, and one
+  that takes a walk that failed for a floor that passed gives no line where it judged nothing.
 
 ## What counts as a test file
 
@@ -127,9 +146,16 @@ The two differ in seven places:
 
 ## Limits
 
-The case holds the directory of a tree to the list of that tree, and the root to the manifest of
-that tree: the directory, the list and the manifest come from one tree, and the case reads no
-build and no digest. It takes a row as one below the directory where the row's path opens with
+The case passes only where the adapter's directory, the workload list and the manifest below one
+top agree, and it takes each by its name below that top. Three things are assumed and not looked
+at. The workload file and the manifest are regular files of that tree: where the name of one of
+them is a link, the case reads through it with nothing to tell of it. The directories that hold
+the workload file are that tree's own: the case looks at the way down to the adapter's directory
+and at no directory above the list. The tree stands still while the case runs: an entry that is
+replaced between the look at it and the read of it is not covered. An entry of the directory has a
+name in UTF-8, and another name ends the case in a panic. The case reads no record of a build and
+holds no row's digest against its file. It takes a row as one below the directory where the row's
+path opens with
 the directory's path and a `/`, as written, and reads no other spelling: the tool
 `workload-inputs` refuses a row whose path holds an empty part, `.` or `..`. The floor holds the
 root in one spelling as well: it joins the `path` of the manifest's table, as written, to the
@@ -143,26 +169,33 @@ of that build. It takes the root from the one `bin` table of the program's name,
 `path`, and its read ends in a panic on a manifest that carries the name in no table, in more
 than one, or in one that states no `path`.
 
-The case looks at the directories on the way down to the adapter's directory and then reads, and
-the tree stands still under it: an entry that is replaced between the look at it and the read of
-it is not covered. The notes of the link's case are the paths that the comparison asks its reader
-for. The listing of a directory and the floor's read of the manifest do not pass through the
-reader and are not noted. The socket of the link's case is refused on every target that compiles
-the case's file, which is compiled on Linux. The FIFO is made by the module of the measuring
-tools' cases, so the block of the link's case on it is built where that module is built, on
-64-bit Linux for x86-64 and aarch64. On another Linux target that block is not built, and
-nothing says so.
+The notes of the link's case are the paths that the comparison asks its reader
+for, and the case holds no open. The listing of a directory and the floor's read of the manifest
+do not pass through the reader and are not noted. A helper that opens a listed link by a read of
+its own and throws the text away gives the same lines and the same notes, and no case turns it
+away. The socket of the link's case is refused on every target that compiles the case's file,
+which is compiled on Linux. A walk that knows a socket and no other entry that is neither a file,
+a directory nor a link, a FIFO among them, is not held: no case plants such an entry beside the
+socket.
 
 The cases of that file that plant a tree hold each rule to a wrong form:
 
-- `a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_target_is_not_read`
+- `a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader_is_asked_for_it`
   the walk that takes every entry that is no directory as a file, the helper that admits a
   listed link where its target has a row as well, the walk that turns links alone away, the
-  walk that takes a socket for a regular file, and the helper that reads a listed link and
-  throws the text away;
+  walk that takes a socket for a regular file, and the helper that reads a listed link through
+  its reader and throws the text away;
 - `a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_and_not_followed`
   the walk that opens the adapter's directory by its name and follows a link there or above it,
-  and the helper that gives the link's line and reads on below it;
+  the helper that gives the link's line and reads on below it, the function that reads the
+  manifest ahead of the walk's answer, and the walk that turns links alone away, over a plain
+  file on the way down;
+- `the_top_is_the_text_of_the_tools_crate_s_path_where_crates_is_a_link_into_a_second_tree`
+  the top that the system resolves from the tools crate's directory and `../..`;
+- `the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error`
+  the floor that walks again and takes a look that fails for a floor that passed, the walk
+  that gives a place that does not stand the words of a link, and the function that reads the
+  manifest ahead of the walk's answer;
 - `a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names`
   the comparison with no floor, in the two helpers and in the function that the checkout's case
   calls;
@@ -179,17 +212,22 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   that normalizes one side of its comparison alone, and the floor that takes any entry at the
   root's path;
 - `the_floor_asks_for_the_row_of_a_root_that_stands_as_a_regular_file` the floor that is content
-  once it has found a regular root; the root stands under a test file's name, which the
-  comparison leaves alone with no row;
+  once it has found a regular root, and the join that hands the floor the standing files in the
+  place of the list; the root stands under a test file's name, which the comparison leaves
+  alone with no row;
 - `a_manifest_with_no_bin_table_of_the_program_s_name_and_a_path_ends_the_floor_s_read` the read
-  that takes another table's file, or none, for the root;
+  that takes another table's file, or none, for the root, and the read that counts the tables
+  of the name that state a `path`;
 - `a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_read` the read that
-  takes a table where the program's name opens the table's name, and the read that asks for a
+  takes a table where the program's name opens the table's name, the read that asks for a
   `path` where the named table stands and takes another table's file where no table carries the
-  name;
+  name, and the read that counts every `bin` table;
 - `a_manifest_with_two_bin_tables_of_the_program_s_name_ends_the_floor_s_read` the read that
   takes the root from the first table of the name, and the read that counts the tables of the
   name that state a `path`;
+- `a_manifest_with_two_bin_tables_of_the_program_s_name_and_two_good_paths_ends_the_floor_s_read`
+  the read that turns away a table of the name with no `path` and otherwise takes the first
+  table of the name, or the last;
 - `a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused`
   a matcher that takes the directory's name with no `/` behind it, or a standing file's name for
   each row that it opens;
