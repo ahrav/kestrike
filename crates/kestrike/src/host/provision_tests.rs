@@ -2217,7 +2217,11 @@ fn a_component_that_is_not_found_ends_the_walk_only_as_the_last_one_left() {
 /// device lock directory, a key file named `budgets.7`, `budgets.7.held` or `budgets.7.checks` there is
 /// refused in the refusal's own words, and so is a configuration that stands under the first. A key file
 /// named `budgets.x`, `budgets.07` or `budgets.lock` there, none of which the scan takes for an entry, is
-/// admitted, and so is one under each of the three refused names in another directory. An admission with
+/// admitted, and so is one under each of the three refused names in another directory. NOT KEPT on the
+/// input that
+/// `host::provision::tests::a_file_of_a_configuration_in_the_device_lock_directory_is_refused_under_every_name`
+/// plays: a key file under those three names there is refused by the directory, in other words than
+/// this refusal's, and that case holds them. An admission with
 /// no rule for that directory admits all three names there, and one that refused the spelling wherever it
 /// stood would refuse them in the other directory as well.
 #[test]
@@ -2256,9 +2260,6 @@ fn a_name_of_the_budget_table_is_refused_for_a_configuration_s_files_in_the_devi
         let keys = line("the principal key file");
         assert_eq!(with_keys(locks.join(name)), keys, "{name}");
         assert_eq!(with_keys(rig.files.path(name)), None, "{name} elsewhere");
-    }
-    for name in ["budgets.x", "budgets.07", "budgets.lock"] {
-        assert_eq!(with_keys(locks.join(name)), None, "{name}");
     }
     let conf = locks.join("budgets.7");
     let mut options = fs::OpenOptions::new();
@@ -3369,4 +3370,225 @@ pub(crate) fn reset(config: &Config, files: &Path, host: &Host, lock: &mut Owner
     let provision = provision.unwrap_or_else(|refused| panic!("the places: {refused}"));
     let removed = provision.reset(lock);
     removed.unwrap_or_else(|refused| panic!("reset: {refused}"));
+}
+
+/// The refusal of a path that names or runs through `entry`, an entry of the device lock directory, for
+/// the file the refusal names as `place`, which an operator moves by changing `line`.
+fn in_the_locks((place, line): (&str, &str), entry: &Path) -> Option<String> {
+    Some(format!(
+        "the path of {place} names or runs through {}, an entry of the device lock directory: that \
+         directory is the binder's and the owners' and does not outlast a boot, so no file of a \
+         configuration stands in it and no path of one runs through it; change {line} to a path outside \
+         that directory",
+        entry.display()
+    ))
+}
+
+/// The key file as a refusal names it, and the line an operator changes to move it.
+const KEYS: (&str, &str) = ("the principal key file", "the configuration's `keys` line");
+/// The configuration as a refusal names it, and what an operator changes to move it.
+const CONFIGURATION: (&str, &str) = (
+    "the configuration",
+    "the path behind `--config`, with the file moved there",
+);
+
+/// PLACES-BEFORE-LOCK: no file of a configuration stands in the host's device lock directory, under whatever
+/// name. The scan of the owners' budget table unlinks an entry by the spelling the directory lists, so in
+/// a directory that takes two spellings of a name as one a file under a name the table's rule does not
+/// take goes with a scan all the same, and the directory does not outlast a boot. Over a host whose root
+/// holds a device lock directory, a key file named `principals.1`, `budgets.x`, `budgets.07` or
+/// `budgets.lock` there, none of which the scan takes for an entry, is refused in the refusal's own words,
+/// and so is a configuration that stands there; each is admitted under the same name in another directory.
+/// An admission that held the directory to the table's rule of names alone admits all four there.
+#[test]
+fn a_file_of_a_configuration_in_the_device_lock_directory_is_refused_under_every_name() {
+    let rig = Rig::new();
+    let root = Scratch::new("provision-locks-every-name");
+    let host = Host {
+        root: root.path(""),
+        ..Host::system()
+    };
+    let locks = root.path("run/kestrike-bind");
+    let mut private = fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&locks).unwrap();
+    // A refusal names the entry by the path the walk resolved.
+    let locks = fs::canonicalize(&locks).unwrap();
+    let own = rig.files.path("principals.1");
+    let (path, config) = rig.configured("owner.conf", &own, &[]);
+    let refused = |path: &Path, config: &Config| {
+        let refused = Provision::admitted(path, config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        refused(&path, &config)
+    };
+    for name in ["principals.1", "budgets.x", "budgets.07", "budgets.lock"] {
+        let keys = locks.join(name);
+        assert_eq!(with_keys(keys.clone()), in_the_locks(KEYS, &keys), "{name}");
+        assert_eq!(with_keys(rig.files.path(name)), None, "{name} elsewhere");
+    }
+    let conf = locks.join("owner.conf");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = options.open(&conf).unwrap();
+    io::Write::write_all(&mut file, rig.text(&own, &[]).as_bytes()).unwrap();
+    let loaded = Config::load(&conf).expect("the loader accepts the configuration there");
+    assert_eq!(refused(&conf, &loaded), in_the_locks(CONFIGURATION, &conf));
+}
+
+/// PLACES-BEFORE-LOCK: no path of a configuration runs through the host's device lock directory. A link
+/// there under a name of a file beside a budget entry names a private directory, and the key path runs
+/// through the link: the admission refuses the path at the link, and so it does through a link under a
+/// name the table's rule does not take and through a directory of that directory. The same key file by
+/// its own directory's path is admitted. The premise of the refusal is read last: the reading of the
+/// owners' table unlinks the first link, whose budget entry does not stand, so a path admitted through it
+/// names no file from the next start's scan on, while the target keeps its bytes. An admission that
+/// walked the path for the state directory's and the store's entries alone admits all three.
+#[test]
+fn a_key_path_through_the_device_lock_directory_is_refused_and_the_table_s_scan_unlinks_a_link_there()
+ {
+    let rig = Rig::new();
+    let root = Scratch::new("provision-locks-through");
+    let host = Host {
+        root: root.path(""),
+        ..Host::system()
+    };
+    let locks = root.path("run/kestrike-bind");
+    let mut private = fs::DirBuilder::new();
+    private.recursive(true).mode(0o700).create(&locks).unwrap();
+    // A refusal names the entry by the path the walk resolved.
+    let locks = fs::canonicalize(&locks).unwrap();
+    let apart = rig.files.path("apart");
+    fs::DirBuilder::new().mode(0o700).create(&apart).unwrap();
+    let kept = rig.files.file("apart/principals.1", b"7=00\n", 0o600);
+    let (path, config) = rig.configured("owner.conf", &kept, &[]);
+    let with_keys = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        let refused = Provision::admitted(&path, &config, &host).err();
+        refused.map(|refused| refused.to_string())
+    };
+    assert_eq!(with_keys(kept.clone()), None, "by its own directory");
+    for name in ["budgets.7.held", "keys"] {
+        let link = locks.join(name);
+        symlink(&apart, &link).unwrap();
+        assert_eq!(
+            with_keys(link.join("principals.1")),
+            in_the_locks(KEYS, &link),
+            "through the link {name}"
+        );
+    }
+    let below = locks.join("below");
+    fs::DirBuilder::new().mode(0o700).create(&below).unwrap();
+    assert_eq!(
+        with_keys(below.join("principals.1")),
+        in_the_locks(KEYS, &below),
+        "through a directory of the device lock directory"
+    );
+    crate::bind::OwnerBudgets::counted(&locks).expect("the reading of the owners' table");
+    let stands = |name: &str| fs::symlink_metadata(locks.join(name)).is_ok();
+    assert!(
+        !stands("budgets.7.held"),
+        "premise: the table's scan unlinks a link under the name of a file beside no entry"
+    );
+    assert!(
+        stands("keys"),
+        "the scan leaves a name its rule does not take"
+    );
+    assert_eq!(
+        fs::read(&kept).unwrap(),
+        b"7=00\n",
+        "the target keeps its bytes"
+    );
+}
+
+/// PLACES-BEFORE-LOCK: the admission opens the key path as a start's loader will, by its whole spelling
+/// with no final link followed (`host::config::read`). A spelling whose directory a path call still takes
+/// and whose whole length no path call takes names a key file that no start can open: the admission refuses
+/// it with the open's error, where the directory's spelling ends in the directory's own name and where it
+/// ends in a short link to it, with nothing written and no lock taken, and the loader refuses the same
+/// spelling as an open that failed. A spelling one byte shorter, the longest a path call takes, is
+/// admitted. An admission that opened the key file's directory by its spelling and looked the name up
+/// through that descriptor admits the longer one, and `init` writes a key file that every start refuses.
+#[test]
+fn a_key_path_whose_whole_spelling_the_loader_cannot_open_is_refused_ahead_of_the_lock() {
+    use std::os::unix::ffi::OsStringExt;
+    let rig = Rig::new();
+    let (path, config) = rig.configured("owner.conf", &rig.files.path("principals.1"), &[]);
+    let above = rig.files.path("above");
+    fs::DirBuilder::new().mode(0o700).create(&above).unwrap();
+    symlink(&above, rig.files.path("l")).unwrap();
+    rig.files.file("above/principals.1", b"7=00\n", 0o600);
+    // The files directory, separators and the last component of the key file's directory, then the key
+    // file's name: the whole spelling holds `length` bytes.
+    let spelled = |last: &str, length: usize| {
+        let (head, tail) = (
+            rig.files.path("").into_os_string().into_vec(),
+            "/principals.1",
+        );
+        let head = head.strip_suffix(b"/").unwrap_or(&head).to_vec();
+        let separators = length - head.len() - last.len() - tail.len();
+        let mut spelled = head;
+        spelled.extend(std::iter::repeat_n(b'/', separators));
+        spelled.extend_from_slice(last.as_bytes());
+        spelled.extend_from_slice(tail.as_bytes());
+        assert_eq!(spelled.len(), length);
+        PathBuf::from(OsString::from_vec(spelled))
+    };
+    let limit = libc::PATH_MAX as usize;
+    let admitted = |keys: PathBuf| {
+        let config = Config {
+            keys,
+            ..config.clone()
+        };
+        let refused = Provision::admitted(&path, &config, &Host::system()).err();
+        refused.map(|refused| refused.to_string())
+    };
+    let before = (rig.entries(), listed(&above));
+    let too_long = io::Error::from_raw_os_error(libc::ENAMETOOLONG).to_string();
+    for last in ["above", "l"] {
+        let keys = spelled(last, limit);
+        let directory = keys.parent().unwrap();
+        assert!(
+            fs::metadata(directory).is_ok_and(|above| above.is_dir()),
+            "{last}: premise: a path call takes the spelling of the key file's directory"
+        );
+        assert_eq!(
+            fs::symlink_metadata(&keys)
+                .map(drop)
+                .map_err(|error| error.raw_os_error()),
+            Err(Some(libc::ENAMETOOLONG)),
+            "{last}: premise: no path call takes the whole spelling"
+        );
+        assert!(
+            matches!(
+                crate::host::config::read(&keys),
+                Err(crate::host::config::FileError::Open)
+            ),
+            "{last}: premise: the loader's open of the whole spelling fails"
+        );
+        assert_eq!(
+            admitted(keys),
+            Some(format!(
+                "the path of the principal key file does not open as a start's loader opens it \
+                 ({too_long}), so no start reads a file under it; change the configuration's `keys` \
+                 line to a path that opens"
+            )),
+            "{last}"
+        );
+        assert_eq!(
+            admitted(spelled(last, limit - 1)),
+            None,
+            "{last}: one byte shorter"
+        );
+    }
+    let behind = (rig.entries(), listed(&above));
+    assert_eq!(behind, before, "a refusal writes nothing");
+    assert!(!fs::exists(rig.state.path("bind.lock")).unwrap(), "no lock");
 }

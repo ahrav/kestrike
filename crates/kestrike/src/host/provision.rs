@@ -21,12 +21,16 @@
 //!   owner's, since a file under it would tell its own directory as a state directory; in the host's
 //!   device lock directory, a name that the owners' budget table takes for an entry or for a file beside
 //!   one (`OwnerBudgets::scans` of the bind module, the table's own rule of names), since a start's scan
-//!   of the table unlinks such an entry once it reads its owner as ended; one that stands
+//!   of the table unlinks such an entry once it reads its owner as ended; in that directory every other name
+//!   as well, and a path that names a file through an entry of it, a link or a directory
+//!   ([`Unplaced::Locks`]), since the scan unlinks an entry by the spelling the directory lists and the
+//!   directory does not outlast a boot; one that stands
 //!   at or below the store directory, whose every regular file a
 //!   reset removes, and one that reaches either file through a directory another user can write
 //!   or through a path at or below a `proc` file system, where a link names a process's own view, or whose
 //!   last component is a link, which the loader does not follow and whose target's directory no walk
-//!   judged; and a key file's name that its directory cannot hold with the staging suffix behind it, looked
+//!   judged; a `keys` path whose whole spelling a start's loader does not open, otherwise than as a name
+//!   that links nothing ([`Unplaced::Unopened`]); and a key file's name that its directory cannot hold with the staging suffix behind it, looked
 //!   up through a descriptor of that directory as the key file's write stages it: the two
 //!   paths then name one file each for the writer and for every start, and a reset removes neither, while the
 //!   paths stay as they were admitted. The places are judged once, here: the admission holds the state
@@ -239,6 +243,16 @@ impl fmt::Display for Place {
     }
 }
 
+impl Place {
+    /// What an operator changes to give the file another path: the words a refusal of the path ends with.
+    fn named_by(self) -> &'static str {
+        match self {
+            Self::Configuration => "the path behind `--config`, with the file moved there",
+            Self::Keys => "the configuration's `keys` line",
+        }
+    }
+}
+
 /// Why the provision refused a configuration, ahead of the owner lock and of any write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unplaced {
@@ -295,6 +309,15 @@ enum Unplaced {
     /// for an entry or for a file beside one (`OwnerBudgets::scans` of the bind module): a start's scan of
     /// the table unlinks such an entry once it reads its owner as ended, whatever wrote it.
     Budget(Place),
+    /// The path names this entry of the host's device lock directory, under a name that
+    /// [`Unplaced::Budget`] does not refuse, or runs through it, a link or a directory there. The directory
+    /// is the binder's and the owners': a start's scan of the owners' budget table unlinks an entry of it by
+    /// the spelling the directory lists, and the directory does not outlast a boot.
+    Locks(Place, PathBuf),
+    /// The path does not open as a start's loader opens it, by its whole spelling with no final link
+    /// followed (`host::config::read`), with the open's error: no start reads a file under it. A name
+    /// that links nothing is no such refusal: it is a file to write.
+    Unopened(Place, String),
     /// The key source refused the keys of the configuration's clients under its PUT grant.
     Keys(KeysError),
 }
@@ -347,6 +370,21 @@ impl fmt::Display for Unplaced {
                 write!(
                     f,
                     "the name of {place} in the device lock directory is one the owners' budget table takes for an entry or for a file beside one, and the table's scan removes such an entry once its owner has ended"
+                )
+            }
+            Self::Locks(place, entry) => {
+                write!(
+                    f,
+                    "the path of {place} names or runs through {}, an entry of the device lock directory: that directory is the binder's and the owners' and does not outlast a boot, so no file of a configuration stands in it and no path of one runs through it; change {} to a path outside that directory",
+                    entry.display(),
+                    place.named_by()
+                )
+            }
+            Self::Unopened(place, error) => {
+                write!(
+                    f,
+                    "the path of {place} does not open as a start's loader opens it ({error}), so no start reads a file under it; change {} to a path that opens",
+                    place.named_by()
                 )
             }
             Self::Spelling(place) => {
@@ -497,13 +535,23 @@ struct Places {
 /// An entry under a reserved name in another directory that holds the owner lock's file is returned too.
 /// An entry under a displaced name is returned as one under a staging name is, though no command removes it:
 /// the name is reserved for the record writer.
+/// An entry of the host's device lock directory is returned too, a link or a directory there, though
+/// neither command removes it: a start's scan of the owners' budget table unlinks an entry of that
+/// directory, and the directory does not outlast a boot. A device lock directory that does not stand
+/// holds no entry.
 ///
 /// # Errors
 ///
 /// The error of a look, `NotFound` for a name that links nothing with a component left behind it among
 /// them, of a link's read, of a directory's open or identity or of the look for the owner
-/// lock's file ([`locked`]), and `InvalidInput` behind forty links.
+/// lock's file ([`locked`]), the error of the read of the device lock directory's identity, other than
+/// for a directory that does not stand, and `InvalidInput` behind forty links.
 fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
+    let locks = match identity(&places.locks) {
+        Ok(locks) => Some(locks),
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
     let parts = |path: &Path| -> Vec<OsString> {
         let parts = path.components().rev();
         parts.map(|part| part.as_os_str().to_owned()).collect()
@@ -528,6 +576,7 @@ fn removed_entry(path: &Path, places: &Places) -> io::Result<Option<PathBuf>> {
             if (reserved(&part) && (within == places.state || locked(&above)?))
                 || Some(within) == places.store
                 || places.staged.as_ref().is_some_and(staged)
+                || Some(within) == locks
             {
                 return Ok(Some(next));
             }
@@ -624,15 +673,22 @@ fn placed(
     // A start's scan of the owners' budget table unlinks an entry of the device lock directory that it
     // reads as an ended owner's, under each name the table's rule takes, so a file of the configuration
     // under such a name there would go with the next start. The look at that directory is made for such
-    // a name alone. A directory that does not stand holds no file, and one whose identity cannot be read
+    // a name alone. NOT KEPT on the input that
+    // `host::provision::tests::a_file_of_a_configuration_in_the_device_lock_directory_is_refused_under_every_name`
+    // plays: the look is made for every name, and a file under a name the rule does not take is refused
+    // there as well, since the scan unlinks an entry by the spelling the directory lists and the directory
+    // does not outlast a boot. A directory that does not stand holds no file, and one whose identity cannot be read
     // refuses the place.
-    if OwnerBudgets::scans(name.as_bytes()) {
-        match identity(&places.locks) {
-            Ok(locks) if locks == within => return Err(Unplaced::Budget(place)),
-            Ok(_) => {}
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return Err(unread(&places.locks)),
+    match identity(&places.locks) {
+        Ok(locks) if locks == within => {
+            return Err(match OwnerBudgets::scans(name.as_bytes()) {
+                true => Unplaced::Budget(place),
+                false => Unplaced::Locks(place, leaf),
+            });
         }
+        Ok(_) => {}
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(unread(&places.locks)),
     }
     // An owner and its supervisor write the owner's entries in its state directory, this configuration's or
     // another one's, which the owner lock's file tells. The look for that file is made for a name its answer
@@ -672,10 +728,19 @@ fn placed(
         }
     }
     // The path as it is written is held above. Its resolution is read last, so a path that names such a
-    // place itself keeps the refusal that says which.
+    // place itself keeps the refusal that says which. The walk returns an entry of the device lock directory
+    // as it returns one the commands remove, and the directory the entry stands in tells which refusal is
+    // its own.
     match removed_entry(path, places) {
         Ok(None) => {}
-        Ok(Some(entry)) => return Err(Unplaced::Through(place, entry)),
+        Ok(Some(entry)) => {
+            let locks = identity(&places.locks).ok();
+            let within = entry.parent().and_then(|dir| identity(dir).ok());
+            return Err(match locks.is_some() && within == locks {
+                true => Unplaced::Locks(place, entry),
+                false => Unplaced::Through(place, entry),
+            });
+        }
         Err(_) => return Err(Unplaced::Above(place, path.to_path_buf())),
     }
     // The loader opens the file with no final link followed, so a path whose last component is a link names
@@ -1020,11 +1085,12 @@ impl Provision {
     ///
     /// In order: `Host`; `State`, for a state directory that fails the walk, for one whose identity, or
     /// whose store directory's, cannot be read, and for one whose path runs through an entry the commands
-    /// remove; for the configuration and then for the key file, `Path`,
-    /// `Staging`, `Above`, `LockName`, `Budget`, `Elsewhere` for a name in another owner's state directory, `Spelling`,
+    /// remove or through an entry of the device lock directory; for the configuration and then for the key file, `Path`,
+    /// `Staging`, `Above`, `LockName`, `Budget`, `Locks` for a name in the device lock directory, `Elsewhere` for a name in another owner's state directory, `Spelling`,
     /// `Entry`,
-    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through` and `Link`;
-    /// for the key file, `Unstaged`; then `Keys`.
+    /// `Store`, `Elsewhere` for a path at or below another owner's store directory, `Through`, `Locks` for
+    /// a path through the device lock directory, and `Link`;
+    /// for the key file, `Unstaged` and `Unopened`; then `Keys`.
     fn admitted(path: &Path, config: &Config, host: &Host) -> Result<Self, Unplaced> {
         let user = user().map_err(|_| Unplaced::Host)?;
         let procs = host.proc_mounts().map_err(|_| Unplaced::Host)?;
@@ -1091,6 +1157,16 @@ impl Provision {
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(unstaged(error)),
+        }
+        // A start's loader names the key file by its whole spelling, with no final link followed
+        // (`host::config::read`). The admission makes that open and drops the descriptor, so a spelling
+        // whose directory a path call takes and whose whole length none does, as one at the limit of a path
+        // by the file's name, is refused here with the open's error and not at each start. A name that links
+        // nothing is a key file to write. The open reads nothing of the file and runs no driver's open.
+        match crate::bind::opened_path(&config.keys, libc::O_PATH | libc::O_NOFOLLOW, 0) {
+            Ok(_) => {}
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(Unplaced::Unopened(Place::Keys, error.to_string())),
         }
         let principals: Vec<u32> = (config.clients.iter())
             .map(|client| client.principal)
