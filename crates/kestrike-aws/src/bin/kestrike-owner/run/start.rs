@@ -116,7 +116,7 @@ use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
 use super::clock::clocks;
-use super::exits::{End, LABELS, NEW_CYCLE, TAKEOVERS, takeover_word, usage, word};
+use super::exits::{End, LABELS, NEW_CYCLE, PROVEN_FIRST, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
@@ -461,6 +461,13 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
         ),
         Ok(outcome) => closed(outcome),
     };
+    // A cycle's end that leaves a device in reach of memory and ends its process leaves the mark of the boot,
+    // under which the next start is the proof of quiet devices: its line asks for that proof ahead of the
+    // four acts. `closed` ends the line of a cycle's end, and of no other end, with the acts ahead of the
+    // next start, and those words give way here.
+    if let (true, true, Some(ended)) = (reach, ends, line.strip_suffix(NEW_CYCLE)) {
+        line = format!("{ended}{PROVEN_FIRST}");
+    }
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
     let reset = match end {

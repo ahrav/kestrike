@@ -119,8 +119,10 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Cycle,
         End::Cycle.status(),
         "a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as \
-         behind any panic the process contained; the next start follows the stop of the cycle's clients, \
-         a reset, the volume's wipe and its detach, attach and bind anew",
+         behind any panic the process contained; the run's line names what the next start follows: four \
+         acts of its operator, or, where a device is left in reach of memory, the stop of the cycle's \
+         clients and a reset alone, since that start proves the devices quiet or asks for a reboot of the \
+         host ahead of the other acts",
     ),
     (
         End::Marked,
@@ -149,14 +151,44 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     ),
 ];
 
-/// What the next start behind the end of a store cycle follows: the four acts of its operator ahead of a
-/// new cycle's first start, none of which any code checks. The last line of one owner's run holds these
-/// words (`closed` of `start`), the supervisor's line behind status 9 ends with them, and the table's
-/// words for that status name the acts in short.
-pub(crate) const NEW_CYCLE: &str = "the next start follows four acts of its operator: the stop of each \
-                                    client of the ended cycle, a reset, the wipe of the volume's whole \
-                                    metadata prefix, and the volume's detach from every host, its attach \
-                                    and its bind anew";
+/// The four acts of an operator ahead of a new store cycle's first start, each with its target and the
+/// detach with the reading that shows it: none of them is checked by any code. [`NEW_CYCLE`] and
+/// [`PROVEN_FIRST`] end with these words, so no line names an act that another leaves out.
+macro_rules! acts {
+    () => {
+        "the stop of each client of the ended cycle, a reset, the wipe of the volume's whole metadata \
+         prefix, and the volume's detach from every host, read back in a listing of the volume that shows \
+         no attachment left, with its attach and its bind anew"
+    };
+}
+
+/// What the next start behind the end of a store cycle follows, where that end left no device in reach of
+/// memory. The last line of such a run of one owner holds these words (`closed` of `start`), and the
+/// supervisor's line behind status 9 ends with them, behind its clause on the other end. The table's words
+/// for that status name neither the wipe nor the detach and send their reader to the run's line.
+pub(crate) const NEW_CYCLE: &str = concat!(
+    "the next start follows four acts of its operator: ",
+    acts!()
+);
+
+/// What follows the end of a store cycle that left a device in reach of memory under the mark of the
+/// boot (`left` of `start`). The next start is the proof of quiet devices, which reads the recorded
+/// controller and the recorded network function under their bound claims: a detach takes that controller
+/// away, and the binder refuses a release and a bind under the mark. So that start follows the clients'
+/// stop and a reset alone, and the wipe and the detach stand behind its proof. Status 10, the end of a
+/// start whose proof passed, is no end that the supervisor waits behind: its next child goes on and can
+/// serve, over the store that it opens, so the words ask for the supervisor's stop behind the proving
+/// start and for the reset a second time among the acts.
+pub(crate) const PROVEN_FIRST: &str = concat!(
+    "behind the stop of each client of the ended cycle and a first reset the proof of quiet devices comes \
+     first: this owner's next start makes it on unchanged mappings or asks for a reboot of the host, as \
+     this line goes on to say and docs/runbooks/failover/RB-hold-device.md states, so no detach, no \
+     release and no bind of the volume comes ahead of that start; behind a passed proof a supervisor \
+     starts its next child unasked, and that child can serve: stop the supervisor behind the proving \
+     start; then, ahead of the first start that serves, follow four acts of its operator, the reset among \
+     them made a second time: ",
+    acts!()
+);
 
 /// The words of `--ended`, each with the label it names: `none` where the last end left no label, at a first
 /// start, and the labels. The table is the one table of the exit labels'

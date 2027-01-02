@@ -114,8 +114,10 @@ const USAGE: &str = concat!(
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
-    "behind any panic the process contained; the next start follows the stop of the cycle's clients, ",
-    "a reset, the volume's wipe and its detach, attach and bind anew\n",
+    "behind any panic the process contained; the run's line names what the next start follows: four ",
+    "acts of its operator, or, where a device is left in reach of memory, the stop of the cycle's ",
+    "clients and a reset alone, since that start proves the devices quiet or asks for a reboot of the ",
+    "host ahead of the other acts\n",
     "  10  the mark of the boot in the state directory ended the start, with no memory of the dataplane ",
     "taken: a mark of this boot stands that no proven stop lifted, at its name or where a removal set ",
     "it aside, or the mark cannot be read, told stale or removed, or the directory cannot be listed ",
@@ -149,8 +151,21 @@ const PAIRS: [(&str, Option<Label>); 11] = [
     ("takeover", Some(Label::Takeover)),
 ];
 
+/// The usage text is the table's, row for row. The row of a cycle's end is the short form of what the
+/// run's line says in full: it names the wipe only with the metadata prefix and the detach only with
+/// every host, or it names neither, so that no reader takes the wipe for the whole volume's or the detach
+/// for one host's.
 #[test]
 fn the_usage_text_and_the_statuses_are_one_table() {
+    let cycle = ENDS.iter().find(|(end, ..)| *end == End::Cycle);
+    let (.., cycle) = cycle.expect("the row of a cycle's end");
+    let untargeted = [("wipe", "metadata prefix"), ("detach", "every host")]
+        .into_iter()
+        .find(|(act, target)| cycle.contains(act) && !cycle.contains(target));
+    assert_eq!(
+        untargeted, None,
+        "the short form names an act without its target: {cycle}"
+    );
     assert_eq!(usage(), USAGE);
     let statuses: Vec<u8> = ENDS.iter().map(|(_, status, _)| *status).collect();
     assert_eq!(statuses, (0..=11).chain([13]).collect::<Vec<u8>>());
@@ -2564,7 +2579,8 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
     // What the last line of a cycle's end closes with: the four acts ahead of the next start.
     let acts = "the next start follows four acts of its operator: the stop of each client of the ended \
                 cycle, a reset, the wipe of the volume's whole metadata prefix, and the volume's detach \
-                from every host, its attach and its bind anew";
+                from every host, read back in a listing of the volume that shows no attachment left, \
+                with its attach and its bind anew";
     for (cycle, words) in cycles {
         // The turn that read the end ended the tenure on the fault the end gives.
         let fault = Exit::Fault(words.to_owned());
@@ -4035,7 +4051,15 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
                           on where it finds none";
 
-/// Each end with no proven stop of a device, on a listed host.
+/// Each end with no proven stop of a device, on a listed host. The end of a store cycle among them leaves
+/// the mark of the boot, under which the next start is the proof of quiet devices: its line asks for that
+/// proof behind the clients' stop and a first reset alone, on unchanged mappings, for the supervisor's
+/// stop behind a proof that passed, and only then for the four acts, ahead of the first start that
+/// serves. A line that asked for the detach ahead of the next start would take away the controller that
+/// the proof reads. The same end of a cycle keeps the acts ahead of the next start in two places: behind
+/// a release that is proven, where the mark is lifted, and where the host's IOMMU contains the devices,
+/// so that the process keeps its custody and lays no mark. A line that asked for a proof on every listed
+/// host, or wherever a device is in reach, would send an operator to a proof that no start makes.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
     use ReleaseStage::{CallerStop, PayloadPool, PortStop, Undo};
@@ -4103,6 +4127,20 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
         ),
     ];
     let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
+    let lost = format!(
+        "ended stopped: Stopped; cycle: the cycle's end is not proven: behind the stop of each client of \
+         the ended cycle and a first reset the proof of quiet devices comes first: this owner's next start \
+         makes it on unchanged mappings or asks for a reboot of the host, as this line goes on to say and \
+         docs/runbooks/failover/RB-hold-device.md states, so no detach, no release and no bind of the \
+         volume comes ahead of that start; behind a passed proof a supervisor starts its next child \
+         unasked, and that child can serve: stop the supervisor behind the proving start; then, ahead of \
+         the first start that serves, follow four acts of its operator, the reset among them made a second \
+         time: the stop of each client of the ended cycle, a reset, the wipe of the volume's whole \
+         metadata prefix, and the volume's detach from every host, read back in a listing of the volume \
+         that shows no attachment left, with its attach and its bind anew; its release is held at \
+         PayloadPool behind [CallerStop, PortStop]: Port(State); {reset}{LEFT_WORDS}"
+    );
+    let ordinary = "the next start follows four acts of its operator";
     for (what, bring_up, end) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {
@@ -4111,9 +4149,41 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
                 let resets = line.ends_with(&format!("{reset}{LEFT_WORDS}"));
                 assert_eq!(resets, end == End::Cycle, "{what}: {line}");
+                if end == End::Cycle {
+                    let proof = line.find("the proof of quiet devices comes first");
+                    let acts = line.find("four acts of its operator");
+                    assert!(
+                        proof.is_some() && proof < acts && !line.contains(ordinary),
+                        "{what}: the line asks for no proof ahead of the four acts: {line}"
+                    );
+                    assert_eq!(line, lost, "{what}");
+                }
             }
             _ => panic!("{what}: no end that leaves its files"),
         }
+    }
+    let kept = ended(
+        stopped(Cycle::Unproven),
+        PayloadPool,
+        state(),
+        &[CallerStop, PortStop],
+    );
+    let proven = Ended {
+        body: stopped(Cycle::Unproven),
+        release: Ok(ReleaseReport {
+            stages: vec![CallerStop, PortStop, PayloadPool, Undo],
+        }),
+    };
+    let asks = |line: &str| line.contains(ordinary) && !line.contains("the proof of quiet devices");
+    match left(false, || kept.expect("an end of the bring-up")) {
+        Custody::Kept(line) => assert!(asks(&line), "a kept custody behind a lost cycle: {line}"),
+        _ => panic!("a kept custody behind a lost cycle: no kept custody"),
+    }
+    match left(true, || proven) {
+        Custody::Released(((End::Cycle, line), false)) => {
+            assert!(asks(&line), "a proven release behind a lost cycle: {line}");
+        }
+        _ => panic!("a proven release behind a lost cycle: no released custody"),
     }
     let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {

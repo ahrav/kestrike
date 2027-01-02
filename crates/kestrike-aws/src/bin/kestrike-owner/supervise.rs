@@ -448,7 +448,11 @@ impl Supervise<'_> {
 
 /// The status of a supervision that ended `ended`, and the line that says why where it is no carried-out
 /// stop. A child's end behind which the shell started no child is a refusal or the end of a store cycle, by
-/// the table of the statuses of `run`, and the word ends with the child's status.
+/// the table of the statuses of `run`, and the word ends with the child's status. The supervisor reads no
+/// line of its child, so its line behind a cycle's end sends its reader to the child's own line first,
+/// for the order of an end that left a device in reach of memory, where a reset and the start that proves
+/// the devices quiet stand ahead of the other acts (`PROVEN_FIRST` of `run`), and then gives the four acts
+/// ahead of the next start.
 pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) {
     match ended {
         Ok(Stopped::Requested) => (STOPPED, None),
@@ -462,8 +466,11 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
         }
         Ok(Stopped::Last(code)) => {
             let line = format!(
-                "the child ended with status {code}, the end of its store cycle: no next child is started, \
-                 and {NEW_CYCLE}"
+                "the child ended with status {code}, the end of its store cycle: no next child is started; \
+                 where the child's own line holds `a device is left in reach of memory`, that line's \
+                 order stands: behind the stop of the cycle's clients and a reset comes the next start, \
+                 which proves the devices quiet or asks for a reboot of the host, ahead of the wipe and \
+                 the detach; otherwise {NEW_CYCLE}"
             );
             (CYCLE, Some(line))
         }

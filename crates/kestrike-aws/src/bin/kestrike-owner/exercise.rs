@@ -120,7 +120,9 @@
 //!   that names the child and the state directory's open file, since its supervisor starts no child
 //!   while that process runs; that end is one look's reading, since such a park can end by itself at a
 //!   role read, behind which the supervisor's next child can serve, and one that left no `Parked`
-//!   status line in the record is read by its last `status` line.
+//!   status line in the record is read by the last `status` line that the record holds of its child and
+//!   by that child's custody line, as any other child is: over one with no custody line whose last
+//!   recorded `status` line is of the phase `Serving`, the words end at 0.
 //!   `supervised-restart` reads no unit. Behind a kill it ends short where the record shows the noted
 //!   child's end otherwise than by signal 9, and where it shows no end of that child and a child started
 //!   behind it: a child takes no line behind a later start, so no line of the record could end that wait.
@@ -362,10 +364,13 @@ no kill file that names a child of the record, where the newest child ends so, i
 caller's deadline. Over a newest child with no end and no custody line whose last status line that this \
 build reads is of the phase Parked, start and supervised-restart end at status 1 wherever they end so \
 over a child that keeps its custody, its process running at the look, behind the line `incarnation N of \
-volume V is parked and serves nothing: the supervisor starts no child until that process is ended, and \
-the file named open in the state directory holds the newest line of an open, with the cause where that \
-line reads refused`, while over a park that left no Parked status line they wait on, with no bound of \
-their own. The one step with a bound is a \
+volume V is parked and serves nothing: the supervisor starts no child until that process is ended; \
+the file named open in the state directory holds this child's newest open line if one was recorded, \
+and a line that reads refused names its cause: hold the volume and the incarnation in that file to \
+these, since the file can be missing or empty or hold an earlier child's line`. A park that left no \
+Parked status line is read by the last status line that the record holds of its child and by that \
+child's custody line, as any other child is, so over one with no custody line whose last recorded \
+status line is of the phase Serving the words end at 0. The one step with a bound is a \
 request of the unit, or a look at it: systemctl is killed 30 s behind its start and its end awaited for \
 5 s more, so one such run returns inside 35 s. The 35 s cover one run of systemctl and no word: start \
 makes one request and then one look a wait, and stop one request and at the most 1240 looks. A start \
@@ -476,8 +481,12 @@ fn unasked(unit: &str, error: &io::Error) -> String {
 /// (SERVES-MEANS-RUNS): the record shows no end of it and either its custody line or, with no such line, a
 /// last `status` line of the phase `Parked`, and `running` reads the process that its `start` line
 /// names as one that runs at this look. The supervisor starts no child behind it until that process has
-/// ended. The line of a parked child names the state directory's open file, which holds the newest open
-/// line that the supervisor took. The line is that look's reading: a park can end by itself, and the
+/// ended. The line of a parked child names the state directory's open file, which holds that child's
+/// newest open line only where the supervisor took one and its replacement of the file was carried out:
+/// the file can be missing, or empty behind a reset, or hold an earlier child's line, and the line of an
+/// accepted open, as a serving turn that ends on a request to retire leaves it, names no cause. So
+/// the line asks its reader to hold the file's volume and
+/// incarnation to the child's. The line is that look's reading: a park can end by itself, and the
 /// supervisor's next child can then serve. Over a custody line no later line of the record changes it
 /// for [`serving`]: such a child serves nothing, whatever status follows. For
 /// [`restart`] behind a kill a later line can: a
@@ -498,8 +507,10 @@ fn parked(runs: &[Run], running: &dyn Fn(&Run) -> bool) -> Option<String> {
             false => (
                 "is parked",
                 format!(
-                    ", and the file named {OPEN_NAME} in the state directory holds the newest line of an \
-                     open, with the cause where that line reads refused"
+                    "; the file named {OPEN_NAME} in the state directory holds this child's newest open \
+                     line if one was recorded, and a line that reads refused names its cause: hold the \
+                     volume and the incarnation in that file to these, since the file can be missing or \
+                     empty or hold an earlier child's line"
                 ),
             ),
         };

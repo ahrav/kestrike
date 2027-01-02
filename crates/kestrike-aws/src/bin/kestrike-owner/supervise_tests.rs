@@ -187,11 +187,17 @@ fn the_supervisor_s_command_line_names_the_status_descriptor_as_run_reads_it() {
 /// A supervision's end names the word's status: 0 behind a stop request that was carried out; the child's
 /// own status behind an end that no start follows, 2 behind a refusal and 9 behind the end of a store cycle,
 /// each with the line that says what the next start waits for, behind a cycle's end each of its operator's
-/// four acts and not the reset alone; and 1 behind a supervision that ended short,
+/// four acts and not the reset alone, each act with its target and the detach with the listing that shows
+/// it, and ahead of them the other order of a run that left a device in reach of memory, whose next start
+/// proves the devices quiet ahead of the wipe and the detach: the supervisor reads no line of its child
+/// and cannot tell the two ends, and a reader who stops at the acts would detach ahead of that proof; and
+/// 1 behind a supervision that ended short,
 /// with its reason, for a second supervisor of one state directory and for each error behind which a child
 /// may still stand. A word that ended with status 0 or 1 behind a child's refusal would be started again by
 /// its unit: the unit's list of the statuses it does not restart behind holds the word's 2 and 9 and no
-/// other.
+/// other. The comment directly above that list holds, for status 9, the words of the table of the statuses
+/// of `run` for what the next start follows, so the comment cannot say less than the program: a comment
+/// that named the reset alone, or the acts in words of its own, fails here.
 #[test]
 fn a_supervision_s_end_names_the_word_s_status() {
     assert_eq!((STOPPED, FAILED, REFUSED, CYCLE), (0, 1, 2, 9));
@@ -210,11 +216,46 @@ fn a_supervision_s_end_names_the_word_s_status() {
         let named = said.as_deref().is_some_and(|said| said.contains(act));
         assert!(named, "the line behind status 9 names no {act}: {said:?}");
     }
-    let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
-                 the next start follows four acts of its operator: the stop of each client of the ended \
-                 cycle, a reset, the wipe of the volume's whole metadata prefix, and the volume's detach \
-                 from every host, its attach and its bind anew";
+    let targets = [
+        "no attachment left",
+        "`a device is left in reach of memory`",
+        "proves the devices quiet",
+    ];
+    for target in targets {
+        let named = said.as_deref().is_some_and(|said| said.contains(target));
+        assert!(named, "the line behind status 9 lacks {target}: {said:?}");
+    }
+    let at = |words: &str| said.as_deref().and_then(|said| said.find(words));
+    assert!(
+        at("a device is left in reach of memory") < at("the next start follows four acts"),
+        "the line behind status 9 names the acts ahead of the end that left a device: {said:?}"
+    );
+    let cycle = "the child ended with status 9, the end of its store cycle: no next child is started; \
+                 where the child's own line holds `a device is left in reach of memory`, that line's \
+                 order stands: behind the stop of the cycle's clients and a reset comes the next start, \
+                 which proves the devices quiet or asks for a reboot of the host, ahead of the wipe and \
+                 the detach; otherwise the next start follows four acts of its operator: the stop of \
+                 each client of the ended cycle, a reset, the wipe of the volume's whole metadata prefix, \
+                 and the volume's detach from every host, read back in a listing of the volume that \
+                 shows no attachment left, with its attach and its bind anew";
     assert_eq!((ended, said), (9, Some(cycle.to_owned())));
+    let (above, _) = UNIT.split_once(&listed).expect("the list's line");
+    let mut comment: Vec<&str> = above
+        .lines()
+        .rev()
+        .map_while(|line| line.strip_prefix("# "))
+        .collect();
+    comment.reverse();
+    let row = ENDS.iter().find(|(_, status, _)| *status == CYCLE);
+    let (.., told) = row.expect("the row of status 9");
+    let (_, next) = told
+        .split_once("; ")
+        .expect("the row's words on the next start");
+    let held = format!(" 9: the owner's store cycle ended; {next}. ");
+    assert!(
+        comment.join(" ").contains(&held),
+        "the unit file's comment on status 9 lacks the table's words: {held}"
+    );
     let second = "refused: another supervisor holds this state directory";
     assert_eq!(
         ended_as(&Err(Failed::Supervised)),
@@ -2477,7 +2518,13 @@ fn a_child_that_keeps_its_custody_is_no_child_that_serves_for_start_and_for_supe
 /// show its end yet, `start` waits on, and prints the supervisor's next child once it serves: a word that
 /// ended short by the phase alone would end with status 1 ahead of that child. A child that parked and
 /// then printed a custody line, as one does whose release stays unproven behind its park, is named by its
-/// custody, where a word that read the phase first would send its reader to the open file.
+/// custody, where a word that read the phase first would send its reader to the open file. The line
+/// promises no line of this child in the open file: it says that the file holds one if one was recorded,
+/// and asks its reader to hold the file's volume and incarnation to the child's. The usage text quotes the
+/// line as the words print it, and says that a park which left no `Parked` status line is read by what
+/// the record holds of its child, its last `status` line and its custody line: a text that promised a
+/// wait over such a park would be wrong of a child whose last recorded status is `Serving`, over which
+/// the words end at 0.
 #[test]
 fn a_child_whose_last_status_is_parked_ends_start_and_supervised_restart_short_while_its_process_runs()
  {
@@ -2491,14 +2538,34 @@ fn a_child_whose_last_status_is_parked_ends_start_and_supervised_restart_short_w
     );
     let start = ["start", "--config", config, "--", BIND, "--volume", VOLUME];
     let restart = ["supervised-restart", "--config", config];
-    let kept = |word: &str, incarnation: u64| {
+    let line = |incarnation: &str, volume: &str| {
         format!(
-            "kestrike-owner: {word}: incarnation {incarnation} of volume vol-0a is parked and serves \
-             nothing: the supervisor starts no child until that process is ended, and the file named open \
-             in the state directory holds the newest line of an open, with the cause where that line reads \
-             refused\n"
+            "incarnation {incarnation} of volume {volume} is parked and serves nothing: the supervisor \
+             starts no child until that process is ended; the file named open in the state directory \
+             holds this child's newest open line if one was recorded, and a line that reads refused \
+             names its cause: hold the volume and the incarnation in that file to these, since the file \
+             can be missing or empty or hold an earlier child's line"
         )
     };
+    let kept = |word: &str, incarnation: u64| {
+        let line = line(&incarnation.to_string(), "vol-0a");
+        format!("kestrike-owner: {word}: {line}\n")
+    };
+    let usage = exercise::usage();
+    let quoted = format!("`{}`", line("N", "V"));
+    assert!(
+        usage.contains(&quoted),
+        "the usage text does not quote the line of a parked child: {quoted}"
+    );
+    let read = "A park that left no Parked status line is read by the last status line that the record \
+                holds of its child and by that child's custody line, as any other child is, so over one \
+                with no custody line whose last recorded status line is of the phase Serving the words \
+                end at 0";
+    assert!(
+        usage.contains(read)
+            && !usage.contains("over a park that left no Parked status line they wait"),
+        "the usage text does not say how a park with no Parked status line is read: {read}"
+    );
     // What a word said over a stand-in: its status, its two streams and the count of its waits.
     let said = |stand: &Stand<'_>, line: &[&str]| {
         let stood = stood(&files, &record, stand, line);
