@@ -7085,7 +7085,7 @@ fn tick_uses(warm: &str) -> Vec<String> {
 #[test]
 fn the_warm_load_names_the_install_tick_in_its_two_definitions_and_its_six_uses_alone() {
     let warm = include_str!("../../../../volume/warm.rs");
-    // The lines of each tree's own file, by the form the case is built in: this head's nine, and the six of them that the start tree's file holds, which names the tick in no `ORDER_RUN` and in neither closure `run`.
+    // The lines of each tree's own file, by the form the case is built in: this head's nine, and the six of them that the start tree's file holds, which names the tick in its two definitions, in the refusing arm, and in `install_merged`, `install` and `publish` of the start commit's `warm.rs`, in no `ORDER_RUN` and in neither closure `run`.
     let head = [
         "pub(super) const INSTALL_RUN: usize = 1 << 20;",
         "pub(super) const INSTALL_RUN: usize = match option_env!(\"KESTRIKE_MEASURE_INSTALL_RUN\") {",

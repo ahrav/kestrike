@@ -1815,7 +1815,9 @@ fn a_turn_stages_the_fills_that_hold_a_command_and_the_oldest_fill_that_waits_fo
 /// Twelve one-command fills start over a write room of at most ten, the device holds each write it took, and the
 /// device is lost. The fills that wait for a command end `Error` in one turn, all of them. The wrong form
 /// stages one waiting fill a turn, also behind one that ended, so they end a turn apart. The start commit's
-/// volume asks its driver for no loss: in the start form the device holds every write, the room stays empty, no
+/// volume asks its driver for no loss: its `Disk` holds no such question, and its turn, `Volume::poll_storage_turn`,
+/// reads a loss from its command table's admission or from a submit that the device refuses (`lost` of its
+/// `volume/tick.rs`). In the start form the device holds every write, the room stays empty, no
 /// fill ends in the 64 turns, every fill stays in flight and the volume reads as present.
 #[test]
 fn a_lost_volume_ends_every_fill_that_waits_for_a_command_in_one_turn() {
@@ -2666,7 +2668,88 @@ fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
     assert!(state::read(dir, state::OWNER).unwrap().is_some());
 }
 
-/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place. The start commit's warm tenure writes the fill's payload ahead of that refusal, so in the start form the fill changes the medium as well.
+/// Where the start form's warm tenure writes the record of its fill of key `KEYS + 1` behind the fills of `all`, in bytes of the medium. The start commit's extent allocator gives a claim the low units of the smallest free run that holds it (`ExtentAllocator::reserve`), and a record charges its header, of 112 bytes and 4 for each 8,192 bytes of payload, its metadata and its body in whole units of 4,096 bytes (`AllocationLayout::units`). The sum, over the numbers of `shape()`: the prefix that `shape().layout()` states is 52 units; the twelve records of `all` take 2 units for each even key and 49 for each odd one, 306 in all; so the record of the odd key 13 takes the 49 units from unit 52 + 306 = 358, which are the bytes from 358 * 4,096 to 407 * 4,096.
+const START_FILL: std::ops::Range<usize> = 1_466_368..1_667_072;
+
+/// The write commands of the record in `START_FILL`: the start commit's `WritableFill::receive` submits one for each segment of the volume's 16,384 bytes (`Volume::segment_len`), and the record's 49 units fill twelve segments and one unit of a thirteenth.
+const START_FILL_WRITES: usize = 13;
+
+/// The first offset outside `range` at which `after` holds another byte than `before`, or the shorter image's length where the two differ in length: `None` where `after` holds the bytes of `before` at every place outside `range`.
+fn changed_outside(before: &[u8], after: &[u8], range: std::ops::Range<usize>) -> Option<usize> {
+    if before.len() != after.len() {
+        return Some(before.len().min(after.len()));
+    }
+    let first = |span: std::ops::Range<usize>| {
+        let (old, new) = (&before[span.clone()], &after[span.clone()]);
+        let differs = || old.iter().zip(new).position(|(old, new)| old != new);
+        (old != new)
+            .then(differs)
+            .flatten()
+            .map(|at| span.start + at)
+    };
+    first(0..range.start).or_else(|| first(range.end..before.len()))
+}
+
+/// Asserts what the start form's fill of key `KEYS + 1` left on the medium of a warm tenure of `session`, whose `WritableFill::publish` refuses the fill for its history behind the record's writes: `after` holds the record in `START_FILL` and the bytes of `before` everywhere else. The record is the header that `record/header.rs` of the start commit lays out, 212 bytes with the table of the payload's 25 chunks, then the 200,256 bytes of the key's pattern, then zeros to the end of its last unit. The header's allocation word has no literal: the start commit gives a claim the lowest free slot of its key's window (`free::window_of` of the key's fingerprint) and, where that window is full, the first free slot behind it, and the word read slots 2, 14 and 9 in three storages of one process. The slot is held to the pool's `keys + 1` slots and the incarnation to the slot's first.
+fn start_fill_written(before: &[u8], after: &[u8], session: u64) {
+    let outside = "the first byte outside the fill's record that changed";
+    assert_eq!(
+        changed_outside(before, after, START_FILL),
+        None,
+        "{outside}"
+    );
+    let record = &after[START_FILL];
+    let payload = content(SEED, KEYS + 1, 1, 200_256);
+    let (header, behind) = record.split_at(212);
+    let (pattern, padding) = behind.split_at(payload.len());
+    assert!(pattern == &payload[..], "the pattern of the fill's key");
+    assert!(padding.iter().all(|&byte| byte == 0), "the padding");
+    let word = |at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
+    let long = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
+    assert_eq!((&header[..8], word(8)), (&b"IMGCREC1"[..], 3));
+    assert_eq!(header[16..48], super::ops::key_bytes(KEYS + 1));
+    let (slot, incarnation) = (long(48) >> 32, long(48) as u32);
+    assert!(
+        slot <= shape().keys && incarnation == 1,
+        "{slot} {incarnation}"
+    );
+    assert_eq!(
+        (long(56), long(64)),
+        (session, 1),
+        "the session and the version"
+    );
+    let lengths = [word(72), word(76), word(80), word(84)];
+    assert_eq!(
+        lengths,
+        [256, 200_000, 8192, 25],
+        "the lengths and the chunks"
+    );
+    assert_eq!(
+        (word(88), word(92), long(96)),
+        (0, 200_256, 0),
+        "the extent"
+    );
+    let crc = crate::storage::Crc32c::detect();
+    for chunk in 0..25 {
+        let window = (chunk * 8192).max(212)..((chunk + 1) * 8192).min(212 + payload.len());
+        let sum = crc.checksum(&record[window]);
+        assert_eq!(word(108 + 4 * chunk), sum, "chunk {chunk}");
+    }
+    assert_eq!(word(208), 0, "the table's entry past the chunks");
+    let context = [
+        &header[8..12],
+        &header[16..80],
+        &header[88..104],
+        &payload[..],
+    ]
+    .concat();
+    assert_eq!(word(104), crc.checksum(&context), "the context");
+    let mut sealed = header.to_vec();
+    sealed[12..16].fill(0);
+    assert_eq!(word(12), crc.checksum(&sealed), "the header");
+}
+
+/// A fallback cold open, `zero`, `clean_stop` after read-only warm access, and a warm `Fill` each unlink the owner file once. At each unlink, the medium still matches its starting bytes. Each operation but the fill changes the medium afterward: a warm tenure refuses its fill ahead of the payload write until its log opens. Warm `Get` requests leave the owner file in place. The start commit's warm tenure writes the fill's record ahead of that refusal, so in the start form the fill changes the medium as well: behind it the medium holds that record in `START_FILL` and is as it was everywhere else.
 #[test]
 fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let scratch = Scratch::new();
@@ -2700,11 +2783,15 @@ fn the_owner_file_is_removed_ahead_of_the_first_device_write() {
     let (warm, mut tenure) = opened(&mut rig, dir, &storages);
     assert_eq!(warm.open, Opened::Warm);
     let fill = [request(Op::Fill, KEYS + 1)];
+    let whole = media.borrow().clone();
     let (refused, views, changed) =
         unlink_views(&media, || drive(&mut rig, dir, &mut tenure, &fill));
     assert_eq!(refused, [Outcome::Refused]);
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
     assert_eq!((views, changed), (vec![true, true], !head));
+    if !head {
+        start_fill_written(&whole, &media.borrow(), tenure.volume().session());
+    }
     stop(&mut rig, tenure).unwrap();
 
     let (zeroed, views, changed) = unlink_views(&media, || zero(&mut rig, dir, &shape()));
@@ -4663,7 +4750,7 @@ fn standing_warm<'s, 'a>(
     tenure
 }
 
-/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps. In the start form the warm tenure's first fill reaches its payload write, so the count grows there exactly where the sync does not fail.
+/// A fallback cold open and a zeroing acquire the driver only after the final directory sync of the owner file's removal. A clean stop after warm reads increases the accepted-write count only after that sync, and a warm tenure's first fill, refused ahead of its payload write until the log opens, leaves the count as it was. If the sync fails, the open and the zeroing acquire no driver, and the clean stop preserves the count. The zeroing returns the driver while the soak store exists, before the store's record steps. In the start form the warm tenure's first fill reaches its record's writes: where the sync does not fail the count grows by `START_FILL_WRITES` and the medium holds the record in `START_FILL` and no other change, and where it fails the count and the medium are as they were.
 #[test]
 fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
     let scratch = Scratch::new();
@@ -4726,6 +4813,7 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
         let storages = (Storages::default(), Storages::default());
         let mut tenure = standing_warm(&mut rig, dir, (&storages.0, &storages.1));
         let before = accepted(&rig);
+        let image = rig.media.borrow().to_vec();
         let fill = [request(Op::Fill, KEYS + 1)];
         let (ended, marks) = marked(&mut rig, dir, outcomes(), |rig| {
             drive(rig, dir, &mut tenure, &fill)
@@ -4741,7 +4829,14 @@ fn the_owner_file_s_removal_is_synced_ahead_of_the_first_accepted_write() {
         assert_eq!(ended, [ended_as]);
         match include_str!("binding.rs") != include_str!("binding_start.rs") {
             true => assert_eq!(accepted(&rig), before),
-            false => assert_eq!(accepted(&rig) > before, !failing),
+            false if failing => {
+                assert_eq!(accepted(&rig), before);
+                assert_eq!(changed_outside(&image, &rig.media.borrow(), 0..0), None);
+            }
+            false => {
+                assert_eq!(accepted(&rig), before + START_FILL_WRITES);
+                start_fill_written(&image, &rig.media.borrow(), tenure.volume().session());
+            }
         }
         stop(&mut rig, tenure).unwrap();
     }
@@ -9501,7 +9596,7 @@ fn a_reading_whose_grants_merged_at_its_get_reads_ahead_behind_later_deliveries(
     stop(&mut rig, tenure).unwrap();
 }
 
-/// The next get submits its first command during `start` and hits. The corrupt get ahead of it ends `Error` behind a second read of its command in the head form, and in the turn that decides its read in the start form, whose volume reads a failed command once.
+/// The next get submits its first command during `start` and hits. The corrupt get ahead of it ends `Error` behind a second read of its command in the head form, and in the turn that decides its read in the start form, whose volume reads a failed command once: `verify` of the start commit's `volume/tick.rs` ends a read at its first failed check.
 #[test]
 fn a_get_due_behind_an_ended_get_starts_at_once_at_a_read_ahead_of_0() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -9668,7 +9763,7 @@ fn mismatches<'a>(ops: &Local<'_, '_, 'a, Sim<'a>>) -> u64 {
     report.header_mismatch + report.chunk_mismatch
 }
 
-/// The head's volume reads a command whose bytes failed once more: behind the turn that decides the first read one more command is out, and the next turn ends it. The start commit's volume reads a failed command once, so in the start form this helper asks nothing and steps nothing.
+/// The head's volume reads a command whose bytes failed once more: behind the turn that decides the first read one more command is out, and the next turn ends it. The start commit's volume reads a failed command once, since `verify` of its `volume/tick.rs` ends a read at its first failed check, so in the start form this helper asks nothing and steps nothing.
 fn read_twice<'a>(
     ops: &mut Local<'_, '_, 'a, Sim<'a>>,
     control: &crate::storage::device::sim::SimControl,
@@ -9684,7 +9779,7 @@ fn read_twice<'a>(
     assert_eq!(control.pending(), held, "the second command ended");
 }
 
-/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. The head form holds the get in flight across the second read of its failed command. The start form makes no second read: with `read_ahead = 0` its get ends in the turn that decides the read, and with `read_ahead = 1` it drains nothing until the release.
+/// Corrupt bytes decide the get's `Error` at `Done`. With `read_ahead = 1`, the get remains in flight for all 64 turns that the command ahead is held; `settle` reports `Error` on the first turn after release. The head form holds the get in flight across the second read of its failed command. The start form makes no second read, since `verify` of the start commit's `volume/tick.rs` ends a read at its first failed check: with `read_ahead = 0` its get ends in the turn that decides the read, and with `read_ahead = 1` it drains nothing until the release, since the start commit's `Volume::read_drained` answers false while the command ahead is held.
 #[test]
 fn a_get_that_ends_in_error_is_reported_in_the_turn_its_read_drains() {
     use crate::storage::device::sim::{Fault, Stage};
@@ -13117,6 +13212,7 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let mut tenure = standing_warm(&mut rig, dir, (&storages.0, &storages.1));
         assert!(state::read(&device, &name).unwrap().is_some());
         let before = accepted(&rig);
+        let image = rig.media.borrow().to_vec();
         let (ended, marks) = marked(&mut rig, dir, Vec::new(), |rig| {
             drive(rig, dir, &mut tenure, &[mutation])
         });
@@ -13125,14 +13221,18 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        // Neither mutation reaches a write under the head's tenure: the fill is refused, and the invalidation ends `Acked`. The start commit's accepts a fill's payload write behind the sync.
+        // Neither mutation reaches a write under the head's tenure: the fill is refused, and the invalidation ends `Acked`. The start commit's accepts the `START_FILL_WRITES` commands of the fill's record behind the sync and leaves that record in `START_FILL` and no other change; its invalidation writes nothing.
         match include_str!("binding.rs") != include_str!("binding_start.rs") {
             true => assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write"),
-            false => assert_eq!(
-                accepted(&rig) > before,
-                mutation.op == Op::Fill,
-                "{mutation:?}"
-            ),
+            false if mutation.op == Op::Fill => {
+                assert_eq!(accepted(&rig), before + START_FILL_WRITES);
+                start_fill_written(&image, &rig.media.borrow(), tenure.volume().session());
+            }
+            false => {
+                assert_eq!(accepted(&rig), before, "{mutation:?}");
+                let changed = changed_outside(&image, &rig.media.borrow(), 0..0);
+                assert_eq!(changed, None, "{mutation:?}");
+            }
         }
         assert_eq!(state::read(&device, &name).unwrap(), None);
         stop(&mut rig, tenure).unwrap();
