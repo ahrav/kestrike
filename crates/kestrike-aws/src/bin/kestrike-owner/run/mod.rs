@@ -48,6 +48,11 @@
 //!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
+//!    Behind a single volume's bring-up that returned its report, a refused start among them, and a release
+//!    that left a device in reach of memory on a listed host (`DmaObserved::listed`), the run's end is
+//!    `End::Left` in the place of a stop, a deposal, a standby's wait and a planned end, and a start that
+//!    was refused, a rerun that is not planned, a hold, a fault and the end of a store cycle keep their own
+//!    (`start::left`).
 //!
 //! What a run keeps:
 //!
@@ -74,6 +79,10 @@
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status.
+//!   NOT KEPT where that end leaves a device in reach of memory on a listed host: such a run ends with
+//!   status 13, or with status 8 where a line of the run was not written whole (`start::left`,
+//!   `lines::written`); on a host whose IOMMU contains its devices the process does not end behind such an
+//!   end, and the status is kept where the release proved each stop and each line was written whole.
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
@@ -83,6 +92,16 @@
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
 //!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
 //!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//!   NOT KEPT by the program alone. A reset is owed before another cycle behind each such request and each
+//!   such run, whatever the end reads. Where the incarnation's own client tallies the request, the tenure can
+//!   end on the turn that reads it and the run can end with the cycle's status. A request of the client that
+//!   prepares the first records, ahead of that client, is returned as a line and the start ends short, with
+//!   status 1, and that tally is not read as a cycle end. A device stop that stays unproven, or a process
+//!   that is contained or parked before a cycle status is chosen, can end with another status or with no
+//!   status. Those are not all the roads. The supervisor starts no next child only behind status 2 and
+//!   status 9. A supervisor started anew reads no earlier reset obligation, and a start by hand is held to
+//!   nothing. Where the end is not status 9, the act is the one `docs/known-failures.md` states under "When
+//!   a clean stop is not shown".
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

@@ -21,6 +21,10 @@
 //!   first role read, and the run ends with the status of a waiting role: the role `begin` read tells a
 //!   host the records name standby from one they name in no role. A stop request that lands in that turn
 //!   ends the run with the same status.
+//!   NOT KEPT where that end leaves a device in reach of memory on a listed host: such a run ends with
+//!   status 13, or with status 8 where a line of the run was not written whole (`start::left`,
+//!   `lines::written`); on a host whose IOMMU contains its devices the process does not end behind such an
+//!   end, and the status is kept where the release proved each stop and each line was written whole.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
 //!   that says the connect ran and refused names that same controller: the connect returns an attach error

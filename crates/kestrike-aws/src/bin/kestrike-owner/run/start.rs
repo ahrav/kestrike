@@ -468,7 +468,20 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
         _ => "",
     };
     match (reach, ends) {
-        (true, true) => Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held)),
+        (true, true) => {
+            // An end that reads as orderly does not stand over a left device, which may still write memory:
+            // a stopped body, a deposal, a standby's wait and a planned end turn to the end of a left device.
+            // Five ends keep their own. A rerun that is not planned, a hold and a fault keep the statuses that
+            // name their labels in the starter's record, where the status of a left device names none
+            // (`exits::exited`). A start that was refused is the one `End::Failed` here, since no body that
+            // returned ends so (`closed`). The end of a store cycle stays, since the operator's reset comes
+            // ahead of the next start.
+            let end = match end {
+                End::Failed | End::Cycle | End::Fault | End::Rerun | End::Held => end,
+                _ => End::Left,
+            };
+            Custody::Left(((end, format!("{line}; {reached}; {reset}{LEFT}")), held))
+        }
         (true, false) => Custody::Kept(format!("{line}; {reached}")),
         (false, _) => Custody::Released(((end, line), held)),
     }

@@ -439,6 +439,12 @@ extern "C" {
 
 /* What a take or a wait found under a ticket. */
 /* The request has no terminal yet; a wait never answers so. */
+/*
+ * NOT KEPT for a take on a thread with no order behind the call which
+ * ended the request, which can still answer so ahead of the deadline; kept
+ * for a take that the call which ended the request happens before, through
+ * a lock, a join, a channel or the caller's own thread.
+ */
 #define KESTRIKE_TAKEN_PENDING 1
 /* The request's one completion, which this call removed and keeps. */
 #define KESTRIKE_TAKEN_DONE 2

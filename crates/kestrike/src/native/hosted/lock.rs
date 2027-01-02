@@ -47,10 +47,12 @@ mod hosted_model;
 #[cfg(all(test, not(loom)))]
 pub(crate) mod probe;
 
-/// The word of AN EMPTY TURN TAKES NO LOCK. Under Loom it is Loom's atomic, so the model's schedules hold a switch at each read and each write of it.
+/// The word of AN EMPTY TURN TAKES NO LOCK. Under Loom it is Loom's atomic, so the model's schedules hold a switch at each read and each write of it. In the test build it is the probe's word, the standard atomic under a store that notes itself, so a case reads each store of the word its thread made, whichever line of this module made it.
 #[cfg(all(test, loom))]
 type Word = loom::sync::atomic::AtomicBool;
-#[cfg(not(all(test, loom)))]
+#[cfg(all(test, not(loom)))]
+type Word = probe::Word;
+#[cfg(not(test))]
 type Word = AtomicBool;
 
 /// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK, and the box of the marks of PENDING NEEDS NO LOCK.
@@ -258,8 +260,11 @@ impl<W> Drop for Ending<W> {
 /// The completion table under its lock, shared by every handle and the polling thread.
 pub(crate) struct Shared<T> {
     table: Mutex<Table>,
-    /// Signalled when the polling thread has work: a queued request, a cancel, a rekey that waits for its claim, or the close of admission.
+    /// Signalled when the polling thread has work: a queued request, a cancel, a rekey that waits for its claim, or the close of admission. In the test build it is the probe's condition, the standard one under a `notify_one` that makes the signal and notes it, so a case reads each signal of this condition that its thread made, whichever line of this module made it.
+    #[cfg(not(all(test, not(loom))))]
     polling: Condvar,
+    #[cfg(all(test, not(loom)))]
+    polling: probe::Polling,
     /// One condition for each entry, signalled when its request's terminal is written, taken or discarded.
     waiters: Box<[Condvar]>,
     /// Signalled when the answer to the table's one rekey can have changed: its decision, or the close of admission.
@@ -309,7 +314,10 @@ impl<T: Timer> Shared<T> {
             ),
             waiting: Apart(Word::new(table.waiting())),
             table: Mutex::new(table),
+            #[cfg(not(all(test, not(loom))))]
             polling: Condvar::new(),
+            #[cfg(all(test, not(loom)))]
+            polling: probe::Polling::new(),
             timer: Apart(timer),
         }
     }
@@ -340,7 +348,8 @@ impl<T: Timer> Shared<T> {
 
     /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's, a containment's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is. The close, the stop and a containment call the storage clock's barrier behind it; the turn's own section calls none, since the polling thread alone reads the word and a thread reads its own stores.
     fn note_waiting(&self, locked: &MutexGuard<'_, Table>) {
-        self.waiting.store(locked.waiting(), SeqCst);
+        let has = locked.waiting();
+        self.waiting.store(has, SeqCst);
     }
 
     /// AN EMPTY TURN TAKES NO LOCK: writes the word inside a section where that section changed the table's answer, from `had`, the answer at the section's start, ahead of the section's release. A section that changed nothing of it makes no store and no read of the word, so a call the table refused leaves the word's line to the turn, and so do a take and a wait but one that ends the last work the table held for the polling side. No barrier stands behind this store: on AArch64 it can stand in its processor's buffer behind the section's release, and the rule claims for it the one order of the stores and the reads alone.
@@ -507,14 +516,7 @@ impl<T: Timer> Shared<T> {
             return Taken::Pending { deadline_us };
         }
         let mut table = self.lock();
-        let had = table.waiting();
-        let taken = table.take(ticket, self.timer.now_us());
-        self.note_changed(&table, had);
-        let done = matches!(taken, Taken::Done(_));
-        if done {
-            self.mark(&table, ticket.entry);
-        }
-        let parked = done && self.entry_parked(&table, ticket.entry);
+        let (taken, parked) = self.timed_take(&mut table, ticket);
         drop(table);
         self.taken(ticket, taken, parked)
     }
@@ -523,23 +525,28 @@ impl<T: Timer> Shared<T> {
     pub(crate) fn wait(&self, ticket: Ticket) -> Taken {
         let mut table = self.lock();
         loop {
-            let had = table.waiting();
-            match table.take(ticket, self.timer.now_us()) {
-                Taken::Pending { deadline_us } => {
+            match self.timed_take(&mut table, ticket) {
+                (Taken::Pending { deadline_us }, _) => {
                     table = self.park(table, ticket.entry, deadline_us);
                 }
-                taken => {
-                    self.note_changed(&table, had);
-                    let done = matches!(taken, Taken::Done(_));
-                    if done {
-                        self.mark(&table, ticket.entry);
-                    }
-                    let parked = done && self.entry_parked(&table, ticket.entry);
+                (taken, parked) => {
                     drop(table);
                     return self.taken(ticket, taken, parked);
                 }
             }
         }
+    }
+
+    /// The table's answer to `ticket` at this call's clock read, inside the section that holds `table`, with what that section owes for the answer ahead of its release: the word, written where a request that ended at its deadline was the last work the table held for the polling side, and the entry's mark, written where a terminal left the table. Returns the answer with whether the section read a caller parked on the entry of a terminal that left, for [`taken`](Self::taken). A [`take`](Self::take) that asks the table and each look of a [`wait`](Self::wait) are this one step.
+    fn timed_take(&self, table: &mut MutexGuard<'_, Table>, ticket: Ticket) -> (Taken, bool) {
+        let had = table.waiting();
+        let taken = table.take(ticket, self.timer.now_us());
+        self.note_changed(table, had);
+        let done = matches!(taken, Taken::Done(_));
+        if done {
+            self.mark(table, ticket.entry);
+        }
+        (taken, done && self.entry_parked(table, ticket.entry))
     }
 
     /// NO LOST WAKE for a removed terminal: every other waiter of the ticket wakes and reads `Gone`. `parked` is whether the section that removed it read a caller parked on the entry.
@@ -631,6 +638,33 @@ impl<T: Timer> Shared<T> {
         let table = self.lock();
         let polling = self.polling_parked(&table);
         (polling, self.parked[entry as usize].load(Relaxed))
+    }
+
+    /// [`sleepers`](Self::sleepers) by one try of the table's mutex, for a case's bounded wait for a mark: `None` where a thread holds the mutex at this call, so no section of the lock, and no thread that holds the mutex for good, keeps the case's thread from the read of its own bound.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn try_sleepers(&self, entry: u32) -> Option<(bool, u32)> {
+        let table = match self.table.try_lock() {
+            Ok(table) => table,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let polling = self.polling_parked(&table);
+        Some((polling, self.parked[entry as usize].load(Relaxed)))
+    }
+
+    /// How many signals of the polling condition this lock has made, where `wake` is that condition, and `None` where it is another, an entry's or the rekey caller's: for the wait of a case's polling thread, which tells a return behind a signal from one that came by itself.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn polling_signals(&self, wake: &Condvar) -> Option<usize> {
+        std::ptr::eq(wake, &*self.polling).then(|| self.polling.signals())
+    }
+
+    /// Whether a thread holds the table's mutex at this call, the calling thread among them, for a case's clock that reads by it: one try of the mutex, which is given back at once where the try took it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn held(&self) -> bool {
+        matches!(
+            self.table.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// The start of a polling turn: moves each cancel, each queued request and a rekey that waits for its claim into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline, at the stop or at a containment. A `work` with room for twice the table's entries takes a turn's work without allocating. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false ahead of its read of the clock and behind it takes no section, moves nothing, and returns that time with admission open.

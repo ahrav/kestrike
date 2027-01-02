@@ -349,6 +349,7 @@ impl Shell {
 #[must_use = "the take removed the request's one completion: unread, its outcome and bytes are lost and the ticket reads `Gone`"]
 pub enum Taken {
     /// The request has no terminal yet; a wait never answers so.
+    /// NOT KEPT for a `take` on a thread with no order behind the call which ended the request, which can still answer so ahead of the deadline (PENDING NEEDS NO LOCK in `lock.rs`); kept for a `take` that the call which ended the request happens before, through a lock, a join, a channel or the caller's own thread.
     Pending,
     /// The request's one completion, which this call removed from the table.
     Done(Completion),
