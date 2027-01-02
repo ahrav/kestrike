@@ -34,6 +34,10 @@ pub const BASE_TIP: &str = "3f8a6c1d9e2b47050a1c8e6f4b2d9073c5e1a8f6";
 /// `HEAD_SHA`, so a `git` call that names it took it from the stand-in's output.
 pub const MERGE_BASE: &str = "7c9e1f4a2b6d8035e7a1c4f9b2d6083a5e7c1f49";
 
+/// The name of the pull request's own branch, `GITHUB_HEAD_REF` of each step's run. No run of these
+/// cases gives the base branch or the default branch this name.
+const HEAD_REF: &str = "topic";
+
 /// The `gh` stand-in first appends one record to `$GH_CALLS`: the count of its arguments, a space and the
 /// arguments joined with spaces, ended by a NUL, which no argument can hold. It answers a call of four
 /// arguments, `api <endpoint> --jq <filter>`, by its endpoint and its filter, each whole: `BASE_TIP` for
@@ -299,13 +303,13 @@ pub fn bash(path: &OsStr) -> Command {
     Command::new(executable_on("bash", path))
 }
 
-/// `errexit_options` returns `SHELLOPTS` of the same Bash, run as `bash -e` with an empty environment:
-/// the options that this Bash turns on by itself, and `errexit`.
+/// `errexit_options` returns `SHELLOPTS` and `BASHOPTS` of the same Bash, run as `bash -e` with an empty
+/// environment: the options that this Bash turns on by itself, and `errexit`.
 pub fn errexit_options() -> String {
     let mut command = bash(&std::env::var_os("PATH").expect("the test process has a PATH"));
     command
         .env_clear()
-        .args(["-e", "-c", "echo \"$SHELLOPTS\""]);
+        .args(["-e", "-c", "echo \"$SHELLOPTS $BASHOPTS\""]);
     let run = decoded(bounded(command, LIMIT));
     assert_eq!((run.code, run.stderr.as_str()), (Some(0), ""));
     run.stdout
@@ -337,26 +341,34 @@ pub fn first_step(body: &str, base: &str, default: &str) -> (Run, Transcript) {
 }
 
 /// `step_under` makes a scratch tree under `root` with the `gh` and `git` stand-ins and runs `body` in
-/// it as `bash -e <file>`. The hosted runner starts a step so where the step names no `shell` and
-/// neither the workflow nor the job sets `defaults.run.shell`: [`super::workflow::Workflow::job`] holds
-/// the lines that would set a default.
+/// the tree's directory `work` as `bash -e <file>`. The hosted runner starts a step so where the step
+/// names no `shell` and neither the workflow nor the job sets `defaults.run.shell`:
+/// [`super::workflow::Workflow::job`] holds the lines that would set a default.
 ///
-/// The child gets `PATH` with the stand-ins first, the entries of `env`, the job's `STABLE`, three
-/// variables of the runner (`GITHUB_REPOSITORY`, `GITHUB_SERVER_URL` and `RUNNER_TEMP`), the stand-ins'
-/// `GH_CALLS`, `GIT_CALLS` and `GIT_INFO`, and no other variable of the test process: noninteractive
-/// `bash` runs the file a caller's `BASH_ENV` names, and a caller's `GIT_CONFIG_*` would stand in the
-/// record. A variable of the harness stands over an entry of its name.
+/// The child gets `PATH` with the stand-ins first, the entries of `env`, the job's `STABLE`, five
+/// variables of the runner (`GITHUB_HEAD_REF`, `GITHUB_OUTPUT`, `GITHUB_REPOSITORY`, `GITHUB_SERVER_URL`
+/// and `RUNNER_TEMP`), the stand-ins' `GH_CALLS`, `GIT_CALLS` and `GIT_INFO`, and no other variable of
+/// the test process: noninteractive `bash` runs the file a caller's `BASH_ENV` names, and a caller's
+/// `GIT_CONFIG_*` would stand in the record. A variable of the harness stands over an entry of its name.
 ///
-/// The script is the file `step.sh` of the scratch tree, which is also the body's working directory, so
-/// a relative lookup in the body can find the script itself. The runner's file is a temporary one that
-/// holds the step's commands; its name and its place are no part of what these cases show.
+/// The script is the file `step.sh` of the scratch tree, which `RUNNER_TEMP` names, and `work` starts
+/// empty, so a relative lookup in the body finds no script. The runner's file is a temporary one outside
+/// the step's working directory as well; its name is no part of what these cases show.
+///
+/// The runner fails a step that leaves a malformed line in the file that `GITHUB_OUTPUT` names. Neither
+/// the first step nor the diff step gives the job an output, so a body that writes there at all is
+/// refused.
+///
+/// The stand-ins are found by the names `gh` and `git` on `PATH` alone. A body that starts an installed
+/// program by its full path, as `/usr/bin/git`, leaves no record of that call.
 ///
 /// An absent record of `gh` reads as no request and an absent file of starts as no start.
 ///
 /// # Panics
 ///
 /// `step_under` panics where [`recorded`] does on one of the three files that the stand-ins write, the
-/// record of `gh` is no UTF-8, or the file of starts holds another byte than `x`.
+/// record of `gh` is no UTF-8, the file of starts holds another byte than `x`, or the file of outputs
+/// is not empty.
 fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript) {
     let scratch = Tree::under(root);
     let root = scratch.path();
@@ -364,6 +376,10 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
     directory(&binaries);
     let info = root.join("info");
     directory(&info);
+    let work = root.join("work");
+    directory(&work);
+    let output = root.join("output");
+    write(&output, "");
     executable(&binaries.join("gh"), &gh());
     executable(&binaries.join("git"), GIT);
     let path = on_path(&binaries);
@@ -377,11 +393,13 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
     command
         .arg("-e")
         .arg(&script)
-        .current_dir(root)
+        .current_dir(&work)
         .env_clear()
         .envs(env.iter().copied())
         .env("PATH", path)
         .env("STABLE", STABLE)
+        .env("GITHUB_HEAD_REF", HEAD_REF)
+        .env("GITHUB_OUTPUT", &output)
         .env("GITHUB_REPOSITORY", REPO)
         .env("GITHUB_SERVER_URL", "https://github.com")
         .env("RUNNER_TEMP", root)
@@ -389,6 +407,11 @@ fn step_under(root: &Path, body: &str, env: &[(&str, &str)]) -> (Run, Transcript
         .env("GIT_CALLS", &record)
         .env("GIT_INFO", &info);
     let run = decoded(bounded(command, LIMIT));
+    assert_eq!(
+        read(&output),
+        "",
+        "the body writes nothing to its file of outputs"
+    );
     let requests = terminated(&recorded(&asked).unwrap_or_default()).into_iter();
     let requests =
         requests.map(|request| String::from_utf8(request).expect("the record of `gh` is UTF-8"));
@@ -425,7 +448,7 @@ pub fn recorded(path: &Path) -> Option<Vec<u8>> {
 /// child's `PATH` is then no longer `bin/` of the scratch tree, where the stand-ins are.
 #[test]
 fn a_variable_of_the_harness_stands_over_a_steps_entry_of_its_name() {
-    let body = r#"[ "${PATH%%:*}" = "$PWD/bin" ]"#;
+    let body = r#"[ "${PATH%%:*}" = "$RUNNER_TEMP/bin" ]"#;
     let run = step_under(scratch_root(), body, &[("PATH", "/usr/bin:/bin")]);
     assert_eq!(super::left(run), super::compared(0, ""));
 }

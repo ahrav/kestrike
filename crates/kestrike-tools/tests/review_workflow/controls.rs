@@ -1592,7 +1592,9 @@ fn a_longer_or_second_timeout_is_refused() {
     );
 }
 
-/// Python's line reader cuts a line at U+001C, and YAML and the action read on past it.
+/// Python's line reader cuts a line at U+001C, and YAML and the action read on past it. YAML takes no
+/// file with a zero byte, and Bash passes over one in a comment behind a body's first line, so a run of
+/// such a body does not show it.
 #[test]
 fn white_space_other_than_spaces_and_line_feeds_is_refused() {
     let held = "white space other than a space and a line feed";
@@ -1605,6 +1607,13 @@ fn white_space_other_than_spaces_and_line_feeds_is_refused() {
             ),
             (&[(EFFORT, "            --effort xhigh\t\n")], held),
             (&[(EFFORT, "            --effort xhigh\u{a0}\n")], held),
+            (
+                &[(
+                    "          fi\n\n      - uses: actions/checkout@",
+                    "          fi\n          # \0\n\n      - uses: actions/checkout@",
+                )],
+                held,
+            ),
         ],
     );
 }

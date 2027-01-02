@@ -3,8 +3,9 @@
 //! breaks as `str.splitlines()`. A lookup panics if the workflow lacks the requested line or flag.
 //!
 //! [`Workflow`] permits only spaces and line feeds as white space, so its lines and their indentation
-//! are the ones a YAML parser reads. The readers find the job, its keys, its steps and the review
-//! action's inputs by whole lines at the indentation the committed workflow gives them.
+//! are the ones a YAML parser reads, and no control character but the line feed, since YAML reads no file
+//! that holds a zero byte. The readers find the job, its keys, its steps and the review action's inputs
+//! by whole lines at the indentation the committed workflow gives them.
 //! [`Workflow::job`] checks the frame against [`FRAME`] before returning the lines under `review:`.
 //! The frame holds every line ahead of `jobs:` that is neither blank nor a comment, so the keys under
 //! `on:`, the `types:` list and the `concurrency:` entries must match the committed lines after
@@ -376,15 +377,16 @@ impl Workflow {
 
     /// # Panics
     ///
-    /// `text` holds white space other than a space or a line feed, or no line `prompt: |`, or
-    /// [`scalar`] panics on the block under the first such line.
+    /// `text` holds a control character or white space other than a space or a line feed, or no line
+    /// `prompt: |`, or [`scalar`] panics on the block under the first such line.
     pub fn of(text: String) -> Self {
         let odd = text
             .chars()
-            .find(|&c| is_space(u32::from(c)) && c != ' ' && c != '\n');
+            .find(|&c| (is_space(u32::from(c)) || c.is_control()) && c != ' ' && c != '\n');
         assert!(
             odd.is_none(),
-            "the workflow holds {odd:?}, white space other than a space and a line feed"
+            "the workflow holds {odd:?}, a control character or white space other than a space and a \
+             line feed"
         );
         let lines = lines(&text);
         let prompt = render(&block_after(&lines, "prompt: |"));

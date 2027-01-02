@@ -1389,7 +1389,7 @@ fn panic_of<T>(run: impl FnOnce() -> T + std::panic::UnwindSafe) -> Option<Strin
 #[cfg(target_os = "linux")]
 #[test]
 fn a_marker_lost_beside_its_record_or_a_record_behind_a_link_is_refused() {
-    let behind = |name: &str| format!("mv -- \"{name}\" kept\nln -s kept \"{name}\"");
+    let behind = |name: &str| format!("mv -- \"{name}\" kept\nln -s \"$PWD/kept\" \"{name}\"");
     let (asked, marks) = ("$GH_CALLS", "$GIT_CALLS.started");
     let unanswered = "gh api none 2> /dev/null || :\n";
     let rows = [
@@ -1564,10 +1564,11 @@ fn a_stand_in_exits_1_where_its_answer_or_its_count_fails_and_by_a_set_switch_al
     };
     let (tip, base) = (format!("{BASE_TIP}\n"), format!("{MERGE_BASE}\n"));
     let parsed = ["rev-parse", "--git-path", "info"];
-    let answered = format!("answer=$({info})\n[ \"$answer\" = \"$PWD/info\" ]\necho answered");
+    let answered =
+        format!("answer=$({info})\n[ \"$answer\" = \"$RUNNER_TEMP/info\" ]\necho answered");
     let printed = format!(
         "status=0\nanswer=$(GIT_FAILS=rev-parse {info}) || status=$?\n\
-         [ \"$answer\" = \"$PWD/info\" ]\necho \"answered, status $status\""
+         [ \"$answer\" = \"$RUNNER_TEMP/info\" ]\necho \"answered, status $status\""
     );
     let rows = [
         row(format!("{read} {unwritable}"), 1, "", tip_asked, &[]),
@@ -1694,8 +1695,8 @@ fn a_base_ref_whose_name_the_endpoint_could_read_as_more_than_a_name_gets_no_req
 /// branch's.
 const EXACT_BASE: &str = "Exact name of the base branch";
 
-/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request,
-/// no `git` call and nothing on standard output.
+/// What a run of the first step's body leaves: the status `code` and `stderr`, with no request and no
+/// `git` call that the stand-ins record, and nothing on standard output.
 #[cfg(target_os = "linux")]
 fn compared(code: i32, stderr: &str) -> End {
     End {
@@ -1711,7 +1712,8 @@ fn compared(code: i32, stderr: &str) -> End {
 /// base branch under each spelling of the default branch's name in upper and lower case. The first
 /// step's body compares the two names as the shell's `=` does, byte for byte: under each of the
 /// fifteen spellings of `main` that hold a capital, against a default branch named `main`, it ends
-/// at exit 1 with its rule on standard error, ahead of any request and any `git` call. A body whose
+/// at exit 1 with its rule on standard error, ahead of any call of `gh` or `git` by that name. A call
+/// of an installed program by its full path, as `/usr/bin/git`, passes this case unseen. A body whose
 /// compare folds case exits 0 under `Main`, one that takes `MAIN` as a second name exits 0 under
 /// that spelling, and one that leaves a byte of the names out of its compare exits 0 under the
 /// spelling whose one capital stands at that byte. The last pair turns the two names: a body that
@@ -1742,7 +1744,8 @@ fn a_base_branch_whose_name_differs_from_the_default_branchs_in_case_ends_the_fi
 
 /// Under two equal names the first step's body ends at exit 0 with nothing on either stream, so
 /// the step ends no job of a pull request into the default branch. The second pair is equal and is
-/// not `main`: a body that compares the base branch's name with a fixed `main` exits 1 under it.
+/// not `main`: a body that compares the base branch's name with a fixed `main` exits 1 under it. One
+/// that reads the pull request's own branch, `GITHUB_HEAD_REF`, for the base branch exits 1 under both.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_base_branch_named_as_the_default_branch_passes_the_first_step() {
@@ -1788,7 +1791,7 @@ fn a_child_process_of_the_first_steps_body_reads_both_names() {
 
 /// A step's `env` reaches that step alone, and the harness clears the environment ahead of the
 /// variables it sets. Bash therefore starts the first step's body with that step's two names and the
-/// diff step's body with that step's three, each beside the job's `STABLE`, `PATH`, the runner's three
+/// diff step's body with that step's three, each beside the job's `STABLE`, `PATH`, the runner's five
 /// variables and the stand-ins' three, and with no variable of the test process. The body reads the
 /// names it was started with from `/proc/self/environ`, which Bash opens itself, up to the first `=` of
 /// each entry, and prints no value of them. `compgen -e` then prints the name of each variable that the
@@ -1816,7 +1819,13 @@ fn the_first_and_diff_shells_receive_the_job_step_and_fixture_environment() {
         (code, lines, stderr)
     };
     let held = |step: &[&str]| {
-        let runner = ["GITHUB_REPOSITORY", "GITHUB_SERVER_URL", "RUNNER_TEMP"];
+        let runner = [
+            "GITHUB_HEAD_REF",
+            "GITHUB_OUTPUT",
+            "GITHUB_REPOSITORY",
+            "GITHUB_SERVER_URL",
+            "RUNNER_TEMP",
+        ];
         let stand_ins = ["GH_CALLS", "GIT_CALLS", "GIT_INFO"];
         let started = [step, &runner, &stand_ins, &["PATH", "STABLE"]].concat();
         let exports = [&started[..], &["SHLVL", "PWD"]].concat();
@@ -1856,16 +1865,19 @@ fn a_failed_compare_left_of_a_pipeline_passes_and_one_on_its_own_ends_the_first_
     assert_eq!(left(children::first_step(&body, "Main", "main")), ended);
 }
 
-/// `SHELLOPTS` holds the name of each option that `set -o` reports as on. The runner's `bash -e` adds
-/// `errexit` alone to what a noninteractive Bash turns on by itself, so each body of these cases starts
-/// under the options that [`children::errexit_options`] reads from the same Bash, the first step's and
-/// the diff step's, and a body that needs `pipefail` or `nounset` sets it itself. Under a startup
-/// `nounset` a noninteractive Bash would end a body at an expansion of a variable that is not set, where
-/// the expansion gives no default; a name that the body never expands ends nothing.
+/// `SHELLOPTS` holds the name of each option that `set -o` reports as on, and `BASHOPTS` of each that
+/// `shopt` does. The runner's `bash -e` adds `errexit` alone to what a noninteractive Bash turns on by
+/// itself, so each body of these cases starts under the options that [`children::errexit_options`] reads
+/// from the same Bash, the first step's and the diff step's, and a body that needs `pipefail` or
+/// `nounset` sets it itself. Under a startup `nounset` a noninteractive Bash would end a body at an
+/// expansion of a variable that is not set, where the expansion gives no default; a name that the body
+/// never expands ends nothing. Under a startup `inherit_errexit`, which `BASHOPTS` alone names, a failed
+/// command would end the command substitution that it stands in, where the runner's Bash goes on to the
+/// substitution's next command.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
-    let body = r#"echo "$SHELLOPTS""#;
+    let body = r#"echo "$SHELLOPTS $BASHOPTS""#;
     let on = End {
         stdout: children::errexit_options(),
         ..compared(0, "")
@@ -1882,7 +1894,7 @@ fn the_first_step_and_fetch_shells_start_with_only_errexit_added() {
 /// does one under a startup `pipefail`; one with no `-e` prints `late` as well, and any further option
 /// shows by its name.
 #[cfg(target_os = "linux")]
-const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "$SHELLOPTS" "${STABLE-unset}"
+const LAUNCH: &str = r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "$SHELLOPTS $BASHOPTS" "${STABLE-unset}"
 [ -f "$0" ]
 [ "${BASH_SOURCE[0]}" = "$0" ]
 false | true
@@ -1919,19 +1931,22 @@ fn the_diff_steps_body_starts_as_a_script_file_under_errexit_alone() {
 /// as a script: `$0` and `BASH_SOURCE[0]` name the file, and `$-` holds `e` and no `c`. Where the body
 /// is the operand of `-c`, `$0` is the name Bash was started under, `BASH_SOURCE[0]` is unset and `$-`
 /// holds a `c`, so a body that reads its own file ends at another status there. The body prints `$0`
-/// without the working directory, which is the scratch tree, whether `BASH_SOURCE[0]` is set, and
-/// the letters `c` and `e` of `$-`, since the other options that Bash turns on by itself are no part of
-/// the runner's start. It then ends at exit 0 only where `$0` names a regular file and `BASH_SOURCE[0]`
-/// equals it. The first line is `step.sh`: the file stands in the scratch tree and outside its `bin/`.
+/// without `RUNNER_TEMP`, which names the scratch tree, whether `BASH_SOURCE[0]` is set, and the
+/// letters `c` and `e` of `$-`, since the other options that Bash turns on by itself are no part of
+/// the runner's start. It then ends at exit 0 only where `$0` names a regular file, `BASH_SOURCE[0]`
+/// equals it and the working directory holds no entry of the file's name, as the runner's holds none.
+/// The first line is `step.sh`: the file stands in the scratch tree, outside its `bin/` and its `work/`.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_first_steps_body_runs_as_a_script_file_of_its_scratch_tree_and_as_no_command_string() {
     let body = concat!(
-        r#"printf '%s\n' "${0#"$PWD"/}" "${BASH_SOURCE[0]+set}" "${-//[^ce]/}""#,
+        r#"printf '%s\n' "${0#"$RUNNER_TEMP"/}" "${BASH_SOURCE[0]+set}" "${-//[^ce]/}""#,
         "\n",
         r#"[ -f "$0" ]"#,
         "\n",
         r#"[ "${BASH_SOURCE[0]}" = "$0" ]"#,
+        "\n",
+        r#"[ ! -e "${0##*/}" ]"#,
     );
     let script = End {
         stdout: "step.sh\nset\ne\n".to_owned(),
@@ -2021,8 +2036,8 @@ fn the_first_step_reads_both_names_from_its_environment_and_its_body_holds_no_ex
 /// The stand-in's record holds each argument and each `GIT_CONFIG_` value as its bytes, a carriage
 /// return, a line feed, an empty word and a byte outside UTF-8 among them. The third call runs the
 /// stand-in under a `bash` with `noclobber`, as a command of its own whose status ends the body,
-/// with its standard output in the file `printed` of the tree. The body then holds that `info`
-/// under its working directory is a directory, the one the harness made, compares `printed` byte
+/// with its standard output in the file `printed` of the working directory. The body then holds that
+/// `info` under `RUNNER_TEMP` is a directory, the one the harness made, compares `printed` byte
 /// for byte with that path and one line feed, and prints a fixed mark behind the comparison: the
 /// path can hold a byte outside UTF-8, and the case reads the child's output as text. The last call
 /// has no argument, and the body prints the status it ends with. Three further runs put a program in
@@ -2045,8 +2060,8 @@ fn whole_values_under(root: &Path) -> Vec<PathBuf> {
     let probe = |program: &str| {
         format!(
             "bash -C -o errexit -o pipefail -o posix {program} rev-parse --git-path info > printed\n\
-             [ -d \"$PWD/info\" ]\n\
-             printf '%s\\n' \"$PWD/info\" | cmp -s - printed\n\
+             [ -d \"$RUNNER_TEMP/info\" ]\n\
+             printf '%s\\n' \"$RUNNER_TEMP/info\" | cmp -s - printed\n\
              echo '{mark}'\n"
         )
     };
