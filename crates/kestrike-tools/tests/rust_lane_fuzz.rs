@@ -23,6 +23,10 @@ use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
 
+/// The opening words of the step `doctests` in the lane function `fuzz`, with the step's
+/// deadline of six minutes.
+const DOCTESTS_STEP: &str = "  step doctests deadline 6m ";
+
 /// A target's optional `.seeds` file supplies one name per line; its `.line` file
 /// supplies the timed count. Seed enumeration defaults to the single name `one`.
 const PLANNED: &str = r#"#!/usr/bin/env bash
@@ -81,6 +85,9 @@ struct Answers {
     /// The lane runs a copy of its script whose step `doctests` starts no command. A lane takes one
     /// such campaign: the copy stands in a directory that the campaign makes.
     without_doctests: bool,
+    /// The lane runs a copy of its script in which these words stand in the place of the opening
+    /// words of its step `doctests`, [`DOCTESTS_STEP`]. A lane takes one such campaign.
+    doctests_opening: Option<&'static str>,
     /// [`Lane::over_mount`] bind-mounts `outside` over `held`.
     held: Option<&'static str>,
 }
@@ -131,6 +138,10 @@ case " $* " in
       printf '%s\n' "$@" > "$STUB_DOCTESTS"
       printf '%s\n' "${{CARGO_TARGET_DIR-}}" > "$STUB_DOCTESTS.target"
     fi
+    if [ -n "${{STUB_DOCTESTS_SECONDS:-}}" ]; then
+      sleep "$STUB_DOCTESTS_SECONDS"
+      : > "$STUB_DOCTESTS.done"
+    fi
     exit {} ;;
   *) cat "$STUB_RUN"; exit 0 ;;
 esac
@@ -147,9 +158,13 @@ esac
     // The copy stands in the lane's directory and reads the checkout from the working directory, as
     // the script does; `:` in the place of the step's opening words takes the step's command as its
     // arguments and runs nothing.
-    let script = if answers.without_doctests {
+    let replaced = match answers.doctests_opening {
+        Some(opening) => Some((DOCTESTS_STEP, opening)),
+        None if answers.without_doctests => Some(("  step doctests deadline ", "  : ")),
+        None => None,
+    };
+    let script = if let Some((step, opening)) = replaced {
         let committed = fs::read_to_string(top().join("scripts/rust-lane.sh")).unwrap();
-        let step = "  step doctests deadline ";
         let live = |line: &&str| line.starts_with(step);
         assert!(
             committed.matches(step).count() == 1
@@ -157,7 +172,7 @@ esac
             "premise: the lane script holds the step doctests once, on a line of the function fuzz"
         );
         let root = lane.path("root");
-        lane_copy(&root, &[(step, "  : ")]);
+        lane_copy(&root, &[(step, opening)]);
         root.join("scripts/rust-lane.sh")
     } else {
         "scripts/rust-lane.sh".into()
@@ -333,6 +348,75 @@ fn a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(without_doct
 #[test]
 fn a_failing_doctest_run_under_the_pinned_nightly_ends_each_fuzz_lane_ahead_of_the_frame_run() {
     a_failing_doctest_run_ends_each_fuzz_lane_ahead_of_the_frame_run(false);
+}
+
+/// The step `doctests` of each fuzz lane runs under its deadline: a run that passes the
+/// deadline is stopped there. The lane runs a copy of its script in which `opening` stands in
+/// the place of the step's opening words, which hold the deadline of six minutes, and the
+/// stand-in Cargo's doctest run sleeps six seconds and then makes a file. Under the opening
+/// words `  step doctests deadline 2s ` the run starts and is stopped ahead of that file: the
+/// lane ends at exit 1 with the stopped step's 124 in `exit.txt`, the step's line names the
+/// deadline it ran under, and no frame run starts. The committed script's words differ from the
+/// copy's in the deadline alone, which the premise of the copy holds.
+fn a_doctest_run_that_outlasts_its_step(opening: &'static str) {
+    for smoke in [false, true] {
+        let lane = Lane::new();
+        let (step, _) = campaign(
+            &lane,
+            Answers {
+                smoke,
+                doctests_opening: Some(opening),
+                ..Default::default()
+            },
+            &[
+                ("STUB_DOCTESTS", lane.path("doctests-call.txt").as_os_str()),
+                ("STUB_DOCTESTS_SECONDS", OsStr::new("6")),
+                ("STUB_FRAME_ARGS", lane.path("frame-args.txt").as_os_str()),
+            ],
+        );
+        assert!(
+            lane.path("doctests-call.txt").exists(),
+            "smoke={smoke}: the doctest run did not start: {step:?}"
+        );
+        let ended = lane.path("doctests-call.txt.done").exists();
+        let framed = lane.path("frame-args.txt").exists();
+        assert!(
+            !ended && !framed,
+            "smoke={smoke}: the doctest run outlasted its step: it ended: {ended}, the frame run \
+             started: {framed}: {step:?}"
+        );
+        assert_eq!(step.code, Some(1), "smoke={smoke}: {step:?}");
+        assert_eq!(
+            newlines(lane.read("evidence/exit.txt")),
+            "124\n",
+            "smoke={smoke}: {step:?}"
+        );
+        let took = |line: &&str| {
+            line.starts_with("doctests took ") && line.ends_with(" s of its 2s deadline")
+        };
+        assert!(step.stdout.lines().any(|line| took(&line)), "{step:?}");
+        assert_eq!(
+            newlines(lane.read("evidence/failure.txt")),
+            "doctests failed; see doctests.txt in the evidence\n",
+            "smoke={smoke}"
+        );
+    }
+}
+
+#[test]
+fn a_doctest_run_that_outlasts_the_step_s_deadline_is_stopped_there() {
+    a_doctest_run_that_outlasts_its_step("  step doctests deadline 2s ");
+}
+
+/// The planted mutation: the lane's text with no deadline in its step `doctests`. The step runs
+/// the stand-in's doctest run to its end, six seconds on, and the lane goes on to its frame run,
+/// so the assertion of [`a_doctest_run_that_outlasts_its_step`] fails with both facts.
+#[test]
+#[should_panic(
+    expected = "smoke=false: the doctest run outlasted its step: it ended: true, the frame run started: true: "
+)]
+fn negative_control_a_doctest_step_with_no_deadline_runs_a_long_doctest_run_to_its_end() {
+    a_doctest_run_that_outlasts_its_step("  step doctests ");
 }
 
 /// The planted mutation: the lane's text with a command that does nothing in the place of its step

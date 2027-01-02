@@ -1786,16 +1786,32 @@ fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
 
 /// The start blocks on its own thread ahead of its fork, so no child reports an id and the cut
 /// has no process to signal. `launched` returns ten seconds behind the cut with an error that
-/// says the start stayed out.
+/// says the start stayed out, and the start that the case then releases runs no program.
+///
+/// The case takes the time at the cut. The writer's record answers with no signal for
+/// [`CUT_DELAY`] behind the call and with SIGHUP from then on, and the first such answer is the
+/// cut: the start's permit is taken inside that read. The return stands at least ten seconds
+/// behind that answer and less than ten seconds and [`CUT_DELAY`] behind it, so a return that
+/// stands ten seconds behind the call fails the first bound and one that stands fifteen seconds
+/// behind the cut fails the second.
+///
+/// The case sees the `execve` itself and not what a program writes. Its setup registers a hook
+/// behind the hook of the start's permit, the last ahead of the hook that marks the
+/// descriptors, and the hook writes one byte into a pipe of the case. A child whose permit is
+/// taken ends in the permit's hook and reaches neither that hook nor its `execve`, so the pipe
+/// of a start that ran no program holds no byte once the start's thread has ended, whatever a
+/// program would have written.
 ///
 /// The body runs in the role that `signalled_role` starts: the case `name`, started again in a
 /// process of its own under the variable `start`. The role requires of its own process the
 /// arguments of one exact case on one test thread, written here apart from the words the rerun
-/// gives. With `planted`, the stand-in's first line stands in the role's directory ahead of the
-/// start, as a start that ran its program leaves it, so the role's last assertion fails.
+/// gives. With `planted`, a byte stands in the case's pipe ahead of the start, as a start that
+/// reached its `execve` leaves it, so the role's last assertion but one fails.
 #[cfg(target_os = "linux")]
 fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     use super::super::quint::{Cause, Failure};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
     use std::sync::mpsc;
 
     let Some(directory) = signalled_role(name, start) else {
@@ -1811,21 +1827,44 @@ fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
     let quint = directory.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\necho ran > ran\nexec sleep 60\n");
     let ran = directory.join("ran");
+    let (reached, arrived) = piped();
+    let arrives = arrived.as_raw_fd();
     if planted {
-        fs::write(&ran, "ran\n").expect("the planted line is written");
+        // SAFETY: `write` reads one byte of a live local through a descriptor the case holds
+        // open.
+        let written = unsafe { libc::write(arrives, [0_u8].as_ptr().cast(), 1) };
+        assert_eq!(written, 1, "the planted byte is written");
     }
     let (release, held) = mpsc::channel::<()>();
     let (resumed, ended) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
         let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` alone,
+        // which is async-signal-safe, on a descriptor the case holds open through the fork. It
+        // allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let byte = 0_u8;
+                libc::write(arrives, (&raw const byte).cast(), 1);
+                Ok(())
+            });
+        }
         let _ = resumed.send(());
     };
+    let cut = std::cell::Cell::new(None);
     let at = std::time::Instant::now();
-    let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &|| {
+    let recorded = || {
+        if at.elapsed() < CUT_DELAY {
+            return None;
+        }
+        if cut.get().is_none() {
+            cut.set(Some(std::time::Instant::now()));
+        }
         Some(libc::SIGHUP)
-    });
-    let elapsed = at.elapsed();
+    };
+    let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &recorded);
+    let returned = std::time::Instant::now();
     release.send(()).expect("the start's thread waits");
     let Err(Failure::Group {
         cause,
@@ -1840,9 +1879,11 @@ fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
         error.to_string(),
         "the start stayed out behind its cut; its permit is taken, so it starts no Quint"
     );
+    let cut = cut.get().expect("the record answered with the signal");
+    let behind = returned.saturating_duration_since(cut);
     assert!(
-        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(20),
-        "{elapsed:?}"
+        behind >= Duration::from_secs(10) && behind < Duration::from_secs(10) + CUT_DELAY,
+        "the start returned {behind:?} behind its cut"
     );
     assert_eq!(
         ended.recv_timeout(Duration::from_secs(30)),
@@ -1855,8 +1896,56 @@ fn a_start_that_stays_out(name: &str, start: &str, planted: bool) {
         "the start's thread stayed out behind its release"
     );
     assert!(
-        !ran.exists(),
+        !readable(&reached, Duration::ZERO),
         "the start ran its program behind its worker's return"
+    );
+    assert!(
+        !ran.exists(),
+        "the start's program wrote its first line behind its worker's return"
+    );
+}
+
+/// How long the record of [`a_start_that_stays_out`] answers with no signal: the cut stands this
+/// long behind the call, so a time taken at the call is told from one taken at the cut.
+#[cfg(target_os = "linux")]
+const CUT_DELAY: Duration = Duration::from_secs(5);
+
+/// The hook of [`a_start_that_stays_out`] on a start that runs: a limited start under no
+/// signal, whose permit stands, starts a stand-in program that writes nothing and exits 0. The
+/// start succeeds, the program leaves no first line in its directory, and the case's pipe holds
+/// the hook's byte. So the absent line does not tell this start from one that ran no program,
+/// and the hook's byte does.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_start_that_runs_a_program_which_writes_nothing_is_seen_at_its_hook() {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+
+    let scratch = Scratch::new("pool-silent-start");
+    let quint = scratch.0.join("quint");
+    super::super::tests::script(&quint, "#!/bin/sh\nexit 0\n");
+    let (reached, arrived) = piped();
+    let arrives = arrived.as_raw_fd();
+    let directory = scratch.0.clone();
+    let set = move |command: &mut std::process::Command| {
+        command.current_dir(&directory).stdout(Stdio::null());
+        // SAFETY: the hook runs in the forked child ahead of `execve` and calls `write` alone,
+        // which is async-signal-safe, on a descriptor the case holds open through the fork. It
+        // allocates nothing.
+        unsafe {
+            command.pre_exec(move || {
+                let byte = 0_u8;
+                libc::write(arrives, (&raw const byte).cast(), 1);
+                Ok(())
+            });
+        }
+    };
+    let outcome = super::limited(quint.as_os_str(), set, Duration::from_secs(60), &|| None);
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert!(!scratch.0.join("ran").exists(), "the program wrote no line");
+    assert!(
+        readable(&reached, Duration::ZERO),
+        "the hook of a start that ran its program wrote no byte"
     );
 }
 
@@ -1870,8 +1959,9 @@ fn a_start_that_stays_out_is_reported_and_starts_no_job_once_released() {
     );
 }
 
-/// The planted mutation: a role whose last assertion fails, on the stand-in's line that stands
-/// ahead of the start. The role is a child of the case that started it, and that case fails on
+/// The planted mutation: a role whose assertion on the start's hook fails, on the byte that
+/// stands in the case's pipe ahead of the start, with no first line of the stand-in program in
+/// the role's directory. The role is a child of the case that started it, and that case fails on
 /// the child's failed run: its message opens with the assertion that the child's case passes
 /// and holds the child's own report, with the role's failed assertion and libtest's summary of
 /// one failed case. A case that took the planted role's run as a pass would return here with
