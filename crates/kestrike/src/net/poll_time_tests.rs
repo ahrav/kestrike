@@ -4,8 +4,8 @@
 //! of that client run in turn. `Client::terminal` is read for each, and the client retires each of the first
 //! three once its terminal is read, so the next GET finds a wire slot of the session:
 //!
-//! - The first GET completes. Its last fragment arrives in a later poll than the poll that received its first, and
-//!   its terminal carries the time passed to the poll that received the last fragment, with its own id as the
+//! - The first GET completes. The first poll behind which the client reads its outcome is later than the first
+//!   poll behind which it held a fragment, and its terminal carries the time passed to that poll, with its own id as the
 //!   attempt, the `intended_us` given to `get_intended`, `Decider::Owner` and `Outcome::Complete`.
 //! - The second GET is cancelled between two polls. Its terminal carries the time of the earlier poll with
 //!   `Decider::Cancel`, and the later poll leaves the terminal as it was.
@@ -295,7 +295,7 @@ fn four_gets() -> Observed {
 }
 
 /// a GET's terminal observation carries the time of the client's latest turn or admission when its
-/// outcome was decided. A GET's last fragment decides at the time of the poll that received it, a passed wait at the time
+/// outcome was decided. A completion is decided at the time of the first poll behind which the case reads the outcome, a passed wait at the time
 /// of the first poll at or after the deadline, a cancel between two polls at the time of the earlier poll, and
 /// an owner's ERROR at the time of the poll that received it; each terminal keeps the request's own id as its
 /// attempt and the caller's intended arrival.
@@ -318,7 +318,7 @@ fn each_terminal_carries_the_time_of_the_poll_that_decided_it() {
     };
     assert!(
         completed.admitted_us < started_poll_us && started_poll_us < decided_poll_us,
-        "premise: the last fragment arrives in a later poll than the first, and both after the admission: \
+        "premise: the outcome is first read behind a later poll than the first fragment, and both after the admission: \
          admitted at {}, first fragment after the poll at {started_poll_us}, decided by the poll at \
          {decided_poll_us}",
         completed.admitted_us
@@ -332,7 +332,7 @@ fn each_terminal_carries_the_time_of_the_poll_that_decided_it() {
             decided_by: Decider::Owner,
             outcome: Outcome::Complete,
         }),
-        "the completed GET's terminal carries the time of the poll that received its last fragment \
+        "the completed GET's terminal carries the time of the first poll behind which its outcome is read \
          ({decided_poll_us}), its own attempt, its intended arrival, the owner as its decider and the complete outcome"
     );
 

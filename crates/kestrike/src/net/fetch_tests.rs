@@ -1,6 +1,6 @@
 //! The transfer cores end to end: an owner [`ServeCore`] and a client [`FetchCore`] exchanging encoded frames over seeded lossy, duplicating and reordering queues.
 //!
-//! An [`Oracle`] watches every frame each side sends and receives, every chunk the owner retains and every fragment the application takes, and checks them against the source objects directly, apart from the codec and the cores' own state: receipt ACKs within contiguous delivery, DATA within the client's sent grant, grants within application releases, chunks retained until the owner's ACK base passes them, one version's bytes in order, and success only after every fragment or, for an empty object, its one DATA frame.
+//! An [`Oracle`] watches every frame each side sends and receives, every chunk the owner retains and every fragment the application takes, and checks them against the source objects directly, apart from the codec and the cores' own state: receipt ACKs within contiguous delivery, DATA within the client's sent grant, grants within application releases, chunks retained until the owner's ACK base passes them, and one version's bytes in order. Success it judges against the fragment set that the owner's DATA header of the client's request states, and against no source object: success only after every fragment of that count or, for a count of zero, that one DATA frame. The cases' comparison of the delivered bytes with the source object is what holds the object's length.
 
 use std::cell::RefCell;
 use std::ops::Range;
@@ -321,7 +321,7 @@ enum Violation {
     LateRelease,
     /// An exposed fragment of another version, out of order, or with other bytes.
     Splice,
-    /// Success before every fragment, or an empty object's one DATA frame, was delivered to the client.
+    /// Success before every fragment of the count the owner's DATA header stated, or the one DATA frame of a count of zero, was delivered to the client.
     FalseCompletion,
 }
 
@@ -341,7 +341,7 @@ struct Track {
     /// Payload ranges of the chunks handed to the owner.
     chunks: Vec<Range<u64>>,
     total: u64,
-    /// The client was delivered the one DATA frame of an empty object, whose manifest counts no fragment.
+    /// The client was delivered a DATA frame of this request whose header counts no fragment.
     complete_delivered: bool,
     /// The manifest of the first exposed fragment and the bytes exposed so far.
     exposed: Option<Manifest>,
@@ -473,7 +473,7 @@ impl Oracle {
         self.tracks[at].released += 1;
     }
 
-    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index; an empty object requires its one delivered DATA frame.
+    /// The client reported `outcome` for object `at`. A `Complete` outcome requires delivery to the client of every DATA index below the count the owner's DATA header stated; a count of zero requires its one delivered DATA frame. The check reads no source object: the cases compare the delivered bytes with the source.
     fn outcome(&self, at: usize, outcome: Outcome) -> Result<(), Violation> {
         let track = &self.tracks[at];
         let whole =
