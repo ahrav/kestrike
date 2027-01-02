@@ -1937,16 +1937,18 @@ pub enum FencingRefusal {
 }
 
 /// [`Fencing::fenced`] refuses if construction fails, a step withdraws, a coverage page remains unfenced when its
-/// passes end, or the key one past the record's page count stays unread behind them until a bound of the fence ends
-/// its reads.
+/// passes end, or the key one past the record's page count stays unread until a bound of the fence ends its
+/// reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceRefused {
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unfenced when the passes end; or, with every page fenced, each read of the key one past
-    /// the record's count, which `page` then names, returned no value until the fence's span, its limit, a pause
-    /// for which the store returned no instant or, under a store with no clock, its rounds ended those reads
-    /// (PAGE-COUNT).
+    /// Page `page` remains unfenced when the passes end; or each read of the key one past the record's count,
+    /// which `page` then names, returned no value until the fence's span, its limit, a pause for which the store
+    /// returned no instant or, under a store with no clock, its rounds ended those reads (PAGE-COUNT). The fence
+    /// reads that key in two places, and `page` is the same number in both: behind its last page write, with
+    /// every page fenced, and ahead of the write that would store in format 2 a page of format 1 that blocks a
+    /// key, with that page unfenced.
     Unresolved {
         page: u16,
     },
@@ -1968,7 +1970,10 @@ pub enum Withdraw {
     /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
     /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal. [`Fencing::fenced`]
     /// also returns it for the key one past the record's page count, which `page` then names, where the store
-    /// holds a page there that is not the empty page at its first version (PAGE-COUNT).
+    /// holds an item there that is not the empty page at its first version (PAGE-COUNT): a page that is not
+    /// empty or stands above its first version, or bytes that decode as no page. It reads that key behind its
+    /// last page write and, ahead of the write that would store in format 2 a page of format 1 that blocks a key,
+    /// with no page written.
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
