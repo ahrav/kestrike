@@ -1,5 +1,5 @@
 //! The cases of `capture`, `mutate` and `settle` beside an owner over the store and device doubles. Each cycle ends its
-//! first tenure as a kill does and reads what the recovery loaded and serves.
+//! first tenure as a kill does and judges it with `check` in the recovery.
 
 use super::super::super::super::cell::exercise::preceding;
 use super::super::super::super::cell::pattern::Pattern;
@@ -248,7 +248,7 @@ fn acts_that_land_at_a_hold_of_the_owner_s_thread_take_their_rows_and_the_recove
     for (stage, form) in rows_of {
         let (cycle, given) = (Cycle::new(), leaving(stage));
         let lands = stage != Stage::UnitWritten;
-        let (held, left, kept) = killed_behind(
+        let (held, left, (checked, kept)) = killed_behind(
             &cycle,
             (&given, false),
             |client| {
@@ -279,7 +279,12 @@ fn acts_that_land_at_a_hold_of_the_owner_s_thread_take_their_rows_and_the_recove
                 }
                 passing(&client.until("the last answer", |_| true))
             },
-            |client| client.reads_whole(&mut client.remote()),
+            |client| {
+                (
+                    check(client.exercise),
+                    client.reads_whole(&mut client.remote()),
+                )
+            },
         );
         let named = match form {
             Form::Held => held.ahead,
@@ -288,6 +293,18 @@ fn acts_that_land_at_a_hold_of_the_owner_s_thread_take_their_rows_and_the_recove
         assert!(named.is_some() && kept > 0, "{stage:?}: {held:?}");
         assert_eq!(left, named, "{stage:?}: what the store named at the kill");
         assert_eq!(loaded(&cycle, 2), named, "{stage:?}: what loaded");
+        assert_eq!(checked.0, 0, "{stage:?}: {}", cycle.report(2));
+        let result = tagged(&checked.1, "RESULT").unwrap();
+        assert_eq!(result["ok"], true, "{stage:?}: {result}");
+        let form = if form == Form::Held {
+            "held"
+        } else {
+            "published"
+        };
+        let expected = json!({
+            "word": stage.word(), "form": form, "named": named, "loaded": named, "removal": null,
+        });
+        assert_eq!(cycle.report(2)["pass"], expected, "{stage:?}");
     }
 }
 
@@ -305,7 +322,7 @@ fn an_invalidation_that_mutate_leaves_taken_takes_its_row_from_settle_behind_the
                 version,
                 persisted: true,
             };
-            let ((held, last), left, answer) = killed_behind(
+            let ((held, last), left, checked) = killed_behind(
                 &cycle,
                 (&given, true),
                 |client| {
@@ -322,7 +339,7 @@ fn an_invalidation_that_mutate_leaves_taken_takes_its_row_from_settle_behind_the
                     }
                     (held, client.until("the last answer", |_| true))
                 },
-                |client| client.get(&mut client.remote(), key),
+                |client| check(client.exercise),
             );
             let (held, pass) = (passing(&held), passing(&last));
             let (named, stood) = match form {
@@ -344,11 +361,15 @@ fn an_invalidation_that_mutate_leaves_taken_takes_its_row_from_settle_behind_the
                 "{form:?}: what the store named as the lane's thread died"
             );
             assert_eq!(loaded(&cycle, 2), named, "{form:?}: what loaded");
-            assert_eq!(
-                answer,
-                Replied::Miss,
-                "{form:?}: the removal binds the recovery"
-            );
+            assert_eq!(checked.0, 0, "{form:?}: {}", cycle.report(2));
+            assert_eq!(tagged(&checked.1, "RESULT").unwrap()["ok"], true);
+            let report = cycle.report(2);
+            let stood = stood.map(|removal| {
+                json!({
+                    "key": removal.key, "version": removal.version, "persisted": true, "answer": "miss",
+                })
+            });
+            assert_eq!(report["pass"]["removal"], json!(stood), "{report}");
         }
     });
 }
@@ -417,6 +438,34 @@ fn mutate_names_the_acts_through_both_fates_and_refuses_a_ledger_or_a_pattern_th
         let next = Some(vec![last, (gone, 0, 1)]);
         assert_eq!(landed(Stage::PublishSubmitted).ok(), next, "seed {seed}");
     }
+}
+
+/// The exercise with no kill: the three judgments stand behind an interrupted start alone, so the cell's own verdict
+/// passes through, and a judged start that was given the word has none.
+#[test]
+fn a_cycle_with_no_kill_keeps_the_standing_verdict_and_the_armed_start_itself_has_no_result() {
+    let (cycle, given) = (Cycle::new(), given(Stage::WalkDone));
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let armed = (1, &given, false);
+    let (tenured, own) = run(&cycle, (&mut rig, &mut doubled), armed, |client| {
+        client.fill(&given);
+        client.hold();
+        check(client.exercise)
+    });
+    stops_clean(&tenured);
+    assert_eq!(own, (1, String::new()), "the armed start itself");
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let plain = (2, &Given::default(), false);
+    let (_, (exit, out)) = run(&cycle, (&mut rig, &mut doubled), plain, |client| {
+        check(client.exercise)
+    });
+    let result = tagged(&out, "RESULT").map(|result| result["ok"].clone());
+    assert_eq!((exit, result), (0, Some(true.into())), "{out}");
+    assert_eq!(cycle.report(2).get("pass"), None);
 }
 
 /// A command writes the record of the hold, so it shows no entered owner: a start that left it alone is passed over,

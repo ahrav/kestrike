@@ -45,6 +45,7 @@ pub(super) mod owner;
 mod owner_reach_tests;
 mod owner_tests;
 mod pass;
+mod passed;
 mod point;
 mod reading;
 mod reading_tests;

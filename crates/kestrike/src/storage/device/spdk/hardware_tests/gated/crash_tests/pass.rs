@@ -2,6 +2,7 @@
 //! run a threaded store lane and recovery helpers on threads, as a cell's owner does; an inline lane holds nothing.
 
 mod ordered;
+mod passed;
 
 use super::super::super::cell::pattern::Act;
 use super::super::commands::ended_clean;
@@ -273,24 +274,29 @@ fn a_pass_holds_at_each_of_its_five_instants_while_reads_are_served_and_the_next
             let fresh = shape().arena(TestPlatform::heap(4096));
             let mut rig = rebooted(&rig, &fresh);
             let behind = (2, &given, false);
-            let (second, (record, kept, reused, checked)) =
+            let (second, (record, kept, reused, unplaced, checked)) =
                 run(&cycle, (&mut rig, &mut doubled), behind, |client| {
                     let kept = client.reads_whole(&mut client.remote());
                     let record = client.ask(Some(Order::Start));
                     let exercise = client.exercise;
                     let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
-                    (record, kept, reused, check(exercise))
+                    let unplaced = check(exercise);
+                    state::publish(&exercise.base.state, &name, line(&still).as_bytes()).unwrap();
+                    (record, kept, reused, unplaced, check(exercise))
                 });
             assert_eq!(second.open, Opened::Warm, "{word}: {second:?}");
             stops_clean(&second);
             assert_eq!(loaded(&cycle, 2), named, "{word}: what loaded");
             assert_eq!(2 * kept, read, "{word}: every owed fill is a hit");
             assert_eq!(record.pass, None, "{word}: a later start arms none");
-            assert_eq!((reused, checked), (0, (1, String::new())), "{word}");
+            assert_eq!((reused, unplaced), (0, (1, String::new())), "{word}");
             let report = cycle.report(2);
-            let why = report["no_result"].as_str().unwrap_or_default();
-            let rule = format!("start 1 was armed with {word}, an instant of the capture pass");
-            assert!(why.starts_with(&rule), "{report}");
+            let result = tagged(&checked.1, "RESULT").map(|result| result["ok"].clone());
+            assert_eq!((checked.0, result), (0, Some(true.into())), "{report}");
+            let expected = json!({
+                "word": word, "form": "held", "named": named, "loaded": named, "removal": null,
+            });
+            assert_eq!(report["pass"], expected);
         }
     });
 }

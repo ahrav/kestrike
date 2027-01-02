@@ -450,7 +450,7 @@ impl Pass {
 
     /// The record's member for a turn whose journal is persisted below `persisted`. At an instant of the lane it
     /// states the hold while the duties' read names no later checkpoint: one that they adopted shows a completion
-    /// that no hold kept back.
+    /// that no hold kept back. At each instant it states the armed one only while the hold stands.
     pub(super) fn stated(&self, persisted: u64) -> Passing {
         let standing = self.gate.standing();
         let ahead = standing.ahead.or(standing.named);

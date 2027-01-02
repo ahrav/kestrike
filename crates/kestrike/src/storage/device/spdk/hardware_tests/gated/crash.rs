@@ -92,8 +92,10 @@
 //!   neither, `check` prints `RESULT` only for a cycle whose records it can place, and then leaves the standing
 //!   verdict as it reads unless `check:missed-fill` fails a verdict that holds. Such a cycle is no result where
 //!   the judged start was given an instant and has no interrupted start, unless a carried miss that fails a
-//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle was armed at an
-//!   instant of the capture pass; where the interrupted start was armed
+//!   verdict that holds stands ahead of that refusal; where an interrupted start of the cycle below the latest was
+//!   armed at an instant of the capture pass; where the latest was, and its records do not show the pass there up to
+//!   the kill or do not place the recovery's answer, as [`super::passed`] states, whose two failures stand behind
+//!   those refusals; where the interrupted start was armed
 //!   with an instant and its owner left no record, or the record shows that the instant was not reached, a
 //!   stream whose last act the ledger holds among them; where the reuse left a recorded range uncovered, or
 //!   states a coverage that no refill row of its own start's session backs; where
@@ -2543,7 +2545,8 @@ pub(super) struct Stream {
 /// the cycle's form. [`ruled`] places them in the order of its late branch, with the rule on the cycle's last
 /// `reuse`, [`unfilled`]. A start whose owner's record holds the counts that only a start with `late` has its
 /// owner keep, and which left no armed record or one of another instant, is no result either: the cycle's
-/// records do not agree on what it was armed with.
+/// records do not agree on what it was armed with. Behind an instant of the capture pass it names an absent record
+/// and those counts alone: [`super::passed`] holds the other rules.
 pub(super) fn unreached(
     interrupted: &Interrupted,
     reused: Option<&Reused>,
@@ -2572,6 +2575,10 @@ pub(super) fn unreached(
         return Some(format!(
             "start {start} was armed with {word}, and its owner kept the counts of late"
         ));
+    }
+    // Whether the record shows a hold of the pass is a rule of `super::passed`, which reads more than one record.
+    if instant.pass().is_some() {
+        return None;
     }
     if instant.held() && record.instant != word {
         return Some(format!(
@@ -2626,7 +2633,8 @@ pub(super) fn unreached(
 /// and where the key has no binding row.
 ///
 /// `flight` names the first act of the pattern that has no ledger row, where that act is an invalidation and
-/// [`in_flight`] does not rule it out: the count of the pattern's rows in the ledger, and the key. The rule
+/// [`in_flight`] does not rule it out, or the owner's record states it taken ([`super::passed::taken`]): the count of
+/// the pattern's rows in the ledger, and the key. The rule
 /// proves neither that the fill sent it nor that the owner took it; the owner may have applied it, or may have
 /// acknowledged it with its row lost to the kill, so it binds as an invalidation behind those rows. It excuses
 /// a miss of its key and forbids no hit.
@@ -3093,7 +3101,8 @@ pub(super) fn in_flight(
 /// What the first act of the pattern that the ledger lacks binds at a recovery, where it binds anything.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lacking {
-    /// An invalidation that may have been in flight, as [`in_flight`] reads it: the count of the pattern's rows
+    /// An invalidation that may have been in flight, as [`in_flight`] reads it, or behind an instant of the capture
+    /// pass one that the owner took, as [`super::passed::taken`] reads it: the count of the pattern's rows
     /// in the ledger, and the key. It excuses a miss of its key.
     Flight(usize, u64),
     /// A fill that a recovery owes, as [`owing`] reads it: the key. A miss of its key fails the cycle.
@@ -3513,7 +3522,8 @@ impl Held<'_> {
 /// the records alone: [`withheld_by`] with an event's rule that names nothing, and [`unrecorded`] behind it. It
 /// asks neither [`unreached`] nor [`unfilled`] there: in the late order those rules of the event cut only a cycle
 /// in which nothing fails, so a miss that fails is counted whatever they name, and a miss that passes is a judged
-/// miss and counts 0.
+/// miss and counts 0. Behind an instant of the capture pass it counts no miss and returns the reason that [`on_pass`]
+/// words.
 ///
 /// # Errors
 ///
@@ -3619,9 +3629,10 @@ fn unserved(
     let read = (ledger, stream_of(pattern, ledger));
     // Behind `late` the rules on the records cut in the late order of `ruled`, and no rule of the event is
     // asked: at the recovery's own `check` those cut only a cycle in which nothing fails.
+    // The recovery's own `check` reads the pass that its interrupted start held, and no later one does.
     let cut = match latest.instant() == Some(Instant::Late) {
         true => withheld_by((&interrupted, opens), read, |_| None).or_else(|| unrecorded(latest)),
-        false => withheld((&interrupted, opens), Some(reused), read),
+        false => on_pass(latest).or_else(|| withheld((&interrupted, opens), Some(reused), read)),
     };
     if let Some(why) = cut {
         return Err(format!(
@@ -3902,6 +3913,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// start's own, as [`reported`] reads it; a refusal of one of these, and of the workload or the last open,
 /// stands whatever the standing verdict reads.
 ///
+/// Behind an instant of the capture pass the report and the verdict of [`ruled`] go through
+/// [`super::passed::Cycle::ruled`].
+///
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
 /// # Errors
@@ -4073,6 +4087,13 @@ pub(super) fn judged(
         let ledger = held.ledger()?;
         let unrowed = unplaced(dir, &pattern, ledger, &interrupted)?;
         let flight = in_flight(&pattern, ledger, &interrupted)?;
+        let at_pass =
+            (interrupted.last()).and_then(|latest| Some((latest, latest.instant()?.pass()?)));
+        // The record of an owner that holds its pass states which invalidation it took, so no other act is excused.
+        let flight = match at_pass {
+            Some((latest, _)) => super::passed::taken(&pattern, ledger, latest),
+            None => flight,
+        };
         let lacking = flight
             .map(|(rows, key)| Lacking::Flight(rows, key))
             .or_else(|| owing(&pattern, ledger, &interrupted).map(Lacking::Owed));
@@ -4098,6 +4119,18 @@ pub(super) fn judged(
             missed,
             (result, report),
         );
+        let (report, verdict) = match at_pass {
+            None => (report, verdict),
+            Some(at_pass) => super::passed::Cycle {
+                at: (dir, base, last),
+                opening: &opening,
+                pattern: &pattern,
+                ledger: &passed,
+                hit: &reads.hit,
+                missed,
+            }
+            .ruled(at_pass, (report, verdict)),
+        };
         // An acknowledged invalidation that left no row cuts a cycle in which nothing fails. A failure that
         // the cycle read stands ahead of it: a miss of an owed fill fails with the invalidation's key excused.
         let (report, verdict) = match (unrowed, verdict) {
@@ -4225,11 +4258,25 @@ pub(crate) fn ledger_named(dir: &Path) -> Result<(), String> {
     }
 }
 
+/// The reason for which a start that was armed at an instant of the pass has no judgment where it is not the one that
+/// the judged start stands behind: [`super::passed`] reads the checkpoint and the answers of the recovery behind it,
+/// and a later recovery stands over another checkpoint.
+fn on_pass(interrupted: &Interrupted) -> Option<String> {
+    let instant = interrupted
+        .instant()
+        .filter(|instant| instant.pass().is_some())?;
+    let (start, word) = (interrupted.ordinal, instant.word());
+    Some(format!(
+        "start {start} was armed with {word}, an instant of the capture pass, and this check judges no later \
+         recovery of its cycle than the one behind it"
+    ))
+}
+
 /// `withheld` names the rule that withholds a result for a cycle behind `interrupted`, where one does, in the
 /// order [`ruled`] holds them: an interrupted start that opened under the session of another interrupted start
 /// or of another start of `opens`; a ledger row under a session that no start of `opens` names, as [`unbound`]
-/// reads the rows; any interrupted start that was armed at an instant of the pass, since the rules read a parked
-/// owner and an owner that holds its pass serves on behind its record; what [`unreached`] names for the latest
+/// reads the rows; an interrupted start below the latest that was armed at an instant of the pass, as [`on_pass`]
+/// words it; what [`unreached`] names for the latest
 /// interrupted start and `reused`, its reuse record;
 /// an interrupted session that holds ledger rows and whose owner left no record; and an interrupted session
 /// whose rows cannot be placed against its record's acknowledged acts. The doc of [`ruled`] states each rule.
@@ -4347,19 +4394,14 @@ fn withheld_by(
             ))
         })
     };
-    let on_pass = || {
-        interrupted.iter().find_map(|interrupted| {
-            let instant = interrupted.instant().filter(|instant| instant.pass().is_some())?;
-            let (start, word) = (interrupted.ordinal, instant.word());
-            Some(format!(
-                "start {start} was armed with {word}, an instant of the capture pass, and no rule of this \
-                 check judges a cycle behind one"
-            ))
-        })
+    let earlier = || {
+        interrupted[..interrupted.len() - 1]
+            .iter()
+            .find_map(on_pass)
     };
     doubled
         .or_else(|| unbound(ledger, opens))
-        .or_else(on_pass)
+        .or_else(earlier)
         .or_else(|| event(latest))
         .or_else(unrecorded)
         .or_else(short)
@@ -4392,8 +4434,8 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// of another start or of counts that no `reuse` writes is; where an interrupted start
 /// opened under the session of another interrupted start or of another start of `opens`, so that session's
 /// rows and its debt cannot be told apart between them; where a ledger row stands under a session that no
-/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start was
-/// armed at an instant of the capture pass; where
+/// start of `opens` names, as [`unbound`] reads the rows, so no rule places the row; where an interrupted start
+/// below the latest was armed at an instant of the capture pass; where
 /// `unreached` names a reason, a coverage that the ledger's fills do not back among them: the report's
 /// `covered` is the admitted record's coverage as [`earned`] counts it; where an interrupted session holds
 /// ledger rows and its owner left no record, so
