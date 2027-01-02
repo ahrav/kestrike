@@ -547,6 +547,11 @@ mod ruled_read_tests;
 #[cfg(test)]
 mod ruled_record_tests;
 #[cfg(test)]
+mod saved;
+// The cases read messages as a host that puts the low byte first writes them.
+#[cfg(all(test, target_endian = "little"))]
+mod saved_tests;
+#[cfg(test)]
 mod shown_ids_tests;
 #[cfg(test)]
 mod staging_sweep_tests;
