@@ -71,12 +71,15 @@
 //!   A release that runs to its end reads it at the environment's finish,
 //!   and a stage the deadline passed ahead of is
 //!   not admitted. Such a hold starts no stage, and a port the release
-//!   still holds is dropped there. A port that never started holds no
-//!   receive pool, and its drop stops and resets nothing: the function
+//!   still holds is dropped there. A port that was never given a receive
+//!   pool, as one whose start a stage ahead of that start refused, posted
+//!   no receive buffer, and its drop stops and resets nothing: the function
 //!   keeps what the probe and the driver's configure left it, and the
 //!   start's caller reads such a hold as a function in reach. Where that
-//!   port still runs, as ahead of
-//!   the caller's stop and of the port's stop stage, its drop attempts a
+//!   port holds its receive pool, because it still runs, as ahead of
+//!   the caller's stop and of the port's stop stage, or because its start
+//!   failed behind the pool's pointer, at a queue's setup or at the
+//!   device's start, its drop attempts a
 //!   stop with no watch, since the expired watchdog asks no second time: a
 //!   clear of the function's bus mastering that fails runs neither the
 //!   driver's stop nor the function's reset, a driver's stop that fails

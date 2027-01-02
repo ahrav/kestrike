@@ -416,6 +416,8 @@ pub(super) struct Script {
     pub(super) seen: Cell<Option<[Seen; 3]>>,
     /// Whether the access a hosted start claims to the scripted function's command register takes no write, where a case sets it: the register reads, and a clear through that access fails at its write. The scripted port's own access is another one, and writes.
     pub(super) unwritable: Cell<bool>,
+    /// Whether a port's start that the script refuses stands behind the receive pool's mark, where a case sets it: the refusal is then one of the driver's own steps, a queue's setup or the device's start, which a port takes behind its pool's pointer, and the port stays configured with a receive pool.
+    pub(super) pooled: Cell<bool>,
     /// Whether the scripted function's command register reads [`PROBED`] again behind the environment's finish, where a case sets it: the finished environment holds the function no longer, and another holder has it at work.
     pub(super) reprobed: Cell<bool>,
     /// Whether the scripted host stands in the physical-address posture, where a case sets it: no IOMMU, with a physical address for every page. The registration's stage then expects the policy that admits that posture.
@@ -998,7 +1000,7 @@ impl Stages<TestPlatform> for Scripted {
             || self.script.plants(Plant::Late(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
         let function = Function::file_backed(&self.pci.0).unwrap();
-        // An attached port holds no receive pool until its start gives it one, so its drop stops nothing until then, as the drop of a port that never started does.
+        // An attached port holds no receive pool until its start gives it one, so its drop stops nothing until then, as the drop of a port that was never given a receive pool does.
         let port = EnaPort::detached(function, None, registration.id(), false, supervisor);
         let port = match self.script.ring.get() {
             Some(ring) => port.ringed(ring),
@@ -1181,6 +1183,12 @@ impl Stages<TestPlatform> for Scripted {
         mappings: &Mappings,
     ) -> Result<StartupReport, DataplaneError> {
         if self.script.up(Stage::PortStart) {
+            if self.script.pooled.get() {
+                // A driver's step that fails behind the pool's pointer: the port holds its receive pool and never started.
+                port.posted();
+                let refused = PortError::Native("start", -libc::EIO);
+                return Err(DataplaneError::Port(refused));
+            }
             return Err(DataplaneError::Port(PortError::NotReady));
         }
         let role = receive.ops().role();
@@ -4709,7 +4717,7 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     assert_eq!(ended.release, Err(held(undo, foreign, &[stop, port])));
     assert_eq!(downs(&log), [stop, port]);
     assert_eq!(process.stages.armed, 1, "one teardown watchdog");
-    // The stage gave a foreign proof with no stop of the port. The port never started, so it holds no receive pool and its drop stops nothing: the function keeps its bus mastering as the probe left it.
+    // The stage gave a foreign proof with no stop of the port. The port was never given a receive pool, since its start was not reached, so its drop stops nothing: the function keeps its bus mastering as the probe left it.
     assert_eq!(
         process.watched_stops(),
         [StopCall::Caller, StopCall::Port],
@@ -4718,10 +4726,84 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     let mastering = process.stages.pci.command() & BUS_MASTER;
     assert_ne!(
         mastering, 0,
-        "the drop of a port that never started stops nothing"
+        "the drop of a port that was never given a receive pool stops nothing"
     );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);
+}
+
+/// A port's drop stops it where the port was given a receive pool, whether it started or not, and stops nothing where it was given none. Each start claims its function and is refused with its port attached, and the scripted clock reaches the teardown's deadline right behind the stamp of the release's begin, with the worker left in its wait: the release admits no stop, is held at the caller's stop as expired with nothing as ran, and drops the port it still holds. A start refused at the registration's verify, and one refused at its port's start ahead of the receive pool's mark, drop a port with no receive pool: the card takes no act, and the function's bus mastering reads as the probe left it. A start whose port's start fails behind the pool's mark, as a queue's setup or the device's start that fails behind the installed pointer does, drops a port that holds its receive pool and never started: that drop stops the port, so the card takes the driver's stop and the two writes of the reset, and bus mastering reads off. In each row the supervisor was asked once, by the watchdog, and the reading of the start answers in reach with the function's stop not asked: neither drop shows that reading a reset.
+///
+/// The case rejects a drop that stops a port only once it has started, under which the third row's card takes no act and the function stays as the probe left it behind a driver that holds its queues. It rejects as well a reading that takes the drop of a port with a receive pool for a shown reset.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_port_that_was_given_a_receive_pool_and_never_started_stops_at_its_drop() {
+    use crate::native::in_reach;
+    let stopped = vec![Act::DriverStop, Act::Control(1), Act::Control(0)];
+    // The stage that refuses, whether its refusal stands behind the receive pool's mark, the card's acts behind the hold, and whether bus mastering reads on there.
+    let rows = [
+        (
+            "refused at the verify",
+            Stage::Verify,
+            false,
+            Vec::new(),
+            true,
+        ),
+        (
+            "refused at the port's start ahead of the pool's mark",
+            Stage::PortStart,
+            false,
+            Vec::new(),
+            true,
+        ),
+        (
+            "refused at the port's start behind the pool's mark",
+            Stage::PortStart,
+            true,
+            stopped,
+            false,
+        ),
+    ];
+    for (row, stage, pooled, acts, mastering) in rows {
+        let mut process = Process::new();
+        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+            .expect("the scripted function is claimed");
+        process.script.pooled.set(pooled);
+        let (ended, log) = process.served(Some(stage), Some(Plant::CrossAtArm));
+        let held = Held {
+            stage: ReleaseStage::CallerStop,
+            cause: Cause::Expired,
+            ran: Vec::new(),
+        };
+        assert_eq!(ended.release, Err(held), "{row}: the hold of the start");
+        assert_eq!(downs(&log), [], "{row}: the script is called for no stage");
+        assert_eq!(process.script.card.acts(), acts, "{row}: the card's acts");
+        let on = process.stages.pci.command() & BUS_MASTER != 0;
+        assert_eq!(on, mastering, "{row}: whether bus mastering reads on");
+        assert_eq!(
+            process.supervisor.requests(),
+            1,
+            "{row}: the watchdog asked"
+        );
+        let asked = Cell::new(false);
+        let reach = in_reach(
+            ended.body.as_ref().err(),
+            Some(&ended.release),
+            false,
+            || {
+                asked.set(true);
+                Stages::<TestPlatform>::stop_function(&mut process.stages)
+            },
+        );
+        assert_eq!(
+            (reach, asked.get()),
+            (true, false),
+            "{row}: in reach, with the function's stop not asked"
+        );
+    }
 }
 
 /// A mapping the kernel keeps holds the release at the arena, whose stage
