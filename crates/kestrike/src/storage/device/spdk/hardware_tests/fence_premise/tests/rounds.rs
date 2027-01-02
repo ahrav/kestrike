@@ -456,7 +456,9 @@ fn a_writer_whose_submit_the_table_refused_tries_again_a_turn_later_eight_times_
 /// the device takes the trial's writes and ends each with success. Twice it then refuses eight submits on end:
 /// the refill in the round that took a terminal, and seven retries. The eighth retry is taken each time, and
 /// a later write meets the fence. The trial holds sixteen refused writes, more than the bound of one run of
-/// refusals, each of the fourteen retries a turn behind the refusal before it, and it reads `counted`.
+/// refusals, as two runs of eight in the whole order of its writes. Each retry stands a turn behind the refusal
+/// before it, the taken retry behind each run stands a turn behind that run's eighth refusal and ends with
+/// success, and the trial reads `counted`.
 #[test]
 fn a_refused_refill_is_tried_again_a_turn_later_and_a_taken_write_starts_the_count_anew() {
     let full = SubmitRefusal {
@@ -479,13 +481,33 @@ fn a_refused_refill_is_tried_again_a_turn_later_and_a_taken_write_starts_the_cou
     });
     let trial = hold(&mut side, &mut table, &rig.arenas[0], (0, 1), pair(2));
     let writer = trial.writes.as_ref().unwrap();
-    let refused = writer
-        .writes
-        .iter()
-        .filter(|write| write.class() == Class::Unsubmitted);
-    let refused: Vec<u64> = refused.map(|write| write.dispatched).collect();
-    let gaps = refused.windows(2).filter(|pair| pair[1] - pair[0] == MS);
-    assert_eq!((refused.len(), gaps.count()), (16, 14), "{refused:?}");
+    // The runs of refused writes in the whole order of the writes: two, each of eight refusals with the retry
+    // the table took behind it. Each refusal stands a turn behind the one before, and the taken retry a turn
+    // behind the eighth, and the device ends that retry with success.
+    let writes = &writer.writes;
+    let refused = |at: usize| writes[at].class() == Class::Unsubmitted;
+    let begins = |at: &usize| refused(*at) && (*at == 0 || !refused(*at - 1));
+    let runs: Vec<usize> = (0..writes.len()).filter(begins).collect();
+    let [first, second] = runs.as_slice() else {
+        panic!("two runs of refused writes in the order of the writes: {runs:?}");
+    };
+    for begin in [*first, *second] {
+        let taken = begin + 8;
+        assert!(
+            (begin..taken).all(refused) && !refused(taken),
+            "eight refusals on end and the retry the table took, from write {begin}"
+        );
+        let times: Vec<u64> = writes[begin..=taken]
+            .iter()
+            .map(|write| write.dispatched)
+            .collect();
+        let turns: Vec<u64> = times.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(
+            turns, [MS; 8],
+            "each retry, the taken one too, stands a turn behind the write before it: {times:?}"
+        );
+        assert_eq!(writes[taken].class(), Class::Success);
+    }
     assert_eq!(
         (trial.fault.as_deref(), trial.word()),
         (None, Word::Counted)
