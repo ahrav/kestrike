@@ -1757,15 +1757,12 @@ fn page_0_alone_then_reads_of_two(asked: Asked) -> Vec<Say> {
 /// carry by the page limit again: one page, which commits, then two. A loop whose whole read stands once a pass
 /// has read a format-1 page asks the three unfenced pages in every pass, is answered none, and ends unresolved at
 /// page 1 when the span has passed.
+/// NOT KEPT on the input that `failover::fencing_tests::a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all` plays.
 ///
-/// NOT KEPT where the three other pages stand in format 2, as a build that wrote that format created them: a
-/// fence write converts such a page as it converts one of format 1, so the pass that fenced page 0 left three
-/// pages to convert, and the start is the loop of the last sentence
-/// (`a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all`).
-///
-/// The sentences hold where the three other pages stand in format 3 under the record's count, as this build
-/// creates them, which is the fixture here: the pass that fenced page 0 read every unfenced page and left none
-/// to convert.
+/// A fence write converts a page of format 2 as it converts one of format 1, so a pass leaves the whole read only
+/// where it left no page to convert. The three other pages stand here in format 3 under the record's count, as
+/// this build creates them: the pass that fenced page 0 read every unfenced page and left none to convert, so
+/// the passes carry by the page limit again.
 #[test]
 fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_limit_again() {
     let store = blank_in(&[1, 3, 3, 3]);

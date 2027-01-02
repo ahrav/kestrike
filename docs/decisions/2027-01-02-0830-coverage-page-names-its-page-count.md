@@ -62,15 +62,17 @@ the pass ends fenced.
 
 That is one promise of the build before that this change does not keep.
 The record `a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call`
-says of a fence: "a pass that read every page still unfenced and left none
-of them that is stored in page format 1 unfenced ends this, and the fence
-carries by the page limit again", and of its case: "a fence of four pages
-of which page 0 alone is stored in page format 1 and whose first write
-call commits that page alone reads 4, 1 and 2 pages". NOT KEPT where the
-other pages stand in format 2. A start over a shard of format 2 went on
-page by page behind its last page of format 1, and now it writes no page
-until one pass has read every unfenced page. In the case
-`a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all`
+says of a fence:
+
+a pass that read every page still unfenced and left none of them that is stored in page format 1 unfenced ends this, and the fence carries by the page limit again
+NOT KEPT on the input that `failover::fencing_tests::a_start_over_format_2_pages_behind_its_last_format_1_page_is_held_until_a_pass_reads_them_all` plays.
+
+A fence write converts a page of format 2 as it converts one of format 1.
+A start over a shard of format 2 went on page by page behind its last
+page of format 1, and now it writes no page until one pass has read every
+unfenced page. The record's count of that fence's passes, 4, 1 and 2
+pages, holds over pages that this build created and not over three pages
+of format 2. In the case that plays the input
 such a start commits page 0 and ends unresolved at page 1 at a store that
 answers no later read call of more than two pages, and so does the next
 start at that store: the shard stays unfenced and serves nobody until one
