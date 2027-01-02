@@ -21,18 +21,18 @@
 //! compilers and, but for the rows of [`LITERAL`], by Rust. The interface's
 //! generation, the table's `KESTRIKE_ABI_VERSION`, moves in every change
 //! that moves a committed row, a row of the table or the list. No case here
-//! holds that rule, which is about two commits where a case reads one tree:
-//! the cases hold the table's number, 6, equal to the boundary's constant,
-//! the header's, its initializer's second head word and the version call's
-//! answer, and they pass a change that moves a row and not the number. The
-//! tool `abi-generation` of `crates/kestrike-tools` holds it between two
-//! commits: it compares the committed rows and the header's text, and fails
-//! where either differs and the header's number is not the greater. It reads
-//! no table and no list of this target, whose cases hold each row's name and
-//! number, each call's types and each exported name to the header. The
-//! controls plant a defect for each check and show that it then fails, and
-//! [`pins::PLANTS`] names three stored patches, each beside the case that
-//! reads it red.
+//! enforces that rule, which is about two commits where a case reads one
+//! tree: the cases hold the table's number, 6, equal to the boundary's
+//! constant, the header's, its initializer's second head word and the
+//! version call's answer, and they pass a change that moves a row and not
+//! the number. The tool `abi-generation` of `crates/kestrike-tools` compares
+//! two commits for the rule: the committed rows, the header's text and, of
+//! this file, the items [`EXPORTS`], [`VALUES`], [`LITERAL`] and [`CALLS`],
+//! each as its rows are written. It fails where one of them differs and the
+//! header's number is not the greater, and where one does not read at a
+//! commit. The controls plant a defect for each check and show that it then
+//! fails, and [`pins::PLANTS`] names three stored patches, each beside the
+//! case that reads it red.
 //!
 //! The header, the probe, the committed rows and the plants are read from
 //! the checkout under test at run time. The Rust readings are the ones

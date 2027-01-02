@@ -1643,9 +1643,15 @@ these:
   neither gate holds
 - a file whose check lets it move only forward and so refuses a plain
   revert: [the landed format table](#the-landed-format-table),
-  `verification/measurement/revisions.json`, `verification/ledgers.txt`, and
+  `verification/measurement/revisions.json`, `verification/ledgers.txt`,
   `contract.json` and `status_contract.json` under
-  `crates/kestrike/src/failover/report/`
+  `crates/kestrike/src/failover/report/`, and the files that hold the pins
+  of the C interface's version, `crates/kestrike-c/include/kestrike.h`,
+  `crates/kestrike-c/tests/abi/layout.aarch64` and
+  `crates/kestrike-c/tests/abi.rs`, which
+  [the tool `abi-generation`](tools.md#the-tool-abi-generation) reads.
+  Undoing an interface change takes a greater number and not the older one:
+  a plain revert brings the older number back, which that tool refuses.
 - a class that the build lead has not enabled
 
 There are two classes: the sources under `crates/kestrike/src/storage/` and
@@ -1895,10 +1901,12 @@ entry it does not run yet, `Not run by the gate today` or
 own list of commands, which stands outside the tree: a row states what the
 gate runs and adds no command to it.
 
-The table's last row, behind the hook's, is a check that no job and no row
-of the hook runs: the C interface's version number against its pins, which
-the tool `abi-generation` judges between a merge and its first parent, as
-[the tools guide](tools.md#the-tool-abi-generation) states.
+The table's last row, behind the hook's, is a proposed entry and no check
+that runs: no job, no row of the hook and not the gate runs it. It is the
+comparison of the C interface's version number with its pins that the tool
+`abi-generation` makes between a merge and its first parent, as
+[the tools guide](tools.md#the-tool-abi-generation) states. Today an author
+runs that tool by hand ahead of a push.
 
 Before the gate starts, the driver assigns a worker and reserves the
 batch in the shared queue under [Landing](../DECISIONS.md#landing).
@@ -1953,7 +1961,7 @@ the push and run the full gate on that same tip after publication.
 | none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
 | none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
 | none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
-| none: no job and no row of the pre-push hook | the C interface's version number against its pins: where the header or the committed rows differ between a merge and its first parent, the merge's `KESTRIKE_ABI_VERSION` is the greater | for each merge of a landing, against that merge's first parent: `bash scripts/tool.sh abi-generation --base HEAD^1`. Not run by the gate today: as an entry it takes that command at each merge of the batch, beside the three of the paragraph above this table. An author runs `bash scripts/tool.sh abi-generation`, with no operand, ahead of a push that changes `crates/kestrike-c/include/kestrike.h` or `crates/kestrike-c/tests/abi/layout.aarch64` |
+| none: no job and no row of the pre-push hook | the C interface's version number against its pins: where the header, the committed rows or one of the items `EXPORTS`, `VALUES`, `LITERAL` and `CALLS` of the `abi` target differs between a merge and its first parent, the merge's `KESTRIKE_ABI_VERSION` is the greater | proposed, for each merge of a landing against that merge's first parent: `bash scripts/tool.sh abi-generation --base HEAD^1`. Not run by the gate today: as an entry it would take that command at each merge of the batch, beside the three of the paragraph above this table. Today the check is an author's, run by hand: `bash scripts/tool.sh abi-generation`, with no operand, ahead of a push that changes `crates/kestrike-c/include/kestrike.h`, `crates/kestrike-c/tests/abi/layout.aarch64` or `crates/kestrike-c/tests/abi.rs` |
 
 The selection entry at a landing reads three files: the suite's judged text
 and two listings. The gate takes the entry next,

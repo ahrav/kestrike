@@ -2331,48 +2331,109 @@ verdict and 120 is a failed write.
 bash scripts/tool.sh abi-generation [--base BASE]
 ```
 
-The tool holds the C interface's version number to its pins between two commits: `HEAD` and its
-merge base with BASE, which is `origin/main` where no operand names another commit. It compares two
-files from Git's object store: the committed rows of `crates/kestrike-c/tests/abi/layout.aarch64`,
-byte for byte, and `crates/kestrike-c/include/kestrike.h` as a compiler takes its text. Where one
-differs, `KESTRIKE_ABI_VERSION` of the header is greater at `HEAD`, or the tool exits 1 and names
-each file that differs with the two numbers. A number that is lower at `HEAD` exits 1 whatever else
-holds. A number that moves up with no pin changed passes, and the report says so.
-[Changing the interface](c-interface.md#changing-the-interface) states the rule.
+The tool compares two commits for the rule on the C interface's version number: `HEAD` and its
+merge base with BASE, which is `origin/main` where no operand names another commit. Where a pin of
+the interface differs between the two, `KESTRIKE_ABI_VERSION` of the header is greater at `HEAD`,
+or the tool exits 1 and names each pin that differs with the two numbers. A number that is lower
+at `HEAD` exits 1 whatever else holds. A number that moves up with no pin changed passes, and the
+report says so. [Changing the interface](c-interface.md#changing-the-interface) states the rule.
 
-The header is read in a normal form (`read` of
-`crates/kestrike-tools/src/tools/abi_generation/header.rs`): a backslash at a line's end joins the
-next line, a comment is one blank, a run of blanks is one blank, a directive ends at its line's end
-and every other line end is a blank; a string or a character constant keeps its bytes. The line
-that defines the number is no part of the comparison. Two headers of one normal form are one header
-to a compiler. The reverse does not hold: a blank that joins or leaves between two tokens is a
-difference, and the tool is red for it without the number. The number does not move for a change of
-spacing alone; the cure is to put the spacing back.
+The pins stand in three files. The tool reads each from Git's object store, as the regular file
+that the commit's tree lists at the path and by that file's blob:
 
-A file the tool cannot read is no pass. It exits 1 and names the file and the commit for a header
-that one of the two commits lacks, for a header whose comment or literal is not closed, for a header
-in which no line or more than one defines the number or the one line gives it another value than one
-decimal number, and for rows that one commit holds and the other lacks.
+- `crates/kestrike-c/tests/abi/layout.aarch64`, the committed rows, byte for byte. The tool reads
+  no row: a rows' file of another form is the `abi` target's to refuse at its commit.
+- `crates/kestrike-c/include/kestrike.h` in a normal form (`read` of
+  `crates/kestrike-tools/src/tools/abi_generation/header.rs`): a backslash at a line's end joins
+  the next line, a comment is one blank, a run of blanks is one blank, a directive ends at its
+  line's end and every other line end is a blank; a string or a character constant keeps its
+  bytes. The line that defines the number stays in the comparison at its place, without its
+  digits, so a definition that moves is a difference. Two headers of one normal form are one
+  header to a compiler. The reverse does not hold: a blank that joins or leaves between two tokens
+  is a difference, and the tool is red for it without the number. The number does not move for a
+  change of spacing alone; the cure is to put the spacing back.
+- `crates/kestrike-c/tests/abi.rs` in four items, `EXPORTS`, `VALUES`, `LITERAL` and `CALLS`
+  (`read` of `crates/kestrike-tools/src/tools/abi_generation/table.rs`). Each is compared as its
+  tokens from `const` to the `;` that ends it, through the crate's reader of a Rust text's tokens:
+  a comment and a blank are no token, and a doc comment is one. A row that leaves `LITERAL`, a
+  changed number, a changed reading, a changed type of a call and a changed name are each a
+  difference. The rest of that file is not compared.
 
-The tool compares no table of the crate's `abi` target. That target holds the name and the number
-of each row of its table of values, each call's types and its list of exported names to the header
-at every commit, so none of them moves while the header stands. A row's Rust reading and the list
-`LITERAL` can move with the header unchanged; they name which item of the library the target reads,
-and a C caller reads nothing of them.
+A pin that the tool cannot read at each of the two commits is no pass, also where both commits
+hold the same and also where the number moves up. The tool exits 1 and names the file and the
+commit for:
 
-Exit 0 passes and 1 does not, each with the report on standard output. Exit 2 is a refused command
-line, a failed Git or an operand that names no single commit. Exit 3 is two commits that share no
-history: the tool gives no verdict, and a caller takes that as no pass. Exit 120 is a failed write.
+- a path at which the commit's tree lists no regular file, as an absent path, a directory, a link
+  and a submodule, and a file with a NUL byte among its first bytes;
+- a header outside the forms in which the normal form is what a compiler reads: a carriage return,
+  a trigraph, a backslash with blanks behind it at a line's end, a quote directly behind a name or
+  a number, as a prefixed or raw literal and a digit separator have it, a comment or a literal that
+  is not closed, a directive opened with `%:`, a file named otherwise than by `#include` with one
+  plain name, and a condition that is not closed;
+- a header that does not define the number once and plainly: the one definition is a `#define` of
+  the name as an object, with one number from 1 to 4294967295 in plain decimal digits, outside
+  every condition but the header's guard, and the header holds no `#undef` of the name;
+- a table's file that is no UTF-8 text, that holds a carriage return or that does not lex, and an
+  item of which the file holds no `const` or more than one, that stands inside a module or under
+  an attribute, or whose rows do not stand in its value: a bracketed list of string literals and,
+  for `VALUES`, the rows of `values! { }`, each a name, `=` and a whole number.
 
-The tool runs in two places. An author runs it with no operand ahead of a push that changes the
-header or the committed rows. The landing gate takes it as an entry for each merge of a landing,
-against that merge's first parent, as `bash scripts/tool.sh abi-generation --base HEAD^1`: the merge
-base of a merge with its first parent is that parent, so the tool compares what lands with the
-`main` it lands on. The table under
-[A landing gate outside the workflow](ci.md#a-landing-gate-outside-the-workflow) names that entry
-and says whether the gate runs it. The pre-push hook has no row for the tool. The cases stand in
-`crates/kestrike-tools/tests/abi_generation.rs` and, for the normal form, in
-`crates/kestrike-tools/src/tools/abi_generation/header_tests.rs`:
+What the tool does not read, each a limit of the check:
+
+- A change of meaning that moves no pin: what the function that a row's reading names returns,
+  what the macro that reads the rows makes of a row, and what a comment of the header promises a
+  caller. The tool is green for it. The reviewer reads such a change, and the author moves the
+  number with it.
+- A file that the header includes, and a definition that a compiler's command line gives. The
+  tool reads the one header; the line that adds an `#include` is a changed pin.
+- A constant that takes its value from `__LINE__`: it moves with a line added above it, which the
+  normal form does not show.
+- What a checkout's filters make of a file: the tool reads each file as its commit stores it.
+- More than one merge base: the tool compares with the one Git's `merge-base` names, and the
+  report states that commit.
+- Whether two histories are unrelated: exit 3 says that Git found no merge base in the history
+  this clone holds, and a shallow clone can hold both commits and not their shared ancestor.
+
+Two changes cannot pass the tool as it stands, and each has one way through:
+
+- A pin that moves on purpose, a file of the three to another path or an item to another file.
+  The older commit holds nothing at the new place, so the tool ends at 1 whatever the number
+  does, with the line `<path>: the base <commit> holds no regular file there`, or
+  `<path>: the base <commit> cannot be read: <item>: the file holds no item const <item>`. The
+  places are the tool's own text, and the head's tool reads both commits. The change that moves
+  a pin therefore changes the tool with it: the tool then names the older place beside the new
+  one, reads each commit at the place that commit holds, and ends at 1 for a commit that holds
+  both or none. That change of the tool is read for that by itself.
+- A file that a landed commit holds in a form the tool refuses, which can land since no gate runs
+  the tool. Every change above that commit is then red, and so is the change that puts the file
+  back into a form the tool reads, since its own base does not read. That change ends the state:
+  it lands by itself, read for the fact that it changes the form and no pin, and the tool reads
+  each change above it.
+
+Every Git the tool starts runs under the settings of `no-python`'s reads. It reads each object and
+each commit's parents as the repository stores them, whatever replace ref or graft file stands
+there, and it fetches no object that a partial clone lacks. The verdict is on the two commits the
+report names and on no file of the work tree.
+
+Exit 0 passes and 1 does not, each with the report on standard output. Exit 2 is a failed Git, an
+operand that names no single commit, a start with SIGCHLD ignored, and a refused command line,
+which gets two lines on standard error, the usage line and the refusal, as a `--base` with no value
+does. Exit 3 is two commits that share no history: the tool gives no verdict, and a caller takes
+that as no pass. Exit 120 is a failed write, and a standard output that does not take the report
+or stood closed at the start: a report that is not delivered is no pass.
+
+The tool is an author's check. An author runs it by hand, with no operand, ahead of a push that
+changes one of the three files. No hosted job, no row of the pre-push hook and no landing gate runs
+it. It is proposed as an entry of the landing gate, for each merge of a landing against that
+merge's first parent, as `bash scripts/tool.sh abi-generation --base HEAD^1`: the merge base of a
+merge with its first parent is that parent, so the entry would compare what lands with the `main`
+it lands on. The table under
+[A landing gate outside the workflow](ci.md#a-landing-gate-outside-the-workflow) lists the
+proposed entry as one the gate does not run. Until the gate runs it, two changes that each move a
+pin and the number to one value land with no check between them, since an author's run of either
+passes. The cases stand in `crates/kestrike-tools/tests/abi_generation.rs` and, for the two
+readers, in `header_tests.rs` and `table_tests.rs` under
+`crates/kestrike-tools/src/tools/abi_generation/`:
 
 ```sh
 cargo test -p kestrike-tools --lib --test tools -- abi_generation
