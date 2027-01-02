@@ -942,14 +942,19 @@ with their count, which blocks the row. Both tests may pass in such a
 run, and the row's witnesses and member expression, which search the joined
 lines of the row's tests, still hold: a digests line in the digest case's
 output meets its witness, and the judge reads no digests line. A digest row
-holds its form from its own first character in the run to its line's end,
-on a line of its own and behind the `... ` of a test's start line alike: the
-judge reads the row untrimmed where the run's text of it, once it is stripped,
-begins as a row of the test that printed it begins, so a row with a blank
-ahead of it or behind it is outside the
+holds its form from its own first character to its line's end in the text
+the judge is given, on a line of its own and behind the `... ` of a test's
+start line alike: the judge reads the row untrimmed where that text of it,
+once it is stripped, begins as a row of the test that printed it begins, so
+a row with a blank ahead of it or behind it is outside the
 form, and so is one whose process label or root holds a leading zero, as
 `process 02` or `root 01`, since the worker prints each as a plain decimal
-number; a text of the other test's beginning is not held to the form there.
+number; a text of the other test's beginning is not held to the form there,
+and the judge refuses it as a line of the other test's by the same text. The
+judge compares a row as the selector's reader gives the run: with a
+terminal's colour sequences taken out, and split at every line break that
+the reader knows. That is not the worker's own comparison, which reads its
+lines as the process printed them.
 Its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
@@ -1006,10 +1011,13 @@ search under one of those patterns passes the matcher's bound of steps. The
 `fleet-replay` credits what its two tests print and no more: the digests of
 the lane's own process for its pinned runs, from
 `fleet::pinned_runs_report_their_digests`, and the one sentence of
-`fleet::two_fresh_processes_report_one_digest_for_every_pinned_run` that two
-fresh processes reported those digests alike. Where the second case passes,
-the lane prints its one sentence and no pinned line of a fresh process, so
-the comparison is that case's own and the judge repeats none of it.
+`fleet::two_fresh_processes_report_one_digest_for_every_pinned_run`, which
+says that two fresh processes reported the pinned digests alike. Where the
+second case passes, the lane prints its one sentence and no pinned line of a
+fresh process. That case computes the pinned lines itself and compares each
+fresh process's lines with its own computation, and not with the lines that
+the first case printed, so the comparison is that case's own and the judge
+repeats none of it.
 
 The fast tier runs root 1 of the scenarios, cells and planted controls that
 its tests select, and the scheduled rows alone run the others, among them

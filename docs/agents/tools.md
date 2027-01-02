@@ -3798,10 +3798,11 @@ controls from `verification/obligations.json`.
   above zero and its line feed, ID has a passing line, TEXT occurs nowhere in the run and each PREFIX
   starts a passed test. A test passes for ID and for a PREFIX where its line `test NAME ... ok` stands in
   a section the tool reads for `--lib` or a `--test`: a line ahead of the first section, in a section it
-  does not read or among the doc-tests counts for neither. The tool reads a section by the form of its
-  `Running` line and holds no library's name: `--lib` takes each section whose line starts
-  `Running unittests src/lib.rs (`, whichever library that line names, so a run with the sections of
-  two libraries gives both their lines. It then prints one line `result NAME LINE` a section, one line `library PATH` for
+  does not read or among the doc-tests counts for neither. The tool's limit: it reads a section by the
+  form of its `Running` line and holds no library's name, so it cannot tell the library that Cargo
+  selection builds from another executable whose section opens in the same form. `--lib` reads each section
+  whose line starts `Running unittests src/lib.rs (`, and a passing line in any of them counts; a caller
+  that asks for one library holds the run to one `library` line. It then prints one line `result NAME LINE` a section, one line `library PATH` for
   each section of the library and one line `filter PREFIX COUNT` a filter; every other run is exit 2 with
   one line `select-tests: <words>`. The ThreadSanitizer step of `scripts/rust-lane.sh` judges its run with
   it, gives it the step's own selection, `TSAN_EXECUTABLES`, and holds the run to one `library` line.

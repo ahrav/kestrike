@@ -8,8 +8,8 @@
 //! the form of its `Running` line and holds no executable's name of its own: for `--lib` each section
 //! whose line starts `Running unittests src/lib.rs (`, whichever library's executable that line
 //! names, and for a `--test` each section whose `Running` line is not of the library's form and whose
-//! executable's name is that of the test target; the kind of target is not read. It prints one
-//! `library` line
+//! executable's name is that of the test target; the kind of target is not read. Under `--lib` it
+//! prints one `library` line
 //! for each section in the library's form, so a run with the sections of two libraries gives two,
 //! and a caller that needs one library holds the run to one such line. If the `--skipped`
 //! text occurs anywhere in the run,

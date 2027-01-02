@@ -1,7 +1,7 @@
 //! `judge_rows` returns the verdict of each row of a qualified lane from the lane's run output: the row's
 //! id and kind, whether the run credits it, and the reasons it does not.
 //!
-//! [`test_outputs`] gives each case of the run its output lines. A carriage return, a
+//! [`test_outputs`] gives a case of the run its output lines. A carriage return, a
 //! line feed and a carriage return with a line feed behind it each end a line, so no line holds
 //! either. A header line, a
 //! `test result:` line and a `running N tests` banner end the case in progress and drop the lines
@@ -26,22 +26,27 @@
 //! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
 //! each test of the row with its own lines, and the two cycle judges the row's lines. Of the rules
-//! that read a case's lines, one reads more: the judge of the `fleet-scenarios` row takes the run's
-//! own text of a digest row, with the blanks the run holds ahead of it and behind it, and the
+//! that read a case's lines, one reads more: the judge of the `fleet-scenarios` row takes a digest
+//! row untrimmed as well, with the blanks that stand ahead of it and behind it in the text that
+//! [`judge_rows`] is given, and the
 //! documentation of `digest_reasons` in its module states when and how it compares that text;
 //! [`judge_rows`] hands that text
-//! to that judge beside the lines and to no other rule. It searches a
+//! to that judge beside the lines and to no other rule. The selector's command and the receipts'
+//! verifier give [`judge_rows`] a run as the selector's reader reads it: the reader takes a
+//! terminal's colour sequences out, and a line of the text ends at each boundary of
+//! [`Text::splitlines`], so an untrimmed row is the line the worker printed only where the run
+//! holds neither inside it. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
 //!
 //! The row `fleet-replay` credits the lines its patterns name and repeats no comparison that its
 //! case makes itself: its member lines are the digests that the lane's own process
-//! prints for its pinned runs, and its witness is the one sentence of the case that compared the
-//! digests of two fresh processes with them. Where the second case passes, the lane prints its one
-//! sentence and no pinned line of a fresh process, so the row credits the local run's digests and
-//! that sentence, and the second case compares each fresh process's lines with the pinned lines that
-//! it computes itself.
+//! prints for its pinned runs, and its witness is the one sentence of the second case, that two
+//! fresh processes reported the pinned digests alike. Where the second case passes, the lane prints
+//! its one sentence and no pinned line of a fresh process, so the row credits the local run's digests
+//! and that sentence. The second case compares each fresh process's lines with the pinned lines that
+//! it computes itself, and not with the lines that the first case printed.
 //!
 //! [`test_outputs`], [`judge_rows`] and the two cycle judges return [`Error::Fault`] for a line that
 //! holds a lone surrogate. [`judge_rows`], [`libtest_lane`] and [`judge_fleet_cycle_set`] return it for
@@ -782,8 +787,8 @@ fn lane_of(declared: &Value) -> Result<&Object, Error> {
 }
 
 /// A line of a case: its text, and for a line that starts as a digest row of the fleet's
-/// scenarios once it is stripped ([`digest_row`]) the run's own text of it, from the row's first byte
-/// in the run to its line's end.
+/// scenarios once it is stripped ([`digest_row`]) the untrimmed text of it, from the row's first byte
+/// in the text of the run to its line's end.
 type Line<'a> = (&'a str, Option<&'a str>);
 
 /// A case that printed its start line: its name, the lines printed since, and the count of those
@@ -837,9 +842,9 @@ impl<'a> Outputs<'a> {
     }
 }
 
-/// `test_outputs` returns each case of the run `text` in the order of its first record, with its
-/// output lines, each stripped; the text behind a start line stands as the stripped start line holds
-/// it behind `... `. A line ends at a line
+/// `test_outputs` returns the cases of the run `text` that it records, in the order of their first
+/// record, with their output lines, each stripped; the text behind a start line stands as the
+/// stripped start line holds it behind `... `. A line ends at a line
 /// feed, at a carriage return and at the other breaks of [`Text::splitlines`], and a carriage return
 /// with a line feed behind it ends one line, so a run with either line ending gives the same lines.
 /// The first rule that holds decides a stripped line. A header, a
@@ -858,14 +863,14 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
     Ok(outputs_of(text, preceding)?.cases)
 }
 
-/// `behind` gives `line`, a line of the run, from the byte `at` of its stripped form to the line's
-/// end, with the blanks the run holds behind the stripped form.
+/// `behind` gives `line`, a line of the run's text, from the byte `at` of its stripped form to the
+/// line's end, with the blanks that stand behind the stripped form.
 fn behind(line: &str, at: usize) -> &str {
     &line.trim_start_matches(|c: char| is_space(u32::from(c)))[at..]
 }
 
-/// `row_text` gives `raw`, the run's own text of a line, where the line starts as a digest row of the
-/// fleet's scenarios once it is stripped.
+/// `row_text` gives `raw`, a line of the run's text untrimmed, where the line starts as a digest row
+/// of the fleet's scenarios once it is stripped.
 fn row_text(raw: &str) -> Option<&str> {
     Some(raw).filter(|raw| digest_row(strip_str(raw)))
 }
@@ -873,10 +878,13 @@ fn row_text(raw: &str) -> Option<&str> {
 /// `outputs_of` reads the run `text` as [`test_outputs`] states and gives, beside each case's
 /// lines, the case's digest rows untrimmed. A line that starts as a digest row of the
 /// fleet's scenarios once it is stripped ([`digest_row`]) stands among the case's `rows` with its
-/// place among the case's lines and with the run's text of it from the row's own first byte: the
+/// place among the case's lines and with the text of it untrimmed, from the row's own first byte: the
 /// whole line, with the blanks ahead of it and behind it, where the row has a line of its own, and
 /// the text behind the `... ` of a start line up to that line's end, with the blanks ahead of the
-/// row and behind it, where a case prints the row on its start line.
+/// row and behind it, where a case prints the row on its start line. The lines are those of `text`:
+/// a line ends at each break of [`Text::splitlines`], and the selector's command and the
+/// receipts' verifier read `text` through the selector's reader, which takes a terminal's colour
+/// sequences out.
 fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
     let mut outputs = Outputs::default();
     let mut pending: Vec<Line<'_>> = Vec::new();
@@ -936,7 +944,7 @@ fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
 /// [`test_outputs`] gives them, with `preceding` set for a lane whose target runs a custom harness
 /// and cleared for a lane whose target runs libtest. The `bound`, the witnesses, the `member` pattern
 /// and the patterns of `printed` search those lines. The judge of the `fleet-scenarios` row
-/// reads them too, and takes beside them the run's untrimmed text of the digest rows; the
+/// reads them too, and takes beside them the digest rows untrimmed, as `text` holds them; the
 /// documentation of `digest_reasons` in that judge's module states when and how it compares that
 /// text.
 ///

@@ -21,9 +21,12 @@
 //! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
 //! the one its scenario requires: the `credit` of the scenario's entry in the `hostile` table, and
 //! `pass` for a scenario without an entry and for the drawn cycles. A digest row counts in the form the
-//! worker writes it in and compares it by: from its first code point to its last, with no blank
-//! at either end, its label and its root in decimal digits with no leading zero, and each process's
-//! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
+//! worker writes it in: from its first code point to its last in the text the judge is given, with no
+//! blank at either end, its label and its root in decimal digits with no leading zero, and each
+//! process's rows in the order of the row's members, the drawn cycles last. The judge is given a run
+//! as the selector's reader gives it, with a terminal's colour sequences taken out and split at each
+//! line break the reader knows, and not as the worker's comparison reads its own lines. The judge
+//! decides what a line is by
 //! the line it is given, but for a digest row that comes with the untrimmed text of it beside its
 //! line ([`judge_run`]): the digest rule and the rule on a line in another test's place both tell
 //! such a row by that text once it is stripped, and [`digest_reasons`] states when it holds the row
@@ -113,14 +116,14 @@ const FLEET_PROCESS_ROW: &str = "fleet: process ";
 
 /// `digest_row` holds for a stripped line that starts as a digest row, with a process's label or
 /// without one. [`digest_reasons`] states when the judge compares such a line and how it reads the
-/// run's own text of it.
+/// untrimmed text of it.
 pub(super) fn digest_row(stripped: &str) -> bool {
     stripped.starts_with(FLEET_DIGEST_ROW) || stripped.starts_with(FLEET_PROCESS_ROW)
 }
 
-/// A digest row as a lane's run holds it: the place of its line among the lines of the test that
-/// printed it, and the run's text of the row from its first byte to its line's end, with the blanks
-/// the stripped line lost.
+/// A digest row untrimmed: the place of its line among the lines of the test that printed it, and
+/// the text of the row from its first byte to its line's end in the run as the judge's caller read
+/// it, with the blanks the stripped line lost.
 pub(super) type Untrimmed = (usize, Text);
 
 /// The test of the row that sweeps the catalog. It prints the run lines, the count line, the situations
@@ -245,11 +248,11 @@ pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec
     judge_run(row, printed, &[])
 }
 
-/// `judge_run` judges as [`judge_fleet_scenarios`] does, with the run's own text of the digest rows
+/// `judge_run` judges as [`judge_fleet_scenarios`] does, with the digest rows untrimmed
 /// beside the lines. `rows` gives, for each test of `printed` in order, the
 /// digest rows among its lines untrimmed, in the order of their places; a test without an entry has
-/// none. Of the rules, the digest rule alone uses `rows` in a judgment, and [`digest_reasons`] states
-/// when and how it compares that text.
+/// none. The digest rule and the rule on a line in another test's place tell a digest row by
+/// `rows`, and [`digest_reasons`] states when and how it compares that text.
 ///
 /// # Panics
 ///
@@ -509,10 +512,10 @@ fn misplaced_reasons(printed: &[Printed<'_>], rows: &[&[Untrimmed]], reasons: &m
 /// and each of the two fresh processes prints its rows under its label, which count among `swept`. A
 /// line that starts as such a digest row and does not hold the row's form from its first code point
 /// to its last, its value among it, is a row outside the form: it is counted, and it is neither held
-/// as a process's row nor compared. A line that comes with the run's untrimmed text of it is a digest
+/// as a process's row nor compared. A line that comes with the untrimmed text of it is a digest
 /// row of the start that text holds once it is stripped, and where that start is the one of a row
 /// of the test that printed the line, it holds the form on that text as it stands, so a row that
-/// the run holds with a blank ahead of it or behind it is outside the form; a text of the other
+/// stands in that text with a blank ahead of it or behind it is outside the form; a text of the other
 /// test's start is not held to the form there.
 /// The worker compares a fresh process's rows
 /// with its own untrimmed and in order, so a row with a blank at either end, a label or a root with a

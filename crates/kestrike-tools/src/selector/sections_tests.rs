@@ -187,8 +187,9 @@ fn the_positive_test_the_skipped_text_and_each_filter_are_judged_on_the_run_s_li
     }
 }
 
-/// An `ok` line counts for `--positive` and for a `--filter` inside a section of an asked executable
-/// alone. Each refused run holds a passing section of the library and of `storage_unit`, and the test
+/// An `ok` line counts for `--positive` and for a `--filter` where it stands inside a section that the
+/// tool reads for `--lib` or a `--test`. Each refused run holds a passing section of the library and
+/// of `storage_unit`, and the test
 /// the option asks passes nowhere in them: it passes in the section of `other`, an executable that was
 /// not asked, or among the doc-tests. A filter counts the tests of the asked sections and no other.
 #[test]
