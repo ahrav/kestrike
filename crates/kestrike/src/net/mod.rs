@@ -75,6 +75,8 @@ mod frame_tests;
 #[cfg(test)]
 pub(crate) mod host_pair_tests;
 #[cfg(test)]
+mod link_release_tests;
+#[cfg(test)]
 mod q1_replay_tests;
 #[cfg(test)]
 mod serve_tests;

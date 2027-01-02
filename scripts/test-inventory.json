@@ -353,6 +353,8 @@
       "native::hosted::boundary::requests_tests::every_refused_argument_of_a_request_call_writes_nothing_and_starts_lends_and_spends_nothing",
       "native::hosted::boundary::requests_tests::four_loans_stand_apart_and_a_fifth_lend_reads_busy",
       "native::hosted::boundary::requests_tests::the_all_zero_ticket_passes_through_take_wait_and_cancel_beside_a_live_first_request",
+      "net::link_release_tests::a_source_changed_behind_a_premature_send_is_delivered_as_it_stands_at_the_delivery",
+      "net::link_release_tests::an_entry_queued_under_the_premature_return_is_read_in_place_behind_a_later_schedule",
       "storage::device::arena_tests::a_failure_at_every_phase_releases_the_mapping_once",
       "storage::device::nic_tests::a_held_buffer_refuses_a_mutable_view",
       "storage::device::pool_tests::a_forgotten_handle_blocks_release_without_an_unmap",
