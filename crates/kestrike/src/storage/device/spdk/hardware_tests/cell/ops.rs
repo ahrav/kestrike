@@ -687,6 +687,8 @@ struct Claiming<'s> {
     marked: bool,
 }
 
+/// The outcome of a fill whose reservation the storage refused under `error`. The match names every cause, so a
+/// cause added to the type stops the build here until its outcome is chosen.
 pub(crate) fn unreserved(error: FillReserveError) -> Outcome {
     match error {
         FillReserveError::BudgetExhausted
@@ -698,7 +700,19 @@ pub(crate) fn unreserved(error: FillReserveError) -> Outcome {
         | FillReserveError::RetiredPressure
         | FillReserveError::LeaseLimit
         | FillReserveError::Bootstrapping => Outcome::Refused,
-        _ => Outcome::Error,
+        // Neither cause of the suffix log reaches this function: a storage-level fill is not asked whether the log
+        // can take its record, and a fill of the cell that finds the log short finds it at its publication. The
+        // arm maps both to `Error` for the composed measure's gate for fresh fills, which tells the two outcomes
+        // apart: it lets a fill that ends `Refused` pass and cuts its run at one that ends `Error`, and a fresh
+        // span whose log is short would pass that gate under `Refused`.
+        FillReserveError::HistoryUnready | FillReserveError::HistoryFull => Outcome::Error,
+        FillReserveError::Withdrawn
+        | FillReserveError::TornDown
+        | FillReserveError::Layout(_)
+        | FillReserveError::Closed
+        | FillReserveError::WritesFailed
+        | FillReserveError::Superseded
+        | FillReserveError::Corrupt => Outcome::Error,
     }
 }
 
