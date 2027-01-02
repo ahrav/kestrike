@@ -1,0 +1,9 @@
+{
+  "id": "disagreement-an-acknowledged-invalidation-behind-a-crash",
+  "kind": "disagreement",
+  "sources": [
+    "docs/durability-guarantees.md as it stood at commit `e2f6cabc2f63573f8676dfdb4473be09cf111e64`, the row of \"Recovery events\" that opens: \"After a crash that follows an acknowledged invalidation, the object stays invalidated across restarts and transfers.\" The row \"An acknowledged invalidation\" of \"The grid\": \"The versions that the INVALIDATE names stay out.\" and \"a version outside them is a removed entry, under the row of an acknowledged mutation.\"",
+    "docs/durability-guarantees.md as it stands, the row under the heading \"Recovery events\" that opens with the words that the merge `d09d74f6f695d18afdee1a9b590d23af867d4ffd` brought: \"After a crash that follows an acknowledged invalidation, the covered versions stay out across restarts and transfers.\""
+  ],
+  "disagrees": "The opening sentence of the row on a crash that follows an acknowledged invalidation. Source 1 says that the object stays invalidated across restarts and transfers. Source 2 says that the covered versions stay out. The two may mean one thing: the row of an acknowledged invalidation in source 1 already said that the versions that the INVALIDATE names stay out, and that a version outside them is a removed entry under the row of an acknowledged mutation. They differ in the word of the opening sentence: the object in source 1, the covered versions in source 2."
+}
