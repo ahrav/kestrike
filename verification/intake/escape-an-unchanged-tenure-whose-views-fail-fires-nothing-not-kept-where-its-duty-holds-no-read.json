@@ -1,0 +1,19 @@
+{
+  "id": "escape-an-unchanged-tenure-whose-views-fail-fires-nothing-not-kept-where-its-duty-holds-no-read",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/duties_capture.rs",
+    "function": "Duties::start"
+  },
+  "defect": "On a tenure that changed nothing and owes no publication, whose duty holds no read of its shard record because the store left unanswered the first pass's Publish, which committed, and the settling Confirm over the view behind it, through a span, longer than the number of `checkpoint-stale`, in which the store fails each read of the record, `Duties::start` passes over its reading for the age because the duty holds no read, so the duty restarts no age on any turn of the span, the age of the checkpoint that the entry names counts on above the number and `checkpoint-stale` fires once.",
+  "property": {
+    "text": "an unchanged tenure that reaches no deferral for longer than the number, because its views fail to read its shard record or because a requested restart that it accepted, or that runs in its first stage, holds every elective start, reads no age above the number and fires nothing, its duty reading the log for the age once on each turn a ceiling apart and on no turn a round apart and leaving the capture policy as it stood",
+    "place": "obligation",
+    "pointer": "alarm-catalog-controls-and-reference-evaluator"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case host::duties::capture_tests::wait_tests::an_unchanged_tenure_whose_duty_holds_no_read_of_its_record_while_its_views_fail_fires_checkpoint_stale_once of crates/kestrike/src/host/duties_capture_wait_tests.rs lays this input and holds what the code does on it, and `cargo test --locked -p kestrike --test failover_unit -- --exact host::duties::capture_tests::wait_tests::an_unchanged_tenure_whose_duty_holds_no_read_of_its_record_while_its_views_fail_fires_checkpoint_stale_once` runs it. The case asserts the promise on no input, so the row names no regression."
+}

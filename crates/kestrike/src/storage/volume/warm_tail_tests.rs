@@ -578,6 +578,12 @@ fn a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_pu
 /// recovery record, holds the member in `omitted` beside the two entries installed, with nothing expired. An
 /// account that counts the entries skipped for an absent pair and for fenced coverage alone reads 0 there.
 ///
+/// The case shows an input on which the promise of the record
+/// `owner-report-entry-fills-owner-fields-from-own-state-and-observed` that the conversion's omitted count is the
+/// entries skipped for an absent pair or for fenced coverage is not kept. The intake row
+/// `escape-the-omitted-count-is-the-entries-skipped-for-an-absent-pair-or-fenced-coverage-not-kept-on-a-tail-member`
+/// holds it.
+///
 /// [`Retention::of`]: crate::failover::report::Retention::of
 #[test]
 fn the_entry_s_omitted_count_holds_a_member_left_out_for_want_of_a_usable_tail_unit() {

@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-omitted-count-is-the-entries-skipped-for-an-absent-pair-or-fenced-coverage-not-kept-on-a-tail-member",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/volume/warm.rs",
+    "function": "convert"
+  },
+  "defect": "On a warm load of three entries that has every pair and no fenced coverage, in which one member of a shared tail page names a unit that no table of the reopened volume counts, so that the load has no usable tail unit for it, `convert` adds that member to the conversion's omitted count, and the retention account that `Retention::of` builds over the volume's recovery record once the load commits reads an omitted count of 1.",
+  "property": {
+    "text": "the conversion's omitted count, the entries skipped for an absent pair or for fenced coverage",
+    "place": "obligation",
+    "pointer": "owner-report-entry-fills-owner-fields-from-own-state-and-observed"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The case storage::volume::warm::tail_tests::the_entry_s_omitted_count_holds_a_member_left_out_for_want_of_a_usable_tail_unit of crates/kestrike/src/storage/volume/warm_tail_tests.rs lays this input and holds what the code does on it, and `cargo test --locked -p kestrike --test storage_unit -- --exact storage::volume::warm::tail_tests::the_entry_s_omitted_count_holds_a_member_left_out_for_want_of_a_usable_tail_unit` runs it. The case asserts the promise on no input, so the row names no regression."
+}

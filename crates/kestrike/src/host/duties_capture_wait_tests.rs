@@ -2,7 +2,9 @@
 //! and the duty counts each turn on which a cell that another command holds refuses one `Busy`. The age of the
 //! checkpoint that the tenure's entry reports restarts on each turn that finds the checkpoint current, whether the
 //! duty defers a start there or reaches no decision, and counts on for a tenure that has a pass to make, owes a
-//! publication, holds no read of its record, or has published no checkpoint of its own.
+//! publication, holds no read of its record, or has published no checkpoint of its own. The cases of the last
+//! three each show an input on which a promise of the record `alarm-catalog-controls-and-reference-evaluator` is
+//! not kept, and each names the intake row that holds its input.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -1158,6 +1160,11 @@ fn an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_ch
 /// span's first reads the publication owed, so `publication-stuck` fires once as well, on the sixth of them. An
 /// arm that restarts the age while a publication is owed reads the log once on each turn a ceiling apart, keeps
 /// the age under the number and fires no `checkpoint-stale`.
+///
+/// The case shows an input on which the promise of the record `alarm-catalog-controls-and-reference-evaluator`
+/// that an unchanged tenure whose views fail to read its shard record for longer than the number reads no age
+/// above the number and fires nothing is not kept. The intake row
+/// `escape-an-unchanged-tenure-whose-views-fail-fires-nothing-not-kept-where-it-owes-a-publication` holds it.
 #[test]
 fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each()
  {
@@ -1185,6 +1192,11 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
 /// `checkpoint-stale` fires once, while `publication-stuck` fires nothing. A duty that restarts the age of the
 /// checkpoint its last Publish submitted while it holds no read keeps the age under the number and fires nothing
 /// here.
+///
+/// The case shows an input on which the promise of the record `alarm-catalog-controls-and-reference-evaluator`
+/// that an unchanged tenure whose views fail to read its shard record for longer than the number reads no age
+/// above the number and fires nothing is not kept. The intake row
+/// `escape-an-unchanged-tenure-whose-views-fail-fires-nothing-not-kept-where-its-duty-holds-no-read` holds it.
 #[test]
 fn an_unchanged_tenure_whose_duty_holds_no_read_of_its_record_while_its_views_fail_fires_checkpoint_stale_once()
  {
@@ -1209,6 +1221,11 @@ fn an_unchanged_tenure_whose_duty_holds_no_read_of_its_record_while_its_views_fa
 /// ceiling apart and on none a round apart, finds no checkpoint of its own each time and restarts nothing. Each
 /// turn ends idle with the capture's `start_at` and `looked` and the policy as they stood, and the row fires
 /// once. A duty that restarts the age of whichever checkpoint its read names fires nothing here.
+///
+/// The case shows an input on which the promise of the record `alarm-catalog-controls-and-reference-evaluator`
+/// that an unchanged tenure whose views fail to read its shard record for longer than the number reads no age
+/// above the number and fires nothing is not kept. The intake row
+/// `escape-an-unchanged-tenure-whose-views-fail-fires-nothing-not-kept-where-it-published-nothing` holds it.
 #[test]
 fn a_tenure_that_published_nothing_while_its_views_fail_fires_checkpoint_stale_once_on_the_checkpoint_it_inherited()
  {
