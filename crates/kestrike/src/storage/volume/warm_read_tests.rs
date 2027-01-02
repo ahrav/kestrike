@@ -8485,7 +8485,10 @@ struct Shown {
     resident: usize,
     /// The slots of the pool that hold a row behind the attach, by a walk of every slot's step word.
     rows: usize,
-    /// The identities a capture pass drains behind an open attach: the installed set.
+    /// The occupied pairs of the storage's index behind the attach.
+    pairs: usize,
+    /// The installed set: behind an open attach the identities a capture pass drains, and behind an attach that
+    /// refused the identities of the rows that the slots of the pool hold.
     installed: Vec<Identity>,
     /// The volume's own drop rule over the recovery report.
     droppable: bool,
@@ -8511,7 +8514,7 @@ impl Shown {
             storage.start_capture(1024, true, 1024).unwrap();
             drain(storage).iter().map(identity_of).collect()
         } else {
-            Vec::new()
+            member_rows(storage).iter().map(identity_of).collect()
         };
         let hole = read.and_then(|load| load.suffix.damage.first().or(load.suffix.tails.first()));
         let read = read.map(|load| {
@@ -8522,6 +8525,7 @@ impl Shown {
             outcome,
             resident: resident(storage),
             rows: member_rows(storage).len(),
+            pairs: index_pairs(storage).len(),
             installed,
             droppable: volume.recovery.warm_droppable(),
             warm: volume.recovery_record().warm,
@@ -8846,8 +8850,8 @@ impl Given {
 ///
 /// # Errors
 ///
-/// The first reading that differs, in this order: a row that refuses leaves no resident entry and no slot of the
-/// pool holding a row; the outcome is the
+/// The first reading that differs, in this order: a row that refuses leaves no resident entry, no slot of the
+/// pool holding a row and no pair in the index; the outcome is the
 /// case's; an open attach installs exactly the untouched set, each entry once, so no entry of the damage set; the
 /// four counts and the form are the case's, and the recovery report counts as many entries installed as the pool
 /// holds resident; the attach's report and the medium's first hole, as the test's reader decodes it, show
@@ -8859,10 +8863,11 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     let untouched: Vec<Identity> = clean.filter(|entry| !damage.contains(entry)).collect();
     let (outcome, stated, cost) = walk.shows;
     let refuses = outcome != OPEN;
-    if refuses && (shown.resident != 0 || shown.rows != 0) {
-        let (resident, rows) = (shown.resident, shown.rows);
+    if refuses && (shown.resident != 0 || shown.rows != 0 || shown.pairs != 0) {
+        let (resident, rows, pairs) = (shown.resident, shown.rows, shown.pairs);
         return Err(format!(
-            "a row that refuses installs nothing: {resident} entries are resident and {rows} slots hold a row"
+            "a row that refuses installs nothing: {resident} entries are resident, {rows} slots hold a row and the \
+             index holds {pairs} pairs"
         ));
     }
     if shown.outcome != outcome {
