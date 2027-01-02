@@ -6,8 +6,6 @@
 //! copy of that kind's constants. `checked` of `check.rs` takes its rows as a value, so a case hands
 //! it the rows of a scratch repository.
 
-use std::ffi::OsString;
-
 use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch};
 
 /// Where a row's start tree takes the `Cargo.lock` its build is held to.
@@ -118,18 +116,5 @@ pub(super) const IO2_ROW: Row<'static> = Row {
     install: Some(SPDK),
 };
 
-/// The rows the tool builds where its caller names none, in the order of its lines.
-pub(super) static ROWS: [Row<'static>; 2] = [CELL, IO2_ROW];
-
-/// The rows that the tool's arguments ask for: each row where there is no argument, the row of
-/// that name for one name, and `None` for a name that no row has and for a second argument.
-pub(super) fn asked(args: &[OsString]) -> Option<&'static [Row<'static>]> {
-    match args {
-        [] => Some(&ROWS),
-        [name] => {
-            let at = ROWS.iter().position(|row| name == row.name)?;
-            Some(std::slice::from_ref(&ROWS[at]))
-        }
-        _ => None,
-    }
-}
+/// The rows the tool builds, in the order of its lines.
+pub(super) const ROWS: [Row<'static>; 2] = [CELL, IO2_ROW];
