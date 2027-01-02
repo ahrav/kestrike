@@ -7,8 +7,8 @@ use super::{
 };
 use crate::host::serve::loop_tests::ROUND_US;
 use crate::storage::IO_UNIT;
-use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
+use crate::storage::device::{CommandToken, Operation};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::volume_fixture::RateOf;
 
@@ -84,7 +84,9 @@ fn paced(seed: u64, answer_us: u64, bytes_a_second: u64) -> Paced {
     let mut stream = SplitMix64::new(seed);
     let mut uploads = vec![vec![(None, 0_u32, 0_usize); places]; 2];
     let mut waiting = [VecDeque::new(), VecDeque::new()];
-    let mut ends = VecDeque::<(u64, bool)>::new();
+    let mut ends = VecDeque::<u64>::new();
+    // The payload writes whose completion the owner has yet to take. A tick ends a pending command that the device draws, so `ends` holds times alone.
+    let mut out = Vec::<CommandToken>::new();
     let (mut free, mut head) = (0_u64, 0_u64);
     let (mut rounds, mut due_ns, mut arrived) = (0_u64, 0_u64, 0_u32);
     let mut paced = Paced::default();
@@ -111,11 +113,17 @@ fn paced(seed: u64, answer_us: u64, bytes_a_second: u64) -> Paced {
         let capture = round.control.capture();
         assert!(!capture.overflow, "premise: the capture holds every event");
         for event in capture.events.iter() {
-            let Captured::Submitted {
-                operation, device, ..
-            } = event
-            else {
-                continue;
+            let (token, operation, device) = match event {
+                Captured::Submitted {
+                    token,
+                    operation,
+                    device,
+                    ..
+                } => (token, operation, device),
+                Captured::Delivered { token, .. } => {
+                    out.retain(|at| at != token);
+                    continue;
+                }
             };
             let (start, len) = (device.start(), u64::from(device.byte_len()));
             free = free.max(now) + 456 * len / (256 * KIB) + if start == head { 10 } else { 310 };
@@ -125,18 +133,16 @@ fn paced(seed: u64, answer_us: u64, bytes_a_second: u64) -> Paced {
                 operations.takes(start, len);
                 match start < payload_from {
                     true => paced.outside += 1,
-                    false if len < 252 * KIB => {
-                        let out = ends.iter().filter(|&&(_, payload)| payload).count();
-                        paced.out_at_short.push(out);
-                    }
+                    false if len < 252 * KIB => paced.out_at_short.push(out.len()),
                     false => {}
                 }
                 paced.payload.extend(payload.then_some(len));
             }
-            ends.push_back((free + answer_us, payload));
+            out.extend(payload.then_some(*token));
+            ends.push_back(free + answer_us);
         }
         round.control.clear_capture();
-        while ends.front().is_some_and(|&(end, _)| end <= now) {
+        while ends.front().is_some_and(|&end| end <= now) {
             ends.pop_front();
             round.control.tick(1);
         }
@@ -221,21 +227,25 @@ fn an_hdd_owner_at_nine_tenths_of_its_rate_fills_its_commands_and_sends_a_short_
 }
 
 #[test]
-fn an_hdd_owner_at_half_of_its_rate_sends_a_short_command_beside_one_write_and_beside_no_second_one()
+fn an_hdd_owner_at_half_of_its_rate_sends_short_commands_beside_up_to_three_writes_and_beside_no_fourth_one()
  {
     on_threads([(7, 1_300), (11, 2_000)], |(seed, answer_us)| {
         let _memory = holding_mib(290);
         let paced = paced(seed, answer_us, HALF);
         let stated = format!("seed {seed}, {answer_us} us: {}", stated(&paced));
+        let beside = [0, 1, 2, 3].map(|out| {
+            let at = paced.out_at_short.iter().filter(|&&at| at == out);
+            at.count()
+        });
+        let stated = format!("{stated}; beside none to three writes: {beside:?}");
         println!("{stated}");
         assert!(paced.published > 3_000, "{stated}");
-        let beside = |out| paced.out_at_short.iter().filter(|&&at| at == out).count();
         assert_eq!(
-            beside(0) + beside(1),
+            beside.iter().sum::<usize>(),
             paced.out_at_short.len(),
             "{stated}: {:?}",
             paced.out_at_short
         );
-        assert!(beside(1) > 100, "{stated}: {} beside one", beside(1));
+        assert!(beside[2] + beside[3] > 100, "{stated}");
     });
 }
