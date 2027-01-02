@@ -5604,6 +5604,16 @@ fn refusal_count(report: &HostReport) -> Option<u32> {
     }
 }
 
+/// Whether the script of a refusal at every start stops ahead of its two reports behind the third end: a
+/// report that carries no entry stands among `reports` behind the first report that carries a refusal's
+/// entry. A report behind that one whose entry is no refusal, or that carries several entries, does not
+/// stop the script: it reads on, and the case's judgments fail on such a run.
+fn bare_behind_a_refusal(reports: &[HostReport]) -> bool {
+    let refused = |report: &&HostReport| report.entries.iter().any(refusal);
+    let mut behind = reports.iter().skip_while(|report| !refused(report));
+    behind.any(|report| report.entries.is_empty())
+}
+
 /// The name of the file by which a script gives a waiting successor its word ([`word_at_the_entry`]).
 const WORD: &str = "word";
 
@@ -5773,7 +5783,7 @@ fn decided(
 /// the runs to that grace: a first run past it would leave the fourth start a backoff of 2 s behind the
 /// third end, which can fall inside the bound. The stub's children exit at once. The case's script stops
 /// two reports behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a
-/// report from which [`refusal_count`] reads no count, behind the first from which it reads one.
+/// report behind the first refusal that carries no entry.
 fn lapsed(sealed: &Sealed) -> Option<String> {
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
     let record = sealed.stage.record();
@@ -5965,8 +5975,8 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// The script looks at the report file again and again and gives one reader of the report each change of
 /// its bytes that a look finds, on past the row's firing, until it has read two reports behind the third
 /// end in the record ([`two_reports_behind`]), whatever those reports carry, so no count the case asserts
-/// ends the supervision. It stops sooner at a report from which [`refusal_count`] reads no count, behind
-/// the first from which it reads one, and the judgments fail on such a run. The reports are one boot's from
+/// ends the supervision. It stops sooner at a report behind the first refusal that carries no entry
+/// ([`bare_behind_a_refusal`]), and the judgments fail on such a run. The reports are one boot's from
 /// its first seal with no gap in their sequence, and from the first
 /// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
 /// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
@@ -6005,18 +6015,12 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         CHILD_DEADLINE,
         || {
             // The stop: two reports behind the third end in the record, whatever those reports carry; or
-            // a report from which `refusal_count` reads no count, behind the first from which it reads one:
-            // one with no entry, with several, with an entry that is no refusal or with a refusal that says
-            // no count. The judgments below fail on each.
+            // a report behind the first refusal that carries none, on which the judgments below fail.
             let acts = [REFUSES_AT_ONCE.to_owned()];
             let sealed = decided("supervise-row-fresh", lapsed, |tag| {
                 let mut behind = two_reports_behind(three_ends);
                 let stop = move |stage: &Stage, reports: &[HostReport]| {
-                    let counts = reports.iter().map(refusal_count);
-                    let bare = counts
-                        .skip_while(Option::is_none)
-                        .any(|count| count.is_none());
-                    behind(stage, reports) || bare
+                    behind(stage, reports) || bare_behind_a_refusal(reports)
                 };
                 sealed_run(tag, &acts, &refusal_frames, stop)
             });
@@ -6038,7 +6042,7 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
             counts.dedup();
             assert_eq!(counts, [Some(1), Some(2), Some(3)], "{}", shown(reports));
             assert!(run.len() > 3, "{}", shown(reports));
-            // Every report of the run reads a count, so the script's stop was no report without one: it
+            // Every report of the run carries an entry, so the script's stop was no report without one: it
             // stopped at the second report it read behind the third end, and the run ends in those two.
             let behind: Vec<_> = run[run.len() - 2..].iter().map(refusal_count).collect();
             assert_eq!(behind, [Some(3); 2], "{}", shown(reports));
@@ -6095,6 +6099,52 @@ fn a_fresh_refusal_the_next_start_cured_stands_in_fewer_than_three_sealed_report
             assert_eq!(sealed.told, told_of("end 1 exit=3 label=rerun"));
         },
     );
+}
+
+/// The script of a refusal at every start reads on behind a report that carries an entry, whatever the
+/// entry, and stops at a report with none behind the first refusal. A sealer is given nothing in its first
+/// turn, a fresh refusal's final status of run 1 in its second and a setup fault's final status of run 2 in
+/// its third, a report period apart, and then nothing, until a report carries no entry: the fault's status
+/// has aged out. The reports read: none, the refusal with its count, the fault's entry, which is no
+/// refusal, in each report while it is fresh, and none. The stop holds for no run of these reports that
+/// ends ahead of the last one, the two reports in a row among them of which the first carries the refusal
+/// and the second the fault's entry, and holds for the run that ends in the last. A stop at each report
+/// from which no count of a refusal is read would end the script at the fault's entry.
+#[test]
+fn the_script_of_a_refusal_at_every_start_reads_on_behind_a_report_whose_entry_is_no_refusal() {
+    let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+    let stage = Stage::keyed("supervise-row-fresh-stop");
+    let mut over = sealer_over(&stage);
+    let fault = attempted(&stage, run(2));
+    let mut reports = vec![
+        sealed_report(&mut over, &stage, 1, &[]),
+        sealed_report(&mut over, &stage, 2, &[fresh_refusal(&stage, run(1))]),
+        sealed_report(&mut over, &stage, 3, &[fault]),
+    ];
+    assert_eq!(reports[0].entries, []);
+    assert_eq!(refusal_count(&reports[1]), Some(1), "{}", shown(&reports));
+    let mut sealed_fault = carried(&fault);
+    sealed_fault.recovery.attempts = Some(2);
+    assert_eq!(reports[2].entries, [sealed_fault], "{}", shown(&reports));
+    assert!(!refusal(&sealed_fault), "{sealed_fault:?}");
+    assert!(
+        !bare_behind_a_refusal(&reports[1..]),
+        "a refusal and then an entry that is none: {}",
+        shown(&reports)
+    );
+    while !reports.last().unwrap().entries.is_empty() {
+        let nth = reports.len() as u64 + 1;
+        assert!(nth <= 8, "the fault's status ages out: {}", shown(&reports));
+        reports.push(sealed_report(&mut over, &stage, nth, &[]));
+    }
+    for ahead in 1..reports.len() {
+        assert!(
+            !bare_behind_a_refusal(&reports[..ahead]),
+            "the first {ahead} of {}",
+            shown(&reports)
+        );
+    }
+    assert!(bare_behind_a_refusal(&reports), "{}", shown(&reports));
 }
 
 /// Whether `entry` reads the metadata label `unsupported` under the phase `phase`.

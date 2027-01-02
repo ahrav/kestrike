@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin-the-stop-at-no-entry",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin in verification/obligations.json, with the script of the positive of fresh-refused; no line of a default build changes. The clause on the script's early stop reads again as it read before: the script stops \"at a report behind the first refusal that carries no entry\". Between the two readings it said that the script stops at a report that does not carry one entry alone, a refusal's with a count of attempts, behind the first report that does, and the script stopped so: at a report with several entries, at one whose entry is no refusal and at one whose refusal says no count. The script now stops early at a report with no entry alone, behind the first report that carries a refusal's entry, and reads on behind every report that carries an entry, to two reports behind the third end in the record; the case's judgments then fail on a run that holds such a report. The clause that both reports which the script read behind the third end carry the third refusal's count stays as it is.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin",
+    "reason": "One case joins the record: bind::supervise::tests::the_script_of_a_refusal_at_every_start_reads_on_behind_a_report_whose_entry_is_no_refusal holds the stop over a sealer's own reports. A report with no entry, a fresh refusal with its count and a setup fault's entry do not stop the script, in any run of them that ends ahead of the first report with no entry behind the refusal, and that report stops it; the stop before ended the script at the fault's entry. LIMITS: the case reads the stop over reports of a sealer turned by hand, and no stub child runs in it."
+  }
+}
