@@ -6005,10 +6005,12 @@ fn filled_with_ended(base: &VolumeRecord) -> VolumeRecord {
 /// it names one. Each case states its literal attach verdict and cause: one case or more for each of the five
 /// bounds, including bounds that depend on the host (a retained `Ended` entry, a latest detach or force-detach) or
 /// on the key the attach takes (a next entry number with no key, a next key or a live unenrolled entry's key that a
-/// recorded pair holds), and a full record that sheds a gone entry, where no bound applies. The cases that fail two
-/// checks pin the order: own-entry before live-cap, live-cap before entry-cap, entry-cap before the next key's
-/// bound, and key-taken before pair-cap for a new attach; for a live unenrolled attach, pair-cap before its key's
-/// bound, taken or absent.
+/// recorded pair holds), and a full record that sheds a gone entry, where no bound applies. A live attach awaits
+/// enrollment where no recorded pair pins it: a pair that pins an earlier attach of its host does not enroll it,
+/// and does not exclude that another pair pins the live one. The cases that fail two checks pin the order:
+/// own-entry before live-cap, live-cap before entry-cap, entry-cap before the next key's bound, and key-taken
+/// before pair-cap for a new attach; for a live unenrolled attach, pair-cap before its key's bound, taken or
+/// absent.
 #[test]
 fn the_closed_cause_follows_the_attach_rule() {
     use crate::failover::bounds::Bounds;
@@ -6018,6 +6020,10 @@ fn the_closed_cause_follows_the_attach_rule() {
     let (x, y, z) = (SPARE + 1, SPARE + 2, SPARE + 3);
     let one = stored_volume(&standby_world(&[x], &[x]), active);
     let full = stored_volume(&standby_world(&[x, y], &[x, y]), active);
+    // A value over the live cap, which no attach of this tree writes: a fourth live attach.
+    let mut over = full.clone();
+    over.push(EventKind::Attach, host(SPARE + 4), ERA);
+    assert_eq!(over.live_hosts().count(), 4);
     let mut absent = one.clone();
     absent.next = u32::MAX - 1;
     let mut taken = one.clone();
@@ -6038,6 +6044,19 @@ fn the_closed_cause_follows_the_attach_rule() {
         (awaiting.pairs.len(), awaiting.live_hosts().count()),
         (1, 2)
     );
+    // `one` by hand: two recorded pairs, the owner's and x's, and two live attaches, each pinned by its host's pair.
+    // So two attaches are enrolled and none awaits enrollment.
+    assert_eq!((one.pairs.len(), one.live_hosts().count()), (2, 2));
+    assert!(one.live_hosts().all(|live| one.enrolled(live).is_some()));
+    // x's entries here are an attach, a detach and a second attach, and x's one recorded pair pins the first. No pair
+    // pins x's live attach, so it awaits enrollment. The record is a value that decodes; the case does not show that
+    // a store's writes could lead to it.
+    let mut again = one.clone();
+    let earlier = again.live(host(x)).unwrap();
+    again.push(EventKind::Detach, host(x), ERA);
+    let later = again.push(EventKind::Attach, host(x), ERA).unwrap();
+    assert_eq!((again.pairs.len(), again.live_hosts().count()), (2, 2));
+    assert!(again.pinned(host(x), earlier).is_some() && again.pinned(host(x), later).is_none());
     let ended = ended(&one, x);
     let detached = |base: &VolumeRecord, kind| {
         let mut detached = base.clone();
@@ -6076,6 +6095,14 @@ fn the_closed_cause_follows_the_attach_rule() {
         (
             "three live attaches",
             full.clone(),
+            z,
+            wide(),
+            closed,
+            Some(Closed::LiveCap),
+        ),
+        (
+            "four live attaches, one over the cap",
+            over,
             z,
             wide(),
             closed,
@@ -6145,6 +6172,16 @@ fn the_closed_cause_follows_the_attach_rule() {
             open,
             None,
         ),
+        // By hand: two recorded pairs and no attach awaiting enrollment make two, below the cap of three. A count of
+        // the two enrolled attaches in their place makes four and would close the record.
+        (
+            "two recorded pairs and no attach awaiting enrollment below a pair cap of three",
+            one.clone(),
+            z,
+            capped(3),
+            open,
+            None,
+        ),
         (
             "a pair cap of two",
             one,
@@ -6184,6 +6221,23 @@ fn the_closed_cause_follows_the_attach_rule() {
             capped(3),
             open,
             None,
+        ),
+        (
+            "two recorded pairs and a later attach awaiting enrollment at a pair cap of three",
+            again.clone(),
+            z,
+            capped(3),
+            closed,
+            Some(Closed::PairCap),
+        ),
+        // The candidate is the host that attached again: its live attach holds no pair, though its host holds one.
+        (
+            "a live attach whose host's pair pins its earlier attach at a pair cap of two",
+            again,
+            x,
+            capped(2),
+            closed,
+            Some(Closed::PairCap),
         ),
         (
             "own-entry before live-cap",

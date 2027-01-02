@@ -838,3 +838,51 @@ fn a_tick_that_returns_a_repair_demand_starts_the_wait_of_a_nomination_that_read
         }
     }
 }
+
+/// A sync that lists its records in another order keeps each target's publication with its shard, and its targets
+/// take the order of that sync. In each row shard 1 and the shard it changes places with share their `(g, owner, E)`,
+/// so only the shard tells their targets apart. The first tick with a quorum publishes shards 1 to 4, the tick's cap,
+/// and leaves shards 5 and 6 pending. A sync then lists shard 1 and the other shard in each other's place: the four
+/// nominations stand behind it, and the next tick publishes the pending shards in the order of that sync. Behind the
+/// change of places with shard 5 the pending shards keep their order, and behind the one with shard 6 it turns.
+#[test]
+fn a_sync_in_another_order_keeps_each_publication_with_its_shard() {
+    let rows: [(&str, usize, [u32; 2]); 2] = [
+        ("shards 1 and 5 change places", 4, [5, 6]),
+        ("shards 1 and 6 change places", 5, [6, 5]),
+    ];
+    for (row, place, pending) in rows {
+        let mut records: Vec<_> = (1..=6).map(|s| record(s, 11, s + 1)).collect();
+        records[place].attempts = records[0].attempts;
+        let mut w = watch(&records);
+        for t in [10, 20, 30] {
+            tick(&mut w, t);
+        }
+        answer(&mut w, 30, SILENT);
+        tick(&mut w, 40);
+        let first = w.published().to_vec();
+        let shards = |published: &[Nominated]| -> Vec<u32> {
+            published.iter().map(|n| n.shard.get()).collect()
+        };
+        assert_eq!(
+            shards(&first),
+            [1, 2, 3, 4],
+            "{row}: the first capped batch"
+        );
+        assert!(first.iter().all(|n| valid(&w, n, 40)), "{row}");
+        let mut swapped = records.clone();
+        swapped.swap(0, place);
+        w.sync(&swapped, &placement(), 40).unwrap();
+        assert!(
+            first.iter().all(|n| valid(&w, n, 40)),
+            "{row}: a publication follows its shard to another place"
+        );
+        answer(&mut w, 40, SILENT);
+        tick(&mut w, 50);
+        assert_eq!(
+            shards(w.published()),
+            pending,
+            "{row}: the pending shards publish next, in the order of the sync"
+        );
+    }
+}
