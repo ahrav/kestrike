@@ -4068,7 +4068,25 @@ documentation of `crates/kestrike-tools/src/hit_gate/mod.rs` states the
 campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
-research evidence and credits no obligation.
+research evidence and credits no obligation. The client prints the line that
+opens `observe: hit-gate samples` once the measured open-loop phase of its
+drive has ended and the samples file is written and synced. Under an observer
+log the lane does not append that line. Its relay cuts the opening `observe: `
+off, splits the rest at its first space and appends one event of kind
+`observed` to the log: `name` is `hit-gate`, `detail` is the rest of the line
+from `samples` on, `case` is the case's id, `after` is the last ordinal of each
+other role of the profile in the log, and `episode`, `ordinal`, `profile`,
+`role`, `kind`, `monotonic_ns`, `wall_diagnostic` and `host` stand as in every
+event of the log. The lane adds that event, member for member, to the case's
+`observed` list of the lane receipt. That entry is the relay's
+observation: its `monotonic_ns` and `wall_diagnostic` are the lane host's
+clocks, read under the log's lock ahead of the event's write, and they date
+that append, which the relay makes at a later read of the case's output and so
+behind the client's print. The
+run's client windows come from the samples file, whose sample times are
+offsets on the client's run clock. The lane host's clocks and the client's run
+clock share no zero, so neither time is subtracted from the other. The entry
+dates no window's end, no arrival at a collector and no reading by a person.
 
 A row of the product's own owner on one device is measured by hand, with the
 binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
@@ -4857,7 +4875,24 @@ stands in DIR, which the judge names by its last component and opens following n
                              operator's record that GD-2's abort steps were done before the start: 64 hex digits when
                              `abort.json` stands, null when it does not. A `time` at or after the run window's start and
                              less than `clock_error_seconds` after its end ends observation (the rules' common part
-                             below). Optional.
+                             below). The controller's `restore` writes the mark only behind a status read that found the
+                             instance running, with both checks `ok`. The wall reading of that read is not recorded, and
+                             `time` is no evidence of a status read at that instant, nor of a stop that lasted up to it.
+                             `time` is the later of two times: the instance's launch record's time less the clock
+                             difference that the controller admits, and the latest of the stop request, the stopped
+                             report and the abort mark. Where a stopped report stands, `restore` admits only a launch
+                             record whose time is no earlier than the report's less that difference. Where none stands, it
+                             admits only one whose time is later than the abort mark's plus that difference, unless the
+                             abort mark's detail opens with `no stop request was sent` and `; `: then it asks no fresh launch.
+                             So `time` is the bound computed from the last launch and these marks, not a measurement of
+                             the first return. A launch ahead of the last one does not enter it. `time` is the abort
+                             mark's own where a stopped report stands, where the abort mark is the latest of the three
+                             marks, and where the last launch's time less that difference is no later than the abort
+                             mark, all three together. And behind a request that was never sent `time` may date no start
+                             at all.
+                             Where it ends observation, the cut lies at `time` less `clock_error_seconds`, whichever of
+                             these times it is. The witness rows of a staging run date when the client sent each
+                             GET, and this mark does not. Optional.
   injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
                              behind
                              its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
@@ -4871,7 +4906,9 @@ stands in DIR, which the judge names by its last component and opens following n
   injection/collected.json  {time, files}: the controller's seal of the collections, `time` at or after the run
                              window's end and each `coverage.json` span's `to`, `files` {file: sha256} for
                              `coverage.json`, each file `coverage.json` names and each other mark under `injection/`
-                             that stood when the seal was written, the SHA-256 of its bytes. A named file that is
+                             that stood when the seal was written, the SHA-256 of its bytes. `time` is the seal's
+                             start: the stop controller's one wall reading as `seal` begins, ahead of its lock and its
+                             file checks; a simulation export writes the run window's end there. A named file that is
                              missing, a mark it does not name (a `restoration.json` dated at or after the run window's
                              end plus `clock_error_seconds` excepted) and a file whose bytes differ from its digest are
                              refused, collected files before the marks and `coverage.json`. Required.
@@ -4889,6 +4926,20 @@ stands in DIR, which the judge names by its last component and opens following n
                              (`hit` and `miss` are answers of the host, a `miss` one that holds no object, and a GET
                              that the host did not answer is an `error`), `sha256` the
                              SHA-256 of the bytes received, 64 hex for a hit and a digest or null otherwise.
+                             The simulated fleet's export does not keep the first sentence in two points, and its
+                             package says so. It holds the GETs of the recoveries' sweeps alone. And it stamps every row
+                             of a recovery's sweep with one round, the round in which that recovery's client session
+                             became active, which is a lower bound for the send round of each GET of the sweep. The
+                             package calls it the send round of the sweep's first GET; the fleet's host loop sends that
+                             GET in that round or, where it was sweeping another recovery in that round, once that sweep
+                             has ended. That is a fault of the export and lowers no demand: the first sentence stands
+                             whole for every package. Of a GET that the export lists, its stamp shows only that the GET
+                             was sent no earlier than that round. So a judgment takes nothing from a row of this export
+                             for the GET's own send time, and nothing for a GET that the export leaves out.
+                             For a pin and a hit, both `sha256`s must cover exactly `metadata || body`, payload
+                             `[0, M+B)` in offset order, `M` and `B` as specified by the reference outside the
+                             cache or, when hashing the bytes received, by the GET's bound manifest; no headers
+                             or padding.
   origin.jsonl              each origin request over both windows: {time, key}. Observation `origin`.
   provider.jsonl            each volume created in the run window, {event: "volume", volume, time}, and each
                              CreateVolume call, {event: "CreateVolume", principal, time}. Observation `provider`.
@@ -5073,7 +5124,10 @@ Without the mark, or with one whose reads end earlier, each of the eight rules t
 to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail (takeover's
 end state is then not read, as under an earlier end of observation); the other
 three are judged as stated. A restoration at or after the run window's end shows the target running then and does not
-show it stopped before, so it stands in for no read. Under an earlier end of observation the eight rules read
+show it stopped before, so it stands in for no read. The controller's status read shows the target
+running; its wall reading is not recorded. The mark's `time` is the bound that the layout states for
+`injection/restoration.json`, and is no evidence of a status read at that instant.
+Under an earlier end of observation the eight rules read
 unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
 one.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
@@ -5152,7 +5206,9 @@ one.
                          that the stopped target gives a GET sent at or after its stop contradicts the rule, whatever
                          the key's first hit; one sent within the clock error of the stop leaves it unobserved, and a
                          row whose outcome is `error` is no answer. A row holds its GET's send time and no time of
-                         its answer, so the rule dates an answer by its request.
+                         its answer, so the rule dates an answer by its request. A row of the simulated fleet's export
+                         holds a lower bound for its GET's send time, as the layout states for `witness.jsonl`, and
+                         shows the rule no more than that bound does.
   no-origin-before-hit   the same sentence: no origin request for a requested key in [stop, its first hit), or [stop,
                          run.end) when it has none; a key never requested leaves it unobserved. It reads the first
                          hit's time alone: a first hit within the clock error of its shard's takeover write leaves
@@ -5192,7 +5248,8 @@ byte-equal:
                           stamps), or null.
   budgets                 {budget: {value, source}}: the bound each bounded rule used, `source` "catalog", "package"
                           (a working value) or null (none).
-  seal                    {sha256, time}: the SHA-256 of `injection/collected.json`'s bytes and its `time`.
+  seal                    {sha256, time}: the SHA-256 of `injection/collected.json`'s bytes and its `time`, the seal's
+                          start for a staging run, which dates neither the last collected row nor a recovery.
   result                  one line: "held on N rules", with ", K outside its world" for a simulation package, then the
                           rules disproven and unobserved by name, and a note when the abort mark precedes the stop
                           request.
@@ -5391,7 +5448,8 @@ of a second run over the earlier export and `run` leaves it unrefused.
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the
-target may have run again, so a target started inside the run window ends the
+target may have run again, but for the two cases named further down, in which the
+mark lies behind a start or dates none, so a target started inside the run window ends the
 judge's observation there, and a start less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
@@ -5401,7 +5459,19 @@ line, as a wait ahead of the start
 (`start the instance and run restore once watch has exited 0 and N s have passed`),
 behind the words that say to run `watch` now, that no command reads the
 alarms from there on and that, where an alarm fires, the operator ends
-`watch` and follows GD-2's restoration steps before any start. `run` writes
+`watch` and follows GD-2's restoration steps before any start. The mark's time
+is the bound computed from the last launch and these marks, not a measurement of
+the first return, so it is not always the earliest time named above. It can lie
+behind a start: where a stopped report stands and an abort mark is later than
+the record's `LaunchTime` less `SKEW_SECONDS`, than the stop request and than
+the stopped report, `restore` does not hold the launch against the abort mark,
+so the mark's time is the abort mark's own. And it can
+date no start: where no stopped report stands, only an abort mark whose `detail`
+opens with `no stop request was sent` and `; ` frees `restore` from asking a
+fresh launch, and the mark's time is then the latest of the stop request, the
+abort mark and that `LaunchTime` less `SKEW_SECONDS`. The judge cuts on the
+recorded time alone, `clock_error_seconds` ahead of it where it ends the
+observation, and on no inferred start and no status read. `run` writes
 into `stopped.json`, as `launch`, the `LaunchTime` of the record that showed
 the stop, in POSIX seconds, and a record that names none shows no stop.
 `watch` reads the wall and the monotonic clock at its
@@ -5538,7 +5608,9 @@ lock, or holds no `stop.json`, refuses where that read holds a
 `restoration.json`, takes `stopped.json` and `abort.json`, and whether each
 stands, from the bytes that read held to the seal, and, behind its poll,
 writes
-the restoration with its true time; one dated less than `clock_error_seconds`
+the restoration with its true time, which is the time that the layout states for
+`injection/restoration.json` and not that of a status read; one dated less than
+`clock_error_seconds`
 after the run window's end exits 1, since the seal must name it (the judge's
 `must_be_sealed`), and
 the judge refuses the evidence while that unsealed mark stands. `seal` also refuses a
