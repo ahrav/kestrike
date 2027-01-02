@@ -11,7 +11,8 @@
 //!   and sends a [`Nominate`](Inbound::Nominate) for it at most once per detector window, each time with a fresh
 //!   witness from [`Watch::revalidate`] that expires one window after its mint.
 //! - SELF-SUSPICION: [`Watch::revalidate`] refuses while the observer suspects itself, so the agent sends a
-//!   nomination only outside self-suspicion and returns the tick's repair demand during it.
+//!   nomination only outside self-suspicion and returns the tick's repair demand during it. It refuses while the
+//!   agent reads its own host unhealthy as well (OWN-HEALTH in `failover::detect::host`).
 //! - HOST-HEALTH: the heartbeat's health bit is false only while the last synced record of a shard names this host
 //!   as owner and a standby on another host, and the process for the record's active volume reports a hold, remains
 //!   silent past the restart grace, or has no status in the agent's table for longer than the restart grace since
@@ -49,7 +50,7 @@
 //!   rotating with each request about that suspect and with this host's number. Heartbeats go to every placed host,
 //!   which includes every host the records name, so a prober that tracks the suspect hears it. After the turn's tick
 //!   the agent answers an authenticated request about a host its detector tracks with the reading
-//!   [`Watch::liveness`] gives. While the agent suspects itself or distrusts its clock,
+//!   [`Watch::liveness`] gives. While the agent reads its host unhealthy, suspects itself or distrusts its clock,
 //!   a DEAD reading answers UNKNOWN. It suspects itself from a tick that returns a repair demand until a tick that
 //!   returns none, which is a tick at or after the demand's deadline. An ALIVE reading answers UNKNOWN unless
 //!   [`Watch::hears`] holds at the turn's time: the newest heartbeat the detector admitted from the suspect reported
@@ -880,7 +881,13 @@ impl Agent {
         for (requester, boot, request, hears) in asked {
             match hears {
                 true => self.tell((requester, boot), request, now, &mut out),
-                false => self.answer((requester, boot), request, now, inputs.clock, &mut out),
+                false => self.answer(
+                    (requester, boot),
+                    request,
+                    now,
+                    (inputs.clock, healthy),
+                    &mut out,
+                ),
             }
         }
         self.nominate(now, inputs.clock, healthy, &mut out.messages);
@@ -989,13 +996,13 @@ impl Agent {
         (requester, boot): (Host, [u8; 16]),
         request: ProbeRequest,
         now: u64,
-        clock: Clock,
+        (clock, healthy): (Clock, bool),
         out: &mut Outputs,
     ) {
         let Some(liveness) = self.watch.liveness(request.suspect) else {
             return out.probes_refused.push(ProbeError::Untracked);
         };
-        let barred = self.suspecting || !self.watch.trusts(now, clock);
+        let barred = !healthy || self.suspecting || !self.watch.trusts(now, clock);
         let hears = self.watch.hears(request.suspect, now);
         let late = !self.watch.observed(request.suspect, now);
         let reading = match reading(liveness) {

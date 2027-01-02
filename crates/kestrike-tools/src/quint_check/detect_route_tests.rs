@@ -418,7 +418,7 @@ fn every_case_gives_its_texts_and_argv_on_the_tree() {
             _ => assert_eq!(step, None),
         }
     }
-    assert_eq!(counts, [73, 36]);
+    assert_eq!(counts, [76, 36]);
 }
 
 #[test]
@@ -455,11 +455,16 @@ fn the_held_observer_s_witnesses_and_controls_give_their_fields_texts_and_argv()
         (after("--invariant"), after("--step"))
     };
     let one_class = "held: true, declaredVotes: true, second: false";
-    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let braked = "declarations: 3, declaredVotes: true, second: false";
+    let held_answer: Vec<String> = (silent[..4].iter())
+        .chain(&[r#"answered("b", true)"#])
+        .map(|&action| action.to_owned())
+        .collect();
     let witnesses = [
-        ("HeldNominatesSilent", with(&silent, "held: true")),
-        ("HeldNominatesDeclared", with(&declared, one_class)),
-        ("BrakedByOwnDeclaration", with(&declared, braked)),
+        ("HeldDeclinesSilent", with(&silent, "held: true")),
+        ("HeldDeclinesDeclared", with(&declared, one_class)),
+        ("HeldAnswersUnknown", held_answer.clone()),
+        ("BrakedDeclaration", with(&declared, braked)),
     ];
     for (witness, recipe) in witnesses {
         let reach = case(&format!("detect-reach-witness{witness}"));
@@ -483,35 +488,50 @@ fn the_held_observer_s_witnesses_and_controls_give_their_fields_texts_and_argv()
         assert_eq!(passed(&reach), ("unreached".into(), "recipe".into()));
     }
 
-    let brake = "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+    let brake = "pure def braked(e: Evidence): bool = e.declarations >= 3";
+    let hearing = r#"else if (not(e.healthy) or e.held) "ObserverUnhealthy""#;
     let controls = [
         (
             "suspecting-observer-nominates",
             "NominationNeedsHearing",
-            with(&silent, "held: true, healthy: false"),
+            with(&silent, "healthy: false"),
+            hearing,
+            r#"else if (e.held) "ObserverUnhealthy""#,
+        ),
+        (
+            "held-observer-nominates",
+            "OwnHealthBarsNominationAndDeadVote",
+            with(&silent, "held: true"),
+            hearing,
             r#"else if (not(e.healthy)) "ObserverUnhealthy""#,
-            r#"else if (false) "ObserverUnhealthy""#,
+        ),
+        (
+            "held-prober-votes-dead",
+            "OwnHealthBarsNominationAndDeadVote",
+            held_answer,
+            r#"pure def answer(held: bool): str = if (held) "Unknown" else "Dead""#,
+            r#"pure def answer(held: bool): str = "Dead""#,
         ),
         (
             "untrusted-clock-nominates",
             "NominationNeedsTrustedClock",
-            with(&silent, "held: true, clock: false"),
+            with(&silent, "clock: false"),
             r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#,
             r#"else if (false) "ClockUntrusted""#,
         ),
         (
             "one-vote-nominates",
             "NominationNeedsQuorum",
-            with(&silent[..4], "held: true, dead: 1, answers: 1"),
+            with(&silent[..4], "dead: 1, answers: 1"),
             r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#,
             r#"else if (e.dead < 1) "Quorum""#,
         ),
         (
-            "brake-ignores-the-observer",
+            "declarations-brake-nothing",
             "BrakedDeclarationNeedsSecondClass",
             with(&declared, braked),
             brake,
-            "pure def braked(e: Evidence): bool = e.declarations >= 3",
+            "pure def braked(e: Evidence): bool = false",
         ),
     ];
     for (name, invariant, recipe, rule, planted) in controls {

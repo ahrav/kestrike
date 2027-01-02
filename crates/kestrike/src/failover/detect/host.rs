@@ -42,6 +42,8 @@
 //!   healthy heartbeat, for as long as fewer than `return_empty_windows` windows stand empty behind it, and
 //!   counts all the same while `self_suspect` or more silent suspects have been heard healthy since their
 //!   suspicion began. The arbiter's own self-suspicion on an empty vote list never arises here, because a peer with no DEAD vote is not judged.
+//! - OWN-HEALTH: while the observer's own health bit is false, a tick publishes no nomination, [`Watch::revalidate`]
+//!   accepts none and [`Watch::stands`] holds none, whatever the suspect reads.
 //! - DECLARED-FRESH: a peer's declared reading counts, in its local evidence, in [`Watch::liveness`] and so in the
 //!   reading a prober answers with, only from the window close that read it until a heartbeat that reports the
 //!   peer healthy is admitted; the declared reading then reads gray. An unobserved close reads a declaration gray.
@@ -54,8 +56,8 @@
 //!   compare-and-swap.
 //! - DECLARED-CONFIRMED: for a declared reading, [`Watch::revalidate`] takes as confirmation an admitted heartbeat
 //!   from the peer at or after both the tick that published the nomination and the peer's last window close.
-//! - DECLARED-BRAKE: while at least `self_suspect` declarations stand, every declared suspicion reads gray to the
-//!   arbiter, so a correlated declaration nominates only with a second observer
+//! - DECLARED-BRAKE: while the declarations of at least `self_suspect` peers stand, every declared suspicion reads gray
+//!   to the arbiter, so a correlated declaration nominates only with a second observer
 //!   class, and silent peers still nominate. A peer's declaration stands from its first declared reading until a
 //!   heartbeat that reports the peer healthy is admitted, except while `D` or more consecutive windows have passed
 //!   with no heartbeat from the peer.
@@ -405,7 +407,7 @@ impl Watched {
 struct Judged {
     now: u64,
     clock: Clock,
-    suspecting: bool,
+    barred: bool,
     braked: bool,
 }
 
@@ -1282,8 +1284,8 @@ impl Watch {
         let at = Judged {
             now,
             clock,
-            suspecting: self.suspects_itself(now),
-            braked: self.braked(healthy),
+            barred: !healthy || self.suspects_itself(now),
+            braked: self.braked(),
         };
         for k in 0..n {
             self.decide((self.cursor + k) % n, at);
@@ -1344,10 +1346,8 @@ impl Watch {
         (t.listed && p.heard.is_none() && !silent) || (self.holding && held)
     }
 
-    /// An unhealthy observer contributes its own declaration to DECLARED-BRAKE.
-    fn braked(&self, healthy: bool) -> bool {
-        let declared = self.declarations() + usize::from(!healthy);
-        let braked = declared >= self.bounds.self_suspect;
+    fn braked(&self) -> bool {
+        let braked = self.declarations() >= self.bounds.self_suspect;
         #[cfg(test)]
         let braked = braked && !super::tests::plant("unbraked");
         braked
@@ -1394,7 +1394,7 @@ impl Watch {
         let Judged {
             now,
             clock,
-            suspecting,
+            barred,
             braked,
         } = at;
         let suspicion = self.suspicion(p, braked).ok_or(Decline::StaleSuspicion)?;
@@ -1418,7 +1418,7 @@ impl Watch {
             &self.bounds.arbiter,
             &Nomination {
                 now,
-                observer_healthy: !suspecting,
+                observer_healthy: !barred,
                 observation: Observation {
                     generation: peer.generation(),
                     target,
@@ -1604,12 +1604,13 @@ impl Watch {
     /// Whether `n` stands at `now` for a report: [`Watch::revalidate`] accepts it, or it lacks a quorum alone while its
     /// owner is silent to this observer.
     pub(crate) fn stands(&self, n: &Nominated, now: u64, clock: Clock, healthy: bool) -> bool {
-        let braked = self.braked(healthy);
+        let braked = self.braked();
         match self.answer(n, now, clock, healthy) {
             Some((p, Err(Decline::Quorum))) => {
                 let mut votes = self.counting(p, now).map(|(_, suspicion)| suspicion);
                 self.suspicion(p, braked).is_some_and(|own| {
-                    !self.suspects_itself(now)
+                    healthy
+                        && !self.suspects_itself(now)
                         && !own.failure.needs_second_class()
                         && votes.all(|s| confirms(own, s) && !s.failure.needs_second_class())
                 }) && clock.trusted(&self.bounds.arbiter, now)
@@ -1646,8 +1647,8 @@ impl Watch {
         let at = Judged {
             now,
             clock,
-            suspecting: self.suspects_itself(now),
-            braked: self.braked(healthy),
+            barred: !healthy || self.suspects_itself(now),
+            braked: self.braked(),
         };
         Some((p, self.nomination(p, target, at)))
     }

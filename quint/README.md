@@ -729,18 +729,21 @@ it gray. The free scheduler varies the local kind, the counted gray vote and a
 second observer class independently, and a counted declared vote where two
 votes stand, the count the verdict's quorum rule passes before it reads vote
 kinds. It also varies the observer's self-suspicion (`healthy`), its own health
-bit (`held`) and, where the kind reads declared, two declared peers
-(`declarations`). The health bit bars no nomination: `witnessHeldNominatesSilent`
-and `witnessHeldNominatesDeclared` reach the nomination of a silent and of a
-declared peer by an observer whose own bit is false. It counts as one
-declaration toward the brake of three, under which a declared kind reads gray:
-`witnessBrakedByOwnDeclaration` reaches the gray refusal beside two declared
-peers. `NominationNeedsHearing`, `NominationNeedsTrustedClock`,
-`NominationNeedsQuorum` and `BrakedDeclarationNeedsSecondClass` hold, and four
-controls break them for an observer whose own bit is false: a verdict that
-lets a self-suspecting observer nominate, one that passes an untrusted clock,
-one that takes one vote for a quorum, and a brake that leaves the observer's
-own declaration out. The detector decides how many declarations stand and
+bit (`held`), a prober's own health bit and, where the kind reads declared,
+three declared peers (`declarations`). Either of the first two bars every
+nomination: `witnessHeldDeclinesSilent` and `witnessHeldDeclinesDeclared` reach
+the refusal of a silent and of a declared peer by an observer whose own bit is
+false. A prober whose own bit is false answers UNKNOWN in the place of DEAD,
+which `witnessHeldAnswersUnknown` reaches. Three declared peers brake a declared
+kind, which then reads gray: `witnessBrakedDeclaration` reaches that refusal.
+`NominationNeedsHearing`, `OwnHealthBarsNominationAndDeadVote`,
+`NominationNeedsTrustedClock`, `NominationNeedsQuorum` and
+`BrakedDeclarationNeedsSecondClass` hold, and six controls break them: a verdict
+that lets a self-suspecting observer nominate, one that lets an observer whose
+own bit is false nominate, a prober that votes DEAD with its own bit false, a
+verdict that passes an untrusted clock, one that takes one vote for a quorum,
+and a brake that counts no declaration. The detector decides how many
+declarations stand and
 whether the observer suspects itself, and its rule that a declared vote counts
 toward no quorum beside a silent suspicion lies outside the model, with
 the rules named below. `HealthyWindowNeverDeclares`,

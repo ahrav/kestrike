@@ -91,7 +91,7 @@ fn the_native_cli_gives_the_recorded_detect_and_route_results() {
             "detect",
             55,
             "quint/detect.qnt",
-            "67afc968791921383c8f44c19f06d0f15f7babaa",
+            "c3ffa4b7dead17370052f749564a2a176cd47464",
             detect.as_slice(),
             include_str!("../src/quint_check/detect_cli_recorded.json"),
         ),

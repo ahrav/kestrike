@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -87,8 +87,10 @@ one shard on them
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
 stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. A
-standby that itself counts three unhealthy hosts, its own host included, nominates no owner on such a report: that would
-take a second kind of observer, and this build has one kind. A silent owner is outside that rule: a standby that gathers
+standby whose own host is unhealthy nominates no owner at all, and one that counts three unhealthy peers nominates none
+on such a report: that would
+take a second kind of observer, and this build has one kind. A silent owner is outside the count of peers: a healthy
+standby that gathers
 its quorum can still nominate it, also under the hold. A nomination takes no shard over. The standby writes its ownership
 only once the volume's record bears the mark of a fence on the owner (TAKEOVER-FENCE of the takeover), and the hold
 permits a reconciler that actuates to make that fence; one that only reads makes none. So count neither the

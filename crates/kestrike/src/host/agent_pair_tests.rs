@@ -99,16 +99,13 @@ fn crossed(first_holds: bool, second_holds: bool) -> [Vec<VolumeId>; 2] {
 }
 
 #[test]
-fn two_held_owners_that_stand_by_for_each_other_are_each_nominated() {
+fn two_held_owners_that_stand_by_for_each_other_nominate_nobody_and_a_healthy_standby_nominates_the_held_one()
+ {
     let held_by = |owner: u64| record(if owner == OWN { 2 } else { 1 }, owner, None).active;
     let none = Vec::new();
     assert_eq!(crossed(false, true), [vec![held_by(PEER)], none.clone()]);
-    assert_eq!(crossed(true, false), [none, vec![held_by(OWN)]]);
-    assert_eq!(
-        crossed(true, true),
-        [vec![held_by(PEER)], vec![held_by(OWN)]],
-        "each host's served shard keeps its owner"
-    );
+    assert_eq!(crossed(true, false), [none.clone(), vec![held_by(OWN)]]);
+    assert_eq!(crossed(true, true), [none.clone(), none]);
 }
 
 fn restarted(syncs_again: bool, after: Option<Phase>) -> (usize, usize) {
@@ -404,16 +401,17 @@ fn chained(chain: &Chain) -> (usize, usize) {
 }
 
 #[test]
-fn a_prober_that_holds_a_shard_of_its_own_gives_the_standby_its_second_partition() {
+fn a_prober_that_holds_a_shard_of_its_own_gives_the_standby_no_second_partition() {
     for mate_holds in [false, true] {
         let (failed, listed) = chained(&Chain {
             holds_from: 0,
             cut: 0..0,
             mate_holds,
         });
-        assert!(
-            failed > 0 && listed == 0,
-            "the prober holds {mate_holds}: {failed} {listed}"
+        assert_eq!(
+            (failed > 0, listed),
+            (!mate_holds, 0),
+            "the prober holds {mate_holds}: {failed}"
         );
     }
 }
@@ -426,9 +424,10 @@ fn a_standby_back_from_a_cut_that_began_ahead_of_the_owner_s_hold_nominates_no_l
             cut: 250..600,
             mate_holds,
         });
-        assert!(
-            failed > 0 && listed == 0,
-            "the prober holds {mate_holds}: {failed} {listed}"
+        assert_eq!(
+            (failed > 0, listed),
+            (!mate_holds, 0),
+            "the prober holds {mate_holds}: {failed}"
         );
     }
 }
@@ -482,10 +481,14 @@ fn beside_a_lost_owner(own_holds: bool) -> usize {
 }
 
 #[test]
-fn a_standby_that_holds_a_shard_of_its_own_nominates_the_shard_of_a_lost_owner() {
+fn a_standby_that_holds_a_shard_of_its_own_nominates_no_shard_of_a_lost_owner() {
     for own_holds in [false, true] {
         let sent = beside_a_lost_owner(own_holds);
-        assert!(sent > 0, "the standby holds {own_holds}: {sent}");
+        assert_eq!(
+            sent > 0,
+            !own_holds,
+            "the standby holds {own_holds}: {sent}"
+        );
     }
 }
 

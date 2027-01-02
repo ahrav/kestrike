@@ -118,6 +118,7 @@ const MODELS: [(&str, &[&str]); 61] = [
             "NominationNeedsHearing",
             "NominationNeedsQuorum",
             "NominationNeedsTrustedClock",
+            "OwnHealthBarsNominationAndDeadVote",
             "UnhealthyWindowKeepsSilentExit",
             "declaredProgress",
             "progress",

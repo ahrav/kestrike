@@ -187,7 +187,7 @@ fn a_prober_that_hears_the_owner_gives_the_standby_no_second_partition() {
 }
 
 #[test]
-fn a_prober_that_does_not_hear_the_owner_still_votes_dead() {
+fn a_prober_that_does_not_hear_the_owner_votes_dead_while_it_reads_itself_healthy() {
     for (period, holds) in [(10, false), (30, false), (30, true)] {
         let unheard = Order {
             period,
@@ -196,13 +196,12 @@ fn a_prober_that_does_not_hear_the_owner_still_votes_dead() {
             ..HEARD
         };
         let (heard, all) = late_prober(unheard);
-        assert_eq!(heard, 0, "{period} {holds}");
-        assert!(all > 0, "{period} {holds}");
+        assert_eq!((heard, all > 0), (0, !holds), "{period} {holds}: {all}");
     }
 }
 
 #[test]
-fn a_lost_owner_is_nominated_on_the_vote_of_a_late_prober() {
+fn a_lost_owner_is_nominated_on_the_vote_of_a_late_prober_that_reads_itself_healthy() {
     for (period, holds) in [(10, false), (30, false), (30, true)] {
         let lost = Order {
             period,
@@ -212,7 +211,6 @@ fn a_lost_owner_is_nominated_on_the_vote_of_a_late_prober() {
             ..HEARD
         };
         let (heard, all) = late_prober(lost);
-        assert_eq!(heard, 0, "{period} {holds}");
-        assert!(all > 0, "{period} {holds}");
+        assert_eq!((heard, all > 0), (0, !holds), "{period} {holds}: {all}");
     }
 }

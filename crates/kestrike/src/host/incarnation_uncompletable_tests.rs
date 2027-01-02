@@ -143,7 +143,7 @@ type Turns = Rc<RefCell<Vec<(Vec<Status>, bool, bool)>>>;
 /// host 13 sends no heartbeat. The turns follow the windows of the detector: the first at time zero with the
 /// sync, one at each of the next three window closes, a second at the third close with the SILENT votes of
 /// probers 21 and 22 on every open probe round, and one a window later with their votes again, where the
-/// observer nominates its waiting process, whatever its own health bit reads. Each turn takes the status the
+/// observer nominates its waiting process while its own health bit is true. Each turn takes the status the
 /// link's cell holds.
 fn observing(link: &Link, owned: ShardRecord) -> (impl FnMut(), Turns) {
     let (own, h) = (owned.owner, watch_bounds().detect.h);
@@ -223,7 +223,7 @@ fn read_of(read: &Turns) -> ([bool; 6], bool) {
 /// turn, and the agent nominates its waiting process for the second
 /// shard, whose owner fell silent. A park that
 /// published nothing behind its `Starting` status would read silent past the grace and its host unhealthy, as the
-/// control below reads; the nomination goes out either way, since the observer's own health bit bars none.
+/// control below reads, and its agent would nominate nobody.
 #[test]
 fn a_restart_parked_on_a_record_no_host_can_complete_on_leaves_its_host_healthy_and_nameable_past_the_grace()
  {
@@ -257,8 +257,8 @@ fn a_restart_parked_on_a_record_no_host_can_complete_on_leaves_its_host_healthy_
 }
 
 /// The control of the case above: a host whose owner publishes nothing behind its `Starting` status and parks
-/// nowhere still reads unhealthy past the restart grace. Its agent nominates its waiting process all the same:
-/// the observer's own health bit bars no nomination, so the bit is what this control holds. The case runs no owner:
+/// nowhere still reads unhealthy past the restart grace, and its agent nominates no waiting process. The case runs no
+/// owner:
 /// it models one that ended behind that status by the one `Starting` status in the cell and five turns that find
 /// none, over the same records, the same agent and the same six turns.
 #[test]
@@ -278,14 +278,17 @@ fn control_an_owner_that_publishes_nothing_and_parks_nowhere_reads_its_host_unhe
         "the agent took the Starting status alone"
     );
     let silent_past_the_grace = [true, true, true, false, false, false];
-    let violation = "a host whose owner publishes nothing and parks nowhere reads unhealthy past the restart grace";
-    assert_eq!(read_of(&read), (silent_past_the_grace, true), "{violation}");
+    let violation = "a host whose owner publishes nothing and parks nowhere reads unhealthy past the restart grace and nominates nobody";
+    assert_eq!(
+        read_of(&read),
+        (silent_past_the_grace, false),
+        "{violation}"
+    );
 }
 
 /// The rule of the two grounds reaches no other park with no served tenure: a restart parked on a record that
 /// names suffixes and no checkpoint publishes nothing behind its `Starting` status, so its host reads
-/// unhealthy past the restart grace. Its agent nominates its waiting process all the same, since the observer's
-/// own health bit bars no nomination. The case of a park behind a host-local
+/// unhealthy past the restart grace and its agent nominates nobody. The case of a park behind a host-local
 /// refusal, which reads the
 /// same, stands with the driver's cases.
 #[test]
@@ -333,7 +336,7 @@ fn a_restart_parked_on_a_suffix_only_record_still_reads_its_host_unhealthy_past_
     ];
     assert_eq!(phases, starting_alone, "the park publishes nothing");
     let silent_past_the_grace = [true, true, true, false, false, false];
-    assert_eq!(read_of(&read), (silent_past_the_grace, true));
+    assert_eq!(read_of(&read), (silent_past_the_grace, false));
 }
 
 /// The parked status of run 2 for a restart refused on `ground`: the park's phase, the label `refused`, no

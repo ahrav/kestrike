@@ -37,7 +37,7 @@
    "quint/coverage.qnt": "cb6c3dcff99d0ba8a93d5b7110fb897763ebeff9",
    "quint/creation.qnt": "51c1142f94fd21f6ceaeb0fdcc421ca8ae3f75bd",
    "quint/custody.qnt": "0c5d968ab7ed7945249a71abeb4f3d011d5f1f0e",
-   "quint/detect.qnt": "67afc968791921383c8f44c19f06d0f15f7babaa",
+   "quint/detect.qnt": "c3ffa4b7dead17370052f749564a2a176cd47464",
    "quint/endbind.qnt": "f33d87fb7101aa26982e71213a0902ddc29d35f9",
    "quint/episode.qnt": "8866225339432ba6a804a9d2b01e86a121bc94fb",
    "quint/escrow.qnt": "c371971ef78bf9670754ad8fab4868119cc23bd1",
@@ -739,8 +739,8 @@
      "text": "module coreCase {\n  import detect(BOUND = 7).* from \"./detect\"\n}\n"
     },
     "out/detect-typecheck/detect.qnt": {
-     "sha256": "9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e",
-     "bytes": 19962
+     "sha256": "74b13d03730bce31bd453ef161fc969b45b0acee339e0f24215ffdbd4ef75224",
+     "bytes": 20795
     },
     "out/detect-typecheck/quint.log": {
      "text": ""
@@ -749,7 +749,7 @@
      "text": "{\"workers\": 8}\n"
     },
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"detect-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"detect.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\"\n      },\n      \"inputs\": {\n        \"detect.qnt\": \"9182aef0a0d811ce8c8c84543acb0f37e141d11e93fe2e26f7e53ef72d763e6e\",\n        \"case.qnt\": \"7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"detect-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"detect.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\"\n      },\n      \"inputs\": {\n        \"detect.qnt\": \"74b13d03730bce31bd453ef161fc969b45b0acee339e0f24215ffdbd4ef75224\",\n        \"case.qnt\": \"7f1ad033929898d9581d7e4afa12617d22fa9a876775d2b02706225805bda40e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     }
    }
   },

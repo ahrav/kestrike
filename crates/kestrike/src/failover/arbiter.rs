@@ -32,7 +32,7 @@ pub enum Decline {
     Bounds,
     /// The window is zero or self-suspicion dwell is shorter than that window.
     Dwell,
-    /// The observer's detector suspects itself.
+    /// The observer reads itself unhealthy, or its detector suspects itself.
     ObserverUnhealthy,
     /// The suspicion names another host observation generation or a future stamp.
     StaleSuspicion,
@@ -125,7 +125,7 @@ pub struct Observation {
 /// clock.
 pub struct Nomination<'a> {
     pub now: u64,
-    /// False while the observer's detector suspects itself.
+    /// False while the observer's own health bit is false or its detector suspects itself.
     pub observer_healthy: bool,
     pub observation: Observation,
     pub suspicion: Suspicion,
@@ -146,8 +146,8 @@ fn age(now: u64, at: u64) -> Result<u64, Decline> {
     now.checked_sub(at).ok_or(Decline::Time)
 }
 
-/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, a self-suspecting
-/// observer,
+/// Returns the nomination for `n.observation.target`, or the first refusal in this order: bounds, an observer that
+/// reads itself unhealthy or suspects itself,
 /// stale suspicion, holder grace (or `Time` when `now` precedes `holder_since`), probe bounds, self-suspicion (or
 /// `Time` when its deadline overflows), alive and unknown votes, quorum, gray corroboration and clock trust. A vote
 /// counts only when it names the observation's generation and its suspicion stamp is at or before `now`. Gray

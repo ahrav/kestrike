@@ -3,9 +3,9 @@
 /// sender's health bit: three observed windows that admitted a heartbeat, with every heartbeat admitted since the last
 /// healthy one reporting the sender unhealthy, read as a declared failure, which nominates on one observer class,
 /// while an observed stall reads gray and needs two. A window with no heartbeat keeps the declared count.
-/// The observer's own health bit, `held` in the evidence, bars no nomination and counts as one declaration toward the
-/// brake of three, under which a declared kind reads gray. An observer that suspects its own link, `healthy` false,
-/// nominates no peer.
+/// The observer's own health bit, `held` in the evidence, bars every nomination, and so does a suspicion of its own
+/// link, `healthy` false. A prober whose own bit is false answers a request about a suspect UNKNOWN in the place of
+/// DEAD. Three peers that declare themselves failed brake a declared kind, which then reads gray.
 /// A silent suspicion ends after two windows with a healthy heartbeat; a window whose every heartbeat reports the
 /// sender unhealthy keeps that count, and a window with no heartbeat restarts it.
 /// A retrack opens a newer observation of the sender within one boot and starts every count and the grace again. A
@@ -32,7 +32,7 @@ module detect {
   pure def verdict(e: Evidence, p: Peer): str = {
     if (not(e.dwellValid)) "Dwell"
     else if (not(e.boundsValid)) "Bounds"
-    else if (not(e.healthy)) "ObserverUnhealthy"
+    else if (not(e.healthy) or e.held) "ObserverUnhealthy"
     else if (not(e.suspicionFresh) or p.generation != e.observation) "StaleSuspicion"
     else if (p.kind == "Alive" or p.kind == "Unknown") "NotSuspect"
     else if (e.age < 0) "Time"
@@ -106,13 +106,17 @@ module detect {
     all { commit(merged, reading, t, votes, nominated),
     ev' = { ...ev, act: "window", res: reading, observed: observed, exhausted: exhausted },
   }}
-  action probe(who: str): bool = all {
+  /// The answer of a prober that reads the peer dead. An UNKNOWN answer adds no vote.
+  pure def answer(held: bool): str = if (held) "Unknown" else "Dead"
+  /// `held` is the prober's own failed health bit, and the step's evidence carries it.
+  action answered(who: str, held: bool): bool = all {
     not(Set("Alive", "Unknown").contains(reported)), not(votes.contains(who)),
-    commit(peer, reported, now, votes.union(Set(who)), nominated),
-    ev' = { ...ev, act: "probe", res: "Dead", who: who },
+    commit(peer, reported, now, if (answer(held) == "Dead") votes.union(Set(who)) else votes, nominated),
+    ev' = { ...ev, act: "probe", res: answer(held), who: who, evidence: { ...ev.evidence, held: held } },
   }
-  /// Three declarations brake a declared kind: the peers' and, while the observer's own health bit is false, its own.
-  pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3
+  action probe(who: str): bool = answered(who, false)
+  /// Three declarations of peers brake a declared kind.
+  pure def braked(e: Evidence): bool = e.declarations >= 3
   pure def read(e: Evidence, kind: str): str = if (kind == "Declared" and braked(e)) "Gray" else kind
   action nominate(who: str, e: Evidence): bool = {
     val res = verdict(e, { ...peer, kind: read(e, reported) })
@@ -135,7 +139,7 @@ module detect {
     nondet seq = Set(0, 1, 2, 3, 4).oneOf()
     nondet progress = Set(0, 1, 2).oneOf()
     nondet healthy = Set(true, false).oneOf()
-    beat(seq, progress, healthy), probe("a"), probe("b"),
+    beat(seq, progress, healthy), probe("a"), probe("b"), answered("a", true), answered("b", true),
     // The local kind, the counted vote kinds and a second observer class vary independently. A declared vote varies
     // where two votes stand, the count the verdict's quorum rule passes before it reads the vote kinds.
     nondet grayVotes = Set(true, false).oneOf()
@@ -143,7 +147,7 @@ module detect {
     nondet second = Set(true, false).oneOf()
     nondet observer = Set(true, false).oneOf()
     nondet held = Set(true, false).oneOf()
-    nondet declarations = (if (reported == "Declared") Set(0, 2) else Set(0)).oneOf()
+    nondet declarations = (if (reported == "Declared") Set(0, 3) else Set(0)).oneOf()
     nominate("a", { ...ready, dead: votes.size(), answers: votes.size(), grayVotes: grayVotes, declaredVotes: declaredVotes, second: second, healthy: observer, held: held, declarations: declarations }),
     retrack,
   }
@@ -188,18 +192,21 @@ module detect {
   val GrayNominationHasSecondClass = ev.act == "nominate" and ev.res == "Nominate" and (reported == "Gray" or ev.evidence.grayVotes) implies ev.evidence.second
   /// A nomination comes from an observer that does not suspect its own link.
   val NominationNeedsHearing = ev.act == "nominate" and ev.res == "Nominate" implies ev.evidence.healthy
+  /// A nomination comes from an observer, and a DEAD vote from a prober, whose own health bit is true.
+  val OwnHealthBarsNominationAndDeadVote = (ev.act == "nominate" and ev.res == "Nominate") or (ev.act == "probe" and ev.res == "Dead")
+    implies not(ev.evidence.held)
   /// A nomination has a trusted clock whose sample is at most three ticks old.
   val NominationNeedsTrustedClock = ev.act == "nominate" and ev.res == "Nominate"
     implies ev.evidence.clock and ev.evidence.clockAge <= 3 and ev.evidence.clockAge >= 0
   /// A nomination has two DEAD votes of distinct partitions.
   val NominationNeedsQuorum = ev.act == "nominate" and ev.res == "Nominate" implies ev.evidence.dead >= 2 and ev.evidence.distinct
-  /// While three declarations stand, the observer's own among them, a declared kind nominates with a second observer class.
+  /// While three declarations of peers stand, a declared kind nominates with a second observer class.
   val BrakedDeclarationNeedsSecondClass = ev.act == "nominate" and ev.res == "Nominate" and reported == "Declared"
-    and ev.evidence.declarations + (if (ev.evidence.held) 1 else 0) >= 3 implies ev.evidence.second
+    and ev.evidence.declarations >= 3 implies ev.evidence.second
   val safety = GrayExitNeedsProgress and GrayPreserved and DuplicateChangesNothing and GapUnobserved and HealthyWindowNeverDeclares
     and DeclaredNeedsOnsetCount and DeclaredReadingIsFresh and GrayNominationHasSecondClass and UnhealthyWindowKeepsSilentExit
-    and DeclaredCountFollowsWindows and NominationNeedsHearing and NominationNeedsTrustedClock and NominationNeedsQuorum
-    and BrakedDeclarationNeedsSecondClass
+    and DeclaredCountFollowsWindows and NominationNeedsHearing and OwnHealthBarsNominationAndDeadVote
+    and NominationNeedsTrustedClock and NominationNeedsQuorum and BrakedDeclarationNeedsSecondClass
   /// Under `fixedStep`, which schedules only observed windows, both probes and nomination, a peer that sends no
   /// heartbeat is eventually nominated given weak fairness of each of those actions.
   temporal progress = and {
@@ -247,7 +254,8 @@ module detect {
   val witnessDeclaredNominate = ev.res == "Nominate" and reported == "Declared" and not(ev.evidence.second)
   val witnessGrayKindDeclaredVotes = ev.res == "GrayNeedsSecondClass" and reported == "Gray" and ev.evidence.declaredVotes and not(ev.evidence.grayVotes)
   val witnessDeclaredKindGrayVotes = ev.res == "GrayNeedsSecondClass" and reported == "Declared" and ev.evidence.grayVotes and ev.evidence.declaredVotes
-  val witnessHeldNominatesSilent = ev.res == "Nominate" and reported == "Silent" and ev.evidence.held
-  val witnessHeldNominatesDeclared = ev.res == "Nominate" and reported == "Declared" and ev.evidence.held and not(ev.evidence.second)
-  val witnessBrakedByOwnDeclaration = ev.res == "GrayNeedsSecondClass" and reported == "Declared" and ev.evidence.held and ev.evidence.declarations == 2
+  val witnessHeldDeclinesSilent = ev.res == "ObserverUnhealthy" and reported == "Silent" and ev.evidence.held and ev.evidence.healthy
+  val witnessHeldDeclinesDeclared = ev.res == "ObserverUnhealthy" and reported == "Declared" and ev.evidence.held and ev.evidence.healthy
+  val witnessHeldAnswersUnknown = ev.act == "probe" and ev.res == "Unknown" and votes.size() == 1
+  val witnessBrakedDeclaration = ev.res == "GrayNeedsSecondClass" and reported == "Declared" and not(ev.evidence.grayVotes) and ev.evidence.declarations == 3
 }

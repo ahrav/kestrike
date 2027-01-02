@@ -363,7 +363,7 @@ fn replay_detect(json: &str) -> Result<usize, String> {
                     },
                     holder_since: at("age"),
                     votes: &votes,
-                    observer_healthy: b(evidence, "healthy"),
+                    observer_healthy: b(evidence, "healthy") && !b(evidence, "held"),
                     clock: if b(evidence, "clock") {
                         Clock::Trusted {
                             sampled_at: at("clockAge"),

@@ -986,7 +986,7 @@ fn publishes_nomination_only() {
         assert!(!valid(&w, n, 80), "the evidence is two windows old");
         assert!(!valid(&w, n, 59), "a time before the last close");
         assert!(w.revalidate(n, 60, Clock::Untrusted, true).is_none());
-        assert!(w.revalidate(n, 60, clock(60), false).is_some());
+        assert!(w.revalidate(n, 60, clock(60), false).is_none());
     }
 
     w.sync(&records[1..], &placement(), 60).unwrap();
@@ -1153,12 +1153,14 @@ fn an_unobserved_close_withdraws_and_restarts_the_cycle() {
 }
 
 #[test]
-fn an_untrusted_clock_publishes_nothing_and_an_unhealthy_observer_publishes() {
+fn an_untrusted_clock_or_unhealthy_observer_publishes_nothing() {
     let mut w = suspect();
     answer(&mut w, 30, SILENT);
     w.tick(40, Clock::Untrusted, true).unwrap();
     assert!(w.published().is_empty());
     w.tick(50, clock(50), false).unwrap();
+    assert!(w.published().is_empty());
+    tick(&mut w, 60);
     assert_eq!(w.published().len(), 1);
 }
 
@@ -3691,50 +3693,47 @@ fn published(w: &Watch, shard: u32) -> Nominated {
         .expect("the tick published the shard")
 }
 
+/// OWN-HEALTH: an observer whose own health bit is false nominates neither an owner that declares itself failed nor a
+/// silent one. A nomination that it published while it was healthy gives no witness and stands for no report while the
+/// bit is false, under a standing quorum and behind a lapsed one.
 #[test]
-fn an_unhealthy_observer_nominates_a_declared_owner_and_a_silent_one() {
+fn an_unhealthy_observer_nominates_no_owner_and_upholds_no_nomination_it_published() {
     let records = [record(1, 11, 2), record(2, 14, 2)];
     let beats = |n: u64| vec![held(11, n)];
     let reading = |suspect: u64| if suspect == 11 { DECLARED } else { SILENT };
-    for healthy in [true, false] {
-        let mut w = watch(&records);
+    let mut w = watch(&records);
+    assert_eq!(run_observer(&mut w, (1, 6), false, &beats, &reading), NONE);
+    assert_eq!(
+        run_observer(&mut w, (7, 12), true, &beats, &reading),
+        [1, 2],
+        "the observer is healthy again"
+    );
+
+    let mut w = watch(&records);
+    assert_eq!(run_observer(&mut w, (1, 4), true, &beats, &reading), [1, 2]);
+    let both = [1, 2].map(|shard| published(&w, shard));
+    assert_eq!(run_observer(&mut w, (5, 6), true, &beats, &reading), NONE);
+    let upheld = |w: &Watch, n: &Nominated, now: u64, clock: Clock, healthy: bool| {
+        let witness = w.revalidate(n, now, clock, healthy);
+        (witness.is_some(), w.stands(n, now, clock, healthy))
+    };
+    for n in &both {
+        assert_eq!(upheld(&w, n, 61, clock(61), true), (true, true));
+        assert_eq!(upheld(&w, n, 61, clock(61), false), (false, false));
+        assert_eq!(upheld(&w, n, 61, Clock::Untrusted, true), (false, false));
+    }
+    for t in [70, 80, 90] {
+        w.heartbeat(&held(11, t / H), key, t - 5).unwrap();
+        w.tick(t, clock(t), true).unwrap();
+    }
+    for n in &both {
         assert_eq!(
-            run_observer(&mut w, (1, 3), healthy, &beats, &reading),
-            NONE
+            upheld(&w, n, 91, clock(91), true),
+            (false, true),
+            "a lapsed quorum: the votes issued at 50 count through 85"
         );
-        assert_eq!(
-            run_observer(&mut w, (4, 4), healthy, &beats, &reading),
-            [1, 2]
-        );
-        let both = [1, 2].map(|shard| published(&w, shard));
-        assert_eq!(
-            run_observer(&mut w, (5, 6), healthy, &beats, &reading),
-            NONE
-        );
-        for nominated in &both {
-            assert!(w.revalidate(nominated, 61, clock(61), healthy).is_some());
-            assert!(w.stands(nominated, 61, clock(61), healthy));
-            assert!(
-                w.revalidate(nominated, 61, Clock::Untrusted, healthy)
-                    .is_none(),
-                "an untrusted clock"
-            );
-        }
-        for t in [70, 80, 90] {
-            w.heartbeat(&held(11, t / H), key, t - 5).unwrap();
-            w.tick(t, clock(t), healthy).unwrap();
-        }
-        for nominated in &both {
-            assert!(
-                w.revalidate(nominated, 91, clock(91), healthy).is_none(),
-                "the votes issued at 50 count through 85"
-            );
-            assert!(
-                w.stands(nominated, 91, clock(91), healthy),
-                "a lapsed quorum"
-            );
-            assert!(!w.stands(nominated, 91, Clock::Untrusted, healthy));
-        }
+        assert_eq!(upheld(&w, n, 91, clock(91), false), (false, false));
+        assert_eq!(upheld(&w, n, 91, Clock::Untrusted, true), (false, false));
     }
 }
 
@@ -3907,33 +3906,6 @@ fn a_lapsed_quorum_stands_for_no_report_while_the_observer_suspects_itself() {
     assert_eq!(demand.suspects, 3);
     assert!(!w.stands(&silent, 71, clock(71), true));
     assert!(!valid(&w, &silent, 71));
-}
-
-#[test]
-fn an_unhealthy_observer_counts_as_one_declaration_toward_the_brake_of_three() {
-    let records = [record(1, 11, 2), record(2, 14, 2)];
-    let beats = |n: u64| vec![held(11, n), held(14, n)];
-    let mut w = watch(&records);
-    assert_eq!(
-        run_observer(&mut w, (1, 4), true, &beats, &|_| DECLARED),
-        [1, 2],
-        "two declarations beside a healthy observer"
-    );
-    let first = published(&w, 1);
-    w.heartbeat(&held(11, 5), key, 41).unwrap();
-    assert!(w.revalidate(&first, 41, clock(41), true).is_some());
-    assert!(w.stands(&first, 41, clock(41), true));
-    assert!(
-        w.revalidate(&first, 41, clock(41), false).is_none(),
-        "the observer's own declaration is the third"
-    );
-    assert!(!w.stands(&first, 41, clock(41), false));
-    let mut w = watch(&records);
-    assert_eq!(
-        run_observer(&mut w, (1, 6), false, &beats, &|_| DECLARED),
-        NONE,
-        "three declarations, the observer's own among them"
-    );
 }
 
 #[test]

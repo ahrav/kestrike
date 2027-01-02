@@ -3277,39 +3277,63 @@ fn prober_beside(held: &[Status], declares: bool) -> (Agent, Vec<Vec<u8>>) {
     (prober, asked)
 }
 
+/// A prober that reads its host unhealthy gives no DEAD vote, on an owner that declares itself failed or on a silent
+/// one: it answers UNKNOWN. It still relays the ALIVE of a suspect that it hears.
 #[test]
-fn an_unhealthy_prober_answers_dead_for_a_declared_and_for_a_silent_suspect() {
-    use crate::failover::detect::Failure;
+fn an_unhealthy_prober_answers_unknown_for_a_dead_reading_and_alive_for_a_suspect_it_hears() {
     let held = [status(2, Phase::Held)];
-    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+    for declares in [true, false] {
         let (mut prober, asked) = prober_beside(&held, declares);
         assert!(!prober.healthy(30));
+        assert!(matches!(
+            prober.watch().liveness(host(11)),
+            Some(Liveness::Dead(_))
+        ));
         assert_eq!(
             reply_under(&mut prober, 31, &asked, clock(31)),
-            Reading::Dead(failure)
+            Reading::Unknown,
+            "the suspect declares itself failed {declares}"
         );
     }
+    let records = [record(1, 11, Some(OWN)), record(2, 50, Some(11))];
+    let mut prober = probing_agent_over(50, &probing_placement(), &records, &held);
+    for t in [10, 20, 30] {
+        let beat = sealed(&header(11, 1, t / H), &[], 50);
+        let out = prober.turn(
+            t,
+            Inputs {
+                heartbeats: &[&beat],
+                clock: clock(t),
+                ..Inputs::NONE
+            },
+        );
+        assert!(out.refused.is_empty(), "{:?}", out.refused);
+    }
+    assert!(!prober.healthy(30));
+    let (_, asked) = prober_beside(&held, false);
+    assert_eq!(
+        reply_under(&mut prober, 31, &asked, clock(31)),
+        Reading::Alive
+    );
 }
 
 #[test]
 fn a_prober_whose_clock_is_untrusted_answers_unknown_for_a_dead_reading() {
     use crate::failover::detect::Failure;
-    for phase in [Phase::Serving, Phase::Held] {
-        let owned = [status(2, phase)];
-        for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
-            let (mut prober, asked) = prober_beside(&owned, declares);
-            assert_eq!(prober.healthy(30), phase == Phase::Serving);
-            assert_eq!(
-                reply_under(&mut prober, 31, &asked, clock(31)),
-                Reading::Dead(failure)
-            );
-            let (mut prober, asked) = prober_beside(&owned, declares);
-            assert_eq!(
-                reply_under(&mut prober, 31, &asked, Clock::Untrusted),
-                Reading::Unknown,
-                "{phase:?} {failure:?}"
-            );
-        }
+    let serving = [status(2, Phase::Serving)];
+    for (declares, failure) in [(true, Failure::Declared), (false, Failure::Silent)] {
+        let (mut prober, asked) = prober_beside(&serving, declares);
+        assert!(prober.healthy(30));
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, clock(31)),
+            Reading::Dead(failure)
+        );
+        let (mut prober, asked) = prober_beside(&serving, declares);
+        assert_eq!(
+            reply_under(&mut prober, 31, &asked, Clock::Untrusted),
+            Reading::Unknown,
+            "{failure:?}"
+        );
     }
 }
 
@@ -8596,14 +8620,14 @@ fn a_lapsed_quorum_excuses_no_other_refusal_and_no_heartbeat_of_the_owner() {
             lapsed,
             none,
             unhealthy,
-            stood,
+            None,
         ),
         (
             "one vote, an unhealthy observer",
             one,
             none,
             unhealthy,
-            stood,
+            None,
         ),
         ("one gray vote", gray, none, sound, None),
         (

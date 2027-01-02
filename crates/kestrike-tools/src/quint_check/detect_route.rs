@@ -360,12 +360,12 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     Ok(cases)
 }
 
-const HEARING_RULE: &str = r#"else if (not(e.healthy)) "ObserverUnhealthy""#;
+const HEARING_RULE: &str = r#"else if (not(e.healthy) or e.held) "ObserverUnhealthy""#;
 const CLOCK_RULE: &str =
     r#"else if (not(e.clock) or e.clockAge > 3 or e.clockAge < 0) "ClockUntrusted""#;
 const QUORUM_RULE: &str = r#"else if (e.dead < 2 or not(e.distinct)) "Quorum""#;
-const BRAKE_RULE: &str =
-    "pure def braked(e: Evidence): bool = e.declarations + (if (e.held) 1 else 0) >= 3";
+const ANSWER_RULE: &str = r#"pure def answer(held: bool): str = if (held) "Unknown" else "Dead""#;
+const BRAKE_RULE: &str = "pure def braked(e: Evidence): bool = e.declarations >= 3";
 
 fn held_observer() -> Result<Vec<Case>, Refusal> {
     let probed = owned(&[&DECLARED[..], &[r#"probe("a")"#, r#"probe("b")"#]].concat());
@@ -373,14 +373,19 @@ fn held_observer() -> Result<Vec<Case>, Refusal> {
     let declared = |fields: &str| [probed.clone(), vec![nominate(fields)]].concat();
     let one_vote = [
         owned(&SUSPECT),
-        vec![
-            r#"probe("a")"#.to_owned(),
-            nominate("held: true, dead: 1, answers: 1"),
-        ],
+        vec![r#"probe("a")"#.to_owned(), nominate("dead: 1, answers: 1")],
     ]
     .concat();
     let one_class = "held: true, declaredVotes: true, second: false";
-    let braked = "held: true, declarations: 2, declaredVotes: true, second: false";
+    let held_answer = [
+        owned(&SUSPECT),
+        vec![
+            r#"probe("a")"#.to_owned(),
+            r#"answered("b", true)"#.to_owned(),
+        ],
+    ]
+    .concat();
+    let braked = "declarations: 3, declaredVotes: true, second: false";
     let reach = |witness: &str, recipe: Vec<String>| {
         let mut f = forms::reach("detect", witness)?.fields().clone();
         let len = recipe.len();
@@ -399,19 +404,35 @@ fn held_observer() -> Result<Vec<Case>, Refusal> {
         bounded(f, len + 1)
     };
     let rows = [
-        reach("witnessHeldNominatesSilent", silent("held: true"))?,
-        reach("witnessHeldNominatesDeclared", declared(one_class))?,
-        reach("witnessBrakedByOwnDeclaration", declared(braked))?,
+        reach("witnessHeldDeclinesSilent", silent("held: true"))?,
+        reach("witnessHeldDeclinesDeclared", declared(one_class))?,
+        reach("witnessHeldAnswersUnknown", held_answer.clone())?,
+        reach("witnessBrakedDeclaration", declared(braked))?,
         mutant(
             "suspecting-observer-nominates",
             "NominationNeedsHearing",
-            silent("held: true, healthy: false"),
-            (HEARING_RULE, r#"else if (false) "ObserverUnhealthy""#),
+            silent("healthy: false"),
+            (HEARING_RULE, r#"else if (e.held) "ObserverUnhealthy""#),
+        ),
+        mutant(
+            "held-observer-nominates",
+            "OwnHealthBarsNominationAndDeadVote",
+            silent("held: true"),
+            (
+                HEARING_RULE,
+                r#"else if (not(e.healthy)) "ObserverUnhealthy""#,
+            ),
+        ),
+        mutant(
+            "held-prober-votes-dead",
+            "OwnHealthBarsNominationAndDeadVote",
+            held_answer,
+            (ANSWER_RULE, r#"pure def answer(held: bool): str = "Dead""#),
         ),
         mutant(
             "untrusted-clock-nominates",
             "NominationNeedsTrustedClock",
-            silent("held: true, clock: false"),
+            silent("clock: false"),
             (CLOCK_RULE, r#"else if (false) "ClockUntrusted""#),
         ),
         mutant(
@@ -421,13 +442,10 @@ fn held_observer() -> Result<Vec<Case>, Refusal> {
             (QUORUM_RULE, r#"else if (e.dead < 1) "Quorum""#),
         ),
         mutant(
-            "brake-ignores-the-observer",
+            "declarations-brake-nothing",
             "BrakedDeclarationNeedsSecondClass",
             declared(braked),
-            (
-                BRAKE_RULE,
-                "pure def braked(e: Evidence): bool = e.declarations >= 3",
-            ),
+            (BRAKE_RULE, "pure def braked(e: Evidence): bool = false"),
         ),
     ];
     rows.into_iter().map(Case::try_from).collect()

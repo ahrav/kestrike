@@ -74,7 +74,9 @@ pub(crate) type Standing = (Host, Host, VolumeId, (u32, Pair));
 pub(crate) const UNHEALTHY_REPORTS: u32 = 3;
 
 /// NOMINATION-WAIT: each shard maps to the standby and the record's target whose takeover the unhealthy count
-/// waits for, with the loop time of the first survey that waited.
+/// waits for, with the loop time of the first survey that waited. An unhealthy host upholds no nomination
+/// (OWN-HEALTH in `failover::detect::host`), so for a standby at the count the wait stands on the owner's ended
+/// attach, which the standby's nomination of an earlier, healthy time brought.
 pub(crate) type Taking = BTreeMap<Shard, (Host, Target, u64)>;
 
 pub(crate) type Owed = BTreeMap<Shard, Wait>;

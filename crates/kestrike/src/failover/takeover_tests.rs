@@ -3678,7 +3678,7 @@ fn standby_c() -> Restart<'static> {
 /// no standby. After the run the stored shard record names C owner at `E + 1` with no standby and the same generation,
 /// active volume and spare, and the stored volume record remains unchanged. Running the same `Takeover` again
 /// returns `Check::Restart` before any device call, and `path.next` selects C's same-host restart. An observer
-/// must read a trusted clock to build a takeover from the nomination.
+/// must read itself healthy and read a trusted clock to build a takeover from the nomination.
 #[test]
 fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
     let store = restart_tests::store(shard_record(), with_c());
@@ -3692,18 +3692,10 @@ fn a_nominated_host_loss_takes_over_the_retained_volume_and_never_flips() {
         (nominated.shard, nominated.nomination.target),
         (shard(), Target::of(&shard_record()))
     );
-    for healthy in [false, true] {
+    for (observed, healthy) in [(clock(40), false), (Clock::Untrusted, true)] {
         assert!(
-            nominated_by(
-                standby_c(),
-                &watch,
-                &nominated,
-                40,
-                Clock::Untrusted,
-                healthy
-            )
-            .is_none(),
-            "an untrusted clock, healthy {healthy}"
+            nominated_by(standby_c(), &watch, &nominated, 40, observed, healthy).is_none(),
+            "{observed:?} {healthy}"
         );
     }
     let path = nominated_by(standby_c(), &watch, &nominated, 40, clock(40), true).unwrap();
