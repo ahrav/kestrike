@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-displaced-owner-late-write-model-fifteen-runs-are-replayed",
+  "kind": "contract-change",
+  "changed": "The limits in the invariant of displaced-owner-late-write-model say that fifteen runs are replayed against the journal's room and the checkpoint's slots, where they said fourteen, and its reached histories name a journal unit that the successor writes again behind the takeover at which the model ends the former owner's open write on it. No rule, no bound and no model text changes, and the record's cases gain displaced-reach-block-again-behind-a-takeover.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "displaced-trace-correspondence",
+    "reason": "That record holds the replay of the new run, block-again-behind-a-takeover. What ends the old write there is a switch of the model, which states an external assumption that the replay does not establish."
+  }
+}

@@ -1804,10 +1804,14 @@ fn a_seek_over_entries_in_any_slot_order_gives_each_its_own_fate() {
         .map(|(&slot, at)| owner(slot, &[(5000 + 8 * at, 1)]))
         .collect();
     let mut medium = Medium::default();
-    let records: Vec<Record> = live.iter().cloned().map(Record::Insert).collect();
+    let gone = owner(30, &[(6000, 1)]);
+    let mut records: Vec<Record> = live.iter().cloned().map(Record::Insert).collect();
+    records.push(remove(&gone, Cause::Evict));
     let end = medium.write(0, packed(0, &records));
     let (_, _, patch) = medium.patch(0, &[suffix(0, end, end)]);
     let mut seek = Seek::default();
+    let twice = [(); 2].map(|()| patch.fate(&mut seek, &identity_of(&gone), &gone.extents));
+    assert_eq!(twice, [Fate::Excluded; 2], "a removed entry asked twice");
     for (at, slot) in [1, 3, 5, 7, 7, 60, 41, 20, 2, 3, 63, 41]
         .into_iter()
         .enumerate()

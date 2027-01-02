@@ -12,8 +12,8 @@ use super::{
     SPANNING_TAG_AT, SPELLED, STARTS_BUILT, STOPS_BUILT, Stops, TABLE_SCANS, TAG, TAG_ONLY,
     TAIL_BYTES, TAILS_COPIED, TAILS_READ, Tails, cells, cited_readings, cited_sources, crossed,
     decoded, hidden, line_ends, linked, linked_source, matched, named, named_sources, production,
-    rendered_source, source_citations, source_files, sourced, strip_str, table_rows,
-    unopened_ahead, untagged, urlsplit,
+    rendered_source, source_citations, source_files, source_readings, sourced, strip_str,
+    table_rows, unopened_ahead, untagged, urlsplit,
 };
 use crate::environ;
 use crate::fixtures::tests::script;
@@ -2250,6 +2250,43 @@ fn a_line_is_read_only_where_both_readings_of_its_spans_read_it() {
     ] {
         let read = source_citations(text, &[], FOLDER, &mut sources).expect("the text is read");
         assert_eq!(read.unread, lines, "{text:?}");
+    }
+}
+
+/// The page holds a fenced block, a mark of a figure directly above its header table, and a row of
+/// that table, line 10, whose code span names a source file. The mark's line counts as blank, so
+/// the page handles fences and the row is read under its own number, which `found` counts from 0
+/// and `unread` from 1. With a comment that resembles a mark in its place, or a mark with a word
+/// behind it, the page handles no fences and the row is unread.
+#[test]
+fn a_mark_of_a_figure_leaves_the_source_files_of_its_table_read() {
+    let scratch = Scratch::new("citations-figure-mark");
+    let root = scratch_tree(&scratch);
+    let mut sources = built(&root, &stand_ins(&scratch.0));
+    let gate = Text::from("scripts/hit-gate.py");
+    let mut read = |comment: &str| {
+        let page = format!(
+            "# Page\n\n```\nls\n```\n\n{comment}\n| Row | Content |\n|---|---|\n\
+             | Verification | `fn main` in `scripts/hit-gate.py` |\n"
+        );
+        let (first, second) =
+            source_readings(&page, &[], FOLDER, &mut sources).expect("the page is read");
+        assert_eq!(second, None, "{comment}");
+        let found: Vec<_> = first.found.into_values().collect();
+        (found, first.unread)
+    };
+    for mark in [
+        "<!-- figures: bound -->",
+        "<!-- figures: simulated host::a_case -->",
+    ] {
+        assert_eq!(
+            read(mark),
+            (vec![(gate.clone(), vec![9])], vec![]),
+            "{mark}"
+        );
+    }
+    for other in ["<!-- figure: bound -->", "<!-- figures: bound --> so"] {
+        assert_eq!(read(other).1, [10], "{other}");
     }
 }
 
