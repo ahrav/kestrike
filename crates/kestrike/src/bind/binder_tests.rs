@@ -6497,7 +6497,7 @@ fn reap_left(pid: u32) -> std::process::ExitStatus {
         if late {
             return None;
         }
-        // The time left caps the sleep, so none begins at or past `until`.
+        // The sleep asked for is no longer than the time left at this reading.
         let left = until.saturating_duration_since(std::time::Instant::now());
         std::thread::sleep(left.min(LEFT_CHILD_POLL));
     };
@@ -6596,7 +6596,7 @@ fn the_release_case_supervision_panics_with_the_child_and_the_base_on_a_failed_f
             if late || stdout.lines().any(|line| line.ends_with(&entry)) {
                 break stdout;
             }
-            // The time left caps the sleep, so none begins at or past `until`.
+            // The sleep asked for is no longer than the time left at this reading.
             let left = until.saturating_duration_since(std::time::Instant::now());
             std::thread::sleep(left.min(LEFT_CHILD_POLL));
         };
