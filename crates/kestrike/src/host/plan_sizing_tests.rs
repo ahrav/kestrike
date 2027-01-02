@@ -38,6 +38,15 @@ use crate::storage::{
 };
 
 const GIB: u64 = 1 << 30;
+/// The mark behind a sentence of the sizing page that states a start with no wait behind a planned end: the
+/// named case of the supervisor's core plays a planned end of a run of 50 s or longer and reads the first
+/// backoff behind it.
+const NOT_KEPT_BY_THE_CORE: &str = "NOT KEPT on the input that \
+    `host::supervise::planned_tests::a_planned_end_waits_the_first_backoff_at_every_length_of_a_run` plays.";
+/// The mark behind a figure of the sizing page that counts no wait of the supervisor's: the case of this file
+/// that holds the page computes the same rows with the first backoff in them.
+const NOT_KEPT_BY_THE_ROWS: &str = "NOT KEPT on the input that \
+    `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` plays.";
 const SIZING: [&str; 3] = ["volume_bytes", "keys_max", "object_bytes"];
 const ENGINE: [&str; 4] = ["volume_bytes", "keys_max", "object_bytes", "engine_bytes"];
 
@@ -4226,10 +4235,18 @@ fn the_sizing_page_states_the_plan_s_figures() {
         crate::host::supervise::BACKOFF_US / 1_000_000,
         crate::host::supervise::BACKOFF_CAP_US / 1_000_000,
     );
+    // The two sentences on a start with no wait stand as they were written, each with its mark directly
+    // behind it and the sentence that holds behind the mark.
     page.states(&format!(
         "Behind a planned end of an incarnation that ran {} seconds or longer the supervisor starts the next one \
-         with no wait. Behind a planned end of a shorter run it waits {wait_s} second, and behind every other end \
-         {wait_s} second that doubles to {cap_s} over ends in a row",
+         with no wait. {NOT_KEPT_BY_THE_CORE} Behind every planned end the supervisor waits {wait_s} second, \
+         whatever the length of the run. Behind a planned end of a shorter run it waits {wait_s} second, and \
+         behind every other end {wait_s} second that doubles to {cap_s} over ends in a row",
+        ROLL_LEAST_US / 1_000_000
+    ));
+    page.states(&format!(
+        "So the supervisor's backoff is no part of that time for a roll that comes {} seconds or more behind its \
+         incarnation's start. {NOT_KEPT_BY_THE_CORE} The supervisor's backoff is part of that time for every roll.",
         ROLL_LEAST_US / 1_000_000
     ));
     page.states(&format!(
@@ -5733,7 +5750,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "**The supervisor's wait:** none behind a tenure of {least_s} seconds or longer, and {wait_s} second behind \
-         a shorter one, which an owner of more than {} changes a second has.",
+         a shorter one, which an owner of more than {} changes a second has. {NOT_KEPT_BY_THE_CORE} The wait is \
+         {wait_s} second behind every tenure.",
         ends / least_s
     ));
     page.states("1. Its tenure lasts the changes that end it over `c`.");
@@ -5801,42 +5819,64 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states("one held to 4,200 completed nearly each.");
     let us = 1_000_000_u64;
+    // The supervisor's first backoff, which stands behind every tenure's planned end.
+    let wait_us = crate::host::supervise::BACKOFF_US;
     let owner = |(objects, changes): (u64, u64), owners: u64| {
         let tenure = ends * owners * us / changes;
-        assert!(tenure >= least_s * us, "no wait of the supervisor's");
+        assert!(
+            tenure >= least_s * us,
+            "each row's tenure stands 50 s or longer, where the older rows count no wait"
+        );
         let residents = objects.div_ceil(owners);
         (residents, tenure, read(residents).1)
     };
-    let dark = |tenure: u64, commands: u64, answer_us: u64| {
+    // The time with no answer over the whole of a tenure and its restart, with `wait_us` of the supervisor's
+    // wait in both: none for the rows as they were written, and the first backoff for the rows that hold.
+    let dark = |tenure: u64, commands: u64, answer_us: u64, wait_us: u64| {
         let read = commands * answer_us / reads_out;
-        (read * 100, tenure + read)
+        ((wait_us + read) * 100, tenure + wait_us + read)
     };
-    let line = |workload: (u64, u64), owners: u64| {
+    let line = |workload: (u64, u64), owners: u64, wait_us: u64| {
         let (residents, tenure, commands) = owner(workload, owners);
         let (fast, slow) = (
-            dark(tenure, commands, 1_000),
-            dark(tenure, commands, 10_000),
+            dark(tenure, commands, 1_000, wait_us),
+            dark(tenure, commands, 10_000, wait_us),
         );
         format!(
             "| {owners} | {} | {} | {} | {} | {commands} | {} | {} |",
             grouped(residents),
             tenths(workload.1, owners),
             tenths(tenure, us),
-            tenths(3_600 * us, tenure + commands * 1_000 / reads_out),
+            tenths(3_600 * us, tenure + wait_us + commands * 1_000 / reads_out),
             hundredths(fast.0, fast.1),
             hundredths(slow.0, slow.1)
         )
     };
-    for owners in [by_keys(session), 44, 56, 70, 100] {
-        page.states(&line(session, owners));
+    let rows_of = |wait_us: u64| {
+        let session =
+            [by_keys(session), 44, 56, 70, 100].map(|owners| line(session, owners, wait_us));
+        let feature = [by_keys(feature), 300, 438].map(|owners| line(feature, owners, wait_us));
+        [session.as_slice(), feature.as_slice()].concat()
+    };
+    // The rows as they were written count no wait, and each keeps its bytes. The mark stands directly behind
+    // the last of them, and the rows with the first backoff in them behind the mark.
+    let (older, waited) = (rows_of(0), rows_of(wait_us));
+    for row in &older[..older.len() - 1] {
+        page.states(row);
     }
-    for owners in [by_keys(feature), 300, 438] {
-        page.states(&line(feature, owners));
+    page.states(&format!(
+        "{} {NOT_KEPT_BY_THE_ROWS} The restarts an hour and the two last columns of these rows count no wait of \
+         the supervisor's. With its {wait_s} second behind every tenure the rows are:",
+        older[older.len() - 1]
+    ));
+    for (row, older) in waited.iter().zip(&older) {
+        assert_ne!(row, older, "the wait moves each row");
+        page.states(row);
     }
-    let least = |workload: (u64, u64), answer_us: u64| {
+    let least = |workload: (u64, u64), answer_us: u64, wait_us: u64| {
         let under = |owners: &u64| {
             let (_, tenure, commands) = owner(workload, *owners);
-            let (read, whole) = dark(tenure, commands, answer_us);
+            let (read, whole) = dark(tenure, commands, answer_us, wait_us);
             read <= whole
         };
         (by_keys(workload)..)
@@ -5845,15 +5885,28 @@ fn the_sizing_page_states_the_plan_s_figures() {
     };
     for answer_us in [1_000, 10_000] {
         assert_eq!(
-            (least(session, answer_us), least(feature, answer_us)),
+            (least(session, answer_us, 0), least(feature, answer_us, 0)),
             (by_keys(session), by_keys(feature)),
             "{answer_us}"
         );
+        assert_eq!(
+            least(feature, answer_us, wait_us),
+            by_keys(feature),
+            "{answer_us}"
+        );
     }
-    page.states(
+    // With the wait the session store's count by keys answers nothing for more than 1 in 100 of the time: the
+    // least counts that stay under it are worked by hand from the rule, 34 owners at 1 ms and 42 at 10 ms.
+    let least_waited = [1_000, 10_000].map(|answer_us| least(session, answer_us, wait_us));
+    assert_eq!(least_waited, [34, 42]);
+    assert!(least_waited.iter().all(|owners| *owners > by_keys(session)));
+    page.states(&format!(
         "Whether the device answers in 1 ms or in 10 ms, the count by keys answers nothing for under 1 in 100 of the \
-         time on both workloads.",
-    );
+         time on both workloads. {NOT_KEPT_BY_THE_ROWS} With the wait the session store's count by keys answers \
+         nothing for more than 1 in 100 of the time at both answer times, and for under 1 in 100 from {} owners on \
+         at 1 ms and from {} at 10 ms. The feature store's count by keys stays under 1 in 100.",
+        least_waited[0], least_waited[1]
+    ));
     let region = |residents: u64, object: u64| {
         let config = configured(16 * GIB, residents + (small - resting), object, 4 * GIB);
         crate::failover::records::delta_blocks(
@@ -5886,20 +5939,24 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(rows[0].1, us),
         grouped(rows[1].1 / us)
     ));
-    let at_the_rate = |owners: u64| {
+    let at_the_rate = |owners: u64, wait_us: u64| {
         let (residents, _, _) = owner(session, owners);
         let (_, tenure) = of(session, owners, 2_048);
         let bytes = read(residents).0;
         let reads_us = bytes * us / 125_000_000;
         (
             hundredths(reads_us, us),
-            hundredths(reads_us * 100, tenure + reads_us),
+            hundredths((wait_us + reads_us) * 100, tenure + wait_us + reads_us),
         )
     };
-    let ((reads_s, dark_28), (_, dark_44)) = (at_the_rate(of_session), at_the_rate(44));
+    let ((reads_s, dark_28), (_, dark_44)) = (at_the_rate(of_session, 0), at_the_rate(44, 0));
+    let ((_, waited_28), (_, waited_44)) =
+        (at_the_rate(of_session, wait_us), at_the_rate(44, wait_us));
     page.states(&format!(
         "at 125,000,000 bytes a second the session store's owner of {of_session} reads for {reads_s} s and answers nothing \
-         for {dark_28} in 100 of the time over its own region, and its owner of 44 for {dark_44}."
+         for {dark_28} in 100 of the time over its own region, and its owner of 44 for {dark_44}. \
+         {NOT_KEPT_BY_THE_ROWS} With the supervisor's wait the owner of {of_session} answers nothing for {waited_28} \
+         in 100 of the time over its own region, and the owner of 44 for {waited_44}."
     ));
     page.states(&format!(
         "needs room for the new keys of one tenure beside the objects that live at once: {} keys over a delta region of {} \

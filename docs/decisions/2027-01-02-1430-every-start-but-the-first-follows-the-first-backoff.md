@@ -60,6 +60,17 @@ change builds nothing for that.
 - The roll's planner reads the start's spacing, not the wait:
   `Core::spaced` asks for 50 s between two starts, and a wait only widens
   that.
+- The sizing page counts on the wait's absence. Its rule for an owner that
+  rolls once a tenure counts no wait of the supervisor's behind a tenure of
+  50 s or longer, and its table of two workloads and the sentences beside it
+  follow from that. With the wait in it, the share of the time in which such
+  an owner answers nothing grows by the first backoff over the tenure. The
+  page keeps each of those sentences and rows as written, with a mark
+  directly behind it and the words or rows that hold behind the mark, and
+  the case `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures`
+  computes both. One stated share is given up there: over the rule's region
+  the session store's count of owners by its keys no longer answers nothing
+  for under 1 in 100 of the time.
 - The fleet's simulation steps the same core
   (`crates/kestrike/src/net/takeover_history_tests/fleet/supervised.rs`),
   and so does the loop of a process that holds several owners

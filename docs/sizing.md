@@ -3619,12 +3619,17 @@ own host as the time from the stop to the next answered GET.
 promises a client no time to service.
 
 Behind a planned end of an incarnation that ran 50 seconds or longer the
-supervisor starts the next one with no wait. Behind a planned end of a shorter
+supervisor starts the next one with no wait.
+NOT KEPT on the input that `host::supervise::planned_tests::a_planned_end_waits_the_first_backoff_at_every_length_of_a_run` plays.
+Behind every planned end the supervisor waits 1 second, whatever the length
+of the run. Behind a planned end of a shorter
 run it waits 1 second, and behind every other end 1 second that doubles to 8
 over ends in a row
 (BACKOFF-FIRST in `crates/kestrike/src/host/supervise.rs`). So the
 supervisor's backoff is no part of that time for a roll that comes 50 seconds
-or more behind its incarnation's start. The 50 seconds are
+or more behind its incarnation's start.
+NOT KEPT on the input that `host::supervise::planned_tests::a_planned_end_waits_the_first_backoff_at_every_length_of_a_run` plays.
+The supervisor's backoff is part of that time for every roll. The 50 seconds are
 the least time a roll over a record that names no standby stands behind its
 tenure's open where no write of its metadata area failed, so a planned end that
 comes sooner is held as one that can repeat at
@@ -4147,6 +4152,8 @@ the terms' values. An owner that meets no such write pays none of it.
 - **The supervisor's wait:** none behind a tenure of 50 seconds or longer,
   and 1 second behind a shorter one, which an owner of more than 307
   changes a second has.
+  NOT KEPT on the input that `host::supervise::planned_tests::a_planned_end_waits_the_first_backoff_at_every_length_of_a_run` plays.
+  The wait is 1 second behind every tenure.
 
 **The rule,** for such an owner of `r` residents that takes `c` changes a
 second:
@@ -4184,9 +4191,29 @@ device answers a read command in 1 ms and in 10 ms.
 | 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.00 | 0.01 |
 | 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.00 | 0.01 |
 
+NOT KEPT on the input that `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` plays.
+The restarts an hour and the two last columns of these rows count no wait of
+the supervisor's. With its 1 second behind every tenure the rows are:
+
+| Owners | Residents an owner | Changes a second an owner | Tenure, s | Restarts an hour | Read commands | At 1 ms | At 10 ms |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 28 | 1,785,715 | 178.6 | 86.0 | 41.3 | 681 | 1.20 | 1.63 |
+| 44 | 1,136,364 | 113.6 | 135.2 | 26.4 | 434 | 0.75 | 0.93 |
+| 56 | 892,858 | 89.3 | 172.1 | 20.8 | 341 | 0.59 | 0.70 |
+| 70 | 714,286 | 71.4 | 215.1 | 16.7 | 273 | 0.47 | 0.54 |
+| 100 | 500,000 | 50.0 | 307.3 | 11.7 | 191 | 0.33 | 0.36 |
+| 220 | 1,818,182 | 9.1 | 1689.9 | 2.1 | 694 | 0.06 | 0.08 |
+| 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.04 | 0.06 |
+| 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.03 | 0.04 |
+
 The first five rows are the session store's and the last three the feature
 store's. Whether the device answers in 1 ms or in 10 ms, the count by keys
-answers nothing for under 1 in 100 of the time on both workloads. The read
+answers nothing for under 1 in 100 of the time on both workloads.
+NOT KEPT on the input that `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` plays.
+With the wait the session store's count by keys answers nothing for more
+than 1 in 100 of the time at both answer times, and for under 1 in 100 from
+34 owners on at 1 ms and from 42 at 10 ms. The feature store's count by keys
+stays under 1 in 100. The read
 commands are the checkpoint slot's, and the restarts an hour are those at 1 ms.
 Each row is over a region of 16,387 blocks. The owners of the two counts by
 keys hold more keys than the plan gives that region: over their own 65,539
@@ -4205,6 +4232,9 @@ of the row's.
   at 125,000,000 bytes a second the session store's owner of 28 reads for 1.43
   s and answers nothing for 0.39 in 100 of the time over its own region, and
   its owner of 44 for 0.67.
+  NOT KEPT on the input that `host::plan::sizing::tests::the_sizing_page_states_the_plan_s_figures` plays.
+  With the supervisor's wait the owner of 28 answers nothing for 0.67 in 100
+  of the time over its own region, and the owner of 44 for 1.39.
 - A change takes a block of its own where one client's changes come a round
   trip apart. Changes that share a block lengthen the tenure, and an
   eviction that takes a block of its own shortens it.
