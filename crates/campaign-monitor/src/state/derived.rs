@@ -81,8 +81,10 @@ impl Derived {
     /// samples `history` then holds, sanitizes the snapshot and signal
     /// text, and derives the rest from the sanitized text. Detection and the
     /// sample read the text as fetched; both history-reading detectors skip
-    /// samples at or after the snapshot's own time, so the sample recorded
-    /// first leaves detection as it was.
+    /// samples at or after the snapshot's own time, so neither compares with
+    /// the sample recorded first. In a full history that sample takes the
+    /// place of the oldest visible one, and where that was the one old enough
+    /// for the forecast of a full disk, there is no forecast.
     ///
     /// While the record and detection run, the `FromJobs` values and a scan
     /// for the jobs whose text sanitizing changes each derive from the
@@ -297,12 +299,6 @@ impl Derived {
     /// The worst severity among the signals that name the job `id`.
     pub fn flag(&self, id: &str) -> Option<Severity> {
         self.flags[self.job(id)?]
-    }
-
-    /// Whether the signal at `signal` names the job `id`.
-    pub(crate) fn names(&self, signal: usize, id: &str) -> bool {
-        self.job(id)
-            .is_some_and(|job| self.named[signal].binary_search(&job).is_ok())
     }
 
     /// A mask over `snapshot.jobs`: true at each job whose id is in `ids`.

@@ -6849,8 +6849,10 @@ fn a_build_refuses_an_install_whose_environment_archive_defines_no_sigbus_range_
     let line = std::format!(
         "{} defines no sigbus_range_add, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0005-env-dpdk-chain-sigbus-outside-mapped-bars.patch and \
-         its SIGBUS handler returns to a fault outside every mapped BAR; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+         its SIGBUS handler returns to a fault outside every mapped BAR; build the \
+         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
+         where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
         archive.display()
     );
     assert!(
@@ -6902,8 +6904,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_calls_the_doorbell_buffer_confi
         "{} calls nvme_ctrlr_cmd_doorbell_buffer_config, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0006-nvme-ask-for-no-doorbell-buffers.patch and its \
          attach gives a controller that offers Doorbell Buffer Config two pages that a disconnect \
-         or a detach frees while the controller is enabled; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+         or a detach frees while the controller is enabled; build the \
+         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
+         where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
         archive.display()
     );
     assert!(
@@ -6969,9 +6973,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_kept_controller_coun
     let line = std::format!(
         "{} defines no spdk_nvme_kept_ctrlr_count, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0007-nvme-keep-what-a-controller-holds.patch and a \
-         connect that fails frees its admin queue rings while the controller is enabled; rebuild \
-         it with crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty \
-         prefix\n",
+         connect that fails frees its admin queue rings while the controller is enabled; build the \
+         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
+         where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
         archive.display()
     );
     assert!(
@@ -7026,8 +7031,10 @@ fn a_build_refuses_an_install_whose_nvme_archive_defines_no_reaping_poll() {
     let line = std::format!(
         "{} defines no spdk_nvme_qpair_reap_completions, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0012-nvme-reap-completions-with-no-submission-doorbell.patch \
-         and the completion poll that leaves delayed submissions unrung; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix\n",
+         and the completion poll that leaves delayed submissions unrung; build the \
+         install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
+         where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig\n",
         archive.display()
     );
     assert!(
@@ -8224,8 +8231,10 @@ fn the_build_refuses_an_install_whose_ena_driver_releases_a_queue_without_its_nu
     let named = std::format!(
         "{}'s ena_rx_queue_release holds no branch on a 64-bit zero test, the null test of a \
          queue slot that 0002-ena-skip-null-queue-release.patch adds, so the close of a port \
-         that holds a null slot reads through a null pointer; rebuild with \
-         crates/spdk-sys/native/install.sh",
+         that holds a null slot reads through a null pointer; \
+         build the install from this checkout with crates/spdk-sys/native/install.sh build \
+         PREFIX, where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
@@ -8259,8 +8268,9 @@ fn the_build_refuses_an_install_whose_ena_driver_returns_no_einval_from_its_metr
          the capability's, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/0004-ena-report-failed-metrics-copy.patch and a read of \
          a metric by its ID behind a failed copy counts bytes of the stack as the metric; \
-         rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which takes an \
-         absent or empty prefix",
+         build the install from this checkout with crates/spdk-sys/native/install.sh build PREFIX, \
+         where PREFIX is another absolute path, absent or an empty directory, and \
+         name it by SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
         archive.display()
     );
     assert!(refused.stderr.contains(&named), "{}", refused.stderr);
