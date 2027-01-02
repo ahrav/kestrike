@@ -18,8 +18,10 @@ pub(super) struct RunWords {
     pub(super) awaited_us: AtomicU64,
     pub(super) refused_run: AtomicU64,
     pub(super) pressed: AtomicBool,
-    /// In parts of [`RUN`].
+    /// The runs that bodies took.
     pub(super) taken: AtomicU64,
+    /// The units left of the last run that a short body opened in `taken`, for [`opens_run`].
+    pub(super) left: AtomicU64,
     pub(super) large_places: AtomicU32,
     /// The cap of [`Ahead::slots`].
     pub(super) slots_most: AtomicU64,
@@ -33,6 +35,7 @@ impl RunWords {
             refused_run: AtomicU64::new(0),
             pressed: AtomicBool::new(false),
             taken: AtomicU64::new(0),
+            left: AtomicU64::new(0),
             large_places: AtomicU32::new(u32::MAX),
             slots_most: AtomicU64::new(0),
         }
@@ -41,42 +44,39 @@ impl RunWords {
 
 /// A nonempty kept run counts as taken when it cannot fit two bodies of `units` units each.
 pub(super) fn takes(kept: u64, units: u64) -> bool {
-    kept != 0 && 2 * units > kept
+    kept != 0 && units > kept / 2
 }
 
-/// The parts that a run counts in. Each count of places up to 16 divides it, so the shares of a run's places add up
-/// to the run.
-pub(super) const RUN: u64 = 720_720;
-
-/// The parts of a run that a body of `units` units takes: the whole run where it [`takes`] one, else one of the
-/// `kept / units` places that a run has for bodies of its length.
-pub(super) fn share(kept: u64, units: u64) -> u64 {
-    match takes(kept, units) {
-        true => RUN,
-        false if kept == 0 => 0,
-        false => RUN.div_ceil(kept / units),
+/// Takes the units of a short body, one that [`takes`] no run, from `left`, what the short bodies before it leave of
+/// the run that they share. Where they do not fit there, the body opens the next run of `kept` units. Returns whether
+/// it opened one.
+///
+/// The count is exact for every length of the kept run, since it subtracts units and rounds no share: bodies whose
+/// units fit one run open one, and no run holds more units than it has. A body of no units opens no run, and neither
+/// does one that is longer than `kept`.
+pub(super) fn opens_run(kept: u64, left: &mut u64, units: u64) -> bool {
+    if let Some(rest) = left.checked_sub(units) {
+        *left = rest;
+        return false;
     }
+    let rest = kept.checked_sub(units);
+    *left = rest.unwrap_or(*left);
+    rest.is_some()
 }
 
-/// The runs that waiting bodies of these units need. Short bodies share runs in their order, and one whose place does
-/// not fit beside the places before it opens the next run, so the counted runs always hold them. Short bodies alone
-/// that share one run count none: the volume keeps one run with no upload waiting.
-pub(super) fn needed(kept: u64, waiters: impl Iterator<Item = u64>) -> u64 {
-    let (mut whole, mut parts) = (0, 0);
-    for share in waiters.map(|units| share(kept, units)) {
-        if share == RUN {
-            whole += 1;
-            continue;
+/// The runs that waiting bodies of these units need: one for each body that [`takes`] one, and the runs that the short
+/// bodies [open](opens_run) in the order of `waiters`, where those are more than one. Short bodies that share one run
+/// count none, alone and beside a long body: the volume keeps one run with no upload waiting.
+pub(super) fn needed(kept: u64, waiters: impl Iterator<Item = u64>) -> u32 {
+    let (mut long, mut shared, mut left) = (0_u32, 0_u32, 0);
+    for units in waiters {
+        if takes(kept, units) {
+            long = long.saturating_add(1);
+        } else if opens_run(kept, &mut left, units) {
+            shared = shared.saturating_add(1);
         }
-        if parts % RUN + share > RUN {
-            parts = parts.next_multiple_of(RUN);
-        }
-        parts += share;
     }
-    match (whole, parts.div_ceil(RUN)) {
-        (0, 1) => 0,
-        (whole, shared) => whole + shared,
-    }
+    long.saturating_add(if shared > 1 { shared } else { 0 })
 }
 
 #[derive(Debug)]

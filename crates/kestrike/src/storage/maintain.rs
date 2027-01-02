@@ -150,7 +150,7 @@ use super::prefetch::hint_read;
 use super::probe::{self, Primitive};
 use super::recovery::LSN_SHIFT;
 use super::release::{ServiceError, certify_minimum};
-use super::runs::{RUN, Reading, RunWords, needed, share, takes};
+use super::runs::{Reading, RunWords, needed, opens_run, takes};
 use super::volume::VolumeWatermarks;
 use super::window::{Stepped, Window};
 use crate::index::ShardIndex;
@@ -308,13 +308,19 @@ impl MaintainCursor {
         self.seen.under.store(frontier, Ordering::Relaxed);
     }
 
-    /// Counts what `extents` bodies of `units` units took of the runs, each by its [`share`]. A short body counts only
-    /// while the owner's last count of needed runs is above none, so short bodies that find room with no upload
-    /// waiting hold up no wanted run.
+    /// Counts the runs that `extents` bodies of `units` units take: one for each that [`takes`] a run, and those that
+    /// short ones [open](opens_run). Short bodies count only while the owner's last count of needed runs is above none,
+    /// so that short bodies that find room with no upload waiting hold up no wanted run.
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
-        if takes(kept, units) || self.runs.waiters.load(Ordering::Relaxed) != 0 {
-            let parts = extents * share(kept, units);
-            self.runs.taken.fetch_add(parts, Ordering::Relaxed);
+        let runs = &self.runs;
+        if takes(kept, units) {
+            runs.taken.fetch_add(extents, Ordering::Relaxed);
+        } else if runs.waiters.load(Ordering::Relaxed) != 0 {
+            let mut left = runs.left.load(Ordering::Relaxed);
+            let opened = (0..extents).filter(|_| opens_run(kept, &mut left, units));
+            let opened = opened.count() as u64;
+            runs.taken.fetch_add(opened, Ordering::Relaxed);
+            runs.left.store(left, Ordering::Relaxed);
         }
     }
 
@@ -1071,10 +1077,14 @@ impl<P: Platform> Storage<P> {
     }
 
     /// The runs that uploads waiting with bodies of these units need: one for each body of more than half the kept run,
-    /// and one for as many shorter bodies as share it. Short bodies alone that share one run need none beside the
-    /// kept run, and neither does any body while the volume keeps no run.
+    /// and the runs that the shorter bodies share, where those are more than one. A body of no units needs none, and
+    /// neither does any body while the volume keeps no run.
+    ///
+    /// The count is an estimate by which maintenance evicts, and no promise of a turn. It packs the shorter bodies in
+    /// the order of `waiters`, which for the owner is that of their request slots. The uploads claim in the order of
+    /// their admission, and the same bodies in another order can share fewer runs or more.
     pub fn runs_for(&self, waiters: impl Iterator<Item = u64>) -> u32 {
-        needed(self.pool.telemetry().kept_run(), waiters) as u32
+        needed(self.pool.telemetry().kept_run(), waiters)
     }
 
     pub(crate) fn names_runs(&self, names: bool) {
@@ -1904,7 +1914,7 @@ impl<P: Platform> Storage<P> {
                 .chain(self.returns.held_from())
                 .fold(certified, u64::min),
             kept: kept_run,
-            taken: (self.maintain.runs.taken.load(Ordering::Relaxed)).div_ceil(RUN),
+            taken: self.maintain.runs.taken.load(Ordering::Relaxed),
             free,
             loose: tables.free_units().saturating_sub(placeable_units),
             waiting: u64::from(self.maintain.runs.waiters.load(Ordering::Relaxed)),
