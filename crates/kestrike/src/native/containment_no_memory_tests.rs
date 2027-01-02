@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 use super::burst::{Port, Unproven};
 use super::dma::DmaMode;
-use super::ena::EnaPort;
+use super::ena::{EnaPort, PortClaim};
 use super::ena_reset::tests::Card;
 use super::env::{Environment, Registrations};
 use super::handoff::tests::{DEADLINE, Kept, tally};
@@ -505,43 +505,71 @@ struct Unwritable;
 impl std::fmt::Display for Unwritable {
     fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         UNWRITTEN.with(|entries| entries.set(entries.get() + 1));
-        panic!("the reason's text panics");
+        std::panic::panic_any(REASON);
     }
 }
 
 impl std::error::Error for Unwritable {}
 
-/// What the body's panic says.
+/// What the panic of a body that drops a port says, of the driver's stop, and of the text of a reset's
+/// reason.
 const BODY: &str = "the body's check fails";
+const STOP: &str = "the driver's stop panics";
+const REASON: &str = "the reason's text panics";
 
-/// What a port that was dropped in a body that panics left.
+/// What goes wrong in the stop that a dropped port's drop makes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    /// The driver's stop answers a failure: the stop panics nowhere, and the port's loss asks.
+    Fails,
+    /// The driver's stop panics, ahead of the port's loss.
+    StopPanics,
+    /// The text of a reset's reason panics where the loss writes it into the line: behind the mark of the
+    /// loss and its record, and ahead of the line's offer and of `contain`.
+    ReasonPanics,
+}
+
+/// How a case comes into its port's drop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    /// At the end of a body that returns: the dropping thread does not unwind.
+    Returns,
+    /// In a body that panics: the dropping thread unwinds.
+    Unwinds,
+}
+
+/// What a port that was dropped left.
 #[derive(Debug, PartialEq, Eq)]
 struct Dropped {
     /// The supervisor's count of requests.
     requests: u32,
-    /// The lines the port's writer had counted as the first request began: one where the request came from
-    /// the port's loss, behind its line, and none where the drop asked in the place of a loss that panicked
-    /// ahead of its line's offer.
+    /// The lines the port's writer had counted as the first request began: one where the request came
+    /// behind the port's line, and none where the drop asked in the place of a loss that panicked ahead of
+    /// its line's offer.
     offered: u64,
     /// The calls of the supervisor's answer on leaving from behind the port's lending on.
     queried: u32,
     /// The lost address the port's environment names.
     named: Option<&'static str>,
+    /// Whether the port's address is still claimed behind its drop.
+    claimed: bool,
     /// The entries into the text of [`Unwritable`] on the dropping thread.
     unwritten: u32,
-    /// What the panic that left the body says.
+    /// What the panic that left the body says, where one left it.
     payload: Option<&'static str>,
+    /// What the port's writer wrote.
+    line: String,
 }
 
-/// Drops, in a body that panics, a leased port at `address` of an environment's record that holds a
-/// receive pool and was lent a writer, under a supervisor that `arm` arms behind the port's lending, and
-/// reads what the drop left. The port's driver's stop fails where `card` is `None`; otherwise its stop
-/// reaches the reset of `card`.
-fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> Dropped {
+/// Drops, as `entry` says, a leased port at `address` of an environment's record that holds a receive pool
+/// and was lent a writer, whose stop meets `fault`, under a supervisor whose answer on leaving panics from
+/// behind the port's lending where `arm` says so, and reads what the drop left.
+fn dropped(address: &str, fault: Fault, entry: Entry, arm: bool) -> Dropped {
     let (env, arena) = (Environment::detached(), new_arena());
     let mut registration = ready(&env, &arena);
     let dir = Dir::new(0x0406, Some(false));
-    let lines = Arc::new(Handoff::over(Kept::default(), "unshown-dropped", 4, 4096).unwrap());
+    let kept = Kept::default();
+    let lines = Arc::new(Handoff::over(kept.clone(), "unshown-dropped", 4, 4096).unwrap());
     let supervisor = Arc::new(Armed {
         lines: Some(Arc::clone(&lines)),
         ..Armed::default()
@@ -554,9 +582,14 @@ fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> Droppe
         .leased(lease)
         .claiming(address)
         .sharing(env.registrations());
-    let mut port = match card {
-        Some(card) => port.device(card),
-        None => port.driver_stop(|_| -libc::EIO),
+    let mut port = match fault {
+        Fault::Fails => port.driver_stop(|_| -libc::EIO),
+        Fault::StopPanics => port.driver_stop(|_| std::panic::panic_any(STOP)),
+        Fault::ReasonPanics => {
+            let card = Rc::new(Card::default());
+            card.unread.set(Some(|| std::io::Error::other(Unwritable)));
+            port.device(card)
+        }
     };
     port.contained(contained);
     port.replay_to(&lines);
@@ -564,16 +597,56 @@ fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> Droppe
     let entered = UNWRITTEN.with(std::cell::Cell::get);
     let body = std::panic::AssertUnwindSafe(move || {
         let _port = port;
-        std::panic::panic_any(BODY);
+        if entry == Entry::Unwinds {
+            std::panic::panic_any(BODY);
+        }
     });
-    let unwound = std::panic::catch_unwind(body).expect_err("the body panicked");
+    let unwound = std::panic::catch_unwind(body).err();
+    let payload = unwound.and_then(|payload| payload.downcast_ref::<&'static str>().copied());
+    let claimed = PortClaim::take(address).is_none();
+    let (requests, offered, queried) = (
+        supervisor.asked.load(Ordering::SeqCst),
+        supervisor.offered.load(Ordering::SeqCst),
+        supervisor.queried.load(Ordering::SeqCst),
+    );
+    drop(supervisor);
+    let lines = Arc::into_inner(lines).expect("the case alone holds the writer by now");
+    let _ = lines.finish(DEADLINE);
     Dropped {
-        requests: supervisor.asked.load(Ordering::SeqCst),
-        offered: supervisor.offered.load(Ordering::SeqCst),
-        queried: supervisor.queried.load(Ordering::SeqCst),
+        requests,
+        offered,
+        queried,
         named: env.registrations().lost_port(),
+        claimed,
         unwritten: UNWRITTEN.with(std::cell::Cell::get) - entered,
-        payload: unwound.downcast_ref::<&'static str>().copied(),
+        payload,
+        line: kept.text(),
+    }
+}
+
+/// What a dropped port at `address` leaves whose one request came behind its line for `why`: the
+/// environment names it, its address stays claimed, and the panic that leaves the body says `payload`.
+fn asked_behind_its_line(address: &'static str, why: &str, payload: &'static str) -> Dropped {
+    Dropped {
+        requests: 1,
+        offered: 1,
+        queried: 0,
+        named: Some(address),
+        claimed: true,
+        unwritten: 0,
+        payload: Some(payload),
+        line: line(address, why),
+    }
+}
+
+/// What a dropped port at `address` leaves whose loss panicked in its reason's text, entered once, and
+/// whose drop asked in the loss's place: no line was offered or written.
+fn asked_by_its_drop(address: &'static str, payload: &'static str) -> Dropped {
+    Dropped {
+        offered: 0,
+        unwritten: 1,
+        line: String::new(),
+        ..asked_behind_its_line(address, "", payload)
     }
 }
 
@@ -587,22 +660,16 @@ fn dropped_unwinding(address: &str, card: Option<Rc<Card>>, arm: bool) -> Droppe
 #[test]
 fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
     const ADDRESS: &str = "0000:7e:02.5";
-    let asked = Dropped {
-        requests: 1,
-        offered: 1,
-        queried: 0,
-        named: Some(ADDRESS),
-        unwritten: 0,
-        payload: Some(BODY),
-    };
-    assert_eq!(dropped_unwinding(ADDRESS, None, true), asked);
+    let left = dropped(ADDRESS, Fault::Fails, Entry::Unwinds, true);
+    let why = "the driver's stop failed";
+    assert_eq!(left, asked_behind_its_line(ADDRESS, why, BODY));
 }
 
 /// A port whose loss panics ahead of its request is asked for by its drop. The port's device registers fail
 /// with an error whose text panics where the loss writes it into the line: behind the mark of the loss and
 /// its record, and ahead of the line's offer and of `contain`. The text is entered once. The drop, on the
-/// thread that unwinds, makes the request once, the environment names the port, and the body's panic goes on
-/// with its own payload.
+/// thread that unwinds, makes the request once, the environment names the port, its address stays claimed,
+/// and the body's panic goes on with its own payload.
 ///
 /// The case rejects a drop that takes a port which reads lost for one that has asked, a loss that writes
 /// its reason more than once, and a drop that lets the panic of the reason's text leave in the place of
@@ -610,17 +677,31 @@ fn a_port_under_a_supervisor_whose_answer_panics_still_asks_once() {
 #[test]
 fn a_port_whose_loss_panics_ahead_of_its_request_is_asked_for_by_its_drop() {
     const ADDRESS: &str = "0000:7e:02.6";
-    let card = Rc::new(Card::default());
-    card.unread.set(Some(|| std::io::Error::other(Unwritable)));
-    let asked = Dropped {
-        requests: 1,
-        offered: 0,
-        queried: 0,
-        named: Some(ADDRESS),
-        unwritten: 1,
-        payload: Some(BODY),
-    };
-    assert_eq!(dropped_unwinding(ADDRESS, Some(card), false), asked);
+    let left = dropped(ADDRESS, Fault::ReasonPanics, Entry::Unwinds, false);
+    assert_eq!(left, asked_by_its_drop(ADDRESS, BODY));
+}
+
+/// A stop that panics inside a port's drop ends in one request, whichever way the drop was entered. Where
+/// the driver's stop panics, ahead of the port's loss, the drop marks the port lost, records it, offers
+/// its line and asks. Where the loss panics in its reason's text, behind the record, the drop asks in the
+/// loss's place. Either way the address stays claimed. A drop that was entered on a thread that does not
+/// unwind then lets the stop's panic go on with its own payload; one that was entered on a thread that
+/// unwinds ends the stop's panic, and the body's goes on.
+///
+/// The case rejects a drop that runs its stop uncaught on a thread that does not unwind: a panic of the
+/// stop then leaves with no record and no request, and with the address given up.
+#[test]
+fn a_stop_that_panics_in_a_drop_ends_in_one_request_on_either_entry() {
+    const PANICKED: &str = "its stop panicked";
+    const RETURNS: &str = "0000:7e:04.0";
+    let left = dropped(RETURNS, Fault::StopPanics, Entry::Returns, false);
+    assert_eq!(left, asked_behind_its_line(RETURNS, PANICKED, STOP));
+    const UNWINDS: &str = "0000:7e:04.1";
+    let left = dropped(UNWINDS, Fault::StopPanics, Entry::Unwinds, false);
+    assert_eq!(left, asked_behind_its_line(UNWINDS, PANICKED, BODY));
+    const LOSS: &str = "0000:7e:04.2";
+    let left = dropped(LOSS, Fault::ReasonPanics, Entry::Returns, false);
+    assert_eq!(left, asked_by_its_drop(LOSS, REASON));
 }
 
 /// The cases that stop a port while the test allocator refuses every allocation of the process, each in a

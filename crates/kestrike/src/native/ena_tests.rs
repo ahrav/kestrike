@@ -224,18 +224,26 @@ fn a_supervisor_that_panics_behind_a_body_s_unwind_leaves_the_body_s_panic_to_it
     );
 }
 
-/// The control of the case above, on a thread that does not unwind: the same port's drop lets its supervisor's panic out to the drop's caller with the supervisor's own payload, behind one request, and the lost port's lease keeps the registration from its undo.
+/// The control of the case above, on a thread that does not unwind: the same port's drop lets its supervisor's panic out to the drop's caller with the supervisor's own payload, behind one request. The port stays lost: its lease keeps the registration from its undo, its address stays claimed, and a further attach at that address is refused as a lost port's. Where the driver's stop panics first and the supervisor then panics under the drop's own request, the stop's panic is the one that goes on, behind one request as well.
 ///
-/// The case rejects a drop that catches its stop on every thread, which hides a request to contain that failed: the drop then returns.
+/// The case rejects a drop that ends its stop's panic on every thread, which hides a request to contain that failed: the drop then returns. It rejects a drop that lets that panic out ahead of the port's hold on its address, which gives the address of a lost port up, and one that lets a second panic take the place of the first.
 #[test]
 fn a_supervisor_that_panics_outside_an_unwind_leaves_its_own_panic_to_the_drop_s_caller() {
-    let supervisor = Arc::new(Panics(Recorder::new(), None));
-    let (words, requests, held, register, _) =
-        dropped_unproven((0, None, || 0), "0000:6a:00.4", &supervisor, false);
-    assert_eq!(
-        (words, requests, held, register),
-        (Some(NOT_CONTAINED), 1, true, 0)
-    );
+    let rows: [(&str, Stands, &str, u16); 2] = [
+        ("0000:6a:00.4", (0, None, || 0), NOT_CONTAINED, 0),
+        (
+            "0000:6a:00.5",
+            (0x0406, Some(false), || std::panic::panic_any(DRIVER)),
+            DRIVER,
+            0x0402,
+        ),
+    ];
+    for (address, stands, words, register) in rows {
+        let supervisor = Arc::new(Panics(Recorder::new(), None));
+        let left = dropped_unproven(stands, address, &supervisor, false);
+        let hold = (true, Some(Err(PortError::LostPort(address))));
+        assert_eq!(left, (Some(words), 1, true, register, hold), "{address}");
+    }
 }
 
 /// A stopped port closes only on the undo proof of the registration that leased it; another registration's proof hands the port back.

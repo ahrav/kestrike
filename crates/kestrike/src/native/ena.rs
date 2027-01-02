@@ -1841,9 +1841,12 @@ impl<'e> EnaPort<'e> {
 impl Drop for EnaPort<'_> {
     /// Stops a port dropped while it may reach memory; the lease, never returned, keeps the registration held. A port `start` never gave a receive pool posted no receive buffer, and its drop stops nothing: the function keeps the bus mastering the environment's probe turned on and the queues that probe programmed, and, where the driver's configure ran and its enable took effect, the event groups that configure enabled. A port dropped so inside a refused attach holds no lease for the registration's undo to wait on.
     ///
-    /// On a thread that already unwinds, the stop runs caught, so a panic of the stop ends in the drop: one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, the caller left to read the function's stop. The catch ends a panic of the supervisor where the stop asks it to contain, and one whose payload panics in its own drop. The drop makes this one attempt at the stop. Where the caught panic left the port not lost, the stop came to no request of its own, and the drop runs what an unproven stop runs, once and caught as well: it marks the port lost, writes the line of an unshown stop where the port was lent a handoff, and asks the supervisor to contain where the port holds its lease. A port that reads lost and not asked ended its loss in a panic ahead of its request, in this drop's stop or in an earlier one, and the drop makes the request in the loss's place ([`ask`](Self::ask)), caught on a thread that unwinds. Where the port reads asked the stop has asked, and the drop asks no second time. Behind a caught panic the stop stays unproven: the port keeps its address claimed and its environment names it, the lease stays unreturned and keeps the registration held, and the first unwind goes on with its own payload where the supervisor returns or panics. On a thread that does not unwind, a panic of the stop leaves the drop, so its caller sees a request to contain that failed.
+    /// The stop runs caught, however the drop was entered, so a panic of the stop never leaves the drop ahead of the port's request (NOTHING OF THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST names the road; this is its end in a panic). The drop makes this one attempt at the stop. Where the caught panic left the port not lost, the stop came to no loss of its own, and the drop runs what an unproven stop runs, once and caught as well: it marks the port lost, records it with its environment, offers the line of an unshown stop where the port was lent a writer, and asks the supervisor to contain where the port holds its lease. A port that reads lost and not asked ended its loss in a panic ahead of its request, in this drop's stop or in an earlier one, and the drop makes the request in the loss's place ([`ask`](Self::ask)). Where the port reads asked the stop has asked, and the drop asks no second time: a supervisor whose `contain` panicked is asked once.
+    ///
+    /// Behind a caught panic the stop stays unproven: the port keeps its address claimed and its environment names it, and the lease stays unreturned and keeps the registration held. Then the panic goes where the drop's entry says. On a thread that does not unwind, the stop's panic goes on from the drop with its own payload, so the port's caller sees it, a panic of the supervisor's `contain` among them; a second panic, of the loss or of the request that the drop made in the stop's place, ended in the drop, and the first one goes on. On a thread that already unwinds, the stop's panic ends in the drop, since one that left a destructor there would abort the process ahead of the caller the first unwind is bound for, and the first unwind goes on with its own payload; the stop's payload is dropped there, caught, and the payload of a panic of that drop is forgotten, so neither leaves this drop.
     fn drop(&mut self) {
         let unwinds = std::thread::panicking();
+        let mut panicked = None;
         if matches!(
             self.state,
             State::Started
@@ -1853,19 +1856,17 @@ impl Drop for EnaPort<'_> {
                 | State::Reinitialized
         ) && self.receive.is_some()
         {
-            if unwinds {
-                if crate::storage::contain(|| Port::stop(self)).is_err()
-                    && self.state != State::Lost
-                {
+            let stop = std::panic::AssertUnwindSafe(|| Port::stop(self));
+            if let Err(payload) = std::panic::catch_unwind(stop) {
+                if self.state != State::Lost {
                     let _ =
                         crate::storage::contain(|| self.lost(format_args!("its stop panicked")));
                 }
-            } else {
-                let _ = Port::stop(self);
+                panicked = Some(payload);
             }
         }
         if self.state == State::Lost && !self.asked {
-            if unwinds {
+            if unwinds || panicked.is_some() {
                 let _ = crate::storage::contain(|| self.ask());
             } else {
                 self.ask();
@@ -1879,6 +1880,14 @@ impl Drop for EnaPort<'_> {
         // A lost port keeps its PCI address claimed for the life of the process.
         if self.state == State::Lost {
             std::mem::forget(self.address.take());
+        }
+        match panicked {
+            Some(payload) if unwinds => {
+                let dropped = std::panic::AssertUnwindSafe(|| drop(payload));
+                kept_threads::forget_payload(std::panic::catch_unwind(dropped));
+            }
+            Some(payload) => std::panic::resume_unwind(payload),
+            None => {}
         }
     }
 }
