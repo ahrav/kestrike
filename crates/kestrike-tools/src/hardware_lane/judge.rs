@@ -274,21 +274,24 @@ const OPTIONS: [Opt; 5] = [
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
 /// reads gave; a case whose entry records a digest ahead of the case and whose exit event
 /// holds none of the lane's three members for its read behind the case, a
-/// `mappings_unread` that is no text counting as none, or holds that word beside a digest
-/// that the entry records behind the case; a case whose entry
+/// `mappings_unread` that is no text counting as none; a case whose exit event holds that
+/// word, a text, beside its `mappings_unchanged` or beside a digest that the entry records
+/// behind the case, whatever the entry records ahead of it; a case whose entry
 /// records a kill in a role for which the manifest declares none; a case whose entry
 /// records an event that the order judge reads, an observation, a kill or a readiness, that
 /// is of another kind than its place in the entry or names another case, or that
 /// the log does not hold, equal in every member, within the case's run; a case whose entry
 /// records a kill whose run left a word, in the receipt's directory or in the case's start
 /// event, its kill or its exit event, where one of those three events does not hold the
-/// word of that directory;
+/// word of that directory, and a recorded kill whose directory cannot be looked up for that
+/// word's file, by another error than the absence of an entry at its name;
 /// and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name
 /// with the recorded digest, the selection behind that start event and ahead of the release and
-/// both ahead of that exit event, or transcripts of the case that do not print the line of each
+/// both ahead of that exit event and of every exit event of the case that equals it by value,
+/// or transcripts of the case that do not print the line of each
 /// of the two observations once with the recorded digest; and, behind a receipt's recorded cases,
 /// a log that holds no event of kind `end` of the receipt's episode, profile and role, on a line
 /// that a line feed ends, alone or behind a carriage return, where a lone carriage return ends
@@ -305,6 +308,11 @@ const OPTIONS: [Opt; 5] = [
 /// one that holds the start event a case records ahead of the exit event of the case the
 /// receipt records before it,
 /// one that holds a start event of the role between the last exit event and that `end` event,
+/// one that gives one of these reasons of a recorded case's start event and exit event, or of
+/// two recorded exit events, where each recorded event is taken at the first line that holds
+/// an event equal to it by value, which can spell a number otherwise than the receipt's copy,
+/// and a start event counts as the recorded one where it equals it by value, but for the
+/// reason of the case recorded before,
 /// one whose first such `end` event does not name that last exit event, by a `last_exit` that
 /// is an integer equal to the integer `ordinal` of that exit event in the log,
 /// one that holds under that ordinal another exit event of the role that does not equal that
@@ -333,8 +341,9 @@ const OPTIONS: [Opt; 5] = [
 /// `host` or no `monotonic_ns` that is an integer of 64 unsigned bits, which the lane's observer
 /// writes into every event; a case of its own whose recorded exit event reads its host's clock
 /// ahead of the start event the case records, where that event holds the two members too and
-/// names the same host, read from the receipt's copies of the two events, which the log holds
-/// with each number of the copy's type, one of the two of these reasons that such a receipt
+/// names the same host, read from the receipt's copy of each of the two events against the
+/// other and against every event of the log that equals the other by value, a reading
+/// spelled otherwise among them, one of the two of these reasons that such a receipt
 /// judged alone can have; a log
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the

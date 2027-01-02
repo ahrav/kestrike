@@ -6314,7 +6314,14 @@ fn unselected() -> Value {
 /// as it was, it refuses it by that word. A judge that takes a member of the word's name for
 /// an outcome, whatever it holds, credits all five; one that takes every member but a null
 /// credits the last four; and one that holds the word to no end of the entry credits the
-/// last.
+/// last. The word stands beside no digest on the other roads either: with the digest of both
+/// reads in the exit event and the lane's word beside it, in the entry and in the event
+/// alike, the judge refuses it by that word, and so it does where the entry records no digest
+/// ahead of the case, a digest behind it and the word. A judge that holds the word to the
+/// entry's end only where the event holds no digest of both reads credits the first, and one
+/// that holds it so only beside a digest ahead of the case credits the second. The word
+/// alone keeps its credit beside them: the entry that records no digest ahead of the case
+/// and none behind it, with the word in the entry and in the event.
 #[test]
 fn a_null_under_the_name_of_the_lane_s_word_is_no_outcome_of_its_read_behind_a_case() {
     let judged = |host: &Value| {
@@ -6380,6 +6387,53 @@ fn a_null_under_the_name_of_the_lane_s_word_is_no_outcome_of_its_read_behind_a_c
              word of a read that gave none: 'absent'"
         ),
         "the lane's word beside a digest behind the case"
+    );
+    let beside = refused(
+        "records a mappings digest behind the case where its exit event holds the lane's word \
+         of a read that gave none: 'absent'",
+    );
+    let mut both = whole.clone();
+    let Value::Object(case) = &mut cases_mut(&mut both)[0] else {
+        panic!("a recorded case is an object")
+    };
+    case.insert("mappings_unread", parsed(r#""absent""#));
+    end_mut(&mut cases_mut(&mut both)[0]).insert("mappings_unread", parsed(r#""absent""#));
+    assert_eq!(
+        judged(&both),
+        beside,
+        "the lane's word beside the digest of both reads"
+    );
+    let mut unread = worded(r#""absent""#, true);
+    let Value::Object(case) = &mut cases_mut(&mut unread)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let Some(Value::Object(mappings)) = case.get_mut("mappings") else {
+        panic!("the case records its mappings")
+    };
+    assert!(
+        mappings.remove("sha256").is_some(),
+        "the entry records a digest ahead of the case"
+    );
+    assert_eq!(
+        judged(&unread),
+        beside,
+        "the lane's word beside a digest behind the case and none ahead of it"
+    );
+    let mut alone = worded(r#""absent""#, false);
+    let Value::Object(case) = &mut cases_mut(&mut alone)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let Some(Value::Object(mappings)) = case.get_mut("mappings") else {
+        panic!("the case records its mappings")
+    };
+    assert!(
+        mappings.remove("sha256").is_some(),
+        "the entry records a digest ahead of the case"
+    );
+    assert_eq!(
+        judged(&alone),
+        credited,
+        "the lane's word alone, with no digest ahead of the case and none behind it"
     );
 }
 
@@ -6611,6 +6665,43 @@ fn a_recorded_kill_is_held_to_the_word_of_its_run_where_the_run_left_one() {
         formed,
         refused(&form),
         "a carriage return ahead of the line feed of the word's file"
+    );
+}
+
+/// A recorded kill is judged without a word only where its run's directory holds no entry at
+/// the word's name, and a look at that name that fails otherwise does not say so. Over three
+/// events that hold no word, the look in a directory that holds no such entry leaves no defect,
+/// as a lane that wrote no word leaves it. With a regular file in the directory's place the
+/// look fails with the kernel's sentence of a name that is no directory, which it gives to
+/// every user; a directory that cannot be searched refuses no process that may search every
+/// directory. The kill then has a defect that names the path and that sentence, and a look
+/// that takes every error for an absent file leaves none. No run of the judge reaches the
+/// look with such an error, since it opens the log and the case's two transcripts through the
+/// same directory ahead of it, so the case asks the look itself.
+#[test]
+fn a_look_at_the_word_s_file_that_fails_otherwise_than_by_its_absence_is_a_defect_of_a_kill() {
+    let written = Written::new();
+    let event = parsed(r#"{"kind": "killed"}"#);
+    let look = |run: &Path| {
+        let defect = super::run_files::kill_run(run, "'log'", [&event; 3]);
+        defect.map(|defect| defect.to_string())
+    };
+    assert_eq!(
+        look(&written.scratch.0),
+        None,
+        "a directory with no entry at the word's name"
+    );
+    let file = written.at("file");
+    fs::write(&file, "").expect("the file is written");
+    let unseen = format!(
+        "the receipt's directory cannot be searched for the word of its run at {}: Not a \
+         directory (os error 20)",
+        shown(&file.join("invocation"))
+    );
+    assert_eq!(
+        look(&file),
+        Some(unseen),
+        "a regular file in the directory's place"
     );
 }
 
@@ -6975,6 +7066,307 @@ fn a_copy_of_an_event_with_a_number_of_another_type_is_not_the_log_s_event() {
         judged_over(&head, [&client, &owner]),
         refused,
         "that log, the client's receipt first"
+    );
+}
+
+/// The judge's line over the stopped owner's receipt `receipt`, judged alone beside the log that
+/// `relaid` makes of the one its run planted, and that log's path as a reason writes it.
+fn stopped_beside(
+    receipt: &Value,
+    relaid: impl FnOnce(&str) -> String,
+) -> ((u8, String, String), String) {
+    let mut written = Written::new();
+    let args = stopped_args(&mut written, receipt);
+    let section = object(member(object(receipt), "hardware"));
+    let log = resolved(&written.scratch.0).join("../observer");
+    let log = log.join(format!("{}.jsonl", string(member(section, "episode"))));
+    fs::write(&log, relaid(&planted_log(&log))).expect("the log is written");
+    let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+    ((judged.code, judged.out, judged.err), shown(&log))
+}
+
+/// The line of `events` that holds the ordinal `ordinal`, and that line with its clock reading
+/// `reading` spelled `spelled`.
+fn respelled(events: &str, ordinal: u8, reading: &str, spelled: &str) -> [String; 2] {
+    let numbered = format!(r#""ordinal": {ordinal},"#);
+    let line = events.lines().find(|line| line.contains(&numbered));
+    let line = line.expect("the log holds the ordinal");
+    let read = format!(r#""monotonic_ns": {reading},"#);
+    let other = line.replacen(&read, &format!(r#""monotonic_ns": {spelled},"#), 1);
+    assert_ne!(other, line, "the event reads {reading}");
+    [line.to_owned(), other]
+}
+
+/// A receipt's copy is the log's event only as the log spells it, and an event of the log that
+/// equals a recorded one by value and is spelled otherwise still counts against the receipt: the
+/// rules of a case's clock and of its run in the log are asked over such an event as over the
+/// copy. The stopped owner's receipt is judged alone, and each row changes its first case, which
+/// is not its last.
+///
+/// The clock. The log holds the first case's start event at the reading 10 and its exit event
+/// at the reading 9, and behind it a second exit event of that ordinal at `9.0`, which the
+/// receipt records: the case is refused by its clock, and a judge that reads the receipt's two
+/// copies alone credits it, since the copy's float is no reading. So is the receipt that
+/// records the start event at `10.0` and the exit event at 9 beside a log that holds the start
+/// event at 10 ahead of the recorded one. Each of the two keeps its credit where the exit event
+/// reads 12: two spellings that read no clock backward are no defect.
+///
+/// The run. Beside the receipt as the run left it, a start event of the first case that equals
+/// the recorded one by value, its reading spelled `11.0`, stands ahead of the run's lines. With
+/// an `end` event of the role of the status 5 behind it, the case is refused by that `end`
+/// event; with another start event of the case behind it, of another reading, by that start
+/// event; and an exit event of the case so spelled ahead of the run's lines refuses the case by
+/// its start event, which stands behind it. With such an exit event behind the case's start
+/// event and, between it and the recorded one, a start event of the second case of another
+/// reading, the receipt is refused by the order of its exit events: the first case ends at
+/// the first line that holds its exit event by value, and a start event of the next case
+/// behind it that is not the recorded one is another run's. A judge that finds a recorded
+/// event by its spelling alone credits all four. The receipt keeps its credit with its first
+/// exit line twice in the log, byte for byte, and with a start event spelled otherwise ahead
+/// of the
+/// recorded one and an exit event spelled otherwise behind the recorded one, no `end` event
+/// among them. The float of the log's only integer spelling is still no copy: the receipt that
+/// records `12.0` for the log's one exit event at 12 is refused.
+#[test]
+fn an_event_equal_by_value_and_spelled_otherwise_still_counts_against_its_receipt() {
+    let run = stamped(10);
+    let section = object(member(object(&run), "hardware"));
+    let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    // The first case with its start event at the reading `start` and its exit event at `end`.
+    let read = |start: Value, end: Value| {
+        let mut read = run.clone();
+        let Value::Object(case) = &mut cases_mut(&mut read)[0] else {
+            panic!("a recorded case is an object")
+        };
+        let begun = case.get("start").expect("the case records its start");
+        let begun = retold(begun, "monotonic_ns", &|_| start.clone());
+        case.insert("start", begun);
+        end_mut(&mut cases_mut(&mut read)[0]).insert("monotonic_ns", end);
+        read
+    };
+    let whole = |reading: u64| Value::Integer(reading.into());
+    let ahead = stopped_refused(&format!(
+        "{id} records an exit event that reads its host's clock ahead of its start event"
+    ));
+    // The integer spelling of the line of `ordinal`, ahead of the float that the receipt records.
+    let both = |ordinal: u8, float: &'static str, integer: &'static str| {
+        move |events: &str| {
+            let [recorded, other] = respelled(events, ordinal, float, integer);
+            events.replacen(&recorded, &format!("{other}\n{recorded}"), 1)
+        }
+    };
+    let exited = read(whole(10), Value::Float(9.0));
+    assert_eq!(
+        stopped_beside(&exited, both(12, "9.0", "9")).0,
+        ahead,
+        "an exit event at 9 and the recorded one at 9.0, behind a start event at 10"
+    );
+    let started = read(Value::Float(10.0), whole(9));
+    assert_eq!(
+        stopped_beside(&started, both(11, "10.0", "10")).0,
+        ahead,
+        "a start event at 10 and the recorded one at 10.0, ahead of an exit event at 9"
+    );
+    let exited = read(whole(10), Value::Float(12.0));
+    assert_eq!(
+        stopped_beside(&exited, both(12, "12.0", "12")).0,
+        credited,
+        "two spellings of an exit event behind its start event's reading"
+    );
+    let started = read(Value::Float(10.0), whole(12));
+    assert_eq!(
+        stopped_beside(&started, both(11, "10.0", "10")).0,
+        credited,
+        "two spellings of a start event ahead of its exit event's reading"
+    );
+    let split = |between: &str, log: &str| {
+        stopped_refused(&format!(
+            "{id} records a start event and an exit event that are not of one run of the role: \
+             the observer's log {log} holds {between} between the two"
+        ))
+    };
+    let (ended, log) = stopped_beside(&run, |events| {
+        let [_, begun] = respelled(events, 11, "11", "11.0");
+        let end = events.lines().last().expect("the role's end event");
+        let five = end.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+        assert_ne!(five, end, "the end event holds the status 0");
+        format!("{begun}\n{five}\n{events}")
+    });
+    assert_eq!(
+        ended,
+        split("an end event of the role", &log),
+        "a start event spelled otherwise, an end event of 5, and the run"
+    );
+    let (restarted, log) = stopped_beside(&run, |events| {
+        let [_, begun] = respelled(events, 11, "11", "11.0");
+        let [_, other] = respelled(events, 11, "11", "7");
+        format!("{begun}\n{other}\n{events}")
+    });
+    assert_eq!(
+        restarted,
+        split("another start event of the case", &log),
+        "a start event spelled otherwise, a start event of another reading, and the run"
+    );
+    let (behind, log) = stopped_beside(&run, |events| {
+        let [_, exited] = respelled(events, 12, "12", "12.0");
+        format!("{exited}\n{events}")
+    });
+    let unordered = format!(
+        "{id} records a start event that the observer's log {log} holds behind the exit event \
+         the case records"
+    );
+    assert_eq!(
+        behind,
+        stopped_refused(&unordered),
+        "an exit event spelled otherwise ahead of the run"
+    );
+    let (rerun, log) = stopped_beside(&run, |events| {
+        let [exited, other] = respelled(events, 12, "12", "12.0");
+        let [_, next] = respelled(events, 13, "13", "7");
+        events.replacen(&exited, &format!("{other}\n{next}\n{exited}"), 1)
+    });
+    let disordered = format!(
+        "the observer's log {log} does not hold the exit events of the receipt's cases in their \
+         order within one run of the role"
+    );
+    assert_eq!(
+        rerun,
+        stopped_refused(&disordered),
+        "an exit event spelled otherwise, a start event of the next case of another reading, \
+         and the recorded exit event"
+    );
+    let (twice, _) = stopped_beside(&run, |events| {
+        let [exited, _] = respelled(events, 12, "12", "12.0");
+        events.replacen(&exited, &format!("{exited}\n{exited}"), 1)
+    });
+    assert_eq!(twice, credited, "the first exit line twice, byte for byte");
+    let (spelled, _) = stopped_beside(&run, |events| {
+        let [_, begun] = respelled(events, 11, "11", "11.0");
+        let [exited, other] = respelled(events, 12, "12", "12.0");
+        let events = events.replacen(&exited, &format!("{exited}\n{other}"), 1);
+        format!("{begun}\n{events}")
+    });
+    assert_eq!(
+        spelled, credited,
+        "a start event and an exit event each in two spellings, with no end event among them"
+    );
+    let floated = read(whole(11), Value::Float(12.0));
+    let (unheld, log) = stopped_beside(&floated, |events| {
+        let [recorded, only] = respelled(events, 12, "12.0", "12");
+        events.replacen(&recorded, &only, 1)
+    });
+    let lost = format!("{id} records an exit event that is not in the observer's log {log}");
+    assert_eq!(
+        unheld,
+        stopped_refused(&lost),
+        "the float of the log's only integer spelling"
+    );
+}
+
+/// A release's two observations stand ahead of every exit event of the case that equals the
+/// recorded one by value. The stopped owner's receipt is read with its first case declared a
+/// release, which is not the role's last case: the case records the two observations of its
+/// digest between its start event and its exit event, each of the four events with the word
+/// of the run's directory, and the reads find no defect beside the log its run planted. With
+/// an exit event of the case that equals the recorded one by value, its reading spelled
+/// `120.0`, between the two observations, the reads refuse the case by its release: the
+/// release's observation stands behind an exit event of the case. Reads that end the case at
+/// the first exit event spelled as the copy find no defect there. The same exit event behind
+/// the recorded one leaves none.
+#[test]
+fn a_release_s_observation_behind_an_exit_event_spelled_otherwise_earns_no_credit() {
+    const WORD: &str = "0123456789abcdef0123456789abcdef";
+    let text = |text: &str| Value::String(Text::from(text));
+    // Every ordinal tenfold, so that two observations stand between a start and its exit.
+    let mut released = retold(&stamped(10), "ordinal", &|ordinal| {
+        let ordinal: u64 = json::text(ordinal).parse().expect("an ordinal is a count");
+        Value::Integer((ordinal * 10).into())
+    });
+    let section = object(member(object(&released), "hardware")).clone();
+    let Value::Object(case) = &mut cases_mut(&mut released)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let id = case.get("id").cloned().expect("the case records its id");
+    let digest = member(object(member(case, "mappings")), "sha256").clone();
+    let mut observed = Vec::new();
+    for (name, ordinal) in [("mappings-selected", 111_u64), ("mappings-released", 112)] {
+        let mut event = Object::new();
+        event.insert("kind", text("observed"));
+        for key in ["episode", "profile", "role"] {
+            event.insert(key, member(&section, key).clone());
+        }
+        event.insert("case", id.clone());
+        event.insert("name", text(name));
+        event.insert("detail", digest.clone());
+        event.insert("ordinal", Value::Integer(ordinal.into()));
+        event.insert("invocation", text(WORD));
+        observed.push(Value::Object(event));
+    }
+    case.insert("observed", Value::Array(observed));
+    for key in ["start", "end"] {
+        let Some(Value::Object(event)) = case.get_mut(key) else {
+            panic!("the case records its {key} event")
+        };
+        event.insert("invocation", text(WORD));
+    }
+    let manifest = json::parse(manifest_text("plain")).expect("the manifest is JSON");
+    let profiles = object(member(object(&manifest), "profiles"));
+    let profile = object(member(profiles, "spdk-volume-stop"));
+    let mut roles = object(member(profile, "roles")).clone();
+    let Some(Value::Object(owner)) = roles.get_mut("owner") else {
+        panic!("the profile declares its owner")
+    };
+    let Some(Value::Array(cases)) = owner.get_mut("cases") else {
+        panic!("the owner declares its cases")
+    };
+    let Some(Value::Object(first)) = cases.first_mut() else {
+        panic!("the owner declares a first case")
+    };
+    let inputs = Value::Array(vec![text("KESTRIKE_RELEASE_STATE_DIR")]);
+    first.insert("inputs", inputs);
+    let written = Written::new();
+    let run = resolved(&written.scratch.0);
+    planted(&run, &released);
+    fs::write(run.join("invocation"), format!("{WORD}\n")).expect("the word is written");
+    let episode = string(member(&section, "episode"));
+    let log = run.join(format!("../observer/{episode}.jsonl"));
+    let events = planted_log(&log);
+    let section = object(member(object(&released), "hardware"));
+    let read = |events: &str| {
+        fs::write(&log, events).expect("the log is written");
+        let place = run.join("receipt.json");
+        let found =
+            super::run_files::defect(&place, Some(section), Some(&roles), &mut Default::default());
+        found.map(|defect| defect.to_string())
+    };
+    assert_eq!(read(&events), None, "the release as its run left it");
+    let [exited, other] = respelled(&events, 120, "12", "12.0");
+    let line = |name: &str| {
+        let named = format!(r#""name": "{name}""#);
+        let line = events.lines().find(|line| line.contains(&named));
+        line.expect("the log holds the observation").to_owned()
+    };
+    let release = line("mappings-released");
+    let between = events.replacen(&release, &format!("{other}\n{release}"), 1);
+    let id = string(&id);
+    let unreleased = format!(
+        "role owner uncredited by its run's files: {id} is a release by its declared inputs: the \
+         observer's log {} does not hold one observation 'mappings-released' of the case with \
+         the recorded digest, the selection behind the case's start and ahead of the release, \
+         and both ahead of the case's exit",
+        shown(&log)
+    );
+    assert_eq!(
+        read(&between),
+        Some(unreleased),
+        "an exit event spelled otherwise between the two observations"
+    );
+    let behind = events.replacen(&exited, &format!("{exited}\n{other}"), 1);
+    assert_eq!(
+        read(&behind),
+        None,
+        "an exit event spelled otherwise behind the recorded one"
     );
 }
 

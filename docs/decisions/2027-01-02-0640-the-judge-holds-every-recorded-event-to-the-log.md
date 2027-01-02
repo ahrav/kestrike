@@ -14,7 +14,9 @@ its case declares:
   `kill`. Where its run left a word, in the file `invocation` of the
   receipt's directory or in the member `invocation` of the case's start
   event, its kill or its exit event, each of the three events holds the
-  word of that directory.
+  word of that directory. The directory holds no such file only where the
+  look at its name finds no entry: a look that fails otherwise is a defect
+  of the kill.
 - Where a receipt's own files leave no defect, the log beside it holds
   every event the receipt records, its acknowledgement, its start event
   and its exit event among them, each under an integer ordinal that no
@@ -27,7 +29,18 @@ its case declares:
 - The exit event of a case that records a mappings digest holds the
   outcome of the lane's read behind the case; a member of the word's name
   that holds no text is no outcome, and the lane's word stands beside no
-  digest that the entry records behind the case.
+  digest of that read: neither the event's digest of both reads nor a
+  digest that the entry records behind the case, whatever the entry
+  records ahead of it.
+- An event of the log that equals a recorded start event or exit event by
+  value and spells a number otherwise is no copy of it, and it counts
+  against the receipt as the copy does. The rule of a case's clock reads
+  each such event against the other event the case records. The rules of
+  a case's run in the log, on an `end` event or another start event of
+  the case between its two events, on a start event behind its exit
+  event and on the order of the recorded exit events, are asked a second
+  time from the first line that holds each recorded event by value, and
+  a release's observations stand ahead of that line of its exit event.
 
 This replaces five statements of the entry of 2027-01-01 that opens "The
 hardware lane's judge credits a release only to the run whose word its
