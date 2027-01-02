@@ -392,10 +392,11 @@ pub struct EnaPort<'e> {
     registration: RegistrationId,
     lease: Option<DeviceLease>,
     supervisor: Arc<dyn Supervisor>,
-    /// What the supervisor answered where the port was made: whether it leaves its process
-    /// ([`Supervisor::leaves`]) and whether it shares it ([`Supervisor::shares`]). The line of a stop that is
-    /// not shown states its act by the two, and reads them here, so the loss calls nothing of the supervisor
-    /// ahead of `contain`.
+    /// What the supervisor answered where the port was lent the writer of its line
+    /// ([`replay_to`](Self::replay_to)): whether it leaves its process ([`Supervisor::leaves`]) and whether it
+    /// shares it ([`Supervisor::shares`]). The line of a stop that is not shown states its act by the two, and
+    /// reads them here, so the loss calls nothing of the supervisor ahead of `contain`. A port that was lent
+    /// no writer writes no line: it asks neither answer, and nothing reads the two.
     leaves: bool,
     shares: bool,
     driver: Driver,
@@ -817,7 +818,6 @@ impl<'e> EnaPort<'e> {
         let llq = llq(probe).ok_or(PortError::Llq)?;
         let pci = Function::open(host, bdf).map_err(|e| PortError::Pci(e.kind()))?;
         let flr = pci.flr();
-        let (leaves, shares) = (supervisor.leaves(), supervisor.shares());
         let port = Self {
             id,
             address: Some(address),
@@ -851,8 +851,8 @@ impl<'e> EnaPort<'e> {
             registration: registration.id(),
             lease: None,
             supervisor,
-            leaves,
-            shares,
+            leaves: false,
+            shares: false,
             driver: Driver::Native,
             lines: None,
             unshown: Vec::new(),
@@ -1046,11 +1046,15 @@ impl<'e> EnaPort<'e> {
     /// and none of it to the environment's stream ([`replay`](Self::replay)). `lines` takes a line whole or
     /// refuses it without a wait, so a recovery that the polling thread runs waits on no reader of the log.
     /// The bring-up calls this behind the attach and ahead of the port's start, where its caller lent it a
-    /// writer. The port takes from `lines` here the storage of its line of a stop that is not shown
-    /// ([`Handoff::room`]), ahead of the moment that line is wanted.
+    /// writer. The port takes here what its line of a stop that is not shown needs, ahead of the moment that
+    /// line is wanted: from `lines` the line's storage ([`Handoff::room`]), and from its supervisor the two
+    /// answers by which the line states its act, each asked once ([`Supervisor::leaves`],
+    /// [`Supervisor::shares`]).
     pub(crate) fn replay_to(&mut self, lines: &'e Handoff) {
         self.lines = Some(lines);
         self.unshown = lines.room();
+        self.leaves = self.supervisor.leaves();
+        self.shares = self.supervisor.shares();
     }
 
     pub(crate) fn contained(&mut self, contained: bool) {
@@ -1673,7 +1677,6 @@ impl EnaPort<'_> {
         supervisor: Arc<dyn Supervisor>,
     ) -> Self {
         let flr = pci.flr();
-        let (leaves, shares) = (supervisor.leaves(), supervisor.shares());
         Self {
             id: u16::MAX,
             address: None,
@@ -1711,8 +1714,8 @@ impl EnaPort<'_> {
             registration,
             lease: None,
             supervisor,
-            leaves,
-            shares,
+            leaves: false,
+            shares: false,
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
                 reset: Box::new(|| (-libc::ENODEV, String::new())),

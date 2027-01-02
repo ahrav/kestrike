@@ -65,15 +65,24 @@ pub trait Supervisor: Send + Sync {
         false
     }
 
-    /// Whether the supervisor ends its process behind a containment and removes nothing more. It is one
-    /// answer for the supervisor's life: a port asks it once, where the port is made, and states the act
-    /// of a stop that is not shown by that answer.
+    /// Whether the supervisor ends its process behind a containment and removes nothing more.
+    ///
+    /// An implementor keeps one answer for the supervisor's life. A port asks it once, where the bring-up
+    /// lends the port the writer of its line, and never where it lends none; the line of a stop that is not
+    /// shown states its act by that answer, however much later the stop comes, since the port asks its
+    /// supervisor for nothing between its loss and its request. Where the answer changes behind the asking,
+    /// the line tells its operator the act of the earlier answer, which can be a wrong one: to end a process
+    /// or to leave it alone where this process ends by itself, or to wait for an end that does not come.
     fn leaves(&self) -> bool {
         false
     }
 
-    /// Whether the supervisor is one owner's of several in its process, whose own line states the act. It
-    /// is one answer for the supervisor's life, asked as [`leaves`](Self::leaves) is.
+    /// Whether the supervisor is one owner's of several in its process, whose own line states the act.
+    ///
+    /// An implementor keeps one answer for the supervisor's life, as for [`leaves`](Self::leaves): the port
+    /// asks it once, at the same place, and a changed answer leaves the port's line with the earlier one,
+    /// which then names an act where it should point to the owner's own line, or points to a line that does
+    /// not come.
     fn shares(&self) -> bool {
         false
     }

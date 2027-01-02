@@ -41,7 +41,7 @@ fn line(address: &str, why: &str) -> String {
 
 /// A supervisor that keeps, as its `contain` begins, the asking thread's count of allocation calls, the lost
 /// address its port's environment names then and the lines its port's writer has counted by then, and
-/// returns. It counts each call of its two other answers.
+/// returns. It counts the calls of each of its two other answers.
 #[derive(Default)]
 struct Counted {
     asked: AtomicU32,
@@ -50,7 +50,18 @@ struct Counted {
     named: Mutex<Option<&'static str>>,
     lines: Option<Arc<Handoff>>,
     offered: AtomicU64,
-    answers: AtomicU32,
+    leaves: AtomicU32,
+    shares: AtomicU32,
+}
+
+impl Counted {
+    /// The calls of the answer on leaving and of the answer on sharing so far.
+    fn answers(&self) -> (u32, u32) {
+        (
+            self.leaves.load(Ordering::SeqCst),
+            self.shares.load(Ordering::SeqCst),
+        )
+    }
 }
 
 impl Supervisor for Counted {
@@ -65,12 +76,12 @@ impl Supervisor for Counted {
     }
 
     fn leaves(&self) -> bool {
-        self.answers.fetch_add(1, Ordering::SeqCst);
+        self.leaves.fetch_add(1, Ordering::SeqCst);
         false
     }
 
     fn shares(&self) -> bool {
-        self.answers.fetch_add(1, Ordering::SeqCst);
+        self.shares.fetch_add(1, Ordering::SeqCst);
         false
     }
 }
@@ -264,14 +275,17 @@ fn stopped(address: &str, road: Road, record: Record, lent: Lent) -> (Asked, Ord
             );
         }
     }
-    let answered = supervisor.answers.load(Ordering::SeqCst);
+    let answered = supervisor.answers();
     let before = allocations();
     let stopped = Port::stop(&mut port);
     let ahead = supervisor.at.load(Ordering::SeqCst).wrapping_sub(before);
     drop(port);
     let order = Order {
         offered: supervisor.offered.load(Ordering::SeqCst),
-        answers: supervisor.answers.load(Ordering::SeqCst) - answered,
+        answers: {
+            let (leaves, shares) = supervisor.answers();
+            leaves - answered.0 + shares - answered.1
+        },
     };
     let requests = supervisor.asked.load(Ordering::SeqCst);
     let named = *supervisor.named.lock().unwrap();
@@ -518,6 +532,37 @@ fn a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_add
             "the address stays claimed"
         );
     });
+}
+
+/// A port asks its supervisor's two answers once each where it is lent the writer of its line, and asks
+/// neither where it is lent none: not at its making, not at its loss and not at its drop. The line states
+/// its act by the two answers, and a port with no writer writes no line.
+///
+/// The case rejects a port that asks the answers where it is made, whether or not a line will ever read
+/// them, and one that asks them again behind its lending.
+#[test]
+fn a_port_asks_its_supervisor_s_answers_once_where_it_is_lent_a_writer_and_never_without_one() {
+    for (address, lent) in [("0000:7e:05.3", false), ("0000:7e:05.4", true)] {
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, Some(false));
+        let lines = Handoff::over(Kept::default(), "answers-counted", 4, 4096).unwrap();
+        let supervisor = Arc::new(Counted::default());
+        let asks: Arc<dyn Supervisor> = supervisor.clone();
+        let leased = leased(&mut registration);
+        let (mut port, _card) = port(&dir, leased, address, Road::DriverStop, None, asks);
+        assert_eq!(supervisor.answers(), (0, 0), "{address}: at the making");
+        let each = u32::from(lent);
+        if lent {
+            port.replay_to(&lines);
+        }
+        assert_eq!(supervisor.answers(), (each, each), "{address}: lent");
+        assert_eq!(Port::stop(&mut port), Err(Unproven), "{address}");
+        drop(port);
+        let asked = supervisor.asked.load(Ordering::SeqCst);
+        assert_eq!(asked, 1, "{address}: the premise, a loss that asked");
+        assert_eq!(supervisor.answers(), (each, each), "{address}: at the end");
+    }
 }
 
 /// A supervisor that counts its requests and whose answer on leaving panics once a case arms it. It counts
