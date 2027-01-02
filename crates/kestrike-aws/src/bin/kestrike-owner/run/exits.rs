@@ -29,6 +29,11 @@ pub(crate) enum End {
     /// thread's bind, its stop guard or the owner lock; at the mark's lay, a listed host whose boot id does
     /// not read among them; at the mappings, the assignment, the store's client or the incarnation's inputs;
     /// or at a bring-up that was refused with nothing in reach.
+    /// NOT KEPT for a single volume's bring-up that was refused and whose release left a device in reach of
+    /// memory on a listed host, which ends with this status over the left device (`start::left`, the rows
+    /// of a refused start in
+    /// `tests::an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host`), and kept for
+    /// each end ahead of the bring-up.
     Failed = 1,
     /// The command line, the configuration, the key file or a value the start is planned from is refused, or the build
     /// names another host as its builder.
@@ -57,15 +62,13 @@ pub(crate) enum End {
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
     Planned = 11,
-    /// A stop of a device was not proven on a listed host: inside the incarnation's stop, at a deadline,
-    /// behind an unwind, or behind a body that returned where the bring-up's release shows no proven stop
-    /// (`hold::in_reach`). The end removes nothing more. It does not promise that the start's files and the
-    /// mark of the boot stand: a containment that is asked late ends the process so whatever the release
-    /// behind it removed (`hold::Parked`). Behind a single volume's body that returned this end takes the
-    /// place of the body's own, which the run's line still names. Five ends keep theirs there, and in no
-    /// other case of this end: a start that was refused ([`End::Failed`]), a rerun that is not planned
-    /// ([`End::Rerun`]), a hold ([`End::Held`]), a fault ([`End::Fault`]) and the end of a store cycle
-    /// ([`End::Cycle`]).
+    /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
+    /// behind an unwind: the start's files and the mark of the boot stay.
+    /// It is also the end of a single volume's bring-up that returned its report, a refused start among
+    /// them, where the release left a device in reach of memory (`hold::in_reach`) and the report's own end
+    /// is a stop, a deposal, a standby's wait or a planned end; a start that was refused
+    /// ([`End::Failed`]), a rerun that is not planned ([`End::Rerun`]), a hold ([`End::Held`]), a fault
+    /// ([`End::Fault`]) and the end of a store cycle ([`End::Cycle`]) keep their own there (`start::left`).
     Left = 13,
 }
 
@@ -120,7 +123,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Unwritten,
         End::Unwritten.status(),
         "a line of the run was not written whole; the last line on standard error names the tallies of \
-         the two streams, and the line ahead of it the end",
+         the two streams, and the line ahead of it the end; act by that line only where it is whole and \
+         names the end of this start; else the end counts as unknown, start nothing and reset nothing on \
+         it, and escalate",
     ),
     (
         End::Cycle,
@@ -149,16 +154,12 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Left,
         End::Left.status(),
-        "a stop of a device was not proven on a host that may run without an IOMMU, in one of four cases: \
-         a single volume whose bring-up returned its report, where this status replaces the status of the \
-         end that the line names, but for statuses 1, 3, 4, 6 and 9, which that case alone keeps, and \
-         status 8 stands in the place of 3, 4, 6 and this one where a line was not written whole; a \
-         caught unwind, behind which a single volume alone reads the tallies, so status 8 stands in the \
-         place of this one where a line of it was not written whole; a direct containment, which reads no \
-         tally, as inside the incarnation's stop or at a deadline; and the returned report of several \
-         ranges, which reads no tally either and ends with status 9 in the place of this one where a \
-         store cycle of one of them ended: a next start that finds the mark of the boot proves the \
-         devices quiet or asks for a reboot of the host, and one that finds none goes on",
+        "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
+         incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
+         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on; behind \
+         a single volume's bring-up that returned its report and a release that left a device in reach of \
+         memory this status also takes the place of statuses 0, 5, 7 and 11, and status 8 takes its place \
+         there where a line was not written whole",
     ),
 ];
 
