@@ -7,7 +7,7 @@
 //!     cargo test -p kestrike --lib storage::device::spdk::hardware_tests::quiet_route::the_route_reads -- --ignored --nocapture
 //! ```
 //!
-//! It prints the function's shape, its command register ahead of the first open, and for each of two opens the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops behind the first two lines, ahead of the first open, where the function's shape reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
+//! It prints the function's command register ahead of the first open, and for each of two opens the function's shape ahead of the open, then the command register and the low word of the controller's capabilities, its configuration and its status behind the open, then the command register behind the close. It stops ahead of an open where the shape it read ahead of that open reads function-level reset or cannot be read, as the proof stops at its step 2. A stop at any line leaves every descriptor closed with the process and nothing written by the case.
 //!
 //! The proof's case takes a volume of the kind that `kestrike-bind` bound, by the mappings file of its state directory, on a host whose hugepage counts outside a reserved pool all read 0. Its first step is the read an owner's start makes of the host's posture ahead of its environment, [`DmaObserved::admitted`] under the policy of its attach: a host which that read refuses ends the case there, with the controller unwritten. It makes one write, the proof's: the controller's configuration with the enable bit clear, where that bit read set. Then the driver attaches, passes its canary, stops with the disable proven and detaches.
 //!
@@ -106,7 +106,7 @@ impl<R: Registers> Registers for Traced<R> {
     }
 }
 
-/// The function's shape reads no function-level reset, which the proof judges ahead of any open, and a shape that cannot be read fails the case there. Behind each of two opens of the device file the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid, with a queue size in the capabilities' low word, as the proof's step 5 asks. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
+/// Ahead of each of two opens of the device file the function's shape is read and reads no function-level reset, as the proof judges it ahead of its own open, and a shape that cannot be read fails the case there, with that open not made. Behind each open the function's memory decoding reads set beside bus mastering clear, as the proof's step 4 asks, and the controller's three registers read valid, with a queue size in the capabilities' low word, as the proof's step 5 asks. Behind each close bus mastering reads clear. The second open, behind the close of every descriptor of the first, is not refused: the group is free again for the driver's own open in the same process.
 #[test]
 #[ignore = "needs a cell: root and a spare controller of the kind on vfio-pci with no IOMMU behind it and no holder, named by KESTRIKE_QUIET_FUNCTION of the module documentation"]
 fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close() {
@@ -119,12 +119,16 @@ fn the_route_reads_a_controller_no_owner_holds_and_opens_again_behind_its_close(
         bdf: &bdf,
     };
     let config = controller.config().unwrap();
-    let flr = config.flr();
-    eprintln!("shape: function-level reset {flr:?}");
     eprintln!("ahead of the first open: command {:x?}", config.command());
-    let flr = flr.expect("the function's shape, ahead of the first open");
-    assert!(!flr, "the function-level-reset bit reads set");
     for open in ["the first open", "the open behind the close"] {
+        let flr = config.flr();
+        eprintln!("ahead of {open}: function-level reset {flr:?}");
+        let flr =
+            flr.unwrap_or_else(|error| panic!("the function's shape, ahead of {open}: {error}"));
+        assert!(
+            !flr,
+            "the function-level-reset bit reads set ahead of {open}"
+        );
         let registers = (controller.registers())
             .unwrap_or_else(|unopened| panic!("{open} of the device file: {unopened}"));
         let command = config.command();

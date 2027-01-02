@@ -874,6 +874,7 @@ const PLACED_BODY: &str = "03000000000000000000000000000000000000000000000000000
     8403000000000000";
 
 fn written(
+    short: Option<u64>,
     removed: Option<(&Identity, Cause)>,
     entry: &CaptureEntry,
     place: Option<u64>,
@@ -883,9 +884,9 @@ fn written(
         inserted: Some(entry),
         place,
     };
-    let (kind, len) = change.frame(&mut Vec::new())?.parts();
+    let (kind, len) = change.frame(short, &mut Vec::new())?.parts();
     let mut body = Vec::new();
-    change.write(&mut body);
+    change.write(short, &mut body);
     assert_eq!(body.len(), len, "the frame's length is the body's");
     Some((
         kind,
@@ -896,10 +897,11 @@ fn written(
 #[test]
 fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() {
     let entry = placed(3, 24);
-    let insert = written(None, &entry, Some(TAIL_UNIT));
+    let insert = written(None, None, &entry, Some(TAIL_UNIT));
     assert_eq!(insert, Some((4, PLACED_BODY.to_owned())));
     let old = identity_of(&wide(0, 0, 1));
-    let replace = written(Some((&old, Cause::Evict)), &entry, Some(TAIL_UNIT));
+    let gone = Some((&old, Cause::Evict));
+    let replace = written(None, gone, &entry, Some(TAIL_UNIT));
     let (kind, removal) = Record::Remove {
         identity: old,
         cause: Cause::Evict,
@@ -909,10 +911,24 @@ fn a_change_with_a_place_writes_the_body_laid_out_by_hand_and_needs_its_place() 
     assert_eq!((kind, removal.len()), (2, 57), "premise: a REMOVE's body");
     let removal: String = removal.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(replace, Some((5, removal + PLACED_BODY)));
-    for place in [None, Some(0), Some(24), Some(1 << 37)] {
-        assert_eq!(written(None, &entry, place), None, "{place:?}");
+    let own = wide(5, 40, 1);
+    let earlier = CaptureEntry {
+        session: SESSION - 2,
+        ..own.clone()
+    };
+    for (old, name) in [
+        (own, "020000000500000040"),
+        (earlier, "0200000005000000c00200000003000000"),
+    ] {
+        let gone = identity_of(&old);
+        let gone = Some((&gone, Cause::Evict));
+        let short = written(Some(SESSION), gone, &entry, Some(TAIL_UNIT));
+        assert_eq!(short, Some((8, name.to_owned() + PLACED_BODY)));
     }
-    assert_eq!(written(None, &wide(3, 24, 1), Some(TAIL_UNIT)), None);
+    for place in [None, Some(0), Some(24), Some(1 << 37)] {
+        assert_eq!(written(None, None, &entry, place), None, "{place:?}");
+    }
+    assert_eq!(written(None, None, &wide(3, 24, 1), Some(TAIL_UNIT)), None);
 }
 
 #[test]

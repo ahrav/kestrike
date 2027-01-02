@@ -518,15 +518,19 @@ read-only token to the TLC step and none to the Quint step, so before the
 workflow is switched on its Quint step takes the same `GH_TOKEN` line.
 Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
-`GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
-pin, publish a new release asset and update the declaration's URL, digest
-and version together. A new jar can change counts, so in the same change run
-the lane's `pr` profile under the new pin, compare each completing case's
-count with what `pins` prints, and update the `cases` counts that changed. A
-lane run whose counts differ from the pins fails at the judge, and `pins`
-still prints its entries. Save the evidence before starting another run.
-Once the lane accepts the invocation and evidence directory, it clears the
-previous TLC output tree and flat run records there before reading the lockfile.
+`GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the pin,
+publish a new release asset and update the declaration's `url`, `sha256`,
+`version` and `banner` together. The `banner` is the line with which the jar's
+TLC opens each log, `TLC2 Version` with its build and its revision: take it
+whole from the log of a run under the new jar. The `quint` lane's judge
+credits a temporal case only where its log holds that line. A new jar can
+change counts, so in the same change run the lane's `pr` profile under the new
+pin, compare each completing case's count with what `pins` prints, and update
+the `cases` counts that changed. A lane run whose counts differ from the pins
+fails at the judge, and `pins` still prints its entries. Save the evidence
+before starting another run. Once the lane accepts the invocation and evidence
+directory, it clears the previous TLC output tree and flat run records there
+before reading the lockfile.
 ## Request identity and replay
 
 [Identity.tla](Identity.tla) models the identities that bound every effect of
@@ -744,7 +748,13 @@ lives: a response still in a dead incarnation's link is emission only, so
 the floor stands fixed at the crash. The issuer's durable write of its last
 generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
-stopped, after which none of them lands; `Free`'s outstanding-write conjunct
+stopped, after which none of them lands. Behind a takeover of a lost host the
+step in that proof's place is the detach of that host's instance, which the zone
+loop sends or finds done and two settled listings confirm ahead of the
+takeover's write, or the takeover's preempt where a late attach request brings
+the host back, an assumption (FENCE-EXCLUSION, with END-foreign beside it) that
+[the decision on the reuse](../docs/decisions/2027-01-01-0455-reuse-behind-a-takeover.md)
+names with its model. `Free`'s outstanding-write conjunct
 stands for that proof by reading the old process's queue, so the model lets
 the recovered incarnation reuse any extent no old write still targets. That
 admits every reuse production performs after the proof, and
@@ -876,7 +886,8 @@ behaviors, and `recovery-exclusion-and-redelivery-correspondence` for
 refuses a behavior pinned to another text of `Recovery.tla`, so a changed model
 fails it. Make the behaviors again before you move that digest: the replay
 compares the digest alone, no lane checks that they were made, and a change of
-the constants in `Recovery.cfg` goes unseen.
+the constants in `Recovery.cfg` goes unseen. It refuses a printed action as well
+whose two end states are not, in every variable, the numbered states beside it.
 
 | Behavior | Steps |
 |---|---|
@@ -910,7 +921,10 @@ a store names the checkpoint behind a death.
 Between `Crash` and `Recover` the model's `vol.index` is empty; the warm load
 publishes the restored bindings ahead of `begin_replay`, and `reserve` grants no
 lease on a restored slot until readiness reads `Live`. A binding is compared as a
-granted lease. In the record `warm-activation-commits-allocation-before-fills`,
+granted lease, by the identity and the extent that the lease and its slot name,
+and beside them by the request that the volume builds from it to read the record:
+the same identity and extent, and the end of the record's last sector. In the
+record `warm-activation-commits-allocation-before-fills`,
 a lookup of the restored key gives `Contended` before `Live`, and a read serves
 its exact bytes at `Live`.
 

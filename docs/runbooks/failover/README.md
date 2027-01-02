@@ -1284,11 +1284,14 @@ request: record that line with the decode as well. Hold it to the `TableId`
 in the line `store table ... opened` of the zone's running reconciler
 ([the reconciler guide](../../agents/reconciler.md#configuration-file)
 states the line, and step 3 of [RB-control-plane](RB-control-plane.md) reads
-it from the unit's journal). Equal, the reply behind the line is of the
-zone's store. Another `TableId` is another table under that name, as one of
+it from the unit's journal). Equal, the table described is the zone's store;
+the reply behind the line names no table instance, as the rule for `no item:`
+below states. Another `TableId` is another table under that name, as one of
 another account or Region, or a restored copy: take every reply behind it,
-`no item:` among them, as a record that cannot be read, set the three values
-right and read again. A key
+`no item:` among them, as a record that cannot be read. Where one of the three
+values is wrong, set it right and read again. Where all three are right, the
+name was given to another table, and the reply stays one that cannot be read.
+A key
 that the store client writes holds no newline (`fn text` above), so a listed
 key that spans lines, like any key the decoder refuses, is no record the
 reconciler reads: record it as listed and escalate it to the runbook's
@@ -1437,12 +1440,21 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written, in the table whose `TableId` the `instance:` line prints. The lines
-beside it are the same where the three values lead to an empty table of the
-same name, in another account for example, so the `instance:` line is the
-proof of the place: where it holds the `TableId` of the running reconciler's
-line `store table ... opened`, a step that states a rule for that absence
-follows it. A decoded record proves no place: a restored copy of the table
+written, in the table that stood under the name at the item's request. The
+reply names no table instance: the `instance:` line is of another request. A
+second read can show that the name has more than one, and neither two equal
+nor two different lines tell which table answered an item's request. But for
+the `instance:` line, the lines of a miss are the same where the three values
+lead to an empty table of the same name, in another account for example, so
+hold the `instance:` line to the running reconciler's line
+`store table ... opened`. Where it holds the same `TableId`, the description
+that the tool asked for ahead of the item was of the zone's table: that is what
+a step means by a proved place, and a step that states a rule for that absence
+follows it. This check does not see a table that was deleted and made or
+restored anew under that name around the read, and a description can lag behind
+such a turn. Where somebody is at such work, or was since the reconciler wrote
+its line, take the reply as a record that cannot be read. A decoded record
+proves no place: a restored copy of the table
 keeps its bytes, `namespace:` among them. Under another `TableId`, and in every
 other step, take the reply as a record that cannot be read. The scan of
 [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 and the capture of
@@ -1450,7 +1462,9 @@ other step, take the reply as a record that cannot be read. The scan of
 and print no such line: prove their place by `Table.TableId` of the
 `describe-table` command of [RB-control-plane](RB-control-plane.md) step 3,
 entered with that form's own three values, equal to the same line of the
-reconciler. On an
+reconciler. That check has the same limit: where somebody is at such work, or
+was since the reconciler wrote its line, the place of the scan is not proved
+and the check of the capture cannot be made. On an
 HTTP 200 whose body is cut short, is empty or is a page of a party on the
 path, the AWS CLI ends with status 0 and prints `None` for each field of the
 query: the commands print `item unreadable` for that output, and it shows
@@ -1758,16 +1772,16 @@ step that needs one stops.
 | `{bind_host}`, `{volume_id}`, `{since}` | The host and the volume of one bind, and the time a journal read starts from. | run |
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
 | `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
-| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
+| `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. It sets `{restart_wait}` to the time of one batch's starts and reads in [RB-zone-return](RB-zone-return.md), above the 60 s of one restart (`RESTART_GRACE_US`), and `{recovery_wait}` above the reads of its largest owner's start. These two and `{replacement_wait}` also hold [the serving check](#the-serving-check) behind the start, with its two reports and its last read of the shard record, since steps that they bound end on that check. The alarm `recovery-stuck` fires at 900 s. | site |
 | `{evidence_store_wait}` | A time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
-| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of step H1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). | site |
+| `{takeover_wait}` | The wait for a standby's takeover: the whole Timeout of steps H1, R1, W1 and Q1 of [RB-blocker](RB-blocker.md), and the time added to `RESTART_GRACE_US` behind a stop in its steps T2 and V2, in step K2 of [RB-attach-slots](RB-attach-slots.md) and in step 5 of [RB-retirement](RB-retirement.md). The site sets it above the sum of the times that [the sizing page](../../sizing.md#when-a-host-or-a-volume-is-lost) names from the detector's span to the successor's start, and of [the serving check](#the-serving-check) behind that start, with its two reports and its last read of the shard record, at its own configuration. The fence alone takes 620 s of it at the default one, and no document bounds the last time. | site |
 | `{store_poll}`, `{zone_hold_review}`, `{held_owner_review}` | Three intervals: between the reads of RB-store-degraded's step 2, between the reviews of a zone hold, and between the reads of a shard whose owner holds, in step H1 of [RB-blocker](RB-blocker.md) and in the row `load-refused` of [RB-route-recovery](RB-route-recovery.md). | site |
 | `{handoff_deadline}`, `{stall_window}` | The deadline of a handoff request, and the stall row's window for a zone: six times the zone's configured `report_period_us`, and with another span step 5 of [RB-activation](RB-activation.md) keeps the gate closed. | site |
-| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). | site |
-| `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. | site |
+| `{wave_hosts}`, `{wave_handoffs}`, `{wave_window_us}`, `{wave_progress_us}`, `{wave_hold_alarm_us}`, `{wave_retry_us}`, `{wave_spacing_us}`, `{wave_authorization_us}` | The wave values of [RB-wave](RB-wave.md): the two caps, the observation window, the progress bound, the bounds of the hold alarm, the retry and the spacing, and the longest life of an authorization. `rollout::Bounds::new` refuses a zero for each but `{wave_spacing_us}`, a `{wave_progress_us}` at or below `{wave_window_us}` and a `{wave_hold_alarm_us}` below it. `ZoneLoop::open_deploy` refuses an open whose `{wave_authorization_us}` is at most one tick of the loop (`OpenRefusal::Life`). The site sets `{wave_window_us}` above the longest time that an owner of its own is out at a restart ([RB-wave](RB-wave.md#what-the-code-does)). It sets `{wave_retry_us}` so that the retry reaches the owner inside 60 s of the resume (`AGAIN_US`), where a restart sent again takes a checkpoint of the wider reach ([RB-handoff](RB-handoff.md#step-2-request-the-handoff)). A later retry waits four fifths of its deadline for a pass that runs, and the gate halts `resumed-twice` where the pass outlasts that. Such a pass takes up to 2.98 s for each million entries on an EBS volume and a rotating disk, and up to 1.0 s on an NVMe device. | site |
+| `{stall_stop_max}`, `{return_batch}` | Counts: the most other shards of a host that a stop of its owner process may list, and the hosts a zone return starts at a time. A host holds at most the directory's `host_roles_max` roles, so a `{stall_stop_max}` at or above that count less one bounds nothing. | site |
 | `{origin_load_budget}` | The origin request rate a returning zone may add above `{origin_baseline}`. | site |
 | `{security_owner}` | The person who decides that a principal's key is revoked in [RB-client-key](RB-client-key.md), and who holds the principal's new key. | site |
 | `{owner_inventory}`, `{owner_config}` | The operator file's list of the owner configurations, each with its host, its path, its shard and the principals it names, and the path of one of them on its host. | site |
@@ -1814,9 +1828,19 @@ file and records them. No runbook step writes the first line.
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
-names of the persons who acted. Never copy key material: for a key in the
-directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it.
+names of the persons who acted. Beside the time of an act, which the next
+paragraph rules, three kinds of time stay apart. Beside each time, record the
+event it dates and the clock that wrote it. A client window is the span of
+client requests a criterion is judged on, on the client's clock, recorded with
+its two edges. A receipt is the time a collector or a relay took a record in,
+on that writer's clock. A notice is the time a named person read a result, on
+the operator's wall clock, with what was known then. The client window that
+first meets the criterion dates a recovery; a receipt and a notice date when
+the evidence arrived and when it was read. Where no record holds a notice, the
+record says that the notice is unknown. Times of two clocks are compared only
+with the bound on their difference stated beside the result. Never copy key
+material: for a key in the directory file, record its host and the SHA-256 of
+the key's 32 bytes, the value that `check` prints for it.
 
 Open an acting step's entry ahead of its act, with the object, its ids and the time,
 and write what followed behind it: each wait that a step counts from its act counts

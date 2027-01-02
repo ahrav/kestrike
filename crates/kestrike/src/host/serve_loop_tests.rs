@@ -7,7 +7,9 @@ use super::tests::{
     Wire, attachment, content, custody_reading, endpoint_on, host_over, inline, release_from,
     warm_volume, warm_volume_holding,
 };
-use super::{Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown};
+use super::{
+    Attachment, Served, Teardown, Unbrought, bring_up, recovery_line, serve, teardown, turn,
+};
 use crate::failover::evidence::RESERVATION_CONFLICT;
 use crate::failover::fresh::tests::registrant;
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, ShardRecord, VolumeRecord, delta_blocks};
@@ -889,6 +891,31 @@ impl<'w, D: crate::storage::Disk> Stage<'w, D> {
         (served, rounds.lines().join("\n"))
     }
 
+    /// [`Stage::serve_until`] for a caller that steps [`turn`] itself and tears the owner down behind the first exit.
+    pub(crate) fn step_until(
+        &mut self,
+        mut script: impl FnMut(&Rounds<'w>, u64, &AtomicBool),
+        mut duties: impl FnMut(&mut TestOwner<'w, D>, u64) -> Option<Exit>,
+    ) -> (TestServed<'w, D>, String) {
+        let (gate, stop) = (HostGate::qualified(), AtomicBool::new(false));
+        let mut owner = self.owner.take().expect("one tenure a stage");
+        let (rounds, mut recorded) = (&self.rounds, false);
+        let exit = loop {
+            script(rounds, rounds.turn.get(), &stop);
+            let at = rounds.round();
+            let mut sink = Sink(rounds);
+            let line = (&mut recorded, &mut sink as &mut dyn std::io::Write);
+            if let Some(exit) = turn(&gate, &mut owner, &stop, at, &mut duties, line) {
+                break exit;
+            }
+        };
+        let teardown = self.teardown(owner);
+        (
+            TestServed { exit, teardown },
+            self.rounds.lines().join("\n"),
+        )
+    }
+
     /// `teardown` of `owner` over the stage's rounds.
     fn teardown(&self, owner: TestOwner<'w, D>) -> TestTeardown<'w, D> {
         let torn = teardown(
@@ -1174,8 +1201,8 @@ fn what_the_fills_wait_for_reads_as_one_line_for_each_cause() {
     );
     assert_eq!(
         line(Some(HeldCause::Unit), None, None, false),
-        "fills: 4096 units held until the first Publish, behind a checkpoint unit that failed its check, since \
-         the load"
+        "fills: 4096 units held until the first Publish, as the load left something its restored units do not \
+         cover, since the load"
     );
     assert_eq!(
         line(

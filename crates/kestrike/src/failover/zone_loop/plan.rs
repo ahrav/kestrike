@@ -3936,9 +3936,7 @@ impl<'a> Zone<'a> {
                     // start enters the queue only with its volume's health known. A counted start the tick can free a
                     // place for keeps that host, start credit and in-flight unit from the later starts of the tick,
                     // so the start the freed place admits finds them next tick.
-                    let Ok((host, attach)) =
-                        self.choose(start.records, start.need, start.incumbent, &tally)
-                    else {
+                    let Ok((host, attach)) = chooses(&start, &tally, false, opened) else {
                         continue;
                     };
                     let Ok(credit) = bars(attach, &(shard, host, record.active), false, opened)
