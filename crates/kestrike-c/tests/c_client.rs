@@ -1593,6 +1593,8 @@ mod program {
     /// it, so a get behind a new fill states no `first_hit_us`; that
     /// takeover's owner holds nothing, and the get fails on the miss of the
     /// put that stands behind the change the start
+    /// saw. The status behind that fill names its four objects in
+    /// `fill_exact`: the fill was put from the change on that the start
     /// saw. Last, the first put's object is put again behind a change, and
     /// the stand-in's act `gets` makes its first get miss where its second
     /// reads it: the get fails, since an object put from the change on is
@@ -1770,7 +1772,7 @@ mod program {
             said(
                 "status",
                 format!(
-                    "ok {stored} get={emptied} miss=255.7:Failed {} session=105.9:1:{took}:2.4,106.9:0:{first}:3.2 peers={},{}",
+                    "ok {stored} fill_exact=1.7,2.7,3.7,4.7 get={emptied} miss=255.7:Failed {} session=105.9:1:{took}:2.4,106.9:0:{first}:3.2 peers={},{}",
                     puts(7),
                     sessionless(3, 4),
                     serving(1, 3, 1, 4, 2)
@@ -1803,6 +1805,349 @@ mod program {
                 format!("ok {stored} get={last} {kept},109.9:RefusedInvalid {owners}"),
             ),
         ];
+        replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// Which misses of the fill set the step `get` passes, and what the
+    /// fact `fill_exact` names, over the stand-in's scripted owner in one
+    /// `serve` of two peers, each reply written by hand. An object of the
+    /// fill set may end missing where a `fill` of this start published it
+    /// ahead of the latest change the start saw. The status names each
+    /// object of the latest fill whose miss the `get` refuses, and beside
+    /// them each that was put ahead of the put that shows the change under
+    /// that put's tenure, both owners read, whose miss the `get` passes and
+    /// the hosted check refuses.
+    ///
+    /// Behind a takeover the one fill stands ahead of the change: the cold
+    /// owner misses the whole set, the `get` passes, the status states no
+    /// `fill_exact`, and the hosted check under `takeover` passes. A `fill`
+    /// at the new owner is then named whole, and a `get` that misses the
+    /// second object fails, as the hosted check does with `check:get`; it
+    /// fails again behind a `fill` whose put of that object the owner
+    /// refuses.
+    /// Behind a second takeover that fill stands ahead of the latest change
+    /// again: the `get` and the check pass over the set's four misses, and
+    /// the fact is gone. A `get` of seed 8, which no step filled, fails
+    /// over the same cold owner. A `fill` whose fourth put the owner
+    /// refuses leaves that object as the fill ahead of it put it: the `get`
+    /// passes its miss, the status names the three that were published, and
+    /// the `get` fails once the second object misses. Behind a third
+    /// takeover a `fill` stands ahead of the `put` that shows the start the
+    /// change, its owner read under that put's tenure: the status names the
+    /// four, the second object's miss passes the `get`, and the hosted
+    /// check answers `check:get`. A `fill` whose first put the act `moved`
+    /// publishes between
+    /// two sessions keeps that object with no session read. Its miss fails
+    /// the `get` while the fill stands behind the latest change, and
+    /// passes, with the hosted check under `restart`, once a put under the
+    /// session behind it shows a change: the order of the steps decides
+    /// where an owner was not read. The status names the three objects
+    /// whose owner was read, under that put's tenure: the second
+    /// object's miss passes the `get` and fails the check. A `fill` behind
+    /// that put
+    /// is held exact whole. A whole `fill` of seed 8 is held as the first
+    /// seed's is: its second object's miss fails the `get`. Six further
+    /// seeds take a place each, by a
+    /// `fill` whose puts the owner refuses, eight in all: a
+    /// `get` of seed 9, which no step filled, fails, so does a `get` of
+    /// seed 10, whose fill published nothing, and seed 7 is held
+    /// exact as before. A ninth seed takes the place of seed 7, and from
+    /// then on the `get` of seed 7 and the `get` of seed 9 pass their
+    /// misses, as each did before the start kept its fills, while the
+    /// `get` of seed 10, which is kept, fails as before.
+    ///
+    /// The case rejects a `get` that passes each miss of the fill set once
+    /// the start saw a change, one that holds a fill set exact behind a
+    /// later change than its fill, one that passes a miss of a set it did
+    /// not fill, a fill that failed and forgets the fill ahead of it or
+    /// counts as none, a status that names a fill by its place among the
+    /// steps alone or by its owner alone, a `get` that refuses a miss of an
+    /// object put ahead of the put that shows the change, a fill that puts
+    /// an object again, a
+    /// table that keeps one seed or forgets none, and a fact `fill_exact`
+    /// out of the facts' order, in every status or in another form than
+    /// the hosted check reads.
+    #[test]
+    fn a_fill_object_may_miss_ahead_of_the_latest_change_the_start_saw_and_not_from_it_on() {
+        let scene = Scene::made();
+        let line = |step: &str| format!("{step} --seed 7 --limit-ms 1000");
+        let of = |step: &str, seed: u32| format!("{step} --seed {seed} --limit-ms 1000");
+        let put = |place: u8| format!("put --seed 7 --cycle 2 --place {place} --limit-ms 1000");
+        let read = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
+        let us = |count: usize| vec!["1000"; count].join(",");
+        let each = |count: u8, ending: &str| {
+            let stated = |place: u8| format!("{}.9:{ending}", 100 + place);
+            (0..count).map(stated).collect::<Vec<_>>().join(",")
+        };
+        let fill = filled(&scene.own);
+        let set: Vec<&str> = fill.split(',').collect();
+        // The fill set's walk with the objects of `missing` missed, by their numbers.
+        let walked = |missing: &[usize]| {
+            let read = |(at, whole): (usize, &&str)| {
+                if missing.contains(&(at + 1)) {
+                    format!("{}.7:Missing:-", at + 1)
+                } else {
+                    (*whole).to_owned()
+                }
+            };
+            set.iter()
+                .enumerate()
+                .map(read)
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+        let stored = "fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+        let named = "fill_exact=1.7,2.7,3.7,4.7";
+        let tally = set.iter().map(|read| format!("{read}:1"));
+        let tally = format!("concurrent=1/4;{}", tally.collect::<Vec<_>>().join(","));
+        let (was, took, moved) = (nonce(0, 1), nonce(1, 1), nonce(1, 2));
+        let first = format!("0:{was}:1.8");
+        let second = format!("1:{took}:2.2");
+        let third = format!("0:{was}:3.2");
+        let fourth = format!("1:{took}:4.2");
+        let puts = |count: u8| format!("put={}", each(count, "Published"));
+        let result = |reason: Option<&str>, hit: u32| {
+            let ok = reason.is_none();
+            let reason = reason.map_or("null".to_owned(), |code| format!("\"{code}\""));
+            format!(
+                "RESULT {{\"ok\": {ok}, \"open\": \"cold\", \"reason_code\": {reason}, \"format_version\": null, \"first_hit_ms\": {hit}, \"refill_s\": null}}"
+            )
+        };
+        let said = |line: &str, reply: String| (line.to_owned(), reply);
+        let published = |place: u8, attempts: u8| {
+            let reply = format!(
+                "ok put={}.9:Published us=1000 attempts={attempts}",
+                100 + place
+            );
+            (put(place), reply)
+        };
+        let whole = || said(&line("fill"), format!("ok {stored} us={}", us(4)));
+        // A fill of another seed, each of whose puts the owner refuses: the stand-in's owner holds 16 objects, and a fill that published nothing takes a place among the kept seeds as one that published does.
+        let other = |seed: u32| {
+            let stored = (1..=4).map(|number| format!("{number}.{seed}:Failed"));
+            let stored = stored.collect::<Vec<_>>().join(",");
+            let reply = format!("failed code=check:fill fill={stored} us={}", us(4));
+            said(&of("fill", seed), reply)
+        };
+        let got = |passed: bool, get: &str, count: usize| {
+            let code = if passed {
+                "ok"
+            } else {
+                "failed code=check:get"
+            };
+            said(&line("get"), format!("{code} get={get} us={}", us(count)))
+        };
+        let second_lost = || said("!gets:read,missing,read", String::new());
+        // The walks of the case, by the owner they are read at.
+        let cold = format!("{},100.9:Missing:-,{}", walked(&[1, 2, 3, 4]), read(1));
+        let lacking = format!("{},100.9:Missing:-,{}", walked(&[2]), read(1));
+        let again = format!(
+            "{},{},{}",
+            walked(&[1, 2, 3, 4]),
+            each(2, "Missing:-"),
+            read(2)
+        );
+        let unfilled = again.replace(".7:", ".8:");
+        let fourth_missed = format!("{},{},{}", walked(&[4]), each(2, "Missing:-"), read(2));
+        let both = format!("{},{},{}", walked(&[2, 4]), each(2, "Missing:-"), read(2));
+        let ahead = format!("{},{},{}", walked(&[2]), each(3, "Missing:-"), read(3));
+        let first_since = format!("{},{},{}", walked(&[1]), each(3, "Missing:-"), read(3));
+        let behind = |missing: usize| {
+            let (held, last) = (read(3), read(4));
+            format!(
+                "{},{},{held},{last}",
+                walked(&[missing]),
+                each(3, "Missing:-")
+            )
+        };
+        // The walk of `seed` at the owner of the five puts, which holds the objects of the seed's set whose numbers `read` holds and misses the others.
+        let walk_of = |seed: u32, held: &[u8]| {
+            let object = |(number, body): (u8, usize)| {
+                if held.contains(&number) {
+                    complete(&scene.own, number, seed, body)
+                } else {
+                    format!("{number}.{seed}:Missing:-")
+                }
+            };
+            let bodies = [8_192, 15_743, 200_000, 241_011];
+            let set = (1..).zip(bodies).map(object);
+            let set = set.collect::<Vec<_>>().join(",");
+            format!("{set},{},{},{}", each(3, "Missing:-"), read(3), read(4))
+        };
+        let failed = |seed: u32, held: &[u8]| {
+            let reply = format!(
+                "failed code=check:get get={} us={}",
+                walk_of(seed, held),
+                us(9)
+            );
+            said(&of("get", seed), reply)
+        };
+        let mut script = vec![
+            whole(),
+            published(0, 1),
+            said(&line("miss"), "ok miss=255.7:Missing us=1000".to_owned()),
+            said(
+                "concurrent-gets --seed 7 --threads 1 --gets 4 --limit-ms 1000",
+                format!("ok {tally} us="),
+            ),
+            said("!takeover", String::new()),
+            published(1, 2),
+            got(true, &cold, 6),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} first_hit_us=13000 get={cold} miss=255.7:Missing {} session=100.9:{first},101.9:{second} peers={},{}",
+                    puts(2),
+                    sessionless(1, 4),
+                    serving(1, 1, 1, 2, 2)
+                ),
+            ),
+            said("?--arm takeover", result(None, 13)),
+            whole(),
+            got(true, &format!("{fill},100.9:Missing:-,{}", read(1)), 6),
+            second_lost(),
+            got(false, &lacking, 6),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} {named} first_hit_us=13000 get={lacking} miss=255.7:Missing {} session=100.9:{first},101.9:{second} peers={},{}",
+                    puts(2),
+                    sessionless(1, 4),
+                    serving(1, 1, 1, 2, 2)
+                ),
+            ),
+            said("?--arm takeover", result(Some("check:get"), 13)),
+            said("!puts:published,failed,published", String::new()),
+            said(
+                &line("fill"),
+                format!(
+                    "failed code=check:fill fill=1.7:Published,2.7:Failed,3.7:Published,4.7:Published us={}",
+                    us(4)
+                ),
+            ),
+            second_lost(),
+            got(false, &lacking, 6),
+            whole(),
+            said("!takeover", String::new()),
+            published(2, 2),
+            got(true, &again, 7),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} first_hit_us=14000 get={again} miss=255.7:Missing {} session=101.9:{second},102.9:{third} peers={},{}",
+                    puts(3),
+                    serving(0, 2, 1, 3, 2),
+                    sessionless(1, 4)
+                ),
+            ),
+            said("?--arm takeover", result(None, 14)),
+            said(
+                &of("get", 8),
+                format!("failed code=check:get get={unfilled} us={}", us(7)),
+            ),
+            said("!puts:published,published,published,failed", String::new()),
+            said(
+                &line("fill"),
+                format!(
+                    "failed code=check:fill fill=1.7:Published,2.7:Published,3.7:Published,4.7:Failed us={}",
+                    us(4)
+                ),
+            ),
+            got(true, &fourth_missed, 7),
+            second_lost(),
+            got(false, &both, 7),
+            said(
+                "status",
+                format!(
+                    "ok {tally} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Failed fill_exact=1.7,2.7,3.7 first_hit_us=14000 get={both} miss=255.7:Missing {} session=101.9:{second},102.9:{third} peers={},{}",
+                    puts(3),
+                    serving(0, 2, 1, 3, 2),
+                    sessionless(1, 4)
+                ),
+            ),
+            said("!takeover puts:published", String::new()),
+            said(
+                &line("fill"),
+                format!(
+                    "failed code=check:fill fill=1.7:Unknown,2.7:Published,3.7:Published,4.7:Published us={}",
+                    us(4)
+                ),
+            ),
+            whole(),
+            published(3, 1),
+            second_lost(),
+            got(true, &ahead, 8),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} {named} first_hit_us=2000 get={ahead} miss=255.7:Missing {} session=102.9:{third},103.9:{fourth} peers={},{}",
+                    puts(4),
+                    sessionless(2, 4),
+                    serving(1, 2, 1, 4, 2)
+                ),
+            ),
+            said("?--arm takeover", result(Some("check:get"), 2)),
+            said("!moved", String::new()),
+            whole(),
+            said("!gets:missing,read", String::new()),
+            got(false, &first_since, 8),
+            published(4, 1),
+            said("!gets:missing,read", String::new()),
+            got(true, &behind(1), 9),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} fill_exact=2.7,3.7,4.7 first_hit_us=3000 get={} miss=255.7:Missing {} session=103.9:{fourth},104.9:1:{moved}:4.4 peers={},{}",
+                    behind(1),
+                    puts(5),
+                    sessionless(2, 4),
+                    serving(1, 3, 2, 4, 4)
+                ),
+            ),
+            said("?--arm restart", result(None, 3)),
+            second_lost(),
+            got(true, &behind(2), 9),
+            said(
+                "status",
+                format!(
+                    "ok {tally} {stored} fill_exact=2.7,3.7,4.7 first_hit_us=3000 get={} miss=255.7:Missing {} session=103.9:{fourth},104.9:1:{moved}:4.4 peers={},{}",
+                    behind(2),
+                    puts(5),
+                    sessionless(2, 4),
+                    serving(1, 3, 2, 4, 4)
+                ),
+            ),
+            said("?--arm restart", result(Some("check:get"), 3)),
+            whole(),
+            second_lost(),
+            got(false, &behind(2), 9),
+            said(
+                &of("fill", 8),
+                format!(
+                    "ok fill=1.8:Published,2.8:Published,3.8:Published,4.8:Published us={}",
+                    us(4)
+                ),
+            ),
+            second_lost(),
+            failed(8, &[1, 3, 4]),
+            said("!puts:failed", String::new()),
+        ];
+        script.extend([10, 11, 12, 13, 14, 15].map(other));
+        script.extend([
+            failed(9, &[]),
+            failed(10, &[]),
+            second_lost(),
+            got(false, &behind(2), 9),
+            other(16),
+            second_lost(),
+            got(true, &behind(2), 9),
+            said(
+                &of("get", 9),
+                format!("ok get={} us={}", walk_of(9, &[]), us(9)),
+            ),
+            failed(10, &[]),
+        ]);
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }

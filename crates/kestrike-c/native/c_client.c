@@ -130,6 +130,22 @@
  * or another tenure, each session read. Once the start saw such a change,
  * its `get` passes a miss of an object put ahead of the change, the fill set
  * among them, and of no object that a `put` published from the change on.
+ * An object of the fill set stands ahead of a change where a `fill` of this
+ * start published it ahead of the latest change the start saw; one that a
+ * `fill` put from that change on is held as a put's is, and one that no
+ * `fill` of this start published passes no miss. Where the start saw a
+ * change, the answer of `status` holds the fact `fill_exact` between `fill`
+ * and `first_hit_us` for the set of its latest `fill`: the names, in the
+ * set's order, as `fill_exact=1.7,3.7`, of each object whose miss the `get`
+ * refuses, and beside them of each that a `fill` put ahead of the put that
+ * shows the change under that put's tenure or a later one, both owners
+ * read. The `get` passes a miss of such an object, and the hosted program's
+ * `check requests` refuses a miss of each object that the fact names. A
+ * status with no such object holds no such fact and is the one it was
+ * before that fact. The case
+ * `a_fill_object_may_miss_ahead_of_the_latest_change_the_start_saw_and_not_from_it_on`
+ * holds a line for each of these, and the hosted program's text states the
+ * limits that are left.
  * Behind those facts stands the fact `peers`: the rows
  * kestrike_counters_peers gives, as the header gives them, a row for each
  * peer in the words' order once a turn of the polling thread has finished,
@@ -676,11 +692,12 @@ static int asked(char *line, uint64_t *value)
  * their byte order: each step's fact as its last run left it, a start's puts
  * in one fact, and the two facts an owner change is read from, `first_hit_us`
  * and `session`. A fact that would pass a frame is kept as `over`, and every
- * line that would hold it is answered by the frame's code.
+ * line that would hold it is answered by the frame's code. The fact
+ * `fill_exact` stands among them where the start states it (`exact`).
  */
-enum { CONCURRENT, FILLED, FIRST_HIT, GOT, MISSED, PUTS, SESSION, FACTS };
+enum { CONCURRENT, FILLED, FILL_EXACT, FIRST_HIT, GOT, MISSED, PUTS, SESSION, FACTS };
 static const char *const FACT[FACTS] = {
-	"concurrent", "fill", "first_hit_us", "get", "miss", "put", "session",
+	"concurrent", "fill", "fill_exact", "first_hit_us", "get", "miss", "put", "session",
 };
 static struct line facts[FACTS];
 /*
@@ -723,6 +740,27 @@ static struct {
 static unsigned lasts;
 static int changed = -1, met;
 static uint64_t met_us;
+
+/*
+ * The fill sets the start keeps, FILLS seeds at the most, the seed of the
+ * latest `fill` step last. For each object of a seed's set, in the set's
+ * order: under `put`, that a `fill` of this start published it; what
+ * `changed` held at the latest such put; and the owner that put was read
+ * under. `fell` says that a seed fell out of the table: from then on the
+ * start cannot tell a seed it never filled from one that fell out. Memory
+ * bounds the table alone, since a status states no more than the last
+ * seed's names.
+ */
+enum { FILLS = 8 };
+static struct fill {
+	uint32_t seed;
+	struct {
+		int put, seen;
+		struct publisher by;
+	} object[4];
+} fills[FILLS];
+static unsigned seeds;
+static int fell;
 
 /*
  * Whether the two rows hold one session: the same count of activating READYs
@@ -769,6 +807,25 @@ static struct publisher published_by(const struct ended *ended, const struct row
 }
 
 /*
+ * One attempt of a put of `object` through `settled`: its ending, and in `by`
+ * the owner that published it where it ended published, the rows read ahead
+ * of the submit of the request that published and behind its completion.
+ */
+static struct ended put_once(kestrike_handle_token handle, struct object object,
+			     uint64_t deadline_us, struct publisher *by)
+{
+	struct rows ahead, behind;
+	struct ended ended;
+
+	settled(handle, object, 1, deadline_us, &ended, &ahead);
+	if (ended.outcome == KESTRIKE_OUTCOME_PUBLISHED) {
+		rowed(handle, &behind);
+		*by = published_by(&ended, &ahead, &behind);
+	}
+	return ended;
+}
+
+/*
  * The step `put`: puts `object` through `settled`, and rests REST_US and
  * puts it again, the same key, version and bytes, behind each attempt that
  * ended otherwise than published, stopped or contained and behind each
@@ -811,7 +868,6 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 			      uint64_t deadline_us, struct publisher *by, uint32_t *attempts,
 			      int *refused)
 {
-	struct rows ahead, behind;
 	/* The latest attempt that ended published, under a session that was not read. */
 	struct ended ended, published = { 0 };
 
@@ -819,10 +875,8 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 	*refused = -1;
 	for (;;) {
 		*attempts += *attempts < UINT32_MAX;
-		settled(handle, object, 1, deadline_us, &ended, &ahead);
+		ended = put_once(handle, object, deadline_us, by);
 		if (ended.outcome == KESTRIKE_OUTCOME_PUBLISHED) {
-			rowed(handle, &behind);
-			*by = published_by(&ended, &ahead, &behind);
 			if (by->session_read)
 				return ended;
 			published = ended;
@@ -834,6 +888,115 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
 		    !again(handle, deadline_us, REST_US))
 			return published.outcome == KESTRIKE_OUTCOME_PUBLISHED ? published : ended;
 	}
+}
+
+/*
+ * Why the start names an object of a fill set in `fill_exact` behind the
+ * owner change it saw (`held`): a `fill` of this start put the object from
+ * the latest change it saw on; a `fill` put it ahead of that change, and
+ * both the object's owner and the last published put's were read, the
+ * object's tenure at or above that put's; or no `fill` of this start
+ * published it. MAY_MISS is none of the three. The step `get` refuses a miss
+ * on the first and on the third and passes one on the second (`missable`);
+ * the hosted program's check refuses a miss of each object that the status
+ * names.
+ */
+enum { MAY_MISS, HELD_SINCE, HELD_TENURE, HELD_UNPUBLISHED };
+
+/*
+ * The ground on which the status names the object at `place` of the fill
+ * set of `seed` behind the owner change the start saw, or MAY_MISS.
+ * The start names no object that a `fill` of this
+ * start published ahead of the latest change it saw, unless both
+ * the object's owner and the last published put's were read and the object's
+ * tenure stands at or above that put's, generation first and then epoch:
+ * such an object was put to the owner that holds the shard now, whatever the
+ * order of the steps. An owner that was not read decides nothing, and the
+ * order of the steps then does. A seed that is not in the table is read by
+ * `fell`: while no seed fell out, this start never filled it;
+ * once one fell out, each object of such a seed may miss,
+ * as each fill object did before the start kept its fills.
+ */
+static int held(uint32_t seed, unsigned place)
+{
+	const struct publisher *own, *put;
+	unsigned at;
+
+	for (at = 0; at < seeds && fills[at].seed != seed; at++)
+		;
+	if (at == seeds)
+		return fell ? MAY_MISS : HELD_UNPUBLISHED;
+	if (!fills[at].object[place].put)
+		return HELD_UNPUBLISHED;
+	if (fills[at].object[place].seen == changed)
+		return HELD_SINCE;
+	/* A change was seen since that put, so a put was kept. */
+	own = &fills[at].object[place].by;
+	put = &last[lasts - 1].by;
+	if (own->session_read && put->session_read &&
+	    (own->generation > put->generation ||
+	     (own->generation == put->generation && own->epoch >= put->epoch)))
+		return HELD_TENURE;
+	return MAY_MISS;
+}
+
+/*
+ * States the fact `fill_exact`: the names of the objects of the latest `fill`
+ * step's set for which `held` gives a ground behind the owner change the
+ * start saw, in the set's order. A start that saw no change, and one with
+ * no ground for an object of its latest fill set, states no such fact, so
+ * its status is the
+ * one it stated before the fact was.
+ */
+static void exact(void)
+{
+	struct line *fact = &facts[FILL_EXACT];
+	struct object object;
+	unsigned at;
+
+	*fact = (struct line){ 0 };
+	for (at = 0; seeds > 0 && changed >= 0 && at < 4; at++) {
+		object = filled(fills[seeds - 1].seed, at);
+		if (held(fills[seeds - 1].seed, at) != MAY_MISS)
+			add(fact, "%s%u.%" PRIu32, fact->length > 0 ? "," : "", object.number,
+			    object.generation);
+	}
+	if (fact->length > 0)
+		kept |= 1u << FILL_EXACT;
+	else
+		kept &= ~(1u << FILL_EXACT);
+}
+
+/*
+ * Keeps a `fill` step of `seed`: `took` holds the owner of each object of the
+ * seed's fill set whose bit `published` holds, which that step's put
+ * published; an object whose put did not publish stays as an earlier `fill`
+ * of the seed left it. The seed takes the last place of the table, and where
+ * that makes a seed more than FILLS the one filled least lately falls out.
+ */
+static void refilled(uint32_t seed, const struct publisher *took, unsigned published)
+{
+	struct fill fill = { .seed = seed };
+	unsigned at;
+
+	for (at = 0; at < seeds && fills[at].seed != seed; at++)
+		;
+	if (at < seeds) {
+		fill = fills[at];
+	} else if (seeds == FILLS) {
+		fell = 1;
+		at = 0;
+	}
+	if (at < seeds)
+		memmove(&fills[at], &fills[at + 1], (--seeds - at) * sizeof fills[0]);
+	for (at = 0; at < 4; at++)
+		if (published >> at & 1) {
+			fill.object[at].put = 1;
+			fill.object[at].seen = changed;
+			fill.object[at].by = took[at];
+		}
+	fills[seeds++] = fill;
+	exact();
 }
 
 /*
@@ -887,24 +1050,38 @@ static void keep(struct object object, const struct publisher *by, uint64_t took
 		add(&facts[SESSION], ":%" PRIu64 ".%" PRIu32, owner->generation, owner->epoch);
 	}
 	kept |= 1u << SESSION;
+	exact();
 }
 
 /*
- * Whether a get at `place` of the step `get`'s walk, the fill set and then
- * the published objects, may end missing: the start saw an owner change, and
- * the place is the fill set's, or a published object's that was put at no
+ * Whether a get at `place` of the step `get`'s walk, the fill set of `seed`
+ * and then the published objects, may end missing: the start saw an owner
+ * change, and the place is one of the fill set's for which `held` gives
+ * none of the grounds that the comparison names, or a
+ * published object's that was put at no
  * place from that change on. A cold owner misses what an earlier tenure held
  * alone: an object put from the change on, also one that was put ahead of it
  * as well, is one it holds, so its get returns the bytes at each place the
- * object stands.
+ * object stands. The comparison names HELD_SINCE and HELD_UNPUBLISHED. It
+ * does not name HELD_TENURE: the hosted program's text grants the miss of an
+ * object that was put ahead of the put that shows the change, so the step
+ * passes it, and the status names the object all the same. A ground that is
+ * taken out of the comparison passes its miss as before the start kept its
+ * fills, and one that is put into it refuses its miss; neither changes what
+ * the status names.
  */
-static int missable(unsigned place)
+static int missable(unsigned place, uint32_t seed)
 {
 	const struct object *put;
 	unsigned later;
+	int ground;
 
-	if (changed < 0 || place < 4)
-		return changed >= 0;
+	if (changed < 0)
+		return 0;
+	if (place < 4) {
+		ground = held(seed, place);
+		return ground != HELD_SINCE && ground != HELD_UNPUBLISHED;
+	}
 	put = &published[place - 4];
 	for (later = (unsigned)changed; later < publishes; later++)
 		if (published[later].number == put->number &&
@@ -942,15 +1119,15 @@ static void noted(struct object object, const struct ended *ended, int digest,
 }
 
 /*
- * Runs one request of `object` for `step`, a put for the fill and else a get,
- * and notes its fact and its time in `text` and `us`.
+ * Runs one get of `object` for `step`, and notes its fact and its time in
+ * `text` and `us`, the fact with its digest for the step `get`.
  */
 static struct ended ran(kestrike_handle_token handle, struct object object, int step,
 			uint64_t deadline_us, struct line *text, struct line *us)
 {
 	struct ended ended;
 
-	settled(handle, object, step == FILL_SET, deadline_us, &ended, NULL);
+	settled(handle, object, 0, deadline_us, &ended, NULL);
 	noted(object, &ended, step == GET_ALL, text, us);
 	return ended;
 }
@@ -1159,18 +1336,30 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 	int step = asked(line, value), passed = 1, refused;
 	uint32_t seed = (uint32_t)value[SEED], attempts;
 	struct object object = { ABSENT, seed, 0 };
-	struct publisher by;
+	struct publisher by, took[4] = { 0 };
 	struct ended ended;
-	unsigned at;
+	unsigned at, took_of = 0;
 
 	memset(reply, 0, sizeof *reply);
 	deadline_us = step < 0 ? 0 : deadline(handle, value[LIMIT_MS]);
 	if (step < 0) {
 		add(reply, "failed code=check:words");
 	} else if (step == FILL_SET) {
-		for (at = 0; at < 4; at++)
-			passed &= ran(handle, filled(seed, at), step, deadline_us, &text, &us).outcome ==
-				  KESTRIKE_OUTCOME_PUBLISHED;
+		/*
+		 * One attempt for each object, as before the start read a
+		 * fill's owners: an object that published under a session that
+		 * was not read is not put again.
+		 */
+		for (at = 0; at < 4; at++) {
+			object = filled(seed, at);
+			ended = put_once(handle, object, deadline_us, &took[at]);
+			noted(object, &ended, 0, &text, &us);
+			if (ended.outcome == KESTRIKE_OUTCOME_PUBLISHED)
+				took_of |= 1u << at;
+			else
+				passed = 0;
+		}
+		refilled(seed, took, took_of);
 		answered(reply, passed, FILLED, &text, &us);
 	} else if (step == PUT_ONE &&
 		   (facts[PUTS].over || publishes == sizeof published / sizeof *published)) {
@@ -1205,7 +1394,7 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			object = at < 4 ? filled(seed, at) : published[at - 4];
 			ended = ran(handle, object, step, deadline_us, &text, &us);
 			passed &= ended.exact ||
-				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at));
+				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at, seed));
 			/*
 			 * The time to the first hit behind an owner change: from the
 			 * `put` that met the change to the end of this step's first
