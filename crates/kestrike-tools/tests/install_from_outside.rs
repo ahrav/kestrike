@@ -2,25 +2,32 @@
 //! `native/install.sh record` of `crates/spdk-sys` over stand-in installs and judge what the scripts
 //! print, write and exit with.
 //!
-//! Every fixture is made by the case. A stand-in install holds made headers, the ones that
-//! `native/bindings.h` names, each empty but `rte_build_config.h`, which names the install's prefix
-//! on the line the installed header names it on. For `record` it also holds two archives of one
-//! compiled object, its metadata, its build inputs and its build record. The build inputs are the
-//! rows of the command block under "Prerequisite install" in the crate's `src/lib.rs`. The build
-//! record is the `Source` line of the two commits that the same file names as the pinned install,
-//! and what the copy's `measure` prints for the install. The install record is one the case writes
-//! in the generator's form, with no lineage. Every digest a case expects is one the digest script
-//! prints in its call without `--prefixes`, for headers whose bytes the case wrote, so no case
-//! states a digest of its own.
+//! Every fixture is made by the case. A stand-in install holds made headers. Each header that
+//! `native/bindings.h` includes is empty, but where a case writes bytes into one and says so.
+//! Beside them stand `rte_config.h`, which is one line that pulls in `rte_build_config.h`, and
+//! `rte_build_config.h`, which holds the machine, one define that a case changes and the install's
+//! prefix on the line the installed header names it on. An install for `record` also holds
+//! `spdk/config.h` of one setting, two archives of one compiled object, its metadata, its build
+//! inputs and its build record. The build inputs are the rows of the command block under
+//! "Prerequisite install" in the crate's `src/lib.rs`. The build record is the `Source` line of
+//! the two commits that the same file names as the pinned install, and what the copy's `measure`
+//! prints for the install. The install record is one the case writes in the generator's form, with
+//! no lineage. Every digest a case expects is one the digest script prints in its call without
+//! `--prefixes`, for headers whose bytes the case wrote, so no case states a digest of its own.
 //!
 //! `record` writes the install record it selects. The cases that start it therefore run a copy of
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
 //! copy's launcher starts the tools binary that Cargo built for this test, and a stand-in
 //! `pkg-config` answers `record`'s queries from files of the install it is asked about. Both are
 //! written through the tests' `stand_in`, since a file the test process wrote can be busy at its
-//! start. The cases start `bash`, `cp`, `cc` and `ar` through the tests' shared runner,
-//! `restart::bounded`, which ends a program's process group at `rust_lane::LIMIT` and bounds the
-//! bytes it keeps of the two streams. The digest script takes a `cc` that is GCC.
+//! start; that writer starts `/bin/sh` itself and waits for it under a limit of its own.
+//!
+//! The cases start every other program, `bash`, `cp`, `cc`, `ar`, `uname` and `timeout`, through
+//! the tests' shared runner, `restart::bounded`, which ends a program's process group at
+//! `rust_lane::LIMIT` and bounds the bytes it keeps of the two streams. Each starts with `TMPDIR` on
+//! a directory of the case and with `BASH_ENV` unset. `install.sh` runs under `timeout` and
+//! `setpriv`, which end it by `SIGTERM` ahead of the runner's limit and where the test process
+//! goes, so that the script's own trap ends its job. The digest script takes a `cc` that is GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
