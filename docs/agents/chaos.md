@@ -626,8 +626,9 @@ claim. [The pre-push checks](ci.md#pre-push-checks) state what a push that chang
 path under `chaos/` must pass: the contract check compared with the pushed ref's base,
 and the receipt replay. The
 validator's messages for `run-without-receipts` and `row-changed-after-run` say to remove
-or retire a run only with the owner, which means behind the decision record below. The validator enforces no approval, and it cannot
-see a run whose evidence and receipts were removed together. So a retirement rests on that record alone.
+or retire a run only with the owner. The validator does not check approval and cannot
+see a run whose evidence and receipts were removed together. The decision record below
+does not transfer authority over stored evidence.
 
 1. Before the commit that makes receipts stale, the session pushes a stop note under
    `chaos/loop/stops/`, from a tip that passes the contract check. The note names the
