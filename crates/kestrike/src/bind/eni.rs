@@ -2423,8 +2423,7 @@ impl Host {
                 continue;
             }
             // A route of the device holds the members of the attributes release replays and no other:
-            // an encapsulation, next hops, a nexthop object and metrics, whose lock the tool prints
-            // in no member, each refuse.
+            // an encapsulation, next hops and a nexthop object each refuse.
             if !route.holds_only(&REPLAYED) {
                 return Err(EniError::Unverifiable("routes"));
             }
