@@ -277,8 +277,8 @@ pub struct Driver<'m, D> {
     invalidates: Invalidates,
     /// Each endpoint's stops of the offers' pass under way: behind a get or a put its engine refused for room, the pass offers that engine no later request it could not admit for want of that room, until a lift.
     stops: Stops,
-    /// What the engines turned down: the gets, the puts and the invalidates an engine refused at admission, each once a cause, and the puts' waits for a source slot, which [`Counters`] gives in `refusals`, `put_refusals`, `invalidate_refusals` and `put_source_waits`.
-    turned_down: TurnedDown,
+    /// The gets an engine refused at admission, a get once a cause, which [`Counters::refusals`] gives.
+    refusals: AdmissionRefusals,
     /// The place of one boot nonce for each client, in endpoint order, which a rekey draws into ahead of its checks. The build allocates it, from its own draws, and charges it, so a rekey allocates nothing. What it holds means nothing outside a rekey's call.
     nonces: Box<[[u8; 16]]>,
     /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
@@ -292,6 +292,8 @@ pub struct Driver<'m, D> {
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
+    /// The puts and the invalidates an engine refused at admission, each once a cause, and the puts' waits for a source slot, which [`Counters`] gives in `put_refusals`, `invalidate_refusals` and `put_source_waits`, with the word of those counts and of `refusals`. THE PLACE STANDS OFF THE DRIVER'S OWN MEMORY: the build allocates it and charges it, and [`turn`](Self::turn) reads and writes it only where it counts an operation, so the driver's other members stand where they stood without the counts. The asking of the word and the snapshot read it as well.
+    turned_down: Box<TurnedDown>,
 }
 
 #[derive(Default)]
@@ -317,7 +319,7 @@ impl Served {
 }
 
 impl<'m, D: Datagrams<'m>> Driver<'m, D> {
-    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, the set of the entries its step reads, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots, its stops of a turn's offers and the place of its drawn boot nonce. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
+    /// The bytes [`new`](Self::new) charges for the driver's own records, in one debit ahead of its clients' request tables and of what each client charges itself: the table of `entries` operations, the set of its occupied entries, the set of the entries its step reads, each endpoint's places of its gets over `request_slots` request slots, each entry's place in the waiting queue, the index of sent pending invalidates, the hub with its one receive batch, the least batch of `clients`, and what the driver holds of each endpoint: its client, its row of the router over `slots` slots, its stops of a turn's offers and the place of its drawn boot nonce, and the place of the counts of the puts and the invalidates an engine turned down. The hub and the clients are sized by the transport's type `D`. The function takes no transport and builds nothing, so a caller sums the driver's charge ahead of any allocation. A sum of the terms past `usize` reads `usize::MAX`.
     pub fn charge(
         clients: &[ClientConfig],
         entries: u32,
@@ -336,6 +338,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             .saturating_add(Router::bytes(slots, endpoints))
             .saturating_add(Stops::bytes(endpoints))
             .saturating_add(endpoints.saturating_mul(size_of::<[u8; 16]>()))
+            .saturating_add(size_of::<TurnedDown>())
     }
 
     /// Builds the hub over `transport`, one engine client for each of `config.clients` over its port of the hub, each with a request table built from `memory.endpoint` and a boot nonce filled by `nonce`, and a table of `config.entries` operations, charging all of it to `budget`. `nonce` is called once for each client, in endpoint order. Each nonce it fills must differ from that of every earlier client of this principal the owner has seen, and from the other clients' of this driver; a fill of fixed values serves a simulation whose owners start with them.
@@ -455,7 +458,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             waiting: VecDeque::with_capacity(entries),
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
-            turned_down: TurnedDown::default(),
+            refusals: AdmissionRefusals::default(),
             nonces: drawn.into(),
             #[cfg(test)]
             deferral_reads: 0,
@@ -466,6 +469,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             late_results: 0,
             failed_polls: 0,
             last_failure: None,
+            turned_down: Box::default(),
         })
     }
 
@@ -653,10 +657,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             && let Some(at) = self.served.next()
             && let Some((_, operation)) = self.operations.slot_mut(at)
         {
-            operation.supply_ahead(
-                &mut self.clients[operation.endpoint()],
-                &mut self.turned_down,
-            );
+            operation.supply_ahead(&mut self.clients[operation.endpoint()]);
         }
         let mut walk = Walk::default();
         while let Some(at) = self.read(&self.stepped, &mut walk) {
@@ -679,12 +680,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
-            let (dropped, shown) = operation.advance(
-                &mut self.clients[endpoint],
-                turn,
-                &mut self.gets,
-                &mut self.turned_down,
-            );
+            let (dropped, shown) =
+                operation.advance(&mut self.clients[endpoint], turn, &mut self.gets);
             self.late_results += u64::from(dropped);
             let unheard = operation.unheard(turn);
             if let Some(admitted_us) = unheard {
@@ -696,8 +693,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     self.questions += u64::from(self.clients[endpoint].who_holds());
                 }
             }
-            // A put whose next fragment waits for a source slot arms the interval of its endpoint's client.
+            // A put whose next fragment waits for a source slot arms the interval of its endpoint's client, and its first such wait is counted.
             if operation.starved() {
+                operation.count_wait(&mut self.turned_down);
                 let interval_us = self.clients[endpoint].capacity_interval_us();
                 armed_us = armed_us.into_iter().chain([interval_us]).min();
                 self.served.note(at);
@@ -813,9 +811,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                     break true;
                                 }
                                 let turn = router.turn(endpoint, now_us);
-                                let (client, counted) =
-                                    (&mut clients[endpoint], &mut self.turned_down);
-                                match operation.offer(client, self.limits, turn, counted) {
+                                let (client, gets, counted) = (
+                                    &mut clients[endpoint],
+                                    &mut self.refusals,
+                                    &mut *self.turned_down,
+                                );
+                                match operation.offer(client, self.limits, turn, gets, counted) {
                                     Offered::Admitted => {
                                         joined(&mut self.invalidates, at, operation);
                                         if let Some(request) = operation.get() {
@@ -885,12 +886,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 };
                 let endpoint = operation.endpoint();
                 let turn = self.router.turn(endpoint, now_us);
-                let settled = operation.settle(
-                    &mut self.clients[endpoint],
-                    turn,
-                    &mut self.gets,
-                    &mut self.turned_down,
-                );
+                let settled = operation.settle(&mut self.clients[endpoint], turn, &mut self.gets);
                 // `settle` can end a resting get or put; selecting its entry lets a later step retire its request.
                 if !operation.pending() {
                     self.stepped.set(at);
@@ -1036,7 +1032,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             fetch: (clients.map(Client::fetch_report))
                 .reduce(summed)
                 .unwrap_or_default(),
-            refusals: self.turned_down.gets,
+            refusals: self.refusals,
             entries_in_use: self.operations.live(),
             late_results: self.late_results,
             failed_polls: self.failed_polls,

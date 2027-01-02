@@ -60,7 +60,7 @@ The marks behind "once for a cause" are bits of one byte of the operation,
 one bit for each cause of the operation's kind, and one more for a put's
 wait. An operation is of one kind for its life, so the three kinds share
 the byte. The byte stood in the preallocated entry before this change, so
-an entry keeps its size, the build's charge stands and no turn allocates.
+an entry keeps its size and no turn allocates.
 
 One operation can be refused for one cause at two endpoints of its slot,
 and it still counts once, at the first endpoint that refuses it for that
@@ -104,6 +104,22 @@ counters. A reader finds the values it would find if every turn wrote
 them. Weighed against it: the three among the counters that every turn
 writes, which is less code and makes the turn's report longer by eight
 counts in every turn; the turn was measured slower with it.
+
+## Where the counts stand
+
+The gets that an engine refused stand in the driver, where they stood
+before this change. The counts of the puts and the invalidates, the puts'
+waits and the word of all four stand in a place of their own off the
+driver's memory. The driver's build allocates that place once and adds
+its size to the charge that `Driver::charge` states, so the driver's
+charge is larger by that size, and `Driver::turn` reads and writes the
+place only where it counts an operation. A put's wait is counted from the
+put's own mark, behind the step or the offer whose supply the engine
+refused, so the loop that steps the operations is handed no count.
+Weighed against it: the counts as members of the driver, handed to each
+operation's step, which is less code and leaves the build's charge as it
+was; the hosted runtime's polling turn beside waiting requests was
+measured slower with it.
 
 ## Not shown
 
