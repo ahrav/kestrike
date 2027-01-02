@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::{MANAGER, asking, replied};
+use super::{MANAGER, SHOW, asking, replied};
 use crate::fixture::Scratch;
 use crate::state::tests::spawned;
 
@@ -33,7 +33,7 @@ fn script(scratch: &Scratch, name: &str, text: &str) -> PathBuf {
 /// no `PATH` is searched for it, and gives it the words that print the unit's four properties in one reply.
 #[test]
 fn the_manager_s_command_is_systemctl_by_its_absolute_path_with_the_unit_s_four_properties() {
-    let command = asking(MANAGER);
+    let command = asking(MANAGER, &SHOW);
     assert_eq!(command.get_program(), "/usr/bin/systemctl");
     let words: Vec<&OsStr> = command.get_args().collect();
     let show = [
@@ -58,7 +58,7 @@ fn child() {
     let Ok(script) = std::env::var(SCRIPT) else {
         return;
     };
-    let ended = spawned(&mut asking(&script));
+    let ended = spawned(&mut asking(&script, &SHOW));
     println!("\nreply: {:?}", replied(&script, ended));
 }
 
@@ -102,7 +102,7 @@ fn a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_ca
     let absent = scratch.path().join("absent");
     let asked = |program: &Path| {
         let program = program.to_str().unwrap();
-        replied(program, spawned(&mut asking(program)))
+        replied(program, spawned(&mut asking(program, &SHOW)))
     };
     let cause = |program: &Path, cause: &str| Err(format!("{}{cause}", program.display()));
     assert_eq!(
@@ -142,6 +142,6 @@ fn the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_al
     let (body, _) = rest.split_once("\n}\n").expect("manager's body ends");
     // The statement is compared in two parts: a case of `state::tests` counts, by their text, the calls by
     // which a test source of this crate starts a command, and this file starts none by that name.
-    let call = body.strip_prefix("    replied(MANAGER, asking(MANAGER).");
+    let call = body.strip_prefix("    replied(MANAGER, asking(MANAGER, &SHOW).");
     assert_eq!(call, Some("output())"), "{body}");
 }

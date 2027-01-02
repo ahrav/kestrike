@@ -633,6 +633,7 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "listed_disks::child",
         "undecoded_lookups::child",
         "running_file::child",
+        "replace::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1421,7 +1422,14 @@ mod init {
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
         kestrike-reconciler report --config <file> <report file>\n       \
-        kestrike-reconciler running-file [--kept <file>]...\n";
+        kestrike-reconciler running-file [--kept <file>]...\n       \
+        kestrike-reconciler replace upgrade --attempt <directory> --lock <hold file> --build <file> \
+        --sha256 <digest> --unit <file> --outgoing <digest> --ruled-out <none | digest --by <entry>> \
+        [--no-hold-stands <digest>] [--until verdict]\n       \
+        kestrike-reconciler replace way-back --former <file> [--differs <field>]... and the words of \
+        `replace upgrade`\n       \
+        kestrike-reconciler replace resume --attempt <directory> --lock <hold file> \
+        --ruled-out <none | digest --by <entry>> [--no-hold-stands <digest>]\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1796,20 +1804,10 @@ mod format_set {
         assert!(output.stdout.is_empty());
         assert_eq!(
             stderr(&output),
-            "kestrike-reconciler: `format-set` takes no argument\n\
-             usage: kestrike-reconciler init --config <file>\n       \
-             kestrike-reconciler run --config <file>\n       \
-             kestrike-reconciler verdict --config <file>\n       \
-             kestrike-reconciler marks <file>\n       \
-             kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 \
-             <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
-             kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> \
-             --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-             [--lost <host>]... [--uncompared]\n       \
-             kestrike-reconciler format-set\n       \
-             kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-             kestrike-reconciler report --config <file> <report file>\n       \
-             kestrike-reconciler running-file [--kept <file>]...\n"
+            format!(
+                "kestrike-reconciler: `format-set` takes no argument\n{}",
+                super::init::USAGE
+            )
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2263,20 +2261,8 @@ mod check {
         let usage = "kestrike-reconciler: expected `--config <file> --candidate <file>` and then optional \
                      `--prior <file> --prior-sha256 <digest>`, `--retire <host>` for each host the edit \
                      retires, `--lost <host>` beside it for each such host that the compared directory does \
-                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n\
-                     usage: kestrike-reconciler init --config <file>\n       \
-                     kestrike-reconciler run --config <file>\n       \
-                     kestrike-reconciler verdict --config <file>\n       \
-                     kestrike-reconciler marks <file>\n       \
-                     kestrike-reconciler check --config <file> --candidate <file> [--prior <file> \
-                     --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock \
-                     <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... \
-                     [--lost <host>]... [--uncompared]\n       \
-                     kestrike-reconciler format-set\n       \
-                     kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-                     kestrike-reconciler report --config <file> <report file>\n       \
-                     kestrike-reconciler running-file [--kept <file>]...\n";
+                     not list `draining`, and `--uncompared`, which excludes `--prior` after check\n";
+        let usage = usage.to_owned() + super::init::USAGE;
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -7280,3 +7266,6 @@ mod undecoded_lookups;
 
 #[path = "service/running_file.rs"]
 mod running_file;
+
+#[path = "service/replace.rs"]
+mod replace;

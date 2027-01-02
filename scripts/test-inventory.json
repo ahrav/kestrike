@@ -11425,6 +11425,7 @@
       "required": {
         "kestrike_reconciler": {
           "modules": [
+            "attempt::tests",
             "cli::tests",
             "config::tests",
             "file::tests",
@@ -11432,6 +11433,7 @@
             "host_report::tests",
             "install::tests",
             "part::tests",
+            "replace::tests",
             "running_file::tests",
             "sources::tests",
             "state::tests",
@@ -11454,7 +11456,11 @@
             "running_file::tests::the_manager_s_command_is_systemctl_by_its_absolute_path_with_the_unit_s_four_properties",
             "running_file::tests::the_manager_s_program_gets_an_empty_environment_and_no_standard_input",
             "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
-            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone"
+            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
+            "attempt::tests::each_pair_of_a_recorded_line_and_a_read_state_has_the_row_of_the_written_table",
+            "attempt::tests::no_row_starts_or_installs_a_build_that_was_ruled_out",
+            "replace::tests::a_resume_from_each_cut_ends_with_the_right_pair_running_or_changes_nothing_and_names_the_owner",
+            "replace::tests::a_line_that_is_not_written_ends_the_order_ahead_of_its_act_and_a_torn_one_lets_nothing_act"
           ]
         },
         "service": {
@@ -11462,6 +11468,7 @@
             "format_set",
             "init",
             "long_ticks",
+            "replace",
             "running_file",
             "runs",
             "unjudged_volumes",
@@ -11516,7 +11523,9 @@
             "running_file::the_word_ends_0_with_its_lines_and_1_where_standard_output_refuses_them",
             "running_file::a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output",
             "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
-            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file"
+            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
+            "replace::an_upgrade_and_its_way_back_run_over_real_files_with_the_verdict_s_text_in_private_captures",
+            "replace::an_order_killed_in_its_stop_goes_on_behind_it_and_holds_the_lock_until_it_ends"
           ]
         }
       }

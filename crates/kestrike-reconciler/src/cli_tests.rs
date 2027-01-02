@@ -1,8 +1,11 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde_json::Value;
 
 use super::{Command, EXIT_CONFIG, EXIT_STATE, EXIT_WITHDRAWN, parse};
+use crate::attempt::Ruling;
+use crate::replace::{Begin, Order};
 
 const UNIT: &str = include_str!("../kestrike-reconciler.service");
 const CATALOG: &str = include_str!("../../kestrike/src/failover/report/alarms.json");
@@ -359,4 +362,197 @@ fn running_file_keeps_each_kept_path_in_the_command_line_s_order() {
         "/kept/b",
     ];
     assert_eq!(parsed(&three), command(&["/kept/c", "/kept/a", "/kept/b"]));
+}
+
+const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const C: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+/// The words of a `replace` that names `kind` and then `flags`, a flag and its value in one text each.
+fn replaced(kind: &str, flags: &[&str]) -> Option<Order> {
+    let words = flags.iter().flat_map(|flag| flag.splitn(2, ' '));
+    let args = ["replace", kind].into_iter().chain(words);
+    match parse(&args.map(str::to_owned).collect::<Vec<_>>()) {
+        Ok(Command::Replace(order)) => Some(order),
+        Ok(other) => panic!("{other:?}"),
+        Err(refused) => {
+            let expected = "expected `upgrade`, `way-back` or `resume` after replace";
+            assert!(refused.starts_with(expected), "{refused}");
+            None
+        }
+    }
+}
+
+/// `replace` takes its flags in any order and gives each to the order under its own name. `--differs` stands any
+/// number of times on the way back.
+#[test]
+fn replace_gives_each_flag_to_the_order_in_any_order() {
+    let (sha256, outgoing) = (format!("--sha256 {A}"), format!("--outgoing {B}"));
+    let (ruled_out, no_hold) = (format!("--ruled-out {B}"), format!("--no-hold-stands {C}"));
+    let mut flags = vec![
+        "--attempt /kept/a1",
+        "--lock /kept/holds",
+        "--build /new/build",
+        &sha256,
+        "--unit /new/unit",
+        &outgoing,
+        &ruled_out,
+        "--by entry 7 of zone 1",
+        &no_hold,
+    ];
+    let begin = Begin {
+        build: PathBuf::from("/new/build"),
+        sha256: A.to_owned(),
+        unit: PathBuf::from("/new/unit"),
+        outgoing: B.to_owned(),
+        former: None,
+        differs: BTreeSet::new(),
+        tries: false,
+    };
+    let ruling = Ruling {
+        sha256: B.to_owned(),
+        by: "entry 7 of zone 1".to_owned(),
+    };
+    let mut expected = Order {
+        attempt: PathBuf::from("/kept/a1"),
+        lock: PathBuf::from("/kept/holds"),
+        ruled_out: Some(ruling),
+        no_hold: Some(C.to_owned()),
+        begin: Some(begin),
+    };
+    assert_eq!(replaced("upgrade", &flags), Some(expected.clone()));
+    flags.reverse();
+    assert_eq!(replaced("upgrade", &flags), Some(expected.clone()));
+    flags.extend([
+        "--differs tick_us",
+        "--former /kept/config",
+        "--differs population_cap",
+        "--until verdict",
+    ]);
+    let begin = expected.begin.as_mut().unwrap();
+    begin.former = Some(PathBuf::from("/kept/config"));
+    begin.tries = true;
+    begin.differs = ["population_cap", "tick_us"].map(str::to_owned).into();
+    assert_eq!(replaced("way-back", &flags), Some(expected.clone()));
+    (expected.begin, expected.ruled_out, expected.no_hold) = (None, None, None);
+    let resume = [
+        "--attempt /kept/a1",
+        "--lock /kept/holds",
+        "--ruled-out none",
+    ];
+    assert_eq!(replaced("resume", &resume), Some(expected));
+}
+
+/// Each call of `replace` that the operator's guide prints is a command line that the program takes, once each
+/// placeholder holds a value of its kind: a digest, `none` where the placeholder names it, or a path. The three calls
+/// are an upgrade, a `resume` and a way back with the former build's configuration.
+#[test]
+fn each_call_of_replace_in_the_guide_is_a_line_that_the_program_takes() {
+    let guide = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/agents/reconciler.md"
+    );
+    let guide = std::fs::read_to_string(guide).unwrap();
+    let calls =
+        (guide.split("```")).filter_map(|block| block.strip_prefix("sh\n<the new file> replace "));
+    let mut begun = Vec::new();
+    for call in calls {
+        let mut line = String::new();
+        for (at, part) in call.replace("\\\n", " ").split(['<', '>']).enumerate() {
+            line += match at % 2 {
+                0 => part,
+                _ if part.starts_with("none") => "none",
+                _ if part.contains("digest") => A,
+                _ => "/p",
+            };
+        }
+        let words = ["replace"].into_iter().chain(line.split_whitespace());
+        match parse(&words.map(str::to_owned).collect::<Vec<_>>()) {
+            Ok(Command::Replace(order)) => begun.push(order.begin.map(|begin| begin.former)),
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    let former = PathBuf::from("/p/former.config");
+    assert_eq!(begun, [Some(None), None, Some(Some(former))]);
+}
+
+/// `replace` refuses a line that leaves out a word it needs, the ruling among them, that gives one twice, one of
+/// another kind of order, a relative path, a digest of another shape or a ruling with no entry. An attempt that begins
+/// rules out none but the outgoing build.
+#[test]
+fn replace_refuses_a_line_that_leaves_a_word_out_or_rules_the_incoming_build_out() {
+    let (sha256, outgoing) = (format!("--sha256 {A}"), format!("--outgoing {B}"));
+    let upgrade = [
+        "--attempt /kept/a1",
+        "--lock /kept/holds",
+        "--build /new/build",
+        &sha256,
+        "--unit /new/unit",
+        &outgoing,
+        "--ruled-out none",
+    ];
+    assert!(replaced("upgrade", &upgrade).is_some(), "premise");
+    for left_out in 0..upgrade.len() {
+        let mut flags = upgrade.to_vec();
+        let flag = flags.remove(left_out);
+        assert_eq!(replaced("upgrade", &flags), None, "without {flag}");
+    }
+    let resume = [
+        "--attempt /kept/a1",
+        "--lock /kept/holds",
+        "--ruled-out none",
+    ];
+    assert!(replaced("resume", &resume).is_some(), "premise");
+    assert_eq!(
+        replaced("resume", &resume[..2]),
+        None,
+        "with no word on a ruling"
+    );
+    assert_eq!(
+        replaced("way-back", &upgrade),
+        None,
+        "with no former configuration"
+    );
+    assert_eq!(replaced("halt", &resume), None);
+    let tries = [&resume[..], &["--until verdict"]].concat();
+    assert_eq!(
+        replaced("resume", &tries),
+        None,
+        "a `resume` makes no `verdict`"
+    );
+    for more in [
+        "--lock /kept/holds",
+        "--former /kept/config",
+        "--differs tick_us",
+        "--by entry 7",
+        "--kept /kept/b",
+        "--until start",
+        "--lock",
+    ] {
+        assert_eq!(
+            replaced("upgrade", &[&upgrade[..], &[more]].concat()),
+            None,
+            "{more}"
+        );
+    }
+    assert_eq!(
+        replaced("resume", &[&resume[..], &["--build /new/build"]].concat()),
+        None
+    );
+    let ruled_out = format!("--ruled-out {A}");
+    for (at, flags) in [
+        (0, &["--attempt a1"][..]),
+        (1, &["--lock holds"]),
+        (3, &["--sha256 AAAA"]),
+        (6, &["--ruled-out entry-7"]),
+        (6, &[&ruled_out, "--by entry 7"]),
+        (6, &[&ruled_out]),
+    ] {
+        let (ahead, behind) = (&upgrade[..at], &upgrade[at + 1..]);
+        assert_eq!(
+            replaced("upgrade", &[ahead, flags, behind].concat()),
+            None,
+            "{flags:?}"
+        );
+    }
 }

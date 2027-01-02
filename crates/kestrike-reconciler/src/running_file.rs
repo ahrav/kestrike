@@ -51,7 +51,10 @@ use kestrike::failover::rollout::print::Entry;
 use crate::{cli, file};
 
 /// The service manager's program, by its absolute path: the word searches no `PATH`.
-const MANAGER: &str = "/usr/bin/systemctl";
+pub(crate) const MANAGER: &str = "/usr/bin/systemctl";
+
+/// The unit's name, which the service's user and its group bear as well.
+pub(crate) const NAME: &str = "kestrike-reconciler";
 
 /// The words behind [`MANAGER`]: the four properties of the unit that the word reads, in one reply.
 const SHOW: [&str; 10] = [
@@ -64,19 +67,19 @@ const SHOW: [&str; 10] = [
     "InvocationID",
     "-p",
     "ExecStart",
-    "kestrike-reconciler",
+    NAME,
 ];
 
 /// A digest that was read, or the cause that kept it from being read.
 type Digest = Result<[u8; 32], String>;
 
-/// The command that asks `program` for the unit's four properties: the words of [`SHOW`], an empty
-/// environment, no standard input, and the standard error of the word itself, so a line of the program's own
-/// stands beside the word's. Its caller sets the standard output.
-fn asking(program: &str) -> Command {
+/// The command that gives `program` its `words`: an empty environment, no standard input, and the standard
+/// error of the word itself, so a line of the program's own stands beside the word's. Its caller sets the
+/// standard output.
+pub(crate) fn asking(program: &str, words: &[&str]) -> Command {
     let mut command = Command::new(program);
     command
-        .args(SHOW)
+        .args(words)
         .env_clear()
         .stdin(Stdio::null())
         .stderr(Stdio::inherit());
@@ -88,7 +91,7 @@ fn asking(program: &str) -> Command {
 /// outside UTF-8. A run returns no output where the program did not start and, behind a start that held, where
 /// the read of its output or the wait for its end failed, as the wait does in a process that ignores `SIGCHLD`:
 /// the cause states the error and not which of them it was.
-fn replied(program: &str, ended: io::Result<Output>) -> Result<String, String> {
+pub(crate) fn replied(program: &str, ended: io::Result<Output>) -> Result<String, String> {
     let output = ended.map_err(|error| format!("{program}: {error}"))?;
     if !output.status.success() {
         return Err(format!("{program} ended with {}", output.status));
@@ -104,16 +107,22 @@ fn replied(program: &str, ended: io::Result<Output>) -> Result<String, String> {
 ///
 /// The cause that kept a reply from being read ([`replied`]).
 pub fn manager() -> Result<String, String> {
-    replied(MANAGER, asking(MANAGER).output())
+    replied(MANAGER, asking(MANAGER, &SHOW).output())
 }
 
 /// The value of the one line `<name>=<value>` of `reply`, or none where no line or more than one opens so.
-fn value<'a>(reply: &'a str, name: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(reply: &'a str, name: &str) -> Option<&'a str> {
     let mut values = (reply.lines()).filter_map(|line| line.strip_prefix(name)?.strip_prefix('='));
     match (values.next(), values.next()) {
         (Some(value), None) => Some(value),
         _ => None,
     }
+}
+
+/// Whether `id` is an invocation as the service manager names one: 32 lowercase hexadecimal digits.
+pub(crate) fn invocation(id: &str) -> bool {
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    id.len() == 32 && id.bytes().all(digit)
 }
 
 /// The invocation and the process ID that `reply` states for a unit that runs (RUNNING-BOUND).
@@ -136,12 +145,11 @@ fn bound(reply: &str) -> Result<(&str, u32), String> {
     let Some(number) = number.filter(|number| *number > 0 && number.to_string() == pid) else {
         return Err(format!("MainPID={pid}"));
     };
-    let invocation = stated("InvocationID")?;
-    let digits = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-    if invocation.len() != 32 || !invocation.bytes().all(digits) {
-        return Err(format!("InvocationID={invocation}"));
+    let id = stated("InvocationID")?;
+    if !invocation(id) {
+        return Err(format!("InvocationID={id}"));
     }
-    Ok((invocation, number))
+    Ok((id, number))
 }
 
 /// The path of the unit's executable as `reply` states it: the text between `ExecStart={ path=` and

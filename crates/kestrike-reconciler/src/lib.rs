@@ -15,8 +15,9 @@
 //! under the status key, and `report` prints one host report file, authenticated under its writer's report key of
 //! the directory file ([`host_report`] renders it). One more starts no file that it names and writes nothing
 //! ([`running_file`]): `running-file` prints the SHA-256 of the file that the unit's main process executes at the
-//! word's read and of each executable the deployment can start. The operator's guide is
-//! `docs/agents/reconciler.md`.
+//! word's read and of each executable the deployment can start. One changes the deployment ([`replace`]): `replace`
+//! carries the unit's executable, configuration and unit file together from one format of the configuration to the
+//! other, by the record of one attempt ([`attempt`]). The operator's guide is `docs/agents/reconciler.md`.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a
@@ -25,7 +26,8 @@
 //! the store table and the zone listings alone. [`verdict`] takes no gate: it calls the volume source and the
 //! loop's volume memory, and no step of the reconciler. The words of [`viewers`] take none: each reads files and
 //! prints, and calls no step of the reconciler. [`running_file`] takes none: it reads files and the service
-//! manager's replies, and calls no step of the reconciler. Naming the gate's constructor here fails to compile:
+//! manager's replies, and calls no step of the reconciler. [`replace`] takes none: it acts on files and the service
+//! manager, and calls no step of the reconciler. Naming the gate's constructor here fails to compile:
 //!
 //! ```compile_fail,E0599
 //! let _ = kestrike::failover::reconcile::StandbyGate::qualified();
@@ -37,6 +39,7 @@
 //! fn gated(_: Option<kestrike::failover::reconcile::StandbyGate>) {}
 //! ```
 
+pub mod attempt;
 pub mod aws;
 pub mod base;
 pub mod change;
@@ -49,6 +52,7 @@ pub mod host_report;
 pub mod install;
 pub mod part;
 pub mod process;
+pub mod replace;
 pub mod run;
 pub mod running_file;
 pub mod signal;

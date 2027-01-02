@@ -391,7 +391,7 @@ pub(crate) fn read_passed(
 }
 
 /// `checked` applies [`read`]'s checks to the file that `pin` holds and returns its device and inode numbers.
-fn checked(pin: &File, access: Access) -> Result<Place, FileError> {
+pub(crate) fn checked(pin: &File, access: Access) -> Result<Place, FileError> {
     let meta = pin.metadata().map_err(FileError::Io)?;
     if !meta.is_file() {
         return Err(FileError::NotRegular);

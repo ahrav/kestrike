@@ -16,7 +16,8 @@ and `install` also take the absolute path of a candidate directory file
 and, where given, of a kept copy to compare it with, and `install` takes
 the candidate's digest and the absolute path of the directory lock file.
 `sealed` also takes, where given, the name of one field of the zone part,
-and `report` the absolute path of one host report file:
+and `report` the absolute path of one host report file. `replace` takes no
+configuration: [Deployment](#deployment) gives its calls.
 
 ```sh
 kestrike-reconciler init --config /etc/kestrike-reconciler/config.json
@@ -693,6 +694,36 @@ configuration, and no command ends by that signal.
   say which build a running service runs. `kestrike-inspect format-compare`
   reads two such sets from files, and `kestrike-inspect formats compare`
   reads two files of such sets, a listed file and then a printed file.
+- `replace` carries the unit's executable, its configuration and its unit
+  file together from a build that reads one format of the configuration to
+  a build that reads the other, and back, as [Deployment](#deployment)
+  states with each flag, each exit and each file it makes. It runs as root
+  alone, starts `/usr/bin/getent` for the service's user,
+  `/usr/bin/systemctl` and the `verdict` of its own copy of the executable,
+  and sends no request. What allows an act is the last line of the
+  attempt's record with what stands at that moment, by this table, in the
+  order configuration, executable, unit file:
+
+  | Last line on an act | What stands | The unit | What follows |
+  | --- | --- | --- | --- |
+  | the head, `begun stop` | out, out, out | its run ahead of the order, or as the head says it was down | `stop` |
+  | `begun stop`, `ended stop`, `begun rename` | out, out, out | down | `rename` |
+  | `begun rename`, `ended rename`, `begun install` | in, out, out | down | `install` |
+  | `begun install`, `ended install`, `begun unit` | in, in, out | down | `unit` |
+  | `begun unit`, `ended unit`, `begun reload` | in, in, in | down | `reload` |
+  | `ended reload` | in, in, in | down | `start` |
+  | `begun start`, `ended start` | in, in, in | a run since | the order has ended, exit 0 |
+  | the head, `begun stop`, `ended stop`, `begun rename`, and both of `restart` | out, out, out | a run since | nothing was replaced, exit 13 |
+  | every other pair | | | no act, exit 14 |
+
+  `both` stands for either side, and `down` for the unit's run ahead of the
+  order, ended. No act is begun a third time. An act needs the attempt's own
+  files as its head records them, the loaded `ExecStart` of the order and an
+  incoming build that is not ruled out, and `start` needs `LimitCORE=1` and
+  the clock as well. Where one of these fails ahead of the stop, the call
+  ends at 13 over the unit that runs. Ahead of the rename, over a unit that
+  ran and an outgoing build that is not ruled out, `restart` starts that
+  build again. Everywhere else the call ends at 14.
 - `running-file` names the file that the unit's main process executes at
   the word's read and each executable its deployment can start. It takes
   `--kept <file>` any
@@ -2709,16 +2740,20 @@ measurement of a table.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, or `running-file` read every digest it names. For `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file`, standard output took the report. |
-| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
-| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
+| 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, `running-file` read every digest it names, or `replace` left the unit running on the files of its order. For `init`, `verdict`, `check`, `install`, `sealed`, `report`, `running-file` and `replace`, standard output took the report. |
+| 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file`, an ended `replace` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
+| 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. For `replace`: a check of its preparation failed, ahead of every act, or its user is not root ([Deployment](#deployment)). |
 | 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data` where the file has another length than the run gave it, and `entity not found` where the name holds another file than the one the run wrote. Where it reads `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
 | 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, and one with a second name reads `the watermark file has more than one hard link`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
-| 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
-| 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
+| 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. `replace` found the lock of the hold file held, and made nothing. |
+| 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. `replace` read an executable whose SHA-256 is not the one that its word names, ahead of every act and of every run of it. |
 | 9 | `install` failed up to the placing of the new file: the read of the former file for its copy, the copy, the write or the sync of the new file, the sync of the directory, or the placing, which for a first file fails where an entry stands at the configured name. The line names the step and its error. The configured name holds what it held. A second run writes both files anew and keeps its copy under the next free name. The copy takes the first free of 64 names, `<directory>.kept.<digits>` and that name with `.1` to `.63` behind it, and where all 64 stand it fails with `<directory>.kept.<digits> and its 64 numbered names are taken`, until a person removes a kept copy that no repair needs. |
 | 10 | `install` put the new file in place and could not confirm it: the sync of the directory failed, another file than the one it wrote stands at the name, or the configured path's directory is another one than at the start. The line names the cause and the kept copy with its digest. Behind a failed sync the configured name holds the new file and a crash can still leave what stood there; a second run with the same candidate writes the file anew and syncs the directory, and its exit 0 shows that later sync's return and nothing of the failed one. |
+| 11 | `replace` printed the unit's holds and their digest, which a person judges, and made nothing; or, with `--until verdict`, it ended behind the `verdict` with an attempt's directory made and nothing replaced. |
+| 12 | A line of `replace`'s record was not written. The order ended ahead of its next act, and `replace resume` goes on from the record. |
+| 13 | `replace` replaced nothing, and the unit runs on the files that were to be replaced. |
+| 14 | The record of a `replace`, or what stands, allows no act. The line names both, and the escalation owner has the next word. |
 
 One more status ends a start of any command ahead of the command's own
 first instruction. The executable holds the cache crate's native layer,
@@ -6381,12 +6416,12 @@ reads at the path follow. The kept unit file, the reload, the restart and
 the running-file record of the run behind it come next. Behind a
 new run that ended ahead of its `status_schema=` line, the entry's
 put-back, or its stop over a replaced build that was ruled out, takes the
-place of that order. Each second block below is the one
+place of that order. The word `replace` below makes the one
 other order: it installs over a unit that it stopped under the same lock.
 The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that
 lacks the line, as that of a build that sets no core limit for itself,
-takes the line ahead of its `install`, here and in the second block of
+takes the line ahead of its `install`, here and ahead of
 the way back below, since without it the run stands under the service
 manager's default limit. Behind the reload,
 `systemctl show -p LimitCORE -p LimitCORESoft kestrike-reconciler` prints
@@ -6420,167 +6455,115 @@ order above is whole. Where they differ, neither build starts on the
 other's file: the start ends at exit 2 on the line that
 [Configuration file](#configuration-file) gives for a file of another
 format, and the unit does not start
-again behind exit 2. The order is then the one below, in which each
-build's file is kept and the unit is stopped while the two files change
-places:
-
-1. Keep a copy of the configuration file as the running build reads it,
-   beside the kept executable, in a directory that is no parent directory
-   of the file's path.
-2. Write the new build's file beside the old one, under a name of its own
-   that no unit names, with the owner and the mode of the old one. From
-   format 1 to format 2 it is the old file with `"format": 2` and with no
-   `replacement`, the two fields that
-   [Configuration file](#configuration-file) names. Ahead of it, read each
-   shard's `layout` in the directory file against the `replacement` of the
-   old file: the new build replaces a lost volume in the `layout` of its
-   shard, so a shard whose `layout` differs from that `replacement` takes
-   a replacement of another layout than the former build gave it.
-3. Run the staged executable's `verdict` on the new file at that name, as
-   the service's user. Go on only where it exits 0 or 5: the build then
-   loaded the file, and 5 is a volume listing that came back incomplete.
-   Every other exit holds the install: 2 is the loader's refusal, 126 the
-   CPU check's, and 1 a boot clock that failed to read or a `sudo` that
-   started no run.
-4. Leave the file at the unit's path as the running build reads it until
-   the unit is stopped. The unit starts the former executable again 75 s
-   behind each exit other than 2, 3, 4 and 126, and such a start over the
-   new file ends at exit 2, behind which the unit starts no more.
-5. Take the unit's lock and read its holds, by the rule of
-   [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
-   Under that lock, stop the unit, rename the new file over the unit's
-   path, install the executable, bring the unit file and reload the
-   service manager as above, and start the unit. Where a hold stands or
-   the lock is not taken, stop nothing and rename nothing.
-
-The commands stand in two blocks. In each, a line runs only behind the
-success of the line ahead of it, so a block ends at the first command that
-fails and makes no change behind it. Here and below, each path written in
-the place of a placeholder is absolute and quoted for the shell. Each first
-block, here and on the way back below, makes `$capture`, a fresh file that
-its maker alone can read, for the standard error of its `verdict`: a line
-of an earlier build can quote a value of the configuration file. Record
-and route that file as [Commands](#commands) states: a stream that is
-withheld stays whole, unread and private for `{escalation_security}`, and
-nobody removes it for having recorded the run. The
-first block makes points 1 to 3 and changes no file that a unit names. Its
-first test goes on only over a file of format 1, so that an entry behind
-the rename writes nothing over the kept copy:
+again behind exit 2. The order is then one call of the word `replace`, as
+root and from the newer build's file in both directions, since an earlier
+build can lack the word. Read that file's `sha256sum` ahead of the call:
+it prints the digest that the entry of its install recorded, or nothing
+runs. Here and below, each path written in the place of a placeholder is
+absolute and quoted for the shell:
 
 ```sh
-config=/etc/kestrike-reconciler/config.json
-[ "$(jq -r .format -- "$config")" = 1 ] &&
-  cp -p -- "$config" <the kept copy of the configuration file> &&
-  cp -p -- "$config" "$config.new" &&
-  jq 'del(.replacement) | .format = 2' -- "$config" > "$config.new" &&
-  capture=$(mktemp) &&
-  { sudo -u kestrike-reconciler <the new file> verdict --config "$config.new"; echo "verdict $?"; } 2> "$capture"
+<the new file> replace upgrade --attempt <the attempt's directory> --lock <the unit's hold file> \
+  --build <the new file> --sha256 <the new file's digest> --unit <the new build's unit file> \
+  --outgoing <the digest of the build that stands> --ruled-out none
 ```
 
-Go on only behind a line `verdict 0` or `verdict 5`. Where a loop runs,
-enter the second block only where its last document reads
-`complete.store` true, behind `verdict 0` as behind `verdict 5`:
-`verdict` opens no table, and a new run exits 1 at the table's open while
-the store does not answer, where the loop that runs goes on. Where no loop
-runs, this condition holds nothing back. A run that
-prints no `verdict` line ended at an earlier command, whose own line says
-why; the first test prints none.
+- `--attempt`: a directory that the call makes, named by letters, digits,
+  `_` and `-`, below a directory of root's that a boot and every cleaner
+  leave in place, that the service's user can pass and that is no parent
+  directory of the configuration file's path. Write it into the install's
+  status reader entry ahead of the call: behind a cut that entry says where
+  the attempt's record stands.
+- `--sha256` and `--outgoing`: the digests as they were recorded, the new
+  file's by the entry of its install, and the standing build's by its
+  running-file record, or by the entry of its install where it never ran.
+- `--unit`: the new build's unit file with the site's own settings carried
+  over, also where it equals the installed one. It holds the loaded
+  `ExecStart=` and `LimitCORE=1`.
+- `--ruled-out`: `none`, or the digest of the build that stands with
+  `--by <the entry that rules it out>`. No call starts a build that was
+  ruled out or puts one in place.
 
-The second block makes point 5, in one shell of root. It opens with the
-lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` and only
-where no hold stands by that step's rule; every other answer ends the
-block with nothing stopped:
+Ahead of the call read each
+shard's `layout` in the directory file against the `replacement` of the
+old file: the new build replaces a lost volume in the `layout` of its
+shard, so a shard whose `layout` differs from that `replacement` takes
+a replacement of another layout than the former build gave it. Where a
+loop runs, make the call only where its last document reads
+`complete.store` true: `verdict` opens no table, and a new run exits 1 at
+the table's open while the store does not answer, where the loop that runs
+goes on. Where no loop runs, this condition holds nothing back. A unit that
+runs has to be enabled, or the call ends at 2: behind a stop the service
+manager can forget the run of any other.
 
-```sh
-config=/etc/kestrike-reconciler/config.json
-hold=<the unit's hold file>
-exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
-  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
-  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the configuration file> &&
-  sync -- "$config.new" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.new" "$config" &&
-  install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler &&
-  sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
-```
+The call holds the unit's lock from its first read to its end. First it
+prints the unit's holds with their digest and ends at 11. Where no hold
+stands by the rule of
+[step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore),
+make the call again with `--no-hold-stands <that digest>`. Where one
+stands, make no further call.
 
-`cmp` ends the block, with a line that says where the two differ, where
-the file at the unit's path is no longer the
-one that the first block kept, as behind an edit of RB-census step 3
-between the two blocks: enter the first block again. The first `sync`
-writes the new file out ahead of its rename, and the second the executable
-ahead of the start. The unit file's line places the new
-build's unit file with the site's own settings carried over, also where it
-equals the installed one. `sleep 3` keeps the rename two whole seconds
-below the new run's start, which the comparison of
+Behind that word it makes the attempt's directory, root's with the
+service's group and mode 0710, since the `verdict` runs as the service's
+user from the copy that is installed, `build`, of mode 0755. Every other
+file there has mode 0600: the unit file, the files that go out as
+`former.build`, `former.config` and `former.unit`, both outputs of the
+`verdict`, and the `record`. The new configuration is the old file with
+format 2 and no `replacement`, beside it as `config.json.<the attempt's name>`
+with its owner and its mode. The call prints the `verdict`'s exit alone and
+goes on only behind `verdict 0` or `verdict 5`. Then it stops the unit,
+renames that file over the unit's path, installs the executable and the
+unit file, reloads the service manager, waits until the clock
+stands two whole seconds above the rename, which the comparison of
 [step 2 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-asks of a change that it counts as ahead of the start. The test behind it
-ends the block with the unit stopped where the clock does not read so, as
-behind a step of the wall clock: start nothing, and take the unit to the
-escalation owner of step 3 of that runbook. The block prints `started`
-behind its last line alone. A block that prints no `started` ended early,
-at a command whose own line says why or at a test, which prints none: read
-`systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place, behind a block whose last line printed nothing,
-ended at the clock's test. A block that ended at the start itself printed
-the service manager's line of a failed job, since the unit is `Type=exec`
-(the paragraph on its restarts below): start nothing further, record
-that line and escalate as the start rule of step 3 of that runbook states
-for a start command that exits above 0. Behind the start the order
-above goes on, from the read of the new run. The shell holds the lock
-until `exec 8<&-` or its end, also behind a block that ended early. Behind
-the start, or behind an ended block once the unit stands as this order
-leaves it, release the lock: `exec 8<&-`.
+asks of a change that it counts as ahead of the start, and starts the unit.
+Each act stands behind its line in the record and a read of what stands,
+by the table under [Commands](#commands).
 
-Behind a cut, a block that ended ahead of its last line or a shell that was
-lost, read where the order stands ahead of any further command: with
-`config=/etc/kestrike-reconciler/config.json` set in the shell,
-`jq .format -- "$config"` prints the format of the file at the unit's path.
-That format does not show which executable stands at
-`/usr/local/bin/kestrike-reconciler`: an install that no restart followed
-leaves a third build there, and a cut between the rename and the `install`
-leaves the build that was to be replaced. So each start behind a cut, here
-and on the way back below, stands directly behind three reads, made as
-lines of one `&&` chain in the shell that holds the unit's lock. The first
-shows that the file still has the format, 1 or 2, that the branch stands
-for:
-`f=$(jq .format -- "$config") && printf '%s\n' "$f" && [ "$f" = <the branch's format> ]`.
-The second shows a unit that is stopped, with no job waiting:
-`u=$(systemctl show -p ActiveState -p Job kestrike-reconciler) && printf '%s\n' "$u" && printf '%s\n' "$u" | grep -qxE 'ActiveState=(inactive|failed)' && printf '%s\n' "$u" | grep -qx 'Job='`.
-The third shows which executable stands at the unit's path:
-`d=$(sha256sum -- /usr/local/bin/kestrike-reconciler) && printf '%s\n' "$d" && [ "${d%% *}" = <the recorded digest> ]`.
-The recorded digest is that of the build that the branch names: the status
-reader entry of its install holds the new build's, and the running-file
-record of the kept copy the former build's
-([RB-activation step 11](../runbooks/failover/RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)).
-Where a branch goes on from an `install` line, the first two reads stand
-directly ahead of that line as well, with the third read made of its
-source: a read that does not hold, or a source that is gone, installs
-nothing. Behind exit 0 of all three the chain starts that build: for a
-build that was ruled out, run the reads alone, with no install and no start
-behind them. There, on every other exit, and where `jq` prints neither 1
-nor 2, start nothing and take the unit to the escalation owner of
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-with what the reads printed.
+Record and route both outputs of the `verdict` as [Commands](#commands)
+states: a stream that is withheld stays whole, unread and private for
+`{escalation_security}`, and nobody removes it for having recorded the
+run. A way back names the `former` files, so a person removes the
+directory no earlier than a later upgrade has ended at 0, and never a
+withheld stream with it.
 
-Where `jq` prints 1, nothing was renamed and the former build's file
-stands: behind the second block's lines up to the answer, and behind the
-reads for format 1 and the former build, start a unit that the block
-stopped, and take the order again from its first block. Where it prints 2,
-the rename was made: enter neither block from its top, and go on from the
-first `install` line of the second block, in the shell that holds the lock
-or, in a new shell of root, behind that block's lines up to the answer.
-Ahead of that block's last line, which makes the start, enter the reads for
-format 2 and the new build as lines of the same chain, with `&&` behind
-each. From a file of format 2 under the former executable the way back
-below leads back as well, unless the former build was ruled out.
+| Exit | What the line says | What you do |
+| --- | --- | --- |
+| 0, 1 | The new files stand, and the unit runs on them since the order. At 1 standard output refused the line. | Go on above, from the read of the new run. |
+| 2 | A check ahead of the stop failed. | Cure the cause, and call again with a new attempt. |
+| 6 | Another process holds the unit's lock. | Find it by step R1's listing. |
+| 7 | A file has another digest than its word names, and no copy of it was run. | Install nothing. A new file that changed fails its entry. Take another build at the unit's path to the escalation owner with both digests. |
+| 11 | The holds, and their digest. With `--until verdict`: the `verdict`'s end, with nothing replaced. | Judge them as stated above. Take that end to the escalation owner. |
+| 12 | A line of the record was not written. | Make its file system writable, and `resume`. |
+| 13 | Nothing was replaced, and the unit runs on the old files. | Cure the cause, and call again with a new attempt. |
+| 14 | No act is allowed: the record's last line on an act, and what stands. | Start nothing and install nothing further, and take the line to the escalation owner of [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service). |
+
+At 14, a last line `ended start` says that the new run has ended: read it
+as that step reads a start. Where the unit reads `between`, `resume` once
+`systemctl show -p Job kestrike-reconciler` prints no job.
+
+Behind a cut, a shell that was lost or a boot, and behind exit 12, go on
+from the record:
+
+```sh
+<the new file> replace resume --attempt <the attempt's directory> --lock <the unit's hold file> \
+  --ruled-out none --no-hold-stands <the digest of the holds>
+```
+
+Where the record holds no `begun rename` yet, the conditions of the first
+call hold again ahead of this one, on reads made behind the cut: a loop
+that runs reads `complete.store` true in its last document, and a way back
+has the escalation owner's word.
+
+It prints the record's last line and the act that comes next, and goes
+forward wherever the host stands as the order left it. Where it cannot, it
+starts the old build again only if nothing was renamed, the unit ran ahead
+of the stop and that build is not ruled out. It makes no start behind
+`begun start`, since that start may have been made. Name a build that was
+ruled out since in `--ruled-out`. With the new build's digest there, a
+`resume` ahead of the rename gives the attempt up, and the old build runs
+again. Until the attempt has ended at 0 or 13, make no act by hand on the
+unit or on its three files, and begin no other attempt.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
 lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
@@ -6593,86 +6576,54 @@ shard record the former build ends at exit 3 at every start
 step 3), over a volume record or a receipt it leaves the shard unread,
 and over the census every shard of the zone.
 
-The way back puts both files back, in two blocks of the same form. The
-first keeps the file that it replaces, the new build's, under a name of
-its own beside the kept executable, and writes the former build's file
-beside the unit's path as `config.json.kept`: the file at the unit's path
-with `"format": 1` and with the `replacement` of the kept copy, so that a
+The way back is the same order with the files that the upgrade's attempt
+kept:
+
+```sh
+<the new file> replace way-back --attempt <a new attempt's directory> --lock <the unit's hold file> \
+  --build <the upgrade's attempt>/former.build --sha256 <the kept build's digest> \
+  --unit <the upgrade's attempt>/former.unit --former <the upgrade's attempt>/former.config \
+  --outgoing <the new build's digest> --ruled-out <none, or the new build's digest --by its entry>
+```
+
+Its configuration is the file at the unit's path with format 1 and with the
+`replacement` of `--former`, so that a
 change made since the upgrade, as a `population_cap` that RB-census step 3
-raised, goes back with it. It prints the names of the fields in which
-that file differs from the kept copy, `[]` where none does, and runs the
-kept executable's `verdict` on it. Its first test goes on only over a file
-of format 2, so that an entry behind the rename writes nothing over the
-copy it keeps:
+raised, goes back with it. Where another field differs from `--former`, the
+call ends at 2 and prints the names: read each against the record of its
+change, and name it in a `--differs <field>` of the next call. Where the
+former build is to run with another value of a field, change that field in
+the file at the unit's path ahead of the call only where the new build may
+run on that value as well, since the unit can start it again by itself
+until the call stops it. Where it may not, change the field behind the way
+back.
 
-```sh
-config=/etc/kestrike-reconciler/config.json
-kept=<the kept copy of the configuration file>
-[ "$(jq -r .format -- "$config")" = 2 ] &&
-  cp -p -- "$config" <the kept copy of the new build's configuration file> &&
-  cp -p -- "$config" "$config.kept" &&
-  jq --slurpfile former "$kept" '.format = 1 | .replacement = $former[0].replacement' -- "$config" > "$config.kept" &&
-  jq -n -c --slurpfile a "$kept" --slurpfile b "$config.kept" '$a[0] as $a | $b[0] as $b | [$a + $b | keys[] | select($a[.] != $b[.])]' &&
-  capture=$(mktemp) &&
-  { sudo -u kestrike-reconciler <the kept copy> verdict --config "$config.kept"; echo "verdict $?"; } 2> "$capture"
-```
+The upgrade's condition on a loop that runs holds here as well. A new build
+that ends at each start or stays stopped leaves no
+loop and no document, and the way back holds without one. Ahead of the
+call the escalation owner, who rules whether the kept file goes back,
+approves it on three reads, also where the second one fails:
 
-Read each printed name against the record of its change. Where the former
-build is to run with another value of a field, write that value into
-`config.json.kept` and enter the block's last two lines again. Go on only
-behind `verdict 0` or `verdict 5`, under the upgrade's condition on a loop
-that runs. A new build that ends at each start or stays stopped leaves no
-loop and no document, and the way back holds without one. Three reads then
-stand in the document's place: the kept executable's `verdict` on
-`config.json.kept`, which shows that the former build loads its file; the
-reply of the `describe-table` read of
-[step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
-which shows the table's identity (`Table.TableId`) and, from the
-operator's own host, that the store answers the `DescribeTable` a start
-opens the table with; and the read of the holds that the second
-block opens with. The escalation owner of
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
-who rules whether the kept file goes back, approves the second block on
-those three, also where the table's read fails: while the store does not
-answer, the former build ends at exit 1 at the table's open and starts
-again by itself every 75 s. Record in the deployment's record
-that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
-the kept files in the new ones' places, under the same lock and behind
-the same answer:
+- the kept build's `verdict` on the file that goes back, which shows that
+  it loads that file. The same call with `--until verdict` behind it and an
+  attempt of its own ends there, at 11 and with nothing replaced;
+- the reply of the `describe-table` read of
+  [step 1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-1-confirm-the-outage),
+  which shows the table's identity (`Table.TableId`) and, from the
+  operator's own host, that the store answers the `DescribeTable` a start
+  opens the table with. While the store does not answer, the former build
+  ends at exit 1 at the table's open and starts again by itself every 75 s;
+- the read of the holds.
 
-```sh
-config=/etc/kestrike-reconciler/config.json
-hold=<the unit's hold file>
-exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked &&
-  cat /dev/fd/8 && [ "$(tail -c 1 /dev/fd/8 | wc -l)" -eq 1 ] && echo whole &&
-  read -r -p 'no hold stands? ' reply && [ "$reply" = yes ] &&
-  cmp -- "$config" <the kept copy of the new build's configuration file> &&
-  sync -- "$config.kept" &&
-  systemctl stop kestrike-reconciler &&
-  mv -T -- "$config.kept" "$config" &&
-  install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler &&
-  sync -- /usr/local/bin/kestrike-reconciler &&
-  install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
-  systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
-  systemctl start kestrike-reconciler && echo started
-```
+The approved call makes its own `verdict` run again. Record in the
+deployment's record that a way back begins, ahead of that call, and its end
+behind the read of the new run.
 
-A cut of the way back leads back. Where `jq -r .format -- "$config"` prints
-2, nothing was renamed and the new build's file stands. Where that build
-was ruled out, start nothing, record that, tell the escalation owner whom
-the upgrade's cut names that a boot starts the file at the unit's path, and
-repeat this way back's first block; the second waits for his approval, as
-over a new build that stays stopped, and a digest that fits is no
-permission. Otherwise, behind this block's lines up to the answer, and
-behind the reads for format 2 and the new build, start a unit that the
-block stopped, and begin this way back again. Where `jq` prints 1, go on
-from the first `install` line of this block, as stated above for the
-upgrade, with the reads for format 1 and the former build, and `&&` behind
-each, ahead of its last line. Take neither the upgrade's blocks nor a kept
-copy of the new build's file there: each puts the zone back on the build
-that is being taken back.
+A way back that was cut goes on by its own `resume`. Take no upgrade there
+and put no kept copy of the new build's file back: each puts the zone back
+on the build that is being taken back. Where that build was ruled out and
+still stands at the unit's path, tell the escalation owner that a boot
+starts it.
 
 The directory file takes another order, since a running loop rereads it
 at each tick: the build that reads a new format of it runs on every loop

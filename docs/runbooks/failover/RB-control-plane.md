@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 118 |
+| Revision | 119 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1229,27 +1229,28 @@
       service reads (`larger than 65536 bytes`), a parse error that names a line and column and no field, apart
       from the one of a file cut short that is stated below, and a parse error that names a missing `format`. Keep the unit stopped and escalate to `{escalation_owner}`
       with the line. A file of another format takes no change of a field and has a repair of its own. Its
-      line names M, the one format that the installed executable reads
-      (`kestrike-reconciler --version`, run from the installed file, prints it on the line
-      `family=configuration`): from this build on it reads `a format other than M`, with the file's number
-      left out, or over a file of format 1
+      line names M, the one format that the executable of the run that ended reads. Another file can
+      stand at the unit's path since: go on only where `kestrike-reconciler --version`, run from the
+      installed file, prints M on the line `family=configuration`, and else keep the unit stopped and
+      escalate to `{escalation_owner}` with both lines. From this build on the run's line reads
+      `a format other than M`, with the file's number left out, or over a file of format 1
       `` format 1, expected 2, which states no `replacement` ``, and a line that an earlier build wrote reads
-      `format N, expected M`, with the file's number N. The line says that `{config}` holds the file of another build
+      `format N, expected M`, with the file's number N. The line says that `{config}` held at that start the file of another build
       than the installed one: an install or a return of the executable left the other build's file in place,
       or the file was changed under the unit that ran. A changed `format` alone leads to errors that each
       name one more field to add or take out, so the repair puts a whole file at `{config}`, by the order of
       an upgrade and of a way back in [the reconciler guide](../../agents/reconciler.md#deployment), which
-      keeps a copy of each build's file. A way back that was under way when the unit stopped is held apart,
-      and the deployment's record shows it, by the entry that the guide's order writes ahead of its second
-      block: one that was cut behind its rename can leave the former build's
-      file under the new executable, beside the copy of the new build's file that its first block kept, and
-      that entry names the return alone: a read of the digest at the unit's path, under the unit's lock and
-      ahead of any install, says which build stands there. Where
+      keeps a copy of each build's file. An upgrade or a way back that was under way when the unit stopped is
+      held apart. The entry of
+      [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
+      names the attempt's directory ahead of the guide's call, and the record there shows an attempt that has
+      not ended at 0 or 13: one that was cut behind its rename leaves one build's file under the other
+      executable. Where
       the line reads `format 1, expected 2` and a kept copy of format 2 is at hand, take a way back as under
-      way unless the record shows that none was. It
-      is finished by the guide's order, from the install of the kept executable, which this step does not
-      make: keep the unit stopped and escalate to `{escalation_owner}` with the line and that record, and
-      take neither act below, since each puts the zone back on the build that was being taken back. In
+      way unless the record shows that none was. Such an attempt goes on by the guide's `replace resume`,
+      which this step does not
+      call: keep the unit stopped and escalate to `{escalation_owner}` with the line and that record, and
+      take neither act below, since each can put the zone back on the build that was being taken out. In
       every other case, where a kept copy whose `format` reads M is at hand, the newest such copy that
       equals the file at `{config}` in `state`, `region`, `table`, `zone`, `name`, `directory`,
       `status_key` and `writer` goes back: a copy of it at `{config}.kept`, the installed executable's
@@ -1264,7 +1265,8 @@
       [RB-census step 3](RB-census.md#step-3-raise-the-cap) raised: `{approver}` rules for each whether
       the copy at `{config}.kept` takes it ahead of the `verdict`. Where none is at hand and the installed
       executable is the new one of an
-      upgrade, the file at `{config}` is the former build's, and the upgrade's order is taken from its start:
+      upgrade, the file at `{config}` is the former build's, and the upgrade's order is taken from its start,
+      with the installed executable's digest in `--sha256` and in `--outgoing`:
       it keeps that file, writes the new build's file beside it and renames it over `{config}` behind the
       same `verdict`. The start behind either rename takes this branch's wait. Where neither file is at
       hand, a kept copy whose `format` reads M or a file of the former build from which that order writes

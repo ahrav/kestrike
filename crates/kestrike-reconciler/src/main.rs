@@ -23,6 +23,10 @@
 //! of the command line and the function that asks the service manager, and ends with what it returns. It loads
 //! no configuration, opens neither the state directory nor the store table, takes no lock, writes no file and
 //! sends no request, and `/usr/bin/systemctl` is the one program it starts.
+//!
+//! `replace` is a function of the library too (`replace`): the dispatch hands it the order of the command line and
+//! ends with what it returns. It stops and starts the unit through `/usr/bin/systemctl`, puts the unit's three files
+//! in place and runs the `verdict` of the executable that comes in, and it sends no request of its own.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -42,7 +46,7 @@ use kestrike_reconciler::process;
 use kestrike_reconciler::run::{self, Exit};
 use kestrike_reconciler::signal;
 use kestrike_reconciler::state::{LockedState, StateError};
-use kestrike_reconciler::{base, directory, running_file, status, viewers};
+use kestrike_reconciler::{base, directory, replace, running_file, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
@@ -138,6 +142,7 @@ fn main() -> ExitCode {
         Command::RunningFile { kept } => {
             return ExitCode::from(running_file::word(&kept, running_file::manager));
         }
+        Command::Replace(order) => return ExitCode::from(replace::word(&order)),
         Command::Init { config } => (config, config::load, init),
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),

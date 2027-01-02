@@ -515,7 +515,19 @@ fn two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing() {
 const STARTED: &str = "running_file::child runs the word";
 
 /// Names the stream of [`refusing`] that the child takes as its standard output.
-const REFUSING: &str = "KESTRIKE_RECONCILER_REFUSING";
+pub(super) const REFUSING: &str = "KESTRIKE_RECONCILER_REFUSING";
+
+/// Gives a child the stream that [`REFUSING`] names as its standard output, where the variable stands.
+pub(super) fn refuses() {
+    use std::os::fd::AsRawFd;
+    let Ok(named) = std::env::var(REFUSING) else {
+        return;
+    };
+    let streams = refusing().into_iter();
+    let (_, stream, _) = { streams }.find(|(name, ..)| *name == named).unwrap();
+    // SAFETY: `stream` and descriptor 1 are open descriptors of this process.
+    assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 1) }, 1);
+}
 
 /// The child process: over the files `unit` and `kept` of the scratch directory [`CHILD`] names, and two equal
 /// replies that name this process as the unit's, it writes [`STARTED`], runs `running_file::word` and exits
@@ -535,13 +547,7 @@ fn child() {
     );
     let mut replies = twice(unit).into_iter();
     println!("{STARTED}");
-    if let Ok(named) = std::env::var(REFUSING) {
-        use std::os::fd::AsRawFd;
-        let streams = refusing().into_iter();
-        let (_, stream, _) = { streams }.find(|(name, ..)| *name == named).unwrap();
-        // SAFETY: `stream` and descriptor 1 are open descriptors of this process.
-        assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 1) }, 1);
-    }
+    refuses();
     let asked = || replies.next().expect("a third ask of the service manager");
     std::process::exit(i32::from(running_file::word(&kept, asked)));
 }

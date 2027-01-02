@@ -1,23 +1,28 @@
 //! The command line, `kestrike-reconciler <command> --config <file>`, `kestrike-reconciler marks <file>`,
-//! `kestrike-reconciler format-set` or `kestrike-reconciler running-file [--kept <file>]...`, and the process's
-//! exit codes. `sealed` takes an optional `--field <name>` behind its configuration, `report` the path of a host
-//! report file and `running-file` the path of each kept executable; [`parse`] judges each ahead of any read.
+//! `kestrike-reconciler format-set`, `kestrike-reconciler running-file [--kept <file>]...` or
+//! `kestrike-reconciler replace <order> <flags>`, and the process's exit codes. `sealed` takes an optional
+//! `--field <name>` behind its configuration, `report` the path of a host report file and `running-file` the path of
+//! each kept executable; [`parse`] judges each ahead of any read.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
 use kestrike::failover::records::Host;
 
+use crate::attempt::Ruling;
 use crate::check::{Prior, Words};
 use crate::part::Field;
+use crate::replace::{Begin, Order};
 
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
 /// status its reader accepted, `report` printed a host report its reader accepted, `format-set` printed the
-/// set its build declares, or `running-file` read every digest it names.
-/// `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file` return [`EXIT_OK`] only if the
-/// report write succeeds ([`reported`]).
+/// set its build declares, `running-file` read every digest it names, or `replace` found the unit running on the
+/// files that its order put in place.
+/// `init`, `verdict`, `check`, `install`, `sealed`, `report`, `running-file` and `replace` return [`EXIT_OK`] only if
+/// the report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
 /// The store table failed to open, the signal handlers failed to install, the boot clock failed to read (`run`,
 /// and `verdict` ahead of its one read), or the status writer's draw from the operating system's entropy failed. A
@@ -31,7 +36,8 @@ pub const EXIT_OK: u8 = 0;
 /// On report write failure, [`reported`] maps [`EXIT_OK`] to [`EXIT_OPEN`].
 pub const EXIT_OPEN: u8 = 1;
 /// The command line, the configuration or a file it names failed a check. For `format-set`, the executable could
-/// not be read, so no set is printed, or the set could not be written.
+/// not be read, so no set is printed, or the set could not be written. For `replace`, the preparation was refused
+/// ahead of every act.
 pub const EXIT_CONFIG: u8 = 2;
 /// The store client withdrew under its alarm: `Regression`, `Checkpoint`, `Log` or `Namespace`
 /// (`storage::store::Alarm`).
@@ -49,8 +55,17 @@ pub const EXIT_LOCKED: u8 = 6;
 pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
+/// `replace` printed what a person judges, the unit's holds or the `verdict` at which its call was to end, and no file
+/// that a unit reads was changed.
+pub const EXIT_JUDGED: u8 = 11;
+/// A line of `replace`'s record was not written, and the order ended ahead of its next act.
+pub const EXIT_UNRECORDED: u8 = 12;
+/// `replace` replaced nothing, and the unit runs again on the files that were to be replaced.
+pub const EXIT_RETURNED: u8 = 13;
+/// What stands, or the record, allows `replace` no act, and the escalation owner has the next word.
+pub const EXIT_NOTHING: u8 = 14;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n       kestrike-reconciler replace upgrade --attempt <directory> --lock <hold file> --build <file> --sha256 <digest> --unit <file> --outgoing <digest> --ruled-out <none | digest --by <entry>> [--no-hold-stands <digest>] [--until verdict]\n       kestrike-reconciler replace way-back --former <file> [--differs <field>]... and the words of `replace upgrade`\n       kestrike-reconciler replace resume --attempt <directory> --lock <hold file> --ruled-out <none | digest --by <entry>> [--no-hold-stands <digest>]\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -143,6 +158,9 @@ pub enum Command {
     RunningFile {
         kept: Vec<PathBuf>,
     },
+    /// Replaces the unit's executable, its configuration and its unit file in one recorded attempt, or goes on
+    /// with an attempt from its record (`replace`).
+    Replace(Order),
 }
 
 fn digest(text: &str) -> Option<String> {
@@ -310,6 +328,71 @@ fn running_file(mut args: &[String]) -> Result<Command, String> {
     }
 }
 
+/// The `replace` command of `args`, the arguments behind the word: `upgrade`, `way-back` or `resume`, and then each
+/// of its flags with one value, in any order. Every path is absolute, only `--differs` may stand twice, and it
+/// stands on the way back alone. An attempt that begins rules out none but the outgoing build.
+fn replace(args: &[String]) -> Option<Command> {
+    let (kind, rest) = args.split_first()?;
+    let (pairs, []) = rest.as_chunks::<2>() else {
+        return None;
+    };
+    let (mut given, mut differs) = (BTreeMap::new(), BTreeSet::new());
+    for [flag, value] in pairs {
+        let first = match flag.as_str() {
+            "--differs" => differs.insert(value.clone()),
+            flag => given.insert(flag, value.as_str()).is_none(),
+        };
+        first.then_some(())?;
+    }
+    let mut take = |flag: &str| given.remove(flag);
+    let path = |value: Option<&str>| value.map(PathBuf::from).filter(|path| path.is_absolute());
+    let ruled_out = match (take("--ruled-out")?, take("--by")) {
+        ("none", None) => None,
+        (sha256, Some(by)) if !by.is_empty() => {
+            let (sha256, by) = (digest(sha256)?, by.to_owned());
+            Some(Ruling { sha256, by })
+        }
+        _ => return None,
+    };
+    let no_hold = match take("--no-hold-stands") {
+        Some(sha256) => Some(digest(sha256)?),
+        None => None,
+    };
+    let (attempt, lock) = (path(take("--attempt"))?, path(take("--lock"))?);
+    let begin = match kind.as_str() {
+        "resume" => None,
+        "upgrade" | "way-back" => Some(Begin {
+            build: path(take("--build"))?,
+            sha256: digest(take("--sha256")?)?,
+            unit: path(take("--unit"))?,
+            outgoing: digest(take("--outgoing")?)?,
+            former: match kind.as_str() {
+                "upgrade" => None,
+                _ => Some(path(take("--former"))?),
+            },
+            differs: std::mem::take(&mut differs),
+            tries: match take("--until") {
+                Some(until) => (until == "verdict").then_some(true)?,
+                None => false,
+            },
+        }),
+        _ => return None,
+    };
+    let apart = begin.as_ref().is_none_or(|begin| {
+        let outgoing = |ruling: &Ruling| ruling.sha256 == begin.outgoing;
+        ruled_out.as_ref().is_none_or(outgoing)
+            && (begin.former.is_some() || begin.differs.is_empty())
+    });
+    let order = Order {
+        attempt,
+        lock,
+        ruled_out,
+        no_hold,
+        begin,
+    };
+    (apart && given.is_empty() && differs.is_empty()).then_some(Command::Replace(order))
+}
+
 /// The command `args`, the arguments after the program name, name.
 ///
 /// # Errors
@@ -317,8 +400,8 @@ fn running_file(mut args: &[String]) -> Result<Command, String> {
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
 /// no argument. For empty input or malformed `init`, `run`, or `verdict` arguments, it reports the expected
 /// `--config <file>`. It forwards errors from `check`. For `sealed` it reports the expected words or a `--field`
-/// name that names no field, for `report` the expected `--config <file> <report file>`, and for `running-file`
-/// the expected `--kept <file>` words.
+/// name that names no field, for `report` the expected `--config <file> <report file>`, for `running-file` the
+/// expected `--kept <file>` words, and for `replace` its three orders and the form of their flags.
 /// If any argument contains a control character, `parse` returns the fixed error
 /// `an argument holds a control character`.
 pub fn parse(args: &[String]) -> Result<Command, String> {
@@ -365,6 +448,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
             };
         }
         "running-file" => return running_file(&args[1..]),
+        "replace" => {
+            let expected = "expected `upgrade`, `way-back` or `resume` after replace and then the flags of its usage \
+                            line, each once and with a value, each path absolute and each digest as 64 lowercase \
+                            hexadecimal digits";
+            return replace(&args[1..]).ok_or_else(|| expected.to_owned());
+        }
         other => return Err(format!("unknown command {other:?}")),
     };
     match &args[1..] {
