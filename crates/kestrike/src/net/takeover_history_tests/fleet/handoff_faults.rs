@@ -371,12 +371,22 @@ pub(super) fn down_open(hook: &FaultHook) -> bool {
 thread_local! {
     /// When true, [`target_due`] fires once the gate has admitted the transfer.
     pub(crate) static LOST_AT_ADMISSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// When set, the target of [`HandoffFault::TargetDies`] loses the store in the place of its crash: no request of
+    /// its host, the wait's and its owner process's among them, gets an answer, or none of a start of its owner process
+    /// where the flag is true, for the rounds that the second word names, and for good at `None`.
+    pub(crate) static STORELESS: std::cell::Cell<Option<(bool, Option<u64>)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 pub(crate) fn refuse_armed(entry: &str) {
     assert!(
         !LOST_AT_ADMISSION.get(),
         "LOST_AT_ADMISSION is armed, and {entry} stands for a run under no case"
+    );
+    let storeless = STORELESS.get();
+    assert!(
+        storeless.is_none(),
+        "STORELESS is armed, {storeless:?}, and {entry} stands for a run under no case"
     );
 }
 
