@@ -5598,8 +5598,6 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us), sources);
         let (silent, orphaned, due, taking) = self.silent(&observation, now_us);
         let stuck = self.stuck(&observation, now_us);
-        #[cfg(test)]
-        STUCK.set(stuck.clone());
         let overdue = self.overdue(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation, &silent);
@@ -5685,6 +5683,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             stalled: &stalled,
             fenced: &fenced,
         };
+        #[cfg(test)]
+        STUCK.set(context.stuck.clone());
         let mut plan = plan(&observation, &context);
         let unreachable = |row: &&ShardPlan| row.blocker == Some(Blocker::QuorumUnreachable);
         for row in plan.shards.iter().filter(unreachable) {

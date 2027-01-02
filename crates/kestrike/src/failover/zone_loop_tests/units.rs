@@ -1473,6 +1473,9 @@ struct TickRead {
     needs_fifth: bool,
     /// Whether the plan reserves a host for shard 5.
     reserves_fifth: bool,
+    /// Whether the tick's actuation advanced that reservation and the census then holds the reserved host's slot for
+    /// shard 5 in flight.
+    reserved_fifth: bool,
     zone_host_hold: bool,
 }
 
@@ -1587,8 +1590,16 @@ fn silence(departure: Departure) -> Silence {
             fifth_at = Some(tick + 1);
         }
         let ahead = cell.attach_calls().len();
-        cell.actuate(&survey);
+        let outcomes = cell.actuate(&survey);
         read.calls = cell.attach_calls().split_off(ahead);
+        let reserved = outcomes.iter().find_map(|outcome| match outcome.step {
+            Step::Reserve {
+                shard: at, host, ..
+            } if at == shard(5) => Some((outcome.verdict == Verdict::Advance).then_some(host)),
+            _ => None,
+        });
+        let slot = slot_in_flight(&cell, 5).map(|(host, _)| host);
+        read.reserved_fifth = reserved.is_some_and(|host| host.is_some() && host == slot);
         ticks.push(read);
         cell.after_actuate();
     }
@@ -1601,7 +1612,8 @@ fn silence(departure: Departure) -> Silence {
     Silence { ticks, unread_at }
 }
 
-/// Reads `survey`, the cell's last, and the store ahead of the tick's actuation, and no attach call.
+/// Reads `survey`, the cell's last, and the store ahead of the tick's actuation, and no attach call and no verdict of
+/// that actuation.
 fn read_tick(cell: &Cell, survey: &Survey, owner: Host) -> TickRead {
     let plan = survey.plan();
     let hosts = &survey
@@ -1655,6 +1667,7 @@ fn read_tick(cell: &Cell, survey: &Survey, owner: Host) -> TickRead {
         needs_fifth: fifth_lost && !fifth_in_flight,
         reserves_fifth: (plan.steps.iter())
             .any(|step| matches!(step, Step::Reserve { shard: at, .. } if *at == shard(5))),
+        reserved_fifth: false,
         zone_host_hold: plan.holds.zone_host,
     }
 }
@@ -1694,7 +1707,8 @@ fn first_stuck(run: &Silence) -> Option<(usize, usize)> {
 
 /// Holds that no slot of the four holds a unit from the first tick that reads the owner other than live on, that the
 /// plan counts shard 5's slot in flight alone, and that from there on shard 5 is reserved in each tick in which it
-/// needs a start and in no other, since a unit is free in each. The first of those ticks reads its need as `need`.
+/// needs a start and in no other, since a unit is free in each: the plan holds the step, its actuation advances, and
+/// the census then holds the slot of the step's host. The first of those ticks reads its need as `need`.
 fn leaves_the_units(tick: usize, run: &Silence, need: Need) {
     for read in run.behind() {
         assert_eq!(
@@ -1708,7 +1722,8 @@ fn leaves_the_units(tick: usize, run: &Silence, need: Need) {
             "silent from tick {tick}: {read:?}"
         );
         assert_eq!(
-            read.reserves_fifth, read.needs_fifth,
+            (read.reserves_fifth, read.reserved_fifth),
+            (read.needs_fifth, read.needs_fifth),
             "silent from tick {tick}: {read:?}"
         );
     }
