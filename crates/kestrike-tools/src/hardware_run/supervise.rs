@@ -860,11 +860,11 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
 /// each of the case's streams; whether a look has found an entry at the file's path; and
 /// whether a string found in a stream waits for a look that can say whether an entry stands.
 ///
-/// A role's readiness is its case's own word. A case's streams also carry lines that the case
-/// forwards or quotes from the programs it starts, and such a line can hold the role's readiness
-/// string ahead of the case's readiness. So a case that made the file [`Start::ready`] names is
-/// read from that file alone, by whole lines, and a case that made none is read from its two
-/// streams, where the string counts anywhere.
+/// A case's streams also carry lines that the case forwards or quotes from the programs it
+/// starts, and such a line can hold the role's readiness string ahead of the case's readiness.
+/// So a case that made the file [`Start::ready`] names is read from that file alone, by whole
+/// lines, and a case that made none is read from its two streams, where the string counts
+/// anywhere, in a forwarded line as in the case's own.
 struct Search {
     path: PathBuf,
     file: Option<Sought>,

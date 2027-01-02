@@ -4046,12 +4046,13 @@ holds a host, also take its runner offline: a revision from before
 `hardware.yml` reads no marker, and one from before the FIS marker removes it
 after a reboot.
 
-A role that names a `ready` string is ready once the lane reads that string
-as its case's word. The lane then appends the role's `ready` event to the
-observer log; a role that names this one under `after` starts its case behind
-that event, and a role's `kill` is counted from it. The lane names each case
-one file for the word, in `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the
-run's directory, beside the case's `<stem>.stdout` and `<stem>.stderr`. The
+A role that names a `ready` string is ready once the lane notes that string
+from its case. The lane counts a role's `kill` from that note. Where an
+observer log is named, it appends the role's `ready` event to the log, and a
+role that names this one under `after` starts its case behind that event.
+The lane names each case one file, in `KESTRIKE_HARDWARE_READY`:
+`<stem>.ready` of the run's directory, beside the case's `<stem>.stdout`
+and `<stem>.stderr`. The
 lane makes no file there. The run's directory stays at its path from the
 start of a case to its end: the lane makes it and moves nothing of it, and
 it does not see it moved, so a path that is gone with its directory reads
@@ -4066,14 +4067,14 @@ only names the milestone would start the waiting role early. The file keeps
 such a line from counting for a case that makes the file, and for no other:
 a case that makes none is read from its two transcripts, where the string
 counts anywhere, in a forwarded or quoted line as in the case's own. So a
-case makes its file ahead of every program it starts, and appends its line
-once its own checks hold: a turn that found the string in a transcript ahead
-of the file has appended the event, and a file made behind that turn takes
-nothing back.
-The lane opens the file once, at the first turn that finds a regular file at
-the path, and reads on from that open file at every later turn, from where
-its last turn ended and within the budget of a transcript; what stands at
-the path behind that turn is not read. So a case appends whole lines to the
+case makes its file ahead of any output that could match the string, its own
+and that of a program it starts, and appends its line once its own checks
+hold: a turn that found the string in a transcript ahead of the file has
+noted the readiness, and a file made behind that turn takes nothing back.
+The lane holds the file from its first open that succeeds and reads on from
+it at every later turn, from where its last turn ended and within the
+budget of a transcript, until it has found the line; what stands at the path
+behind that open is not read. So a case appends whole lines to the
 file it made, and neither writes it over, nor puts another file in its
 place, nor removes it. The lane cannot see a file that was made and gone
 between two of its looks, and it reads such a case from its transcripts.
@@ -4084,7 +4085,11 @@ file. A file past the budget gives no readiness, and neither does a
 link or another entry that is no regular file; the transcripts give none
 then either. The lane searches the two transcripts for the string, anywhere
 in them, only while no entry stands at the path, which is how each case of
-the committed manifest gives its readiness. The limit: a program that a case
+the committed manifest gives its readiness. A turn looks at the path ahead
+of that search and once more behind a string it finds: the string counts
+where both looks show no entry, it is dropped where a look finds one, and
+where the second look fails it waits for the next turn's look; a turn whose
+first look fails reads no transcript. The limit: a program that a case
 starts inherits the variable and can write the file on purpose, and the
 lane's start does not look at the path, where a run's new directory holds
 nothing unless a program put it there. For a case that makes it, the file

@@ -5,15 +5,18 @@ one source rules a case at a time. The lane names each case a file in
 `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the run's directory, beside
 the case's two transcripts. The lane makes no file there. Each turn of
 the readiness search looks first at that path, at the entry itself,
-until a look finds a regular file there: the lane holds that file open
-from then on and reads it alone, whatever stands at the path later.
+until a look opens a regular file there: the lane holds that file from
+its first open that succeeds and reads it alone, whatever stands at the
+path later, until it has found the line.
 While no entry stands there, the search reads the two transcripts, where
 the role's `ready` string counts anywhere; a string found there counts
 only where a second look at the path, made behind the read, still shows
 no entry. From the first look that finds an entry, the transcripts count
 for nothing, and the role's readiness is a whole line of the file, ended
 by a line feed, that opens with the string. A look that fails by another
-error than a missing entry counts as an entry. The file's rule latches:
+error than a missing entry shows neither: it latches nothing, its turn
+counts no string of a transcript, and a string found ahead of it waits
+for the next turn's look. The file's rule latches:
 it holds for the rest of the case, also where the entry is gone again.
 `Search` of
 `crates/kestrike-tools/src/hardware_run/supervise.rs` holds the switch,
@@ -21,9 +24,13 @@ it holds for the rest of the case, also where the entry is gone again.
 the file's path, once, and `start_case` of the same `supervise.rs` sets
 the variable from that path at the case's start.
 
-The invariant: a role's `ready` event stands only behind its case's own
-word of its readiness. A role that names another under `after` starts
-behind that event, and a role's `kill` is counted from it.
+The invariant: from the first look that finds an entry at the file's
+path, no line of the case's two transcripts gives the role's readiness,
+and a case that makes no file is read from its transcripts as before. A
+role's `kill` is counted from the lane's note of its readiness. Where an
+observer log is named, that note is the role's `ready` event in the
+log, and a role that names another under `after` starts behind that
+event.
 
 This is a second source for one mechanism with a switch at run time,
 which "What gets committed" of `AGENTS.md` asks to record with its
@@ -59,11 +66,13 @@ transcripts stay a source for as long as a role's string is a line that
 no case writes.
 
 What it asks of a case that takes the file: it makes the file ahead of
-every program it starts, since a turn that found the string in a
-transcript ahead of the file has appended the event; and it appends
+any output that could match the string, its own and that of a program
+it starts, since a turn that found the string in a transcript ahead of
+the file has noted the readiness; and it appends
 whole lines to the file it made, and neither writes it over, nor puts
-another file in its place, nor removes it, since the lane opens the file
-once and reads on from where its last turn ended, within the budget of a
+another file in its place, nor removes it, since the lane holds the file
+from its first open that succeeds and reads on from where its last turn
+ended, within the budget of a
 transcript. The lane cannot see a file that was made and gone between
 two of its looks, and it reads such a case from its transcripts.
 
