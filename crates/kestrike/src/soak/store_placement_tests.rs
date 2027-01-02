@@ -93,6 +93,7 @@ fn the_reset_s_look_refuses_a_plan_where_the_watermark_s_load_returns_a_placemen
             file("watermark".as_ref()),
             (&names[..], &listed[..]),
             &[],
+            "nothing is removed",
         )
     };
     crate::bind::UNREPORTED.set(libc::STATX_MNT_ID);
@@ -139,7 +140,15 @@ fn the_reset_s_look_refuses_a_plan_where_the_staged_watermark_s_mount_comparison
     };
     let names = dir.names().unwrap();
     let listed: Vec<_> = names.iter().map(|name| file(name).unwrap()).collect();
-    let look = || unguarded(&store, None, (&names[..], &listed[..]), &[]);
+    let look = || {
+        unguarded(
+            &store,
+            None,
+            (&names[..], &listed[..]),
+            &[],
+            "nothing is removed",
+        )
+    };
     crate::bind::UNREAD.set(Some(libc::EMFILE));
     let uncompared = look();
     let took = crate::bind::UNREAD.take().is_none();

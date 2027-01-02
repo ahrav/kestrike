@@ -648,29 +648,19 @@ impl OwnerLock {
 
     /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
     /// [`acquire`](Self::acquire) does where `make` holds and as `acquire_unswept` does where it does not. It
-    /// follows no link at that name, and `state_dir` has to lead to the directory it locked.
+    /// follows no link at that name, and `state_dir` has to lead to the directory it locked. It sweeps where
+    /// `sweep` holds. Where it does not, the directory's staging names stand as the acquisition found them
+    /// until [`sweep`](Self::sweep) runs: a caller that takes the locks of several directories and is to
+    /// remove nothing where one of them is refused sweeps behind its last acquisition.
     pub(crate) fn acquire_below(
         root: &HeldDirectory,
         state_dir: &Path,
         make: bool,
+        sweep: bool,
     ) -> io::Result<Self> {
         let named = std::path::absolute(state_dir)?;
         let directory = super::owners_root::own_directory(root, state_dir)?;
-        Self::acquire_in(directory, state_dir, named, None, make, make)
-    }
-
-    /// [`acquire_below`](Self::acquire_below) with `make`, but for the sweep: the directory's staging names
-    /// stand as the acquisition found them until [`sweep`](Self::sweep) runs. A caller that takes the locks
-    /// of several directories and is to remove nothing where one of them is refused sweeps behind its last
-    /// acquisition.
-    #[cfg(any(test, kestrike_lab))]
-    pub(crate) fn acquire_below_ahead_of_sweep(
-        root: &HeldDirectory,
-        state_dir: &Path,
-    ) -> io::Result<Self> {
-        let named = std::path::absolute(state_dir)?;
-        let directory = super::owners_root::own_directory(root, state_dir)?;
-        Self::acquire_in(directory, state_dir, named, None, true, false)
+        Self::acquire_in(directory, state_dir, named, None, make, sweep)
     }
 
     /// [`acquire`](Self::acquire) with `owner` as the user the lock file is to be owned by, so a test can
@@ -809,6 +799,8 @@ impl OwnerLock {
     /// [`acquire`](Self::acquire) does behind its checks and [`take_kept`](Self::take_kept) returns it there.
     #[must_use]
     pub(crate) fn sweep(&self) -> Vec<KeptStaging> {
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("ownerLockSweep");
         let (directory, owner) = (&self.directory, self.owner);
         let own = |_: &[u8], staged: &File| Mappings::staged_beside(directory, owner, staged);
         let [mappings, authority] = OWNER_RECORDS;

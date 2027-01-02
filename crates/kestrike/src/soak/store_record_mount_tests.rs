@@ -1170,6 +1170,7 @@ fn later_looks_at_a_covered_watermark(root: &Path) -> Result<Vec<String>, i32> {
                 resolved.then_some(cover),
                 stored,
                 recorded,
+                "nothing is removed",
             ))
         };
     Ok(vec![

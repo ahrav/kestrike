@@ -15,12 +15,12 @@ use super::{
     lab_key, line, placed, removed_entry, standing, user,
 };
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::{acquired_once_free, once_free, would_block};
+use crate::bind::fixture::{acquired_once_free, make_fifo, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
     DeviceKind, HeldDirectory, Host, KeptStaging, Mappings, NvmeBinding, OwnerLock, PROCFS_USER,
-    identity_reach,
+    ahead_of, identity_reach,
 };
 use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -2915,21 +2915,61 @@ fn private_dir(path: &Path) {
     fs::DirBuilder::new().mode(0o700).create(path).unwrap();
 }
 
+/// An entry as a listing holds it: its path below the listed directory, its device and inode, its mode and its
+/// bytes. A directory, a link and every other entry that is no regular file is held with no bytes.
+type Held = (PathBuf, u64, u64, u32, Vec<u8>);
+
+/// The entries of `dir` and of each directory below it but those of `apart`, which are held as entries with
+/// nothing below them, in the order of their paths below `dir`. Each entry is read with no link followed and is
+/// returned with a pin of it, which opens nothing of the entry, so a FIFO keeps no listing waiting.
+fn held(dir: &Path, apart: &[PathBuf]) -> Vec<(Held, fs::File)> {
+    let mut entries = Vec::new();
+    let mut below = vec![PathBuf::new()];
+    while let Some(at) = below.pop() {
+        for entry in fs::read_dir(dir.join(&at)).unwrap() {
+            let (name, path) = entry
+                .map(|entry| (entry.file_name(), entry.path()))
+                .unwrap();
+            let pin = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
+                .open(&path);
+            let pin = pin.expect("the pin of a listed entry");
+            let entry = pin.metadata().expect("the pinned entry's metadata");
+            let bytes = match entry.is_file() {
+                true => fs::read(&path).unwrap(),
+                false => Vec::new(),
+            };
+            let name = at.join(name);
+            if entry.is_dir() && !apart.contains(&path) {
+                below.push(name.clone());
+            }
+            let entry = (name, entry.dev(), entry.ino(), entry.mode(), bytes);
+            entries.push((entry, pin));
+        }
+    }
+    entries.sort_by(|(one, _), (other, _)| one.cmp(other));
+    entries
+}
+
 /// The entry under the lock's name as a listing holds it: its device and inode, and the mode and bytes that
-/// [`listed`] read.
+/// [`held`] read.
 type LockEntry = (u64, u64, u32, Vec<u8>);
 
 /// What [`Rig::all`] lists. Two listings are equal where each directory holds the same entries and the same entry
 /// under the lock's name, or none in both.
 struct Stood {
-    /// The entries of each directory but the one under the lock's name, as [`listed`] lists them.
-    entries: Vec<Vec<(OsString, u32, Vec<u8>)>>,
+    /// The entries of each directory and of the directories below it but the one under the lock's name, as
+    /// [`held`] holds them.
+    entries: Vec<Vec<Held>>,
     /// The entry under the lock's name in each directory, where one stands. The entry is read with no link
     /// followed, so a link or a FIFO under the name is held as what it is.
     locks: Vec<Option<LockEntry>>,
     /// A pin of each such entry, with no link followed: while the listing lives, no file made behind it takes the
     /// entry's device and inode, so a lock file that was removed and made again reads as another.
     pins: Vec<Option<fs::File>>,
+    /// A pin of every other entry, which keeps that entry's device and inode from another file the same way.
+    others: Vec<fs::File>,
 }
 
 impl PartialEq for Stood {
@@ -2951,14 +2991,16 @@ impl Stood {
     /// The owners' places in a listing.
     const OWNERS: [usize; 2] = [2, 3];
 
-    /// This listing with no lock file in each directory of `first` where `before` lists none: the directories
-    /// whose lock the compared step takes, since the first lock of a directory makes its file. A lock file that
-    /// `before` lists stays held to the same entry, and so does every directory outside `first`: the files
-    /// directory, which no step locks, is never among them.
+    /// This listing with no lock file in each directory of `first` where `before` lists none and this listing
+    /// holds what a first lock makes, an empty regular file of mode 0600: the directories whose lock the compared
+    /// step takes, since the first lock of a directory makes its file. Every other entry under the lock's name
+    /// stays an entry. A lock file that `before` lists stays held to the same entry, and so does every directory
+    /// outside `first`: the files directory, which no step locks, is never among them.
     fn since(mut self, before: &Self, first: &[usize]) -> Self {
+        let made = |lock: &LockEntry| lock.2 == (libc::S_IFREG | 0o600) && lock.3.is_empty();
         for &dir in first {
             assert_ne!(dir, 0, "no step locks the files directory");
-            if before.locks[dir].is_none() {
+            if before.locks[dir].is_none() && self.locks[dir].as_ref().is_some_and(made) {
                 self.locks[dir] = None;
             }
         }
@@ -2996,34 +3038,34 @@ impl Rig {
         self.state.path(&format!("owner.{owner}")).join(name)
     }
 
-    /// The entries of the files directory, of the root and of both owners' directories, in that order, with the
-    /// entry under the lock's name of each held to the entry it is: a step that leaves this listing as it stood
-    /// removed, replaced and made no entry, a lock file among them.
+    /// The entries of the files directory, of the root and of both owners' directories, in that order, each with
+    /// what stands below it, and every entry held to the entry it is, by its device and inode: a step that leaves
+    /// this listing as it stood removed, replaced and made no entry, a lock file among them. An owner's directory
+    /// is listed in its own place, and the root's listing holds it as an entry with nothing below it.
     fn all(&self) -> Stood {
+        let owners: Vec<PathBuf> = (0..RANGES.len())
+            .map(|owner| self.state.path(&format!("owner.{owner}")))
+            .collect();
         let mut dirs = vec![self.files.path(""), self.state.path("")];
-        dirs.extend((0..RANGES.len()).map(|owner| self.owner(owner, "")));
+        dirs.extend(owners.iter().cloned());
         let mut stood = Stood {
             entries: Vec::new(),
             locks: Vec::new(),
             pins: Vec::new(),
+            others: Vec::new(),
         };
         for dir in &dirs {
-            let mut entries = listed(dir);
-            let lock = entries.iter().position(|(name, _, _)| name == "bind.lock");
-            let lock = lock.map(|at| entries.remove(at));
+            let mut entries = held(dir, &owners);
+            let lock = (entries.iter()).position(|((name, ..), _)| name == Path::new("bind.lock"));
+            let (lock, pin) = match lock.map(|at| entries.remove(at)) {
+                Some(((_, device, inode, mode, bytes), pin)) => {
+                    (Some((device, inode, mode, bytes)), Some(pin))
+                }
+                None => (None, None),
+            };
+            let (entries, pins): (Vec<Held>, Vec<fs::File>) = entries.into_iter().unzip();
             stood.entries.push(entries);
-            // The pin opens nothing of the entry, so a FIFO under the name keeps no listing waiting.
-            let pin = lock.as_ref().map(|_| {
-                let pin = fs::OpenOptions::new()
-                    .read(true)
-                    .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-                    .open(dir.join("bind.lock"));
-                pin.expect("the pin of the entry under the lock's name")
-            });
-            let lock = lock.zip(pin.as_ref()).map(|((_, mode, bytes), pin)| {
-                let entry = pin.metadata().expect("the pinned entry's metadata");
-                (entry.dev(), entry.ino(), mode, bytes)
-            });
+            stood.others.extend(pins);
             stood.locks.push(lock);
             stood.pins.push(pin);
         }
@@ -3049,7 +3091,9 @@ impl Rig {
 
     /// One provision of the root and of each owner, with the line of its end. The provision is asked once, behind
     /// a wait for each owner's lock: one that refused with a held lock at one ask and answered as expected at the
-    /// next would pass a case that asked it again.
+    /// next would pass a case that asked it again. The wait hides a provision whose earlier run left an owner's
+    /// lock held for less than the wait's ten seconds: the ask that such a lock would refuse is made only once the
+    /// lock reads as free.
     fn each<E>(&self, entropy: fn() -> E) -> Result<String, String>
     where
         E: FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
@@ -3155,6 +3199,61 @@ fn the_listing_of_a_root_of_two_owners_holds_each_lock_file_and_allows_the_one_a
     drop(fs::File::create_new(rig.files.path("bind.lock")).unwrap());
     let misplaced = rig.all().since(&before, &[Stood::ROOT, first, second]);
     assert_ne!(misplaced, before, "a lock file in the files directory");
+}
+
+/// The listing holds every entry to the file it is and lists what stands below a directory: a file replaced by the
+/// same bytes under its name and mode is another listing, and so is an entry made below the store directory.
+/// Rejects a listing that holds an entry by its name, mode and bytes alone, and one that lists a directory by its
+/// name alone.
+#[test]
+fn the_listing_of_a_root_of_two_owners_holds_each_entry_to_its_file_and_lists_what_stands_below_a_directory()
+ {
+    let rig = Rig::shared(2);
+    let before = rig.all();
+    let (mappings, aside) = (rig.owner(0, "mappings"), rig.owner(0, "aside"));
+    fs::copy(&mappings, &aside).unwrap();
+    fs::rename(&aside, &mappings).unwrap();
+    assert_ne!(rig.all(), before, "an entry replaced by the same bytes");
+    let store = rig.state.path("soak-store");
+    private_dir(&store);
+    let stored = rig.all();
+    fs::write(store.join("shard-1"), b"").unwrap();
+    assert_ne!(rig.all(), stored, "an entry made below a directory");
+    fs::remove_file(store.join("shard-1")).unwrap();
+    assert_eq!(rig.all(), stored, "premise: the directory as it stood");
+}
+
+/// Where no lock file stood, [`Stood::since`] leaves out an empty regular file of mode 0600 under the lock's name
+/// in a directory that the compared step is to lock, and no other entry there. Rejects a listing that leaves out
+/// whatever a step leaves under the lock's name: a link, a FIFO, a file that others may write and a file with
+/// bytes.
+#[test]
+fn the_listing_of_a_root_of_two_owners_allows_under_the_lock_s_name_a_first_lock_s_empty_file_alone()
+ {
+    let rig = Rig::shared(2);
+    let unlocked = rig.all();
+    let [first, _] = Stood::OWNERS;
+    let lock = rig.owner(0, "bind.lock");
+    let moded = |mode: u32, bytes: &[u8]| {
+        fs::write(&lock, bytes).unwrap();
+        fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let left = |plant: &dyn Fn()| {
+        plant();
+        let listing = rig.all().since(&unlocked, &[first]);
+        fs::remove_file(&lock).unwrap();
+        listing
+    };
+    let made = left(&|| moded(0o600, b""));
+    assert_eq!(made, unlocked, "what a first lock makes");
+    let link = left(&|| symlink("mappings", &lock).unwrap());
+    assert_ne!(link, unlocked, "a link under the lock's name");
+    let fifo = left(&|| make_fifo(&lock));
+    assert_ne!(fifo, unlocked, "a FIFO under the lock's name");
+    let open = left(&|| moded(0o666, b""));
+    assert_ne!(open, unlocked, "a file that others may write");
+    let written = left(&|| moded(0o600, b"held"));
+    assert_ne!(written, unlocked, "a file with bytes");
 }
 
 /// EACH-OWNER: behind one provision the start of each range admits the assignment in its owner's directory over the
@@ -3414,6 +3513,106 @@ fn a_refused_reset_of_a_root_of_two_owners_sweeps_no_staged_file_of_an_owner() {
         "the sweep of each owner's directory, in the owners' order"
     );
     assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
+}
+
+/// A reset that a local record of an owner's directory refuses has swept no owner's directory: the staged file
+/// of an earlier owner stands as it stood, the reset reports no sweep, and its line says that nothing is removed.
+/// Rejects a reset that looks at an owner's local records only behind its sweeps of the owners' directories.
+#[test]
+fn a_reset_that_an_owner_s_local_record_refuses_sweeps_no_staged_file_of_an_owner() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    fs::write(rig.owner(0, "mappings.tmp"), b"").unwrap();
+    symlink("assignment", rig.owner(1, "authority")).unwrap();
+    let before = rig.all();
+    for below in ["owner.0", "owner.1"] {
+        rig.unheld(below);
+    }
+    let mut swept = Vec::new();
+    let ended = (rig.provision().0).reset_swept(&mut rig.free(""), &mut swept);
+    let refused = "owner 1: local records: the entry \"authority\" of the state directory is no regular file, \
+                   and a reset removes records alone; nothing is removed";
+    assert_eq!(ended, Err(refused.to_owned()));
+    assert!(swept.is_empty(), "a sweep behind a refusal: {swept:?}");
+    assert_eq!(rig.all(), before, "the staged file and each entry");
+}
+
+/// A refusal of the reset behind its sweeps is a line written to what was done: where a sweep removed a staged
+/// file, the line says that no record is removed behind the sweeps, and where no sweep removed an entry it says
+/// that nothing is removed. Every record stands behind either. A local record that the reset's look ahead of its
+/// sweeps took is no regular file by its second look: the entry changes through the seam ahead of the first
+/// sweep, as only a change from outside the reset can change it. An entry of the store directory, which the reset
+/// looks at behind its sweeps alone, changes the same way; that one row stands for each refusal of the store
+/// directory and of the plan, which close with the same words. Rejects a reset whose line says that nothing is
+/// removed behind a sweep that removed a staged file, and one that names a sweep which removed none.
+#[test]
+fn an_entry_that_changes_ahead_of_a_reset_s_sweeps_refuses_it_with_a_line_that_names_the_sweeps() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let records = [rig.state.path("authority"), rig.owner(0, "authority")];
+    for record in &records {
+        fs::write(record, b"a local record").unwrap();
+    }
+    let staged = rig.owner(0, "mappings.tmp");
+    // One reset over a regular file at `changed`, which a link replaces ahead of the first sweep.
+    let reset = |changed: &Path| {
+        fs::write(changed, b"a local record").unwrap();
+        for below in ["owner.0", "owner.1"] {
+            rig.unheld(below);
+        }
+        let mut lock = rig.free("");
+        let replaced = changed.to_owned();
+        let ahead = ahead_of("ownerLockSweep", move || {
+            fs::remove_file(&replaced).unwrap();
+            symlink("assignment", &replaced).unwrap();
+        });
+        let mut swept = Vec::new();
+        let ended = (rig.provision().0).reset_swept(&mut lock, &mut swept);
+        drop(ahead);
+        let link = fs::symlink_metadata(changed).unwrap().is_symlink();
+        assert!(link, "premise: the entry changed behind the first look");
+        fs::remove_file(changed).unwrap();
+        let swept: Vec<Vec<bool>> = (swept.iter())
+            .map(|(_, report)| report.iter().map(KeptStaging::removed).collect())
+            .collect();
+        (ended, swept)
+    };
+    let behind = "no record is removed behind the sweeps of the owners' directories, which removed a staged file";
+    let local = |stands: &str| {
+        Err(format!(
+            "owner 1: local records: the entry \"authority\" of the state directory is no regular file, \
+             and a reset removes records alone; {stands}"
+        ))
+    };
+    let record = rig.owner(1, "authority");
+    fs::write(&staged, b"").unwrap();
+    let (ended, swept) = reset(&record);
+    assert_eq!(ended, local(behind));
+    assert_eq!(swept, [vec![true], vec![]], "each owner's sweep");
+    assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
+    let (ended, swept) = reset(&record);
+    assert_eq!(ended, local("nothing is removed"));
+    let none: [Vec<bool>; 2] = [vec![], vec![]];
+    assert_eq!(swept, none, "no sweep removed an entry");
+    let store = rig.state.path("soak-store");
+    assert!(fs::exists(&store).unwrap(), "premise: a store directory");
+    let stored = |stands: &str| {
+        Err(format!(
+            "soak store: the entry \"stray\" of the store directory is no regular file, and a reset removes \
+             records alone; {stands}"
+        ))
+    };
+    fs::write(&staged, b"").unwrap();
+    let (ended, swept) = reset(&store.join("stray"));
+    assert_eq!(ended, stored(behind));
+    assert_eq!(swept, [vec![true], vec![]], "each owner's sweep");
+    let (ended, swept) = reset(&store.join("stray"));
+    assert_eq!(ended, stored("nothing is removed"));
+    assert_eq!(swept, none, "no sweep removed an entry");
+    for record in &records {
+        let stands = fs::read(record).unwrap();
+        assert_eq!(stands, b"a local record", "{}", record.display());
+    }
 }
 
 /// A reset over a root whose owners' directories no lock has taken makes each owner's lock file and sweeps each

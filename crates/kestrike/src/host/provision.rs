@@ -202,7 +202,7 @@ use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError, Content, verify};
 use crate::failover::identity::{Generation, Incarnation, Split};
 use crate::net::KEY_LEN;
-use crate::soak::store::{STORE_DIR, emptied_with};
+use crate::soak::store::{STORE_DIR, emptied_with, local_judged};
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -899,7 +899,7 @@ fn unlocked(error: &io::Error) -> String {
 ///
 /// The words on the lock's refusal.
 fn own_lock(root: &OwnerLock, state: &Path, swept: &mut Swept) -> Result<OwnerLock, String> {
-    let own = OwnerLock::acquire_below(root.directory(), state, true);
+    let own = OwnerLock::acquire_below(root.directory(), state, true, true);
     let mut own = own.map_err(|error| unlocked(&error))?;
     swept.push((state.to_owned(), own.take_kept()));
     Ok(own)
@@ -1263,15 +1263,18 @@ impl Provision {
     /// Where the configuration names several owners it takes each owner's lock behind `lock`, in the owners' order,
     /// and removes the local records of each `owner.<k>` behind the root's: the one store holds every owner's shard,
     /// so a local record that stayed would name a tenure of the ended cycle. It takes those locks with no sweep and
-    /// sweeps each owner's directory behind the last of them, the read of the two kept files and the look at the
-    /// two record files, so a reset that one of those refuses has removed nothing of any owner's directory, a
+    /// sweeps each owner's directory behind the last of them, the read of the two kept files, the look at the
+    /// two record files and a look at the local records of the root's directory and of each owner's
+    /// ([`local_judged`]), so a reset that one of those refuses has removed nothing of any owner's directory, a
     /// staged file included, and reports no sweep there. What the acquisition of `lock` swept in the root's
-    /// directory stands ahead of the reset. The refusals of [`emptied_with`] ahead of its first removal stand
-    /// behind the owners' sweeps: there `emptied_with` has removed nothing, and a sweep may have removed a whole
-    /// or empty staged file of an owner's mappings or of its authority records, the authority record's staging
-    /// entry among them. The order cannot turn: the read of a directory's local records lists and pins the
-    /// authority record's staging entries, so it follows that directory's sweep, and the plan of removals is
-    /// judged over what that read found.
+    /// directory stands ahead of the reset. The look at the local records lets its pins go ahead of the sweeps,
+    /// which remove staged entries of the authority record that it read as records to remove, and
+    /// [`emptied_with`] reads and judges the same records again over what the sweeps left. Only a change from
+    /// outside between the two looks lets the second refuse what the first took. The store directory and the
+    /// plan of removals are looked at behind the owners' sweeps alone. Each refusal of [`emptied_with`] ahead of
+    /// its first removal is written to what was done: it says that nothing is removed only where no sweep removed
+    /// an entry, and otherwise that no record is removed behind the sweeps of the owners' directories, which
+    /// removed a whole or empty staged file of an owner's mappings or of its authority records.
     /// Returns the count of entries removed, which counts neither of the two record files.
     ///
     /// # Errors
@@ -1282,14 +1285,16 @@ impl Provision {
     /// path, or a kept file that cannot be read, with nothing removed and no owner's directory swept; a record file
     /// of the supervisor that
     /// is no regular file, has more than one link or is a kept file under another name, with nothing
-    /// removed and no owner's directory swept; then the failures of [`emptied_with`], and behind them a record
-    /// file that did not empty.
+    /// removed and no owner's directory swept; a local record of the root's directory or of an owner's that
+    /// [`local_judged`] refuses, with nothing removed and no owner's directory swept; then the failures of
+    /// [`emptied_with`], of which each one ahead of its first removal says whether a sweep removed a staged file,
+    /// and behind them a record file that did not empty.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
         let mut owners = Vec::with_capacity(self.owners.len());
         for (owner, state) in self.owners.iter().enumerate() {
-            let own = OwnerLock::acquire_below_ahead_of_sweep(lock.directory(), state);
+            let own = OwnerLock::acquire_below(lock.directory(), state, true, false);
             owners.push(own.map_err(|error| {
                 let (state, why) = (state.display(), unlocked(&error));
                 format!("owner {owner} in {state}: {why}; nothing is removed")
@@ -1300,14 +1305,19 @@ impl Provision {
             .map(|(_, numbers, what)| (*numbers, *what))
             .collect();
         let records = reset_files(lock.directory(), &kept)?;
-        // Every owner's lock is held, and the kept files and the supervisor's record files have passed: none of
-        // those refusals stands behind a sweep of an owner's directory, which removes staged files. The refusals
-        // of `emptied_with` follow the sweeps.
-        for (own, state) in owners.iter().zip(&self.owners) {
-            swept.push((state.clone(), own.sweep()));
-        }
         let owners: Vec<&OwnerLock> = owners.iter().collect();
-        let ended = emptied_with(lock, &owners, &kept)
+        local_judged(lock, &owners, &kept)?;
+        // Every owner's lock is held, and the kept files, the supervisor's record files and each directory's
+        // local records have passed: none of those refusals stands behind a sweep of an owner's directory, which
+        // removes staged files. `emptied_with` judges the local records again, and is told whether a sweep
+        // removed an entry.
+        let mut staged = false;
+        for (own, state) in owners.iter().zip(&self.owners) {
+            let report = own.sweep();
+            staged |= report.iter().any(KeptStaging::removed);
+            swept.push((state.clone(), report));
+        }
+        let ended = emptied_with(lock, &owners, &kept, staged)
             .and_then(|removed| emptied_in_place(records).map(|()| removed));
         drop(held);
         ended
@@ -1820,9 +1830,12 @@ impl LabProvision {
     /// behind it; no code holds a caller to that duty. Where the configuration names several owners the reset takes
     /// each owner's lock too and removes the local records of each `owner.<k>`. Returns the count of entries
     /// removed, and what the reset swept in each owner's directory, by the directory's path. The sweeps start once
-    /// every owner's lock is held and the kept files and the supervisor's record files have passed, so a reset
-    /// that one of those refuses returns no sweep; the refusals of [`emptied_with`] and each failure behind them
-    /// stand behind the sweeps. The acquisition of `lock` swept the root's directory ahead of the reset.
+    /// every owner's lock is held and the kept files, the supervisor's record files and the local records of the
+    /// root's directory and of each owner's have passed, so a reset that one of those refuses returns no sweep;
+    /// the refusals of [`emptied_with`] at the store directory and at its plan, its second look at the local
+    /// records and each failure behind them stand behind the sweeps, and such a refusal says that nothing is
+    /// removed only where no sweep removed an entry. The acquisition of `lock` swept the root's directory ahead
+    /// of the reset.
     ///
     /// # Errors
     ///
@@ -1832,7 +1845,8 @@ impl LabProvision {
     /// refused, with nothing removed and no owner's directory swept; a
     /// record file of the supervisor that is no regular
     /// file with one link, or is a kept file under another name, with nothing removed and no owner's directory
-    /// swept; then
+    /// swept; a local record that cannot be read, is no regular file or is a kept file under another name, with
+    /// nothing removed and no owner's directory swept; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty.
     pub fn reset(self, lock: &mut OwnerLock) -> (Result<usize, String>, Swept) {
         let mut swept = Vec::new();

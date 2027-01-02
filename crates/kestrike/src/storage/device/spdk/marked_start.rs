@@ -116,12 +116,13 @@ fn cards(
     for owner in owners {
         let state = lock.state_dir().join(format!("owner.{owner}"));
         let lacked = |what: &dyn Display| format!("owner {owner} of the earlier process: {what}");
-        let held = OwnerLock::acquire_below(lock.directory(), &state, false).map_err(|error| {
-            let state = state.display();
-            lacked(&format_args!(
-                "the lock of its state directory {state}: {error}"
-            ))
-        })?;
+        let held =
+            OwnerLock::acquire_below(lock.directory(), &state, false, false).map_err(|error| {
+                let state = state.display();
+                lacked(&format_args!(
+                    "the lock of its state directory {state}: {error}"
+                ))
+            })?;
         let record = held
             .mappings()
             .map_err(|error| lacked(&format_args!("its mappings: {error:?}")))?;

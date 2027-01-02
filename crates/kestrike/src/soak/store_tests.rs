@@ -6031,9 +6031,21 @@ fn the_reset_s_look_refuses_a_plan_over_a_file_that_took_a_judged_name_behind_th
         let copy = state.join("copy");
         fs::copy(path.join(entry), &copy).unwrap();
         fs::rename(&copy, path.join(entry)).unwrap();
-        let exchanged = unguarded(&store, watermark, (&names[..], &listed[..]), &[]);
+        let exchanged = unguarded(
+            &store,
+            watermark,
+            (&names[..], &listed[..]),
+            &[],
+            "nothing is removed",
+        );
         let (names, listed, watermark) = looked();
-        let control = unguarded(&store, watermark, (&names[..], &listed[..]), &[]);
+        let control = unguarded(
+            &store,
+            watermark,
+            (&names[..], &listed[..]),
+            &[],
+            "nothing is removed",
+        );
         drop(store);
         drop(lock);
         remove(&state);
@@ -6791,7 +6803,8 @@ fn a_reset_over_the_store_of_two_owners_empties_each_owner_s_local_records_ahead
     let whole = names(&stored).len();
     let mut outcomes = vec![(unlink, pass); whole - 1 + local.len()];
     outcomes.push((unlink, fail));
-    let (cut, _) = scripted_run(&outcomes, |_| {}, || emptied_with(&mut held, &owners, &[]));
+    let emptied = || emptied_with(&mut held, &owners, &[], false);
+    let (cut, _) = scripted_run(&outcomes, |_| {}, emptied);
     let cut = cut.unwrap_err();
     assert!(
         cut.starts_with("owner 1: local records: the entry \"authority\" is not removed"),
@@ -6801,7 +6814,7 @@ fn a_reset_over_the_store_of_two_owners_empties_each_owner_s_local_records_ahead
     let refused = RangesStore::open(&held, 2).map(drop);
     let refused = refused.expect_err("a store with one shard record and no log");
     assert!(refused.contains(RESTORE), "{refused}");
-    let completed = emptied_with(&mut held, &owners, &[]);
+    let completed = emptied_with(&mut held, &owners, &[], false);
     let left = [0, 1].map(|owner| names(&dirs[owner]));
     let stands = names(&stored);
     let opened = RangesStore::open(&held, 2).map(drop);
@@ -7554,7 +7567,14 @@ fn a_reset_cut_behind_its_first_removal_over_a_shard_record_leaves_a_store_the_o
     let ends = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
         let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
         let files: Vec<(u64, u64)> = (0..listed.len()).map(file).collect();
-        reset_order(&mut order, &files, shard.map(file), watermark.map(file)).unwrap();
+        reset_order(
+            &mut order,
+            &files,
+            shard.map(file),
+            watermark.map(file),
+            "nothing is removed",
+        )
+        .unwrap();
         assert_eq!(order.len(), listed.len());
         let text = |name: &std::ffi::OsString| name.to_str().unwrap().to_owned();
         (text(&order[0]), text(&order[listed.len() - 1]))
@@ -7660,7 +7680,7 @@ fn a_reset_s_order_tells_a_record_by_what_its_exact_name_resolves_to_and_refuses
     let ordered = |listed: &[&str], files: &[(u64, u64)], shard, watermark| {
         let mut order: Vec<std::ffi::OsString> = listed.iter().map(Into::into).collect();
         let text = |name: std::ffi::OsString| name.into_string().unwrap();
-        reset_order(&mut order, files, shard, watermark)
+        reset_order(&mut order, files, shard, watermark, "nothing is removed")
             .map(|()| order.into_iter().map(text).collect::<Vec<String>>())
     };
     let apart = |listed: &[&str], shard: Option<usize>, watermark: Option<usize>| {
@@ -9226,6 +9246,7 @@ fn the_reset_s_look_judges_a_staging_entry_of_the_watermark_as_the_sweep_of_an_o
                 file("watermark".as_ref()),
                 (&names[..], &listed[..]),
                 &[],
+                "nothing is removed",
             )
         };
         let (looked, steps) = scripted_run(&[], |_| (), look);
@@ -9309,6 +9330,7 @@ fn the_reset_s_look_refuses_a_plan_over_a_marked_stage_whose_layout_the_sweep_ke
             file("watermark".as_ref()),
             (&names[..], &listed[..]),
             &[],
+            "nothing is removed",
         )
     };
     let (looked, steps) = scripted_run(&[], |_| (), look);
@@ -9537,6 +9559,7 @@ fn the_reset_s_look_refuses_a_plan_where_a_first_run_record_s_staging_name_resol
                     file("watermark".as_ref()),
                     (names, &listed[..]),
                     &[],
+                    "nothing is removed",
                 )
             };
             let (looked, steps) = scripted_run(&[], |_| (), look);

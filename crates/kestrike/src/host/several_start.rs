@@ -183,7 +183,7 @@ impl Cards {
             let state = planned.config.state.as_path();
             let line = |why: String| format!("owner {owner} in {}: {why}", state.display());
             let refused = |why: String| Unreadied::Failed(line(why));
-            let lock = OwnerLock::acquire_below(&root, state, true);
+            let lock = OwnerLock::acquire_below(&root, state, true, true);
             let lock = lock.map_err(|error| refused(format!("its lock: {error}")))?;
             lock.admit_boot(boot)
                 .map_err(|marked| Unreadied::Marked(line(marked.to_string())))?;
@@ -238,7 +238,7 @@ impl Cards {
             return Ok(first);
         }
         let refused = |why: String| format!("the lock of {}: {why}", state.display());
-        let lock = OwnerLock::acquire_below(&self.root, state, true);
+        let lock = OwnerLock::acquire_below(&self.root, state, true, true);
         let lock = lock.map_err(|error| refused(error.to_string()))?;
         lock.admit_boot(self.boot.as_deref())
             .map_err(|marked| refused(marked.to_string()))?;
