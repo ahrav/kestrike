@@ -20,6 +20,11 @@ pub(super) const REFUSED_MARKS: [&str; 2] = ["no_install", "no_digests"];
 /// The words of a row, in the order of the closing line's counts.
 const WORDS: [&str; 5] = ["clear", "worse", "no-line", "no-target", "head-lead"];
 
+/// The refusal of a targets row that holds the retired key `target`, in the words in which
+/// `measure::targets` refuses the kind's targets file for that key, so the comparison takes
+/// no targets file that the pair program refuses for it.
+const RETIRED: &str = "the key is retired; a row names itself under id";
+
 /// What a comparison prints, and whether a row of the record failed or was not judged.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Compared {
@@ -52,7 +57,9 @@ fn of_kind(target: &str, kind: &str) -> Result<(), &'static str> {
     }
 }
 
-/// The rows of the targets file `bytes`, whose kind is `kind`.
+/// The rows of the targets file `bytes`, whose kind is `kind`. A row that holds the key
+/// `target`, beside `id` or without it, is refused by the path `targets[N].target` ahead of
+/// every read of the row's other members.
 fn sealed(bytes: &[u8], kind: &str) -> Result<Vec<Sealed>, String> {
     let root = reader::parse(bytes).map_err(|fault| fault.to_string())?;
     let file = held(&root, "")?;
@@ -66,6 +73,9 @@ fn sealed(bytes: &[u8], kind: &str) -> Result<Vec<Sealed>, String> {
     for (at, row) in list(rows, "targets")?.iter().enumerate() {
         let path = format!("targets[{at}]");
         let row = held(row, &path)?;
+        if member(row, "target").is_some() {
+            return Err(refused(&format!("{path}.target"), RETIRED));
+        }
         let stated = |name: &str| {
             let value = member(row, name);
             value.ok_or_else(|| refused(&path, &format!("states no {name}")))
