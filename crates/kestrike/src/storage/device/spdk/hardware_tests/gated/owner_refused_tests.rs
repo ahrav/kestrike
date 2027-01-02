@@ -531,7 +531,7 @@ fn the_end_record_states_the_kind_of_the_controller_event_its_owner_s_driver_hel
             cause: road.0,
         };
         assert_eq!(owned(&base, ordinal, None, |_| parted), 1, "{kind:?}");
-        let stated = ended(dir, ordinal, &base).unwrap().map(|(cause, _)| cause);
+        let stated = ended(dir, ordinal, &base).unwrap().map(|(cause, ..)| cause);
         assert_eq!(stated, Some(Some(expected.to_owned())), "{kind:?}");
         assert_eq!(
             expected == LOST_DEVICE,

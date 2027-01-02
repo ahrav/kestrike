@@ -391,16 +391,23 @@ fn read_through(cache: &DrainingRun) -> &Report {
 }
 
 /// The draining run refuses a caller that armed a plant of the planned exit machine, which the outgoing owner's
-/// serving duties drive in the run, or of the restart, whose lineage arm the target runs, by the guard's words for
-/// each and ahead of the cache. Each plant of the machine and the restart's `NoLineage` are refused on an empty
-/// cache, which the refusal leaves empty, and on a cache that holds the run's report. The test makes both caches,
-/// so the order of the tests decides nothing, and it catches each refusal inside the plant's closure, so the plant
-/// is cleared behind it. An unarmed caller reads the filled cache's report.
+/// serving duties drive in the run, of the restart, whose lineage arm the target runs, or of one of four further
+/// families that a fleet run reaches (the rollout gate, the serving duties' transfer controls, the owner's drain
+/// and the deploy phase), by the guard's words for each and ahead of the cache. Each plant of the machine, the
+/// restart's `NoLineage`, one plant of each further family and, with no plant, the owner drain's countdown to a
+/// lost gate read are refused on an empty cache, which the refusal leaves empty, and on a cache that holds the
+/// run's report. The test makes both caches, so the order of the tests decides nothing, and it catches each refusal
+/// ahead of the control's clearing, so the control is cleared behind it. An unarmed caller reads the filled cache's
+/// report.
 #[test]
-fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart_on_an_empty_and_on_a_filled_cache()
+fn the_draining_run_refuses_an_armed_plant_of_six_listed_families_on_an_empty_and_on_a_filled_cache()
  {
     use crate::failover::planned::machine::tests as machine;
     use crate::failover::restart::tests as restart;
+    use crate::failover::rollout::tests as rollout;
+    use crate::failover::zone_loop::tests::deploy;
+    use crate::host::duties::transfer_tests as transfer;
+    use crate::net::owner_drain_tests as drain;
     // What a caller reads through `cache`: the report's summary, or the words it is refused by.
     let read = |cache: &DrainingRun| {
         let read = std::panic::AssertUnwindSafe(|| read_through(cache).summary());
@@ -426,6 +433,50 @@ fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart
         Box::new(move |cache| restart::with_plant(lineage, || read(cache))),
         "a restart plant is armed: true",
     ));
+    let gate = rollout::Plant::BothInFlight;
+    callers.push((
+        format!("the rollout gate's {gate:?}"),
+        Box::new(move |cache| rollout::with_plant(gate, || read(cache))),
+        "a rollout gate plant is armed: true",
+    ));
+    let emit = transfer::Plant::EmitAfterTransfer;
+    callers.push((
+        format!("the transfer's {emit:?}"),
+        Box::new(move |cache| transfer::with_plant(emit, || read(cache))),
+        "a serving duties transfer control is armed: true",
+    ));
+    let fills = drain::Plant::FillsAdmitted;
+    callers.push((
+        format!("the owner drain's {fills:?}"),
+        Box::new(move |cache| drain::with_plant(fills, || read(cache))),
+        "an owner drain plant is armed: true",
+    ));
+    callers.push((
+        "the owner drain's countdown to a lost gate read".to_string(),
+        Box::new(move |cache| {
+            drain::lose_at_gate_read(1);
+            let caught = read(cache);
+            drain::lose_at_gate_read(0);
+            caught
+        }),
+        "an owner drain plant is armed: true",
+    ));
+    let retired = deploy::Plant::RetiredKept;
+    callers.push((
+        format!("the deploy phase's {retired:?}"),
+        Box::new(move |cache| deploy::with_plant(retired, || read(cache))),
+        "a deploy phase plant is armed: true",
+    ));
+    let armed = || {
+        [
+            machine::armed(),
+            restart::armed(),
+            rollout::armed(),
+            transfer::armed(),
+            drain::armed(),
+            deploy::armed(),
+        ]
+    };
     let clean = handed_to_a_draining_target();
     for (plant, caller, refusal) in &callers {
         let named = Err(Some(refusal.to_string()));
@@ -434,9 +485,184 @@ fn the_draining_run_refuses_an_armed_plant_of_the_planned_machine_or_the_restart
         assert_eq!(empty.get(), None, "{plant}: the refusal fills no cache");
         let filled = DrainingRun::from(Ok(clean.clone()));
         assert_eq!(caller(&filled), named, "{plant}, a filled cache");
-        assert!(!machine::armed() && !restart::armed(), "{plant} is cleared");
+        assert_eq!(armed(), [false; 6], "{plant} is cleared");
         assert_eq!(read_through(&filled), clean);
     }
+}
+
+/// The source files of the four families whose readers joined [`LISTED_CONTROLS`], relative to the crate's source
+/// root: each holds its family's thread-local cells and the reader `armed` beside them.
+const FAMILY_SOURCES: [&str; 5] = [
+    "failover/rollout_tests/mod.rs",
+    "failover/zone_loop_tests/deploy.rs",
+    "host/duties_roll_tests.rs",
+    "host/duties_transfer_tests.rs",
+    "net/owner_drain_tests.rs",
+];
+
+/// The thread-local cells of [`FAMILY_SOURCES`] that their file's reader `armed` does not read, each by its file,
+/// its name and its kind in one word. A `count` is bumped by the code under test or by a harness for a case to
+/// read. A `record` holds a value that the code under test or a harness leaves for a case to read. A `script` is an
+/// input of the file's own test harness, which alone reads it. A `listed` cell is a switch that another entry's
+/// reader reads: the serving duties' `armed` reads the stopped open. A `switch` changes what production code does
+/// and stands off the guard's list.
+const UNREAD_CELLS: &[(&str, &str, &str)] = &[
+    ("failover/rollout_tests/mod.rs", "CHANGED", "record"),
+    ("failover/rollout_tests/mod.rs", "ORDERS", "count"),
+    ("failover/rollout_tests/mod.rs", "WALKS", "count"),
+    ("failover/rollout_tests/mod.rs", "LISTINGS", "count"),
+    ("failover/zone_loop_tests/deploy.rs", "STEPS", "count"),
+    ("host/duties_roll_tests.rs", "STARTED", "record"),
+    ("host/duties_roll_tests.rs", "STARTS", "count"),
+    ("host/duties_roll_tests.rs", "STOPPED_OPEN", "listed"),
+    ("host/duties_roll_tests.rs", "RESUMED", "record"),
+    ("host/duties_roll_tests.rs", "RESUMES", "count"),
+    ("host/duties_roll_tests.rs", "LEAST_US", "script"),
+    ("host/duties_transfer_tests.rs", "CRASH_AT", "script"),
+    ("host/duties_transfer_tests.rs", "BOUND", "record"),
+    ("host/duties_transfer_tests.rs", "FLIP_AT", "script"),
+    ("host/duties_transfer_tests.rs", "CERTIFY_PAST", "script"),
+    ("host/duties_transfer_tests.rs", "STOP_AT", "script"),
+    ("host/duties_transfer_tests.rs", "PASS_WALKS", "record"),
+    ("host/duties_transfer_tests.rs", "OWN_PUBLICATION", "script"),
+    ("host/duties_transfer_tests.rs", "BUSY_SEAL", "script"),
+    ("host/duties_transfer_tests.rs", "FREEZE_AT", "script"),
+    ("host/duties_transfer_tests.rs", "HOLD_CLOCK", "script"),
+    ("host/duties_transfer_tests.rs", "MARKS", "record"),
+    ("host/duties_transfer_tests.rs", "VOLUME_GATE", "script"),
+    ("host/duties_transfer_tests.rs", "GATED", "script"),
+    ("host/duties_transfer_tests.rs", "OUTAGE", "script"),
+    ("host/duties_transfer_tests.rs", "DOWN", "script"),
+    ("host/duties_transfer_tests.rs", "VOLUME_DOWN", "script"),
+    ("host/duties_transfer_tests.rs", "SHARD_DOWN", "script"),
+    (
+        "host/duties_transfer_tests.rs",
+        "FILL_AFTER_RESUME",
+        "script",
+    ),
+    ("host/duties_transfer_tests.rs", "SERVES_ON", "script"),
+    ("host/duties_transfer_tests.rs", "GETS_ON", "script"),
+    ("host/duties_transfer_tests.rs", "READS_LESS", "script"),
+    ("host/duties_transfer_tests.rs", "CLOCK_READS", "script"),
+    ("host/duties_transfer_tests.rs", "LARGE_FILL", "script"),
+    ("host/duties_transfer_tests.rs", "LARGE_FILLED", "record"),
+    ("host/duties_transfer_tests.rs", "LARGE_REFUSED", "record"),
+    ("host/duties_transfer_tests.rs", "GATE_SEALED", "script"),
+    ("host/duties_transfer_tests.rs", "GATED_TURNS", "count"),
+    ("host/duties_transfer_tests.rs", "PARKED_END", "record"),
+    ("host/duties_transfer_tests.rs", "END_OUTCOME", "record"),
+    ("host/duties_transfer_tests.rs", "PROBE", "script"),
+    ("host/duties_transfer_tests.rs", "SEALED_FOR", "record"),
+    ("net/owner_drain_tests.rs", "COVER_SCANS", "count"),
+    ("net/owner_drain_tests.rs", "ROWS_ENDED", "count"),
+    ("net/owner_drain_tests.rs", "LEFT_OPEN", "count"),
+];
+
+/// The names of the cells that the `thread_local!` blocks of `text` declare, in the text's order.
+fn declared_cells(text: &str) -> Vec<&str> {
+    let mut cells = Vec::new();
+    let mut inside = false;
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("thread_local! {") {
+            inside = true;
+        } else if line == "}" {
+            inside = false;
+        } else if inside {
+            let item = line.split_once("static ").filter(|(ahead, _)| {
+                ahead.is_empty() || (ahead.starts_with("pub") && ahead.ends_with(' '))
+            });
+            if let Some((name, _)) = item.and_then(|(_, cell)| cell.split_once(':')) {
+                cells.push(name);
+            }
+        }
+    }
+    cells
+}
+
+/// The names in capitals that the body of the reader `armed` of `text` holds, or `None` where the text holds no
+/// such reader. The body runs from the reader's first line to the next line that is `}` alone at the margin.
+fn cells_read(text: &str) -> Option<Vec<&str>> {
+    let opens = |line: &&str| line.ends_with(" fn armed() -> bool {");
+    let body = text.lines().skip_while(|line| !opens(line)).skip(1);
+    let mut body = body.take_while(|line| *line != "}").peekable();
+    body.peek()?;
+    let capital = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+    let names = body.flat_map(|line| line.split(move |c: char| !capital(c)));
+    Some(names.filter(|name| name.len() > 1).collect())
+}
+
+/// What the families' sources hold against the stated list, one line a finding: a family source that the walk did
+/// not find or that holds no reader, a declared cell that neither its file's reader reads nor [`UNREAD_CELLS`]
+/// names, and an entry of that list that names no declared cell, a cell that the reader reads, or a kind outside
+/// the list's five words.
+fn unregistered_cells(sources: &[(String, String)]) -> Vec<String> {
+    let mut findings = Vec::new();
+    for family in FAMILY_SOURCES {
+        let text = sources.iter().find(|(path, _)| path == family);
+        let Some(read) = text.and_then(|(_, text)| cells_read(text)) else {
+            findings.push(format!("{family}: no source with a reader `armed`"));
+            continue;
+        };
+        let declared = declared_cells(&text.expect("a source with a reader").1);
+        let stated = |cell: &str| {
+            let entry = |&(file, name, _): &(&str, &str, &str)| file == family && name == cell;
+            UNREAD_CELLS.iter().any(entry)
+        };
+        for &cell in &declared {
+            if !read.contains(&cell) && !stated(cell) {
+                findings.push(format!(
+                    "{family}: the reader `armed` reads no {cell} and the stated list names none"
+                ));
+            }
+        }
+        for &(_, cell, kind) in UNREAD_CELLS.iter().filter(|(file, ..)| *file == family) {
+            if !declared.contains(&cell) || read.contains(&cell) {
+                findings.push(format!(
+                    "{family}: the stated list names {cell}, which is undeclared or read by `armed`"
+                ));
+            }
+            if !["count", "record", "script", "listed", "switch"].contains(&kind) {
+                findings.push(format!("{family}: {cell} is stated as `{kind}`"));
+            }
+        }
+    }
+    findings
+}
+
+/// Every thread-local cell of the four families' sources is registered: its file's reader `armed`, which stands
+/// behind an entry of [`LISTED_CONTROLS`], reads it, or [`UNREAD_CELLS`] names it with its kind. A new switch of
+/// such a family therefore fails here until its reader reads it, which is what makes a fleet run refuse it. The
+/// case walks the crate's sources as they stand on disk. Its control lays one unread cell into the deploy phase's
+/// source, beside the family's plant, and reads that one finding.
+#[test]
+fn each_thread_local_cell_of_a_listed_family_is_read_by_its_reader_or_stated_by_name() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut sources = Vec::new();
+    for dir in [
+        "failover/rollout_tests",
+        "failover/zone_loop_tests",
+        "host",
+        "net",
+    ] {
+        crate::oracle::guard_tests::sources(&root, &root.join(dir), &mut sources);
+    }
+    sources.retain(|(path, _)| FAMILY_SOURCES.contains(&path.as_str()));
+    assert_eq!(unregistered_cells(&sources), Vec::<String>::new());
+    let deploy = "failover/zone_loop_tests/deploy.rs";
+    let plant = "    static PLANTED: Cell<Option<Plant>> = const { Cell::new(None) };\n";
+    let unread = "    static UNREAD: Cell<bool> = const { Cell::new(false) };\n";
+    for (path, text) in &mut sources {
+        if path == deploy {
+            assert!(text.contains(plant), "premise: the deploy phase's plant");
+            *text = text.replacen(plant, &format!("{plant}{unread}"), 1);
+        }
+    }
+    assert_eq!(
+        unregistered_cells(&sources),
+        [format!(
+            "{deploy}: the reader `armed` reads no UNREAD and the stated list names none"
+        )]
+    );
 }
 
 /// A planned handoff whose target the directory lists `Draining` is admitted, and the target serves exactly the
@@ -951,18 +1177,20 @@ fn control_a_planned_handoff_to_an_ended_target_with_no_takeover_at_the_mark_lea
 }
 
 /// One fault cell of the planned handoff on `root`, and its outcome. In every cell the shard keeps its generation and
-/// volume, no volume flips, and the run earns credit with the cell's witnesses. In every cell but the unread
-/// takeover, H0's two other shards keep their boot tenures and serve the window's GETs. A cell stopped before the
-/// withdrawal resumes H0's tenure in place: it
-/// ends no tenure, runs no restart and leaves the attempt counter at the boot tenure's, and every status the reports
-/// show is a drain or a resume. A cell stopped after the withdrawal exits once the record names the target, and
+/// volume, and no volume flips. In every cell but the unread takeover, the run earns credit with the cell's witnesses.
+/// The unread takeover's run earns no credit: it reaches its two other witnesses and reads unrun by the witness
+/// `target-takeover-unread-by-the-loop`, which it leaves missing. In every cell but the unread takeover, H0's two
+/// other shards keep their boot tenures and serve the window's GETs. A cell stopped before the withdrawal keeps H0's
+/// boot tenure serving without an exit, restart or attempt bump. The refused request shows no exit status. Each of the
+/// other four cells resumes for its stated reason; its reported exit statuses are `Received`, `Draining` or `Resumed`.
+/// A cell stopped after the withdrawal exits once the record names the target, and
 /// otherwise runs exactly one same-host restart and never resumes. A crash at a boundary before the transfer commits
 /// ends in H0's one same-host restart, and one after it in H5's restart through the lineage arm. When the target dies
 /// before its device steps, its crash's loss draws no GET for shard 3, whose owner withdrew, the loop designates H0
 /// by the fresh-host path, H0's takeover is refused `Holder` one attempt above the transfer's and H0's same-host
 /// restart serves the shard warm; every surviving host then keeps live hosts in two
-/// partitions other than H5's, the detector's premise. The cell's run replays its tape to an equal report, and the
-/// check counts that replay.
+/// partitions other than H5's, the detector's premise. Each cell's run replays its tape to an equal report. In every
+/// cell but the unread takeover, the check also counts that replay.
 pub(super) fn a_planned_handoff_fault_cell_ends_as_its_cell_states_on(
     root: u64,
     fault: super::handoff_faults::HandoffFault,

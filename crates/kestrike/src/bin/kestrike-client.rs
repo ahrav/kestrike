@@ -626,7 +626,17 @@
 //! `--arm` names the owner change the checked run went through, `control`,
 //! `restart` or `takeover`; a check that names no arm is a control's, and
 //! an arm of another name exits 2. The arm is held to the status's
-//! `session`, the owners of the start's last two puts. Under `control` two
+//! `session`, the owners of the start's last two puts. The check holds
+//! each owner to bounds of its form. Its endpoint is `-` or a number
+//! below 65535, the most clients a driver takes: the check does not know
+//! which endpoints the start was given. Its session is `-` for the nonce
+//! and the tenure together or, beside an endpoint alone, a nonce that is
+//! not zero with the tenure of a session an owner activates: a generation
+//! of 1 to 4294967294 and an even epoch of 2 to 4294967292. A `session`
+//! that states any other owner holds under no arm, as one of another form
+//! does not: no start states such an owner. Once the status, the fill and
+//! the put facts hold, its code is `check:session`. Under
+//! `control` two
 //! endpoints that were both read and differ fail the check, whatever was
 //! read of their sessions, and so do two owners read whole that differ in
 //! owner boot nonce or
@@ -768,10 +778,15 @@
 //! still reach memory the process
 //! hands back at its exit. That holds for a `serve`'s stop and for a
 //! refused start, a `start-fail` among them, which parks until it is
-//! killed. A start refused at its registration or its port's attach is
+//! killed. A start refused at its registration or its port's attach, or
+//! whose environment a refused page hold left live and not ready, is
 //! asked for that stop inside its release, ahead of everything the
-//! release gives back: where its stop is not shown the release is held
-//! there, and `held` reads `PortStop`. The start
+//! release gives back, and behind it for the function's reset, read
+//! back through the port that holds it: a clear alone ends no such
+//! start at its exit, and neither does a function that reads quiet and
+//! has no port. Where its stop or its reset is not shown the release is held
+//! there, and `held` reads `PortStop`: that start ends held, and the
+//! host then wants a reboot by a platform reset. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,

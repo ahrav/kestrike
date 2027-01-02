@@ -1766,12 +1766,18 @@ impl Churn {
     /// asserted behind the state reading, so a count at zero fails by the
     /// extent that service then frees.
     fn custody_under_held_writes(&self, slot: usize) {
+        self.custody_at(slot, "");
+    }
+
+    /// [`Self::custody_under_held_writes`], whose failure by a freed extent
+    /// ends in `phase`, the point of the history at which it reads.
+    fn custody_at(&self, slot: usize, phase: &str) {
         let count = self.storage.live_pool().unwrap().refs(slot);
         self.service_every_slot();
         assert_ne!(
             self.storage.slot_state(SlotIndex(slot)).unwrap().0,
             SlotState::Free,
-            "an extent freed under an outstanding write"
+            "an extent freed under an outstanding write{phase}"
         );
         assert!(
             count > 0,
@@ -3446,12 +3452,13 @@ fn a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal
     for last_fails in [false, true] {
         let (mut churn, id, mut held) = failed_beside_held_writes();
         let slot = id.slot_index();
-        churn.custody_under_held_writes(slot);
+        let count = held.len();
+        churn.custody_at(slot, &format!(": behind the failed terminal, {count} held"));
         let token = held.pop().unwrap();
         churn.end_held_write(token, held.len());
-        churn.custody_under_held_writes(slot);
+        churn.custody_at(slot, ": behind the sibling's terminal");
         idle_round(&mut churn, held.len());
-        churn.custody_under_held_writes(slot);
+        churn.custody_at(slot, ": behind the idle round");
         churn.end_last_writes(held, last_fails);
         churn.returned_behind_last_terminal(id);
     }
@@ -3467,6 +3474,43 @@ fn a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_
     for last_fails in [false, true] {
         let (mut churn, id, mut held) = failed_beside_held_writes();
         let slot = id.slot_index();
+        churn.custody_under_held_writes(slot);
+        churn.fail_held_write(&mut held, 0);
+        assert_eq!(held.len(), 1, "one write stays held");
+        churn.custody_under_held_writes(slot);
+        churn.end_last_writes(held, last_fails);
+        churn.returned_behind_last_terminal(id);
+    }
+}
+
+/// A failed terminal behind a written sibling's, beside a held write:
+/// of the three held writes of an aborted fill, one ends written beside
+/// the two still held, which the volume's two counters show as one
+/// write more done and none more failed, and one of those two then
+/// fails beside the last held one. The custody reading passes behind
+/// the written terminal and behind the failed one that follows it, and
+/// the return reading passes behind the last terminal, a written one
+/// and a failed one in turn.
+#[test]
+fn a_failed_terminal_behind_a_written_sibling_beside_a_held_write_keeps_the_extent_until_the_last_terminal()
+ {
+    for last_fails in [false, true] {
+        let (mut churn, fill, mut held) = held_writes_of_the_largest_fill();
+        let id = fill.id();
+        let slot = id.slot_index();
+        fill.abort();
+        let before = churn.dev.volume.report();
+        let token = held.pop().unwrap();
+        churn.end_held_write(token, held.len());
+        let after = churn.dev.volume.report();
+        assert_eq!(
+            (
+                after.writes_done - before.writes_done,
+                after.writes_failed - before.writes_failed
+            ),
+            (1, 0),
+            "the released write ended written beside its two held siblings"
+        );
         churn.custody_under_held_writes(slot);
         churn.fail_held_write(&mut held, 0);
         assert_eq!(held.len(), 1, "one write stays held");
@@ -5095,6 +5139,7 @@ fn each_geometry_derives_its_bounds_from_its_shape() {
 }
 
 crate::sim::round::generated_corpus!(generated_orders_keep_every_listed_outcome:
+    a_failed_terminal_behind_a_written_sibling_beside_a_held_write_keeps_the_extent_until_the_last_terminal,
     a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal,
     a_later_fill_on_a_returned_slot_passes_the_return_reading_for_its_own_allocation,
     a_second_failed_terminal_beside_a_held_write_keeps_the_extent_until_the_last_terminal,

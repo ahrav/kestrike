@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i3-hdd-non-naming-read-withdraws",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-hdd-non-naming-read-withdraws",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "failover_unit",
+      "--test",
+      "host::serve::record_tests::a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone"
+    ],
+    "inputs": {
+      "crates/kestrike/src/host/serve_record_tests.rs": "2d02cb492c569ad84c2398b5b2005f1354cb7dd26ea84ef210fe6e9e6a396757"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "credited",
+    "detail": "kestrike failover_unit: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; host::serve::record_tests::a_read_steps_refresh_only_on_a_record_that_names_all_four_fields_and_withdraws_on_each_alone ... ok"
+  },
+  "run": {
+    "started": "2027-01-02T00:25:19Z",
+    "seconds": 41.51,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "01aec22a752e0394be26ad0089130db3cc5e68253a905540dbdd8074a07146a0"
+  }
+}

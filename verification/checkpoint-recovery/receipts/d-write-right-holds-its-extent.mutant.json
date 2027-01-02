@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-write-right-holds-its-extent",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-write-right-holds-its-extent",
+      "--job",
+      "workspace",
+      "--record",
+      "abandoned-fill-held-until-terminal-native"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/writable_tests.rs": "e5f85f2757bbcbbf88443fb446b2ea89dca9e292e5b3d7986159e5ca93c546cd",
+      "crates/kestrike/src/storage/volume/write.rs": "2fa82c51aae2d009d8505fdfbd8f824279c030e83340e8398c1bd9330cc8a520"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::writable_tests::an_abandoned_fill_with_a_write_in_flight_is_held_until_its_last_terminal FAILED: held to the last terminal"
+  },
+  "run": {
+    "started": "2027-01-02T00:39:17Z",
+    "seconds": 774.349,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i6-ebs-model-warm-after-successor-crash",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-ebs-model-warm-after-successor-crash",
+      "--job",
+      "quint",
+      "--record",
+      "preserve-takeover-chain-model"
+    ],
+    "inputs": {
+      "quint/preserve.qnt": "0606b312adf2d103d7e63a3fc59e60ec485c47dfd95847884810502925ecd266"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "credited",
+    "detail": "preserve-takeover-chain-model: quint credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; preserve-run-warmTakeover: ok runSafety; preserve-run-chainABC: ok runSafety; preserve-run-fencedCrash: ok runSafety; preserve-run-warmTakeover-no-end: ok runNoEnd; preserve-run-chainABC-no-end: ok runNoEnd; preserve-run-fencedCrash-no-end: ok runNoEnd; preserve-reach-witnessChain: violation unreached; control preserve-mutant-total-eviction-behind-a-fenced-crash: violation LossIsFaultLocal"
+  },
+  "run": {
+    "started": "2027-01-02T05:08:31Z",
+    "seconds": 27.887,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "0fdce56d90c5db8bf784f84f1ae04eac9d9b1e61da02da228017852b374d60b3"
+  }
+}

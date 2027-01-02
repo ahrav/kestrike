@@ -6,8 +6,8 @@ use crate::failover::zone_loop::status::Blocker;
 
 const H1: u64 = 1002;
 const CRASHED: u64 = 131;
-const SILENT_ROUNDS: u64 = 30;
-const DUE_ROUNDS: u64 = 2 * SILENT_ROUNDS + 20;
+pub(super) const SILENT_ROUNDS: u64 = 30;
+pub(super) const DUE_ROUNDS: u64 = 2 * SILENT_ROUNDS + 20;
 
 fn at(round: u64, member: usize, action: Action, heal: Option<u64>) -> Episode {
     Episode {

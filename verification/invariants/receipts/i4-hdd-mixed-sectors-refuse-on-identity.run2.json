@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i4-hdd-mixed-sectors-refuse-on-identity",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i4-hdd-mixed-sectors-refuse-on-identity",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::recovery::sector_tests::a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/recovery/sector_tests.rs": "aa000a79ff69feafd5e1f5c701a0f1a4d723fd4e5dbbc60e7e1b52ba1f9185cf"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::recovery::sector_tests::a_crc_keeping_landing_whose_later_sectors_all_carry_another_write_s_identity_takes_its_tear_row ... ok"
+  },
+  "run": {
+    "started": "2027-01-02T00:36:12Z",
+    "seconds": 40.605,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
+  }
+}

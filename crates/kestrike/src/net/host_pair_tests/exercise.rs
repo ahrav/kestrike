@@ -142,10 +142,10 @@
 //! way past the mark is a boot of the host, behind which the next start removes the mark as a stale
 //! one.
 //!
-//! Each PUT of a fill states the module's time to live, [`PUT_TTL_MS`], one hour, so an object ends its
-//! life an hour of the owner's clock behind its PUT. `check` cannot tell a key that ended its life from
-//! one that was lost: either reads as a miss, `check:miss` behind a fresh open and no fault behind a warm
-//! or a cold one.
+//! Each PUT of a fill asks for the module's time to live, [`PUT_TTL_MS`], six hours of the owner's clock,
+//! and the owner keeps the object's end in whole seconds, rounded down. `check` cannot tell a key that
+//! ended its life from one that was lost: either reads as a miss, `check:miss` behind a fresh open and no
+//! fault behind a warm or a cold one.
 //!
 //! `check` reads keys 0 to the count less one at the generation it is given and prints
 //! `RESULT {...}` on standard output, one JSON object of six members and no other:
@@ -182,9 +182,9 @@
 //! behind the body, at its release of the dataplane; either fails the case behind the line, so its
 //! reader takes it together with the case's own end. The line is written only where the runner comes
 //! back: where neither the body's stop nor the runner's own is shown, the runner holds the process, and
-//! no line is written. A read whose request gives no outcome inside the module's patience
-//! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
-//! `RESULT` line is printed, which a reader takes as no result.
+//! no line is written. A read whose request gives no outcome, and one whose request does not retire,
+//! each fail the case inside the module's patience: in neither is a `RESULT` line printed, which a
+//! reader takes as no result.
 //!
 //! # The owner side
 //!
