@@ -20,8 +20,7 @@ What the program holds is the seed's own first state (`seeded` of
 the shard's record above its first version or above `E = 0` ends with a
 no (USED-TABLE): it names the version and the `E` it read, says that a
 new cycle takes a table that no cycle used, and says which writes the
-seed made. It returned its line there, with the words "the create found
-this record". The repeat of a seed over its own first state, the first
+seed made. The repeat of a seed over its own first state, the first
 version at `E = 0`, returns the ordinary line as before.
 
 Under a shard's record at its first version and `E = 0` the seed also
