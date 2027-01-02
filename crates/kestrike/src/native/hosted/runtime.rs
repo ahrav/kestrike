@@ -1559,6 +1559,8 @@ impl<'s> PortBoard<'s> {
 
 /// The driver's side of the loan: each call borrows the transport for that call alone.
 impl<'a, D: Datagrams<'a>> Datagrams<'a> for &OnLoan<'_, D> {
+    // IN LINE IN EACH CALLER: the request driver's turn held this receive in line as its one caller, and a pass of that driver's reading at a due silence deadline calls it too.
+    #[inline(always)]
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,

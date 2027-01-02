@@ -8,12 +8,16 @@
 //! - EVERY CALL LEAVES ITS REPORT: [`Staging::gave`] holds, in call order, what each receive call whose draw succeeded drew and returned, a call that passed its frames among them, so its length is the count of those calls since a case last took it.
 //! - THE COUNT IS THE LINK END'S: [`Datagrams::rx_drawn`] gives the link end's count, which holds a frame this transport refused, as the seam requires of a transport that wraps another.
 //! - NO OWNER STANDS AT THE SECOND ENDPOINT: a send to it is taken whole and carried nowhere, so its client's openings draw no answer.
+//! - EVERY RECEIVE IS COUNTED AT ITS START: [`Staging::windows`] gains, at each reclaim, the count of the receive calls entered since the reclaim before it, a call that failed or drew nothing among them. A turn makes one reclaim for each endpoint behind its one receive and a pass makes none, so the list reads the receive calls call by call.
+//! - A RESET THAT A RECLAIM READ STANDS UNTIL ITS RECOVERY: once a case arms [`Staging::reset`], the next reclaim reads the reset and makes no reclaim of the link end, and from there each receive draws nothing and each send is answered [`DatagramError::RecoveryDue`] with nothing offered to the link end, until the case runs [`Staging::recover`] behind the driver's call. These are the answers of the hardware transport's burst between a reset that its cleanup half read and the recovery that its caller runs behind the turn.
+//! - EVERY SEND IS LISTED: [`Staging::sent`] holds, in order, the kind of each datagram a send call was offered for the first endpoint and whether the link end took it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
 use crate::net::datagram::{DatagramError, Datagrams, Outgoing, PeerId, Received};
+use crate::net::frame::KIND_AT;
 use crate::net::link::LinkEnd;
 use crate::net::packet::{PacketLease, PacketPool};
 
@@ -32,6 +36,20 @@ pub(super) enum Stage {
     Refuse,
     /// Attributes each to the second endpoint, as a transport of one queue does with another peer's frames.
     Beside,
+    /// Draws into half of the slots its caller offers and hands those on, as a transport does whose own batch is half its caller's, while more stands ready.
+    Half,
+}
+
+/// Where a scripted reset of the transport's port stands.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum Reset {
+    /// The port runs.
+    #[default]
+    Running,
+    /// The next reclaim reads a reset.
+    Armed,
+    /// A reclaim read the reset, and no recovery has answered it.
+    Read,
 }
 
 /// What one receive call gave: the frames it drew from the link end, by the rise of the link end's count across its draw, the datagrams it returned to its caller, and how many of those it attributed to the second endpoint.
@@ -49,6 +67,37 @@ pub(super) struct Staging {
     pub(super) stages: RefCell<VecDeque<Stage>>,
     /// What each receive call gave, in call order, since a case last took the list.
     pub(super) gave: RefCell<Vec<Gave>>,
+    /// The receive calls entered since the last reclaim, counted at each call's start.
+    entered: Cell<u32>,
+    /// At each reclaim, the receive calls entered since the reclaim before it.
+    pub(super) windows: RefCell<Vec<u32>>,
+    /// The scripted reset of the port.
+    pub(super) reset: Cell<Reset>,
+    /// The kind byte of each datagram a send call was offered for the first endpoint, in order, and whether the link end took it.
+    pub(super) sent: RefCell<Vec<(Option<u8>, bool)>>,
+}
+
+impl Staging {
+    /// The recovery that the transport's caller runs behind the driver's call: the port runs again.
+    pub(super) fn recover(&self) {
+        self.reset.set(Reset::Running);
+    }
+
+    /// Lists each datagram of `batch`, a send call's for the first endpoint, with whether `answer` says the link end took it, and gives `answer` back.
+    fn list(
+        &self,
+        batch: &[Outgoing<'_, '_>],
+        answer: Result<usize, DatagramError>,
+    ) -> Result<usize, DatagramError> {
+        let took = answer.unwrap_or(0);
+        let kinds = (batch.iter()).map(|datagram| datagram.header.get(KIND_AT).copied());
+        // The list is the case's own and grows outside what a scene counts as the driver's allocations.
+        crate::instrument::unmeasured(|| {
+            let mut sent = self.sent.borrow_mut();
+            sent.extend(kinds.enumerate().map(|(at, kind)| (kind, at < took)));
+        });
+        answer
+    }
 }
 
 impl Carrier for Rc<Staging> {
@@ -80,6 +129,10 @@ impl<'m> Datagrams<'m> for Staged<'m> {
         into: &mut [Option<PacketLease<'p>>],
         meta: &mut [Received],
     ) -> Result<usize, DatagramError> {
+        self.staging.entered.set(self.staging.entered.get() + 1);
+        if self.staging.reset.get() == Reset::Read {
+            return Ok(0);
+        }
         let stage = (self.staging.stages.borrow_mut().pop_front()).unwrap_or_default();
         let before = self.end.rx_drawn();
         let returned = match stage {
@@ -92,6 +145,11 @@ impl<'m> Datagrams<'m> for Staged<'m> {
                 self.end
                     .receive(pool, &mut leases[..room], &mut refused[..room])?;
                 0
+            }
+            Stage::Half => {
+                let half = into.len().min(meta.len()) / 2;
+                self.end
+                    .receive(pool, &mut into[..half], &mut meta[..half])?
             }
             Stage::Beside => {
                 let got = self.end.receive(pool, into, meta)?;
@@ -121,14 +179,24 @@ impl<'m> Datagrams<'m> for Staged<'m> {
     }
 
     fn reclaim(&mut self) {
-        self.end.reclaim();
+        let entered = self.staging.entered.replace(0);
+        crate::instrument::unmeasured(|| self.staging.windows.borrow_mut().push(entered));
+        match self.staging.reset.get() {
+            Reset::Running => self.end.reclaim(),
+            Reset::Armed => self.staging.reset.set(Reset::Read),
+            Reset::Read => {}
+        }
     }
 
     fn send(&mut self, batch: &[Outgoing<'_, 'm>]) -> Result<usize, DatagramError> {
         if Self::beside(batch) {
             return Ok(batch.len());
         }
-        self.end.send(batch)
+        let answer = match self.staging.reset.get() {
+            Reset::Read => Err(DatagramError::RecoveryDue),
+            Reset::Running | Reset::Armed => self.end.send(batch),
+        };
+        self.staging.list(batch, answer)
     }
 
     fn send_counted(
@@ -139,6 +207,10 @@ impl<'m> Datagrams<'m> for Staged<'m> {
         if Self::beside(batch) {
             return Ok(batch.len());
         }
-        self.end.send_counted(batch, resends)
+        let answer = match self.staging.reset.get() {
+            Reset::Read => Err(DatagramError::RecoveryDue),
+            Reset::Running | Reset::Armed => self.end.send_counted(batch, resends),
+        };
+        self.staging.list(batch, answer)
     }
 }

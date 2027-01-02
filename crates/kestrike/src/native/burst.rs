@@ -1338,6 +1338,8 @@ impl<'a, P: Port> Burst<'a, P> {
         self.report.quarantine_released += 1;
     }
 
+    // IN LINE IN EACH CALLER: the request driver's turn held this receive in line as its one caller, and a pass of that driver's reading at a due silence deadline calls it too.
+    #[inline(always)]
     fn take_received<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,
@@ -1485,6 +1487,8 @@ unsafe fn drop_chain(receive: &OpsState, head: *mut sys::rte_mbuf) {
 }
 
 impl<'a, P: Port> Datagrams<'a> for Burst<'a, P> {
+    // IN LINE IN EACH CALLER: the request driver's turn held this receive in line as its one caller, and a pass of that driver's reading at a due silence deadline calls it too.
+    #[inline(always)]
     fn receive<'p>(
         &mut self,
         pool: &'p PacketPool<'a>,

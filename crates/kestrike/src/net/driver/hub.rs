@@ -23,6 +23,36 @@ const OWNER: PeerId = PeerId(0);
 /// Datagrams one send call of a port carries to the transport under its endpoint's index: as many as the engine client hands one call.
 const SEND_CHUNK: usize = 8;
 
+/// What [`Filing::take`] hands each item to, with whether its datagram was truncated. A closure is one. The port's own is [`Slots`], a type whose hand-over stands in line: a poll's receive and a pass's each hold the port's receive, and a closure there is built once and called from both.
+pub(in crate::net) trait Taker<T> {
+    fn hand(&mut self, item: T, truncated: bool);
+}
+
+impl<T, F: FnMut(T, bool)> Taker<T> for F {
+    fn hand(&mut self, item: T, truncated: bool) {
+        self(item, truncated);
+    }
+}
+
+/// The slots of a port's receive call, filled in arrival order with each datagram as from the owner.
+struct Slots<'s, 'p> {
+    into: &'s mut [Option<PacketLease<'p>>],
+    meta: &'s mut [Received],
+    at: usize,
+}
+
+impl<'m: 'p, 'p> Taker<PacketLease<'m>> for Slots<'_, 'p> {
+    #[inline(always)]
+    fn hand(&mut self, lease: PacketLease<'m>, truncated: bool) {
+        self.into[self.at] = Some(lease);
+        self.meta[self.at] = Received {
+            peer: Some(OWNER),
+            truncated,
+        };
+        self.at += 1;
+    }
+}
+
 /// One receive batch, each item under what the transport reported of its datagram.
 pub(in crate::net) struct Filing<T> {
     items: Box<[Option<T>]>,
@@ -50,6 +80,8 @@ impl<T> Filing<T> {
     }
 
     /// Files the first `got` slots, which a receive just filled: an item whose datagram the transport attributed to an endpoint stays for that endpoint's [`take`](Self::take), and every other item is dropped here and counted as a stranger's.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     pub(in crate::net) fn file(&mut self, got: usize) {
         self.got = got.min(self.items.len());
         for at in 0..self.got {
@@ -61,11 +93,13 @@ impl<T> Filing<T> {
     }
 
     /// Hands `hand` at most `room` of the items filed for `endpoint`, in arrival order, each with whether its datagram was truncated, and returns how many.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     pub(in crate::net) fn take(
         &mut self,
         endpoint: PeerId,
         room: usize,
-        mut hand: impl FnMut(T, bool),
+        mut hand: impl Taker<T>,
     ) -> usize {
         let mut handed = 0;
         for at in 0..self.got {
@@ -76,7 +110,7 @@ impl<T> Filing<T> {
                 continue;
             }
             if let Some(item) = self.items[at].take() {
-                hand(item, self.meta[at].truncated);
+                hand.hand(item, self.meta[at].truncated);
                 handed += 1;
             }
         }
@@ -84,6 +118,8 @@ impl<T> Filing<T> {
     }
 
     /// Drops every item no endpoint took.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     pub(in crate::net) fn clear(&mut self) {
         self.items[..self.got].fill_with(|| None);
         self.got = 0;
@@ -131,6 +167,8 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     }
 
     /// The turn's one receive: at most one batch from the transport, filed by peer. Returns the datagrams the transport returned, strangers among them; a receive that failed returns none and is kept for the ports of this turn to report.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     pub(in crate::net) fn receive(&mut self) -> usize {
         let Filing { items, meta, .. } = &mut self.filing;
         match self.transport.receive(self.pool, items, meta) {
@@ -147,6 +185,8 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     }
 
     /// Ends the turn: drops every lease no port took.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     pub(in crate::net) fn finish(&mut self) {
         #[cfg(test)]
         let kept = planted(Plant::LeasesKept);
@@ -160,6 +200,11 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     /// Datagrams the transport handed over so far.
     pub(in crate::net) fn received(&self) -> u64 {
         self.transport.rx_drawn()
+    }
+
+    /// The transport's receive ring at this call, as [`Datagrams::rx_ring`] gives it.
+    pub(in crate::net) fn ring(&self) -> u32 {
+        self.transport.rx_ring()
     }
 
     /// Datagrams dropped at the receive as of no configured endpoint.
@@ -184,6 +229,12 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
     pub(in crate::net) fn held(&self) -> usize {
         self.filing.held()
     }
+
+    /// The transport, for a case that scripts it between two calls of its driver.
+    #[cfg(test)]
+    pub(in crate::net) fn transport_mut(&mut self) -> &mut D {
+        &mut self.transport
+    }
 }
 
 /// One endpoint's side of the hub: the transport an engine client is built over.
@@ -204,6 +255,8 @@ impl<'m, D> Port<'m, D> {
 
 impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
     /// Hands over what the hub filed for this endpoint in the turn's receive, each datagram as from peer 0.
+    // IN LINE IN EACH CALLER: the driver's turn held this in line as its one caller, and a pass of the driver's reading calls it too.
+    #[inline(always)]
     fn receive<'p>(
         &mut self,
         _pool: &'p PacketPool<'m>,
@@ -215,15 +268,8 @@ impl<'m, D: Datagrams<'m>> Datagrams<'m> for Port<'m, D> {
             return Err(error);
         }
         let room = into.len().min(meta.len());
-        let mut at = 0;
-        Ok(hub.filing.take(self.endpoint, room, |lease, truncated| {
-            into[at] = Some(lease);
-            meta[at] = Received {
-                peer: Some(OWNER),
-                truncated,
-            };
-            at += 1;
-        }))
+        let slots = Slots { into, meta, at: 0 };
+        Ok(hub.filing.take(self.endpoint, room, slots))
     }
 
     fn rx_ring(&self) -> u32 {
