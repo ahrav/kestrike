@@ -131,6 +131,9 @@ pub(super) struct Script {
     pub(super) replay: VecDeque<(usize, Option<u16>)>,
     /// Accepted submissions awaiting a completion poll, oldest first: the callbacks SPDK still owes.
     pub(super) queued: VecDeque<usize>,
+    /// The queued submissions the last completion poll found ready, the poll's own list: each poll takes it,
+    /// empties it, fills it again and hands it back, so a poll makes no list where this one has the room.
+    ready: Vec<usize>,
     /// Each reservation command as the driver called it: the call, its two action words, the payload length and the first 16 payload bytes.
     pub(super) reservation_calls: Vec<(Call, u32, u32, u32, [u8; 16])>,
     /// The bytes an accepted reservation Report's callback finds in its payload, zero-padded to the payload length.
@@ -388,6 +391,27 @@ pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
 
 pub(crate) fn scripted_finished(counts: &[usize]) {
     SCRIPT.with_borrow_mut(|script| script.finished.extend(counts));
+}
+
+/// Gives this thread's script room for `calls` further native calls ahead of them: each log that a submit, a
+/// completion poll or a read of the failure flag writes, the queue of accepted submissions and the poll's own
+/// list take room for that many entries more. A native call adds one entry at most to each of these, and the
+/// log of callbacks takes one for each command a call submitted, so on a script with no submission queued none
+/// of them grows while no more than `calls` native calls follow: a read or a write that the script queues and
+/// the poll that completes it then ask the allocator for nothing.
+pub(crate) fn scripted_room(calls: usize) {
+    SCRIPT.with_borrow_mut(|script| {
+        script.calls.reserve(calls);
+        script.handles.reserve(calls);
+        script.answers.reserve(calls);
+        script.submits.reserve(calls);
+        script.origins.reserve(calls);
+        script.poll_limits.reserve(calls);
+        script.poll_returns.reserve(calls);
+        script.rings.reserve(calls);
+        script.queued.reserve(calls);
+        script.ready.reserve(calls);
+    });
 }
 
 /// This thread's next qpair free passes `hook` the number of commands it aborted, once their callbacks ran.
@@ -1767,9 +1791,12 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
                 *polls > 0
             });
             let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
-            let mine: Vec<usize> = (script.queued.iter().copied())
-                .filter(|&at| script.submits[at].qpair == polled && !held(at))
-                .collect();
+            let mut ready = std::mem::take(&mut script.ready);
+            ready.clear();
+            ready.extend(
+                (script.queued.iter().copied())
+                    .filter(|&at| script.submits[at].qpair == polled && !held(at)),
+            );
             let count = if runs {
                 let finished = script.finished.pop_front().unwrap_or(usize::MAX);
                 let reaped = if script.fanout {
@@ -1777,7 +1804,7 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
                 } else {
                     room as usize
                 };
-                let count = mine.len().min(reaped).min(finished);
+                let count = ready.len().min(reaped).min(finished);
                 match script.posts {
                     true => take_posted(polled, count),
                     false => count,
@@ -1785,7 +1812,7 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
             } else {
                 0
             };
-            let ready = mine[..count].to_vec();
+            ready.truncate(count);
             script
                 .queued
                 .retain(|submission| !ready.contains(submission));
@@ -1808,6 +1835,7 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
         };
         run_io(submission, Some(raw));
     }
+    SCRIPT.with_borrow_mut(|script| script.ready = ready);
     if call == Call::Poll {
         SCRIPT.with_borrow_mut(|script| {
             let (released, kept): (Vec<usize>, Vec<usize>) = (script.unrung.drain(..))

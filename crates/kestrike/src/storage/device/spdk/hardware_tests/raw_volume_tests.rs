@@ -8,7 +8,7 @@ use super::super::super::connect;
 use super::super::super::disk::attached;
 use super::super::super::disk_tests::{
     ABORTED_BY_REQUEST, Call, SCRIPT, Scripted, admin_callbacks, calls, facts, identify_pages,
-    script_accepted,
+    script_accepted, scripted_room,
 };
 use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
@@ -4004,18 +4004,24 @@ fn the_hardware_case_keeps_the_order_of_its_body() {
     }
 }
 
-/// SPAN: the rig adds no allocation to a rate part. A rate part of reads and one of writes at depth 2 each run
-/// twice, on two scripted disks made alike: once through the rig, and once with the rig's commands handed
-/// straight to the driver by the case, a submit for each submit of the rig's log of native calls and a pick
-/// for each of its polls, from buffers, a list of free entries and a list of completions made ahead. The case
-/// holds the two logs of native calls equal, so the second run is the first with no rig between and asks the
-/// driver for no less, and then holds the two counts of allocations equal. The count is held by difference:
-/// the scripted driver allocates in a poll that delivers a completion, in both runs alike, so no count of a
-/// part reads zero. Each count is the calling thread's own: [`crate::instrument::allocations`] reads a
-/// counter of the thread that calls it, so an allocation of another case's thread enters neither. A rig that
-/// allocated for a command, a completion or a row would count above the driver's own.
+/// SPAN: a rate part takes no allocation, and the rig adds none. A rate part of reads and one of writes at
+/// depth 2 each run twice, on two scripted disks made alike: once through the rig, and once with the rig's
+/// commands handed straight to the driver by the case, a submit for each submit of the rig's log of native
+/// calls and a pick for each of its polls, from buffers, a list of free entries and a list of completions
+/// made ahead. The scripted driver has its room ahead of each run as well ([`scripted_room`]): its logs and
+/// the lists that its submits and polls fill hold the run's native calls with no growth, the first run's by
+/// a bound that the case holds the run's log to, and the second's by that log's length. The case holds the
+/// two logs of native calls equal, so the second run is the first with no rig between and asks the driver
+/// for no less, then holds the two counts of allocations equal, and then holds the count to zero. Each count
+/// is the calling thread's own: [`crate::instrument::allocations`] reads a counter of the thread that calls
+/// it, so an allocation of another case's thread enters neither, and neither does one that a part's code
+/// makes on another thread. A rig that allocated for a command, a completion or a row would count above the
+/// driver's own. A driver that allocated for a command, in both runs alike, and a list of the scripted
+/// driver that grew inside a run would leave the two counts equal and above zero.
 #[test]
 fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
+    // More native calls than a part of the case makes: the case holds the first run's log to it.
+    const ROOM: usize = 1 << 10;
     for (write, cases) in [
         (false, ["heap-r1", "heap-r2"]),
         (true, ["heap-w1", "heap-w2"]),
@@ -4023,12 +4029,14 @@ fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
         let (arena, mut disk) = scripted(cases[0], 256 << 10);
         let mut rig = rigged(&mut disk, &arena, 4096);
         let section = tape().saturation;
+        scripted_room(ROOM);
         let (logged, taken) = (calls().len(), submitted().len());
         let before = crate::instrument::allocations();
         let ended = rig.closed(&section, write, 2, 40_000, &stepped());
         let by_rig = crate::instrument::allocations() - before;
         assert!(ended.is_ok() && rig.rows.len() > 8, "write {write}");
         let (log, commands) = (calls().split_off(logged), submitted().split_off(taken));
+        assert!(log.len() <= ROOM, "the part's native calls, write {write}");
         drop(rig);
         drop(disk);
         drop(arena);
@@ -4040,6 +4048,7 @@ fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
         let mut free: Vec<u32> = (0..slots).rev().collect();
         let mut done = Vec::with_capacity(slots as usize);
         let mut next = commands.iter();
+        scripted_room(log.len());
         let (logged, mut sent) = (calls().len(), 0);
         let before = crate::instrument::allocations();
         for call in &log {
@@ -4078,6 +4087,7 @@ fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
         assert_eq!(calls()[logged..], log[..], "one run twice, write {write}");
         assert!(next.next().is_none() && idle(), "write {write}");
         assert_eq!(by_rig, by_driver, "the rig's allocations, write {write}");
+        assert_eq!(by_rig, 0, "a part's allocations, write {write}");
     }
 }
 
