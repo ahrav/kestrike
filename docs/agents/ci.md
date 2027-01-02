@@ -228,8 +228,11 @@ Pull requests and pushes to `main` run, in dependency order:
    ends at 77 where that mount fails. Once the bind stands, the wrapper
    writes a mark through a descriptor that it closes before it starts
    the lane, so no process of the lane inherits a descriptor of the
-   mark. Where the wrapper has no number for that descriptor, or cannot
-   write the mark or close the descriptor, it ends at 97 and starts no
+   mark. The wrapper gets the number of that descriptor twice, in
+   `MOUNT_MARK` and as its first word. Where `MOUNT_MARK` is no number
+   or is not that word, the wrapper ends at 97 ahead of the bind, with
+   nothing written; where it cannot write the mark or close the
+   descriptor behind the bind, it ends at 97 as well and starts no
    lane. `Lane::mount_kept` reads the finished run by that mark and
    starts no second `unshare`. The mark shows that the bind stood and
    that the wrapper wrote it, not that the lane started. Behind the

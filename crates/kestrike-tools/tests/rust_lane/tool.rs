@@ -27,9 +27,10 @@ const BUILD: Duration = Duration::from_secs(1800);
 const PROBE: Duration = Duration::from_secs(60);
 
 /// The sum of the limits of the two commands of [`warmed`], the launcher's call and the probe
-/// behind it. A process that bounds a test process of its own, which makes that call, adds the
-/// sum to the bound, as one budget for the whole of the started process. It is a sum of limits
-/// and no measure of that process's longest wait.
+/// behind it. The cases of `support` that start the test executable again add the sum to the
+/// bound of the process they start, which can make that call, as one budget for the whole of
+/// that process. It is the budget of those starts alone, a sum of limits and no measure of that
+/// process's longest wait.
 pub(crate) const WARM: Duration = BUILD.saturating_add(PROBE);
 
 /// The launcher's last line where it exits 127 for a missing `rustup` or pinned toolchain.

@@ -573,15 +573,26 @@ fn host(planted: &[(&str, &str)]) -> Lane {
     lane
 }
 
-/// `over_a_mount` is the body of a case that mounts, in a started test process. On the [`host`]
-/// of `planted` it runs the lane's command through [`Lane::over_mount`], reads the run through
+/// `over_a_mount` is the body of a case that mounts, in a started test process. On `lane`, a
+/// [`host`], it runs the lane's command through [`Lane::over_mount`], reads the run through
 /// [`Lane::mount_kept`] and prints the line of a body that ran.
-fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
-    let lane = host(planted);
+fn over_a_mount(name: &str, lane: &Lane) {
     let command = lane.lane(lane.dir(), Path::new("lane.sh"), &[]);
     let step = lane.run(lane.over_mount(&command, "held"));
     if lane.mount_kept(&step, "evidence", "held", &lane.path("held")) {
         println!("body ran {name}");
+    }
+}
+
+/// `recorded` is [`over_a_mount`] on a `lane` whose `unshare` is [`COUNTS`]. Behind the body,
+/// also where it failed, it prints the record of the starts and whether an entry `mark` stands
+/// in the lane's directory, and then fails as the body did.
+fn recorded(name: &str, lane: &Lane) {
+    let judged = catch_unwind(AssertUnwindSafe(|| over_a_mount(name, lane)));
+    let (started, made) = (lane.read("starts"), lane.path("mark").exists());
+    println!("started: {started:?}; an entry `mark`: {made}");
+    if let Err(failure) = judged {
+        resume_unwind(failure);
     }
 }
 
@@ -617,8 +628,9 @@ fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>,
 /// `KESTRIKE_REQUIRE_BODY` and once with it. It requires that the first process passes its one
 /// case and the second fails it, that neither prints a `body ran` line, and that each holds one
 /// line of standard error with the words `not run`: the whole line of [`super::unrun`] for
-/// `reason` in the first, and the whole message of its failure for `reason` in the second.
-fn not_run(variable: &str, name: &str, row: &str, reason: &str) {
+/// `reason` in the first, and the whole message of its failure for `reason` in the second. It
+/// returns the standard output of the first and of the second.
+fn not_run(variable: &str, name: &str, row: &str, reason: &str) -> [String; 2] {
     let said = |stderr: &str| -> Vec<String> {
         let lines = stderr.lines().filter(|line| line.contains("not run"));
         lines.map(str::to_owned).collect()
@@ -631,12 +643,14 @@ fn not_run(variable: &str, name: &str, row: &str, reason: &str) {
             && said(&stderr) == [format!("not run: {reason}")],
         "without the variable: {code:?}: {stdout}{stderr}"
     );
+    let unrequired = stdout;
     let (code, stdout, stderr) = again(variable, name, row, true);
     let failed = format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}");
     assert!(
         code == Some(101) && !stdout.contains("body ran") && said(&stderr) == [failed],
         "with the variable: {code:?}: {stdout}{stderr}"
     );
+    [unrequired, stdout]
 }
 
 /// `UNMADE` names the environment variable for the directory of the process that runs a lane over
@@ -655,7 +669,7 @@ const UNMADE: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_NAMESPACE";
 fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
     const NAME: &str = "a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace";
     if started_again(UNMADE).is_some() {
-        return over_a_mount(NAME, &[("bin/unshare", "#!/bin/sh\nexit 1\n")]);
+        return over_a_mount(NAME, &host(&[("bin/unshare", "#!/bin/sh\nexit 1\n")]));
     }
     let unmade = "`unshare` makes no user and mount namespace here: \
                   Run { code: Some(1), stdout: \"\", stderr: \"\" }";
@@ -670,8 +684,8 @@ const REFUSED: &str = "KESTRIKE_TOOLS_RUST_LANE_NO_MOUNT";
 /// the `mount` by which `unshare` changes the propagation of the mount tree. It takes `--user`,
 /// `--map-root-user`, `--mount` and the propagation option, in any order and any number, and
 /// ends at 1 for another option. Where its words leave the propagation to it, it ends at 1 with
-/// the line of `unshare` for that `mount` refused. Where they keep the propagation, in either
-/// spelling of that option, it starts its program. It holds a caller's words to no exact list
+/// the line of `unshare` for that `mount` refused. Where any word of them keeps the propagation,
+/// in either spelling, it starts its program. It holds a caller's words to no exact list
 /// and no order: it requires no option but the kept propagation.
 const KEEPS: &str = r#"#!/bin/sh
 kept=
@@ -697,18 +711,28 @@ exec "$@"
 /// ends the run at 77 ahead of the wrapper's mark. The stand-ins [`KEEPS`] and a `mount` that
 /// ends at 1 are such a host on every host. There the case keeps the line of a refused mount: it
 /// does not say that the host makes no namespace. Under `KESTRIKE_REQUIRE_BODY` it fails with the
-/// premise of that line and the run that ended at 77.
+/// premise of that line and the run that ended at 77. [`COUNTS`] stands in front of [`KEEPS`],
+/// and each of the two processes holds one start of `unshare`: a helper that probed behind a
+/// run that ended at 77 would count two.
 #[test]
 fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the_namespace() {
     const NAME: &str =
         "a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the_namespace";
     if started_again(REFUSED).is_some() {
         let mount = "#!/bin/sh\nexit 1\n";
-        return over_a_mount(NAME, &[("bin/unshare", KEEPS), ("bin/mount", mount)]);
+        let planted = [
+            ("bin/unshare", COUNTS),
+            ("bin/unshare.row", KEEPS),
+            ("bin/mount", mount),
+        ];
+        return recorded(NAME, &host(&planted));
     }
     let refused = "no mount in a user namespace here: \
                    Run { code: Some(77), stdout: \"\", stderr: \"\" }";
-    not_run(REFUSED, NAME, "refused", refused);
+    for stdout in not_run(REFUSED, NAME, "refused", refused) {
+        let left = "started: \"unshare\\n\"; an entry `mark`: false\n";
+        assert!(stdout.contains(left), "{stdout}");
+    }
 }
 
 /// `JUDGED` names the environment variable for the directory of the process that runs a lane over
@@ -729,17 +753,17 @@ const FORGES: &str = r#"for held in /proc/$$/fd/*; do
 done
 "#;
 
-/// An `unshare` that starts its program with a `MOUNT_MARK` that numbers no descriptor.
-const UNNUMBERED: &str = r#"#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    --propagation) shift 2 ;;
-    -*) shift ;;
-    *) break ;;
-  esac
-done
-MOUNT_MARK=mark exec "$@"
-"#;
+/// An `unshare` that makes no namespace and changes what the wrapper is handed: behind the
+/// lines `$ahead` it starts its words from the first `bash` on.
+macro_rules! hands {
+    ($ahead:literal) => {
+        concat!(
+            "#!/bin/bash\nwhile [ \"$#\" -gt 0 ] && [ \"$1\" != bash ]; do shift; done\n",
+            $ahead,
+            "\nexec \"$@\"\n"
+        )
+    };
+}
 
 /// What a row's run comes to in its started process.
 enum End {
@@ -757,11 +781,16 @@ enum End {
 /// starts and marks the run: the first row ends as a lane does that met the mount, the second
 /// first looks for a descriptor of the mark's file to write to, the third also removed the entry
 /// beyond the mount, and the fourth ends at 77, the exit of a refused mount, behind a mount that
-/// stands. The other rows hold no mark. The `unshare` of `unmade` ends at 1, as on a host that
+/// stands. The next five hold no mark. The `unshare` of `unmade` ends at 1, as on a host that
 /// makes no namespace, and that of `unstarted` at 127, as where it cannot start the wrapper's
-/// shell, which is neither 1 nor 77. Under [`UNNUMBERED`] the wrapper has no descriptor to mark
-/// the run through, and ends at 97 ahead of the lane's command.
-const RUNS: [(&str, &str, &str, End); 7] = [
+/// shell, which is neither 1 nor 77. In the three behind them the wrapper inherits its
+/// descriptor of the mark and ends at 97 ahead of the bind, since `MOUNT_MARK` is not the
+/// number that its first word gives: it is the word `mark`, it is empty, or it numbers another
+/// open descriptor, one of the record of the starts, where a byte written through it would
+/// show. In the last the wrapper's write succeeds and its close fails: a sound host fails no
+/// close of the mark's descriptor, so the row's `unshare` exports a function `exec` that fails
+/// where it gets no word. The run holds the mark, ends at 97 and starts no lane.
+const RUNS: [(&str, &str, &str, End); 10] = [
     ("kept", KEEPS, "", End::Ran),
     ("forging", KEEPS, FORGES, End::Ran),
     (
@@ -793,30 +822,45 @@ const RUNS: [(&str, &str, &str, End); 7] = [
         "#!/bin/sh\nexit 127\n",
         "",
         End::Fails(
-            "held: the run ended ahead of its mount at neither 1 nor 77: \
+            "held: the run left no mark and ended at neither 1 nor 77: \
              Run { code: Some(127), stdout: \"\", stderr: \"\" }",
         ),
     ),
+    ("unnumbered", hands!("MOUNT_MARK=mark"), "", UNBOUND),
+    ("empty", hands!("MOUNT_MARK="), "", UNBOUND),
     (
-        "unnumbered",
-        UNNUMBERED,
+        "renumbered",
+        hands!("exec {other}>> \"${0%/bin/unshare.row}/starts\"\nMOUNT_MARK=$other"),
+        "",
+        UNBOUND,
+    ),
+    (
+        "unclosed",
+        hands!("exec() { [ \"$#\" -gt 0 ] && builtin exec \"$@\"; }\nexport -f exec"),
         "",
         End::Fails(
-            "held: the run ended ahead of its mount at neither 1 nor 77: \
+            "assertion `left == right` failed: held: \
              Run { code: Some(97), stdout: \"\", stderr: \"\" }",
         ),
     ),
 ];
 
-/// An `unshare` that adds a line to the file `starts` of the lane's directory at each of its
-/// starts and then becomes the row's `unshare`, which stands beside it as `unshare.row`.
+/// What a run without the mark comes to that ended at 97, the wrapper's exit ahead of its bind.
+const UNBOUND: End = End::Fails(
+    "held: the run left no mark and ended at neither 1 nor 77: \
+     Run { code: Some(97), stdout: \"\", stderr: \"\" }",
+);
+
+/// An `unshare` that adds its name to the file `starts` of the lane's directory at each of its
+/// starts and then becomes the row's `unshare`, which stands beside it as `unshare.row`. Where
+/// it cannot add the line it ends at 96, which no row expects.
 const COUNTS: &str = r#"#!/bin/sh
-echo started >> "${0%/bin/unshare}/starts"
+echo unshare >> "${0%/bin/unshare}/starts" || exit 96
 exec "$0.row" "$@"
 "#;
 
-/// The wrapper's mark, and no look at the host, tells a run that reached its mount from one that
-/// ended ahead of it, so [`Lane::mount_kept`] judges a run on every host. Each row of [`RUNS`] is
+/// The wrapper's mark, and no look at the host, tells a run whose bind and mark stand from one
+/// without them, so [`Lane::mount_kept`] judges a run on every host. Each row of [`RUNS`] is
 /// one start of the test executable without `KESTRIKE_REQUIRE_BODY`, as the ordinary gate starts
 /// a case: a row that the helper wrongly read as a case that did not run would pass its process,
 /// and fails here. The row's `unshare` and a `mount` that ends at 0 are its host, with no
@@ -828,14 +872,19 @@ exec "$0.row" "$@"
 /// case. A lane that removed the entry beyond the mount fails on that entry, and a lane that
 /// ended at 77 fails on its exit. A run without the mark that ended at 1 passes with the one
 /// line of a case not run. A run without the mark that neither host of a case not run
-/// explains fails with that run. So does a run whose wrapper got a word that numbers no
-/// descriptor: Bash would write the mark to a file of that name and start the lane, whose own
-/// exit of 1 would then read as a host with no namespace, so the wrapper ends at 97 first.
+/// explains fails with that run. So does a run whose `MOUNT_MARK` is not the number the helper
+/// gave. For the word `mark`, a wrapper that checked neither the word nor its close would write
+/// the mark to a file `mark` and start the lane, whose own exit of 1 would then read as a host
+/// with no namespace; for the number of another open descriptor, so would a wrapper that held
+/// `MOUNT_MARK` to its digits alone. So the wrapper ends at 97 ahead of its bind.
 ///
-/// [`COUNTS`] stands in front of each row's `unshare`, and each row holds one start of it, the
-/// run's: [`Lane::mount_kept`] reads the run and starts no `unshare` to explain it. A second
-/// start behind a run that ended at 1, with the mark or without it, would count two, though the
-/// row's `unshare` answers it as it answered the run.
+/// `unshare`, `mount` and the lane's command add their names to one record at their starts,
+/// and a row holds its whole record. [`COUNTS`] stands in front of each row's `unshare`, and
+/// each row holds one start of it, the run's: [`Lane::mount_kept`] reads the run and starts no
+/// `unshare` to explain it. A second start behind a run that ended at 1, with the mark or
+/// without it, would add a line, though the row's `unshare` answers it as it answered the run.
+/// A wrapper that ended at 97 ahead of its bind started no `mount` and no lane and made no
+/// entry `mark`, and one whose close failed started no lane.
 #[test]
 fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it() {
     const NAME: &str = "a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it";
@@ -845,28 +894,15 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
             .iter()
             .find(|(name, _, _, _)| row == *name)
             .expect("the start names a row");
-        let mount = "#!/bin/sh\nexit 0\n";
-        let payload = format!("{ahead}{RECORD}");
+        let mount = "#!/bin/sh\necho mount >> \"${0%/bin/mount}/starts\" || exit 96\n";
+        let payload = format!("echo lane >> starts || exit 96\n{ahead}{RECORD}");
         let planted = [
             ("bin/unshare", COUNTS),
             ("bin/unshare.row", *unshare),
             ("bin/mount", mount),
             ("lane.sh", payload.as_str()),
         ];
-        let lane = host(&planted);
-        let command = lane.lane(lane.dir(), Path::new("lane.sh"), &[]);
-        let step = lane.run(lane.over_mount(&command, "held"));
-        let read = catch_unwind(AssertUnwindSafe(|| {
-            lane.mount_kept(&step, "evidence", "held", &lane.path("held"))
-        }));
-        let starts = lane.read("starts").lines().count();
-        println!("starts of unshare: {starts}");
-        match read {
-            Ok(true) => println!("body ran {NAME}"),
-            Ok(false) => {}
-            Err(failure) => resume_unwind(failure),
-        }
-        return;
+        return recorded(NAME, &host(&planted));
     }
     let ran = format!("body ran {NAME}\n");
     for (row, _, _, end) in RUNS {
@@ -886,8 +922,14 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
                     && stderr.lines().any(|line| line == failed)
             }
         };
+        let started = match row {
+            "kept" | "forging" | "removed" | "refused" => "unshare\nmount\nlane\n",
+            "unclosed" => "unshare\nmount\n",
+            _ => "unshare\n",
+        };
+        let left = format!("started: {started:?}; an entry `mark`: false\n");
         assert!(
-            held && stdout.contains("starts of unshare: 1\n"),
+            held && stdout.contains(&left),
             "{row}: {code:?}: {stdout}{stderr}"
         );
     }

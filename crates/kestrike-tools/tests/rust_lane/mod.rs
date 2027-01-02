@@ -153,12 +153,16 @@ const UNCHANGED: [&str; 5] = [
 /// and not that the lane's command started behind it.
 const MOUNTED: &str = "mounted\n";
 
-/// The wrapper of [`Lane::over_mount`], which Bash runs with the lane's command as its words. It
-/// ends at 97 where `MOUNT_MARK` is empty or holds a character that is no digit, since Bash takes
-/// such a word behind `>&` for a file's name. It ends at 77 where the bind fails, and at 97 where
-/// it cannot write [`MOUNTED`] to the descriptor that `MOUNT_MARK` numbers or cannot close that
-/// descriptor. So the command starts only behind a written mark and a closed descriptor.
+/// The wrapper of [`Lane::over_mount`], which Bash runs with the number of the mark's descriptor
+/// and then the lane's command as its words. It ends at 97, ahead of the bind, where `MOUNT_MARK`
+/// is empty or holds a character that is no digit, since behind `>&` a word that is no number
+/// can name a file and `-` asks for a close, and where `MOUNT_MARK` is not its first word, the
+/// number that [`Lane::over_mount`] gave it. It ends at 77 where the bind fails, and at 97 where
+/// it cannot write [`MOUNTED`] to the descriptor of that number or cannot close it. So the
+/// command starts only behind a written mark and a closed descriptor.
 const OVER_MOUNT: &str = r#"case $MOUNT_MARK in '' | *[!0-9]*) exit 97 ;; esac
+[ "$MOUNT_MARK" = "$1" ] || exit 97
+shift
 mount --bind "$OUTSIDE" "$HELD" || exit 77
 echo mounted >&"$MOUNT_MARK" || exit 97
 exec {MOUNT_MARK}>&- || exit 97
@@ -496,10 +500,10 @@ impl Lane {
     ///
     /// The wrapper marks the run for [`Lane::mount_kept`] in a file that `over_mount` makes for
     /// this run. The file is no entry of a directory, so no removal of a tree reaches it. The
-    /// `Lane` keeps one descriptor of it. The wrapper inherits another, whose number
-    /// `MOUNT_MARK` gives it, and the `mount` that the wrapper starts inherits that one too. The
-    /// wrapper closes it ahead of the `exec`, so no process of the lane inherits a descriptor of
-    /// the file.
+    /// `Lane` keeps one descriptor of it. The wrapper inherits another, whose number it gets
+    /// twice, in `MOUNT_MARK` and as its first word, and the `mount` that the wrapper starts
+    /// inherits that one too. The wrapper closes it ahead of the `exec`, so no process of the
+    /// lane inherits a descriptor of the file.
     ///
     /// # Panics
     ///
@@ -517,10 +521,11 @@ impl Lane {
         let inherited = mark
             .try_clone()
             .expect("the wrapper's descriptor of the mark");
+        let number = inherited.as_raw_fd().to_string();
         let mut mounted = self.command("unshare");
         mounted
             .args(UNCHANGED)
-            .args(["bash", "-c", OVER_MOUNT, "bash"])
+            .args(["bash", "-c", OVER_MOUNT, "bash", &number])
             .arg(command.get_program())
             .args(command.get_args())
             .current_dir(command.get_current_dir().expect("a lane has a directory"));
@@ -533,7 +538,7 @@ impl Lane {
         mounted
             .env("OUTSIDE", self.path("outside"))
             .env("HELD", self.path(held))
-            .env("MOUNT_MARK", inherited.as_raw_fd().to_string());
+            .env("MOUNT_MARK", number);
         // SAFETY: between fork and exec the closure makes one `fcntl` call on an integer, which is
         // async-signal-safe, and its error path reads `errno` alone. The closure owns `inherited`,
         // so the number names the mark's file for as long as the command stands.
@@ -636,7 +641,7 @@ impl Lane {
                 Some(77) => "no mount in a user namespace here",
                 Some(1) => NO_NAMESPACE,
                 _ => {
-                    panic!("{held}: the run ended ahead of its mount at neither 1 nor 77: {step:?}")
+                    panic!("{held}: the run left no mark and ended at neither 1 nor 77: {step:?}")
                 }
             };
             unrun(&format!("{premise}: {step:?}"));
