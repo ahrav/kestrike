@@ -869,7 +869,7 @@ fn run(case: Case, ahead: Ahead) -> Ran {
             assert_eq!(
                 removal(world, tenure, n),
                 None,
-                "{name}: no block of C's suffix holds the removal's record"
+                "{name}: a read of C's suffix up to the first block that does not read whole meets no removal record"
             );
             assert!(
                 !removal_anywhere(world, tenure, n),

@@ -245,23 +245,27 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
 /// own capture pass, and the check holds it to that: such reads are none, or they cover each unit once, whole and in
 /// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
-/// read behind a write fails, also one of a unit of that capture.
+/// read behind a write fails, also one of a unit of that capture. On roots 1 and 2 the capture pass of the first shard's
+/// taker has read nothing back where the sweep starts, so that shard's takeover has no such read. The units are ranges,
+/// and not evidence of which pass issued them: an earlier read of the same units in the read-back's place passes.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
     let failed = failed_reads(report).into_iter().map(|(_, said)| said);
     let failed: Vec<String> = failed.collect();
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The two checks of [`each_takeover_s_load_reads_its_named_checkpoint_alone`] on one takeover.
+/// The checks of [`each_takeover_s_load_reads_its_named_checkpoint_alone`] on one takeover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reads {
     /// The load's reads of the checkpoint slots.
     Load,
     /// The reads behind a write that covers them.
     Back,
+    /// The first shard's reads behind a write, which has none.
+    First,
 }
 
-/// Each of the two checks that fails on a takeover of `report`, with its shard and what it says, in the order of the shards.
+/// Each of the checks that fails on a takeover of `report`, with its shard and what it says, in the order of the shards.
 fn failed_reads(report: &Report) -> Vec<((u32, Reads), String)> {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
     let mut failed = Vec::new();
@@ -300,16 +304,23 @@ fn failed_reads(report: &Report) -> Vec<((u32, Reads), String)> {
             );
             failed.push(((shard.get(), Reads::Back), said));
         }
+        if at == 0 && !back.is_empty() {
+            let said = format!(
+                "the first shard's taker reads nothing back ahead of its sweep: units {back:?}"
+            );
+            failed.push(((shard.get(), Reads::First), said));
+        }
     }
     failed
 }
 
-/// Runs the check on a control's `report`, where `alone`, one of its two checks on one shard, fails and no other does.
-fn fails_alone(report: &Report, alone: (u32, Reads)) {
+/// Runs the check on a control's `report`, where the checks that fail are those of `due`, each with its shard, and no
+/// other.
+fn fails_by(report: &Report, due: &[(u32, Reads)]) {
     let failed: Vec<_> = (failed_reads(report).into_iter())
         .map(|(pair, _)| pair)
         .collect();
-    assert_eq!(failed, [alone], "the control fails one check of one shard");
+    assert_eq!(failed, due, "the control fails its own checks alone");
     each_takeover_s_load_reads_its_named_checkpoint_alone(report);
 }
 
@@ -330,7 +341,7 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_
 /// H3's takeover of s0. The read then counts as a read-back, and the load's reads are the named checkpoint's alone.
 /// H3's capture pass of s0 has read nothing back where the sweep starts on root 1, so the one unit is no read-back of
 /// its capture, though that capture comes to hold the unit. The run keeps its credit and every other assertion of the
-/// case, and the check fails.
+/// case, and both checks of the reads behind a write fail.
 #[test]
 #[should_panic(
     expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 1: units [12]"
@@ -342,8 +353,8 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_f
 
 /// The read-back of a part of each unit: the passing host loss on root 1, in whose report s1's whole read-back, of two
 /// units, stands replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
-/// of the same units. The units are alike, since a read touches the whole unit it reads a part of, and the check
-/// fails on the bytes alone.
+/// of the same units. The unit numbers are the same, since a read counts for each unit that it touches, and the bytes
+/// are fewer: the check fails on the bytes alone.
 #[test]
 #[should_panic(
     expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 2: units [12, 13], 1024 bytes"
@@ -360,11 +371,11 @@ fn control_a_read_back_of_one_sector_of_each_unit_fails_the_check_of_a_takeover_
     });
     *back = reads.expect("a whole capture").1;
     row.recoveries.last_mut().expect("a takeover").pass_bytes = bytes;
-    fails_alone(&report, (2, Reads::Back));
+    fails_by(&report, &[(2, Reads::Back)]);
 }
 
 /// The host loss on root 1 with the stray read of both controls, behind a write of the unit where `behind_write` says
-/// so, and then the case's two checks, of which that of s0's load or that of s0's read-backs fails alone.
+/// so, and then the case's checks, of which that of s0's load fails, or both of s0's reads behind a write.
 fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: bool) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     let config = Config::host_loss(1);
@@ -377,12 +388,12 @@ fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: b
     let report = fleet.play_script(draws).expect("a run inside the limits");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
     the_lost_host_s_shards_are_served_warm_by_their_standbys(&report);
-    let check = if behind_write {
-        Reads::Back
+    let due: &[_] = if behind_write {
+        &[(1, Reads::Back), (1, Reads::First)]
     } else {
-        Reads::Load
+        &[(1, Reads::Load)]
     };
-    fails_alone(&report, (1, check));
+    fails_by(&report, due);
 }
 
 fn the_lost_host_s_shards_are_served_warm_by_their_standbys(report: &Report) {
@@ -16706,7 +16717,8 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
 /// the restart role and the period ends `Rerun(RoleUnsettled)`. The host's next period does not run under the
 /// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
 /// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
-/// That period ends the same way, and the one behind it reads its child's end and starts a third.
+/// That period ends the same way, and the one behind it reads its child's end and starts a third. The case compares the
+/// label of each end, `Rerun`, and not the reason beside it.
 #[test]
 fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
  {
@@ -17042,7 +17054,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
 /// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
 /// the wait stands, and the agent's turn publishes its `Standby` status under the period's child. The store
 /// then commits a version of s0's record that names host 3 owner, and the next period reads the restart role
-/// and ends `Rerun(RoleChanged)`. That exit ends the wait with the process: the agent's turn behind it builds
+/// and ends `Rerun(RoleUnsettled)`. That exit ends the wait with the process: the agent's turn behind it builds
 /// no `Standby` status of the volume, and the supervision log gains no entry. The supervisor reads the child's
 /// end where the host next runs the process, and not at a start taken to publish a wait that ended.
 #[test]
