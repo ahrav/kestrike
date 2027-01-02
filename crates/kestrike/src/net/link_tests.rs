@@ -1664,6 +1664,46 @@ fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
     assert_eq!(judged, [altered; 4], "delivered, missed, cleared, killed");
 }
 
+/// A clear reads the datagrams in flight in the order of the queue. The source of the first returned at its send and the link holds that of the second; both change, and the first one's record stands ahead of the second's.
+#[test]
+fn a_clear_audits_the_datagrams_in_flight_in_the_order_of_their_queue() {
+    let arena = test_arena(2, 16384);
+    let (mut near, _far, net) = network(8, 8400, 0, [Faults::default(); 2]);
+    let sources = [(); 2].map(|()| {
+        let mut buffer = arena.acquire(PoolKind::PacketHeader).unwrap();
+        buffer.bytes_mut()[..4].copy_from_slice(b"abcd");
+        buffer
+    });
+    let changed = sources.each_ref().map(|buffer| {
+        let source = buffer.source(0..4).unwrap();
+        source.hold().unwrap().device_addr()
+    });
+    // SAFETY: the one source sent under the mode is the first buffer's. The case keeps both handles, taken under a borrow of `arena`, so their backing stays mapped and no device takes a buffer: the case submits no command over them and receives nothing. The one write of that source is below, on the link's thread, between the send and the clear that reads the queued entry.
+    unsafe { net.borrow_mut().set_tx_release_premature() };
+    for buffer in &sources {
+        let source = buffer.source(0..4).unwrap();
+        let datagram = Outgoing {
+            peer: PeerId(0),
+            header: b"h",
+            payload: [Payload::Retained(source), Payload::EMPTY],
+        };
+        assert_eq!(near.send(&[datagram]), Ok(1));
+        net.borrow_mut().set_tx_release(TxRelease::AtDelivery);
+    }
+    for addr in changed {
+        // SAFETY: `addr` is the first byte of a buffer whose handle the case keeps, so the backing stays mapped. No view of its bytes is live: the mutable one ended in its statement, and the link's reads, at the sends and in the clear below, each end in their own call on this thread.
+        unsafe { addr.write(b'z') };
+    }
+    net.borrow_mut().clear(1);
+    let net = net.borrow();
+    assert_eq!((net.pending(1), net.nic_held()), (0, 0));
+    let altered: Vec<_> = (net.audit().records().iter())
+        .filter(|record| record.reason == Reason::Altered)
+        .map(|record| record.class)
+        .collect();
+    assert_eq!(altered, [Class::Containment, Class::Production]);
+}
+
 #[test]
 fn an_alteration_is_classified_by_its_send_time_release_mode() {
     let arena = test_arena(4, 16384);

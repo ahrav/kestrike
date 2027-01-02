@@ -687,11 +687,14 @@ impl<'a> Net<'a> {
         });
     }
 
-    /// Drops every datagram in flight toward end `side`, each read first as [`take`](Self::take) reads it.
+    /// Drops every datagram in flight toward end `side`, in the order of the queue, each read first as [`read_off`](Self::read_off) reads it.
     pub(crate) fn clear(&mut self, side: usize) {
-        while self.pending(side) > 0 {
-            self.take(side, 0);
+        let mut queue = std::mem::take(&mut self.directions[side].queue);
+        for entry in queue.drain(..) {
+            self.read_off(side, &entry);
         }
+        // The emptied queue goes back with its room.
+        self.directions[side].queue = queue;
     }
 
     /// Keeps only the datagrams in flight toward end `side` for which `keep` holds, modelling a path that drops one kind of traffic. It compares the bytes of a datagram it drops with nothing.
@@ -966,9 +969,15 @@ impl<'a> Net<'a> {
             .position(|entry| entry.due <= now)
     }
 
-    /// Takes the datagram at `at` toward end `side` off the queue, with its bytes as the device reads them now, before its references return. Bytes that differ from those at send are audited as [`Reason::Altered`], once: a containment control where a piece's reference returned at send, and a production defect where the device held every piece.
+    /// Takes the datagram at `at` toward end `side` off the queue, with its bytes as [`read_off`](Self::read_off) reads them.
     fn take(&mut self, side: usize, at: usize) -> (Entry<'a>, Vec<u8>) {
         let entry = self.directions[side].queue.remove(at);
+        let read = self.read_off(side, &entry);
+        (entry, read)
+    }
+
+    /// The bytes of `entry`, off the queue toward end `side`, as the device reads them now, before its references return. Bytes that differ from those at send are audited as [`Reason::Altered`], once: a containment control where a piece's reference returned at send, and a production defect where the device held every piece.
+    fn read_off(&mut self, side: usize, entry: &Entry<'a>) -> Vec<u8> {
         let read = entry.bytes();
         if read != entry.sent {
             // Classification uses the release mode recorded by the pieces at send, even if the mode changed since.
@@ -979,7 +988,7 @@ impl<'a> Net<'a> {
             };
             self.outcome(side, class, Reason::Altered);
         }
-        (entry, read)
+        read
     }
 
     /// Drops the datagram at `at` toward end `side`, which found no posted buffer.
