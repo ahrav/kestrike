@@ -176,6 +176,11 @@ thread_local! {
     /// of its table. `Some(None)` while the plant waits for that
     /// invalidate, and then its handle.
     static KEEPING: std::cell::Cell<Option<Option<Handle>>> = const { std::cell::Cell::new(None) };
+    /// A case's planted defect: each terminal that the clients hand a
+    /// partition with the outcome `Cancelled` reads `OwnerUnavailable` in
+    /// its place. For the partitions that is a driver that reports a get
+    /// it ended behind an admission as one that no endpoint admitted.
+    static UNADMITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One terminal the clients handed a partition: its outcome and the
@@ -227,6 +232,25 @@ impl Drop for Naming {
 pub(super) fn naming(endpoint: Option<u32>) -> Naming {
     NAMING.set(Some(endpoint));
     Naming
+}
+
+/// The planted defect of [`unadmitting`], taken out again where this drops.
+pub(super) struct Unadmitting;
+
+impl Drop for Unadmitting {
+    fn drop(&mut self) {
+        UNADMITTING.set(false);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, a driver that reports `OwnerUnavailable` for each
+/// operation it ended `Cancelled`: the terminal a partition collects names
+/// that outcome, and the driver's mark of a take and its record of the
+/// bytes stay as the operation's steps left them.
+pub(super) fn unadmitting() -> Unadmitting {
+    UNADMITTING.set(true);
+    Unadmitting
 }
 
 /// The planted defect of [`keeping`], taken out again where this drops.
@@ -383,6 +407,9 @@ impl<'m> Clients<'m> {
         });
         if let Some(named) = NAMING.get() {
             terminal.endpoint = named;
+        }
+        if UNADMITTING.get() && terminal.outcome == Outcome::Cancelled {
+            terminal.outcome = Outcome::OwnerUnavailable;
         }
         let handed = driver::take_handed(&terminal);
         let exposed = driver::take_exposed(&terminal);

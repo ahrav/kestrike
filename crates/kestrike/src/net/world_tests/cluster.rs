@@ -137,15 +137,21 @@
 //! driver's test record holds. It judges a GET whose terminal an engine's
 //! outcome supplied under that outcome against those bytes. A GET whose
 //! terminal the driver wrote with no outcome of an engine, at its
-//! deadline, by the caller's cancel or where no endpoint of its slot
-//! admitted it, is named the driver's ([`Ended::Driver`]): the checker
+//! deadline or by the caller's cancel, is named the driver's
+//! ([`Ended::Driver`]): the checker
 //! makes no outcome up for it, and holds the bytes its steps took, if
-//! any, to a prefix of one upload the GET could read. The bytes the
+//! any, to a prefix of one upload the GET could read. A GET that no
+//! endpoint of its slot admitted ([`Ended::Unadmitted`]) is held apart
+//! from those: no step of it ran at an engine, so a byte or the mark of
+//! a take under it fails as a byte does under an outcome that hands none
+//! out. The bytes the
 //! checker judges have these two sources: a complete GET's are its
 //! terminal's, and every other GET's are the record of the fragments its
 //! steps took. Where the driver's mark says a step took a fragment of a
 //! GET that did not end complete and the record holds no entry of it, the
-//! read fails as an incomplete GET that exposed none. A turn's
+//! read fails as an incomplete GET that exposed none, or, where no
+//! endpoint admitted the GET, under the rule of an outcome that hands
+//! none out. A turn's
 //! observation has no variant for such a GET and keeps the layout
 //! [`laid_out`] states; the checker reads no outcome of the observation.
 //!
@@ -1825,7 +1831,10 @@ impl Checker {
     /// `Failed` exposed none. No outcome of an engine supplied the terminal
     /// of a GET its driver ended alone, and the bytes an engine handed it,
     /// if any, are held
-    /// to what an incomplete GET's are. A probe's read that ended with
+    /// to what an incomplete GET's are. A GET that no endpoint admitted
+    /// holds no byte: it counts as refused and learns no version, and a
+    /// byte under it fails as under an engine's outcome that hands none
+    /// out. A probe's read that ended with
     /// `Missing` is held to the contract's owner by the endpoint its
     /// terminal names: the contract's owner's miss is kept as `missed`,
     /// another endpoint's is the routing rule's violation, and a miss
@@ -1840,7 +1849,7 @@ impl Checker {
             probe,
             endpoint,
         } = get;
-        use Ended::{Driver, Engine};
+        use Ended::{Driver, Engine, Unadmitted};
         match ended {
             Engine(Fetched::Complete) => {}
             Engine(Fetched::Incomplete(_)) if bytes.is_empty() => {
@@ -1898,7 +1907,7 @@ impl Checker {
                 }
                 return None;
             }
-            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_))
+            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_)) | Unadmitted
                 if !bytes.is_empty() =>
             {
                 self.foreign(rule!(
@@ -1913,7 +1922,7 @@ impl Checker {
                 }
                 return None;
             }
-            Engine(Fetched::Pressure(_) | Fetched::Failed(_)) => {
+            Engine(Fetched::Pressure(_) | Fetched::Failed(_)) | Unadmitted => {
                 self.reached.refused += u64::from(!probe);
                 return None;
             }
@@ -1974,12 +1983,16 @@ enum Ended {
     /// An engine decided the GET: the outcome the engine gave it, as its
     /// driver read it ahead of the driver's own terminal.
     Engine(Fetched),
-    /// The driver alone ended the GET: at its deadline, by the caller's
-    /// cancel, where no endpoint of its slot admitted it, or by refusing
-    /// for its manifest an object an engine completed. No engine gave the
-    /// GET this ending, and the checker names no outcome of an engine for
-    /// it.
+    /// The driver alone ended the GET, at its deadline, by the caller's
+    /// cancel, or by refusing for its manifest an object an engine
+    /// completed: an engine may have admitted it before, and a step of it
+    /// may have taken fragments. No engine gave the GET this ending, and
+    /// the checker names no outcome of an engine for it.
     Driver,
+    /// No endpoint of the GET's slot admitted it, and its driver ended it
+    /// `OwnerUnavailable`: no engine held a request of it, so no step of
+    /// it took a fragment and it holds no byte.
+    Unadmitted,
 }
 
 impl From<Fetched> for Ended {
@@ -2043,9 +2056,11 @@ struct Put {
 /// under their own, `Pressure` under the engine's `Pressure` of its
 /// status, and `Failed` under the engine's `Failed` or `Incomplete` of its
 /// status, which the terminal does not tell apart. The driver alone ended
-/// every other GET: one with the terminal `Expired`, `Cancelled` or
-/// `OwnerUnavailable`, which no outcome of an engine supplied, and one an
-/// engine completed that the driver failed for its manifest.
+/// every other GET: one with the terminal `Expired` or `Cancelled`, which
+/// no outcome of an engine supplied, and one an engine completed that the
+/// driver failed for its manifest; and one with the terminal
+/// `OwnerUnavailable`, which the driver writes for a GET that no endpoint
+/// admitted, is held apart from those.
 fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
     match (terminal.outcome, terminal.status, engine) {
         (Outcome::Complete, None, Some(Fetched::Complete)) => Ended::Engine(Fetched::Complete),
@@ -2059,9 +2074,8 @@ fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
             Some(engine @ (Fetched::Failed(given) | Fetched::Incomplete(given))),
         ) if given == status => Ended::Engine(engine),
         (Outcome::Failed, Some(Status::IntegrityError), Some(Fetched::Complete))
-        | (Outcome::Expired | Outcome::Cancelled | Outcome::OwnerUnavailable, None, None) => {
-            Ended::Driver
-        }
+        | (Outcome::Expired | Outcome::Cancelled, None, None) => Ended::Driver,
+        (Outcome::OwnerUnavailable, None, None) => Ended::Unadmitted,
         // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a terminal that is no fold of the outcome its step read.
         (outcome, status, engine) => unreachable!(
             "a get ended {outcome:?} with status {status:?} under the engine's {engine:?}"
@@ -2080,10 +2094,10 @@ fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
 fn laid_out(terminal: &Terminal, ended: Ended, exposed: bool) -> Fetched {
     let status = match (ended, terminal.outcome, terminal.status) {
         (Ended::Engine(outcome), _, _) => return outcome,
-        (Ended::Driver, _, Some(status)) => status,
+        (Ended::Driver | Ended::Unadmitted, _, Some(status)) => status,
         (Ended::Driver, Outcome::Expired, None) => Status::TimedOut,
         (Ended::Driver, Outcome::Cancelled, None) => Status::Cancelled,
-        (Ended::Driver, _, None) => Status::OwnerUnavailable,
+        (Ended::Driver | Ended::Unadmitted, _, None) => Status::OwnerUnavailable,
     };
     Fetched::of(status, exposed)
 }
@@ -2631,8 +2645,9 @@ impl<'s, 'm> Part<'s, 'm> {
     /// observation of a GET its driver ended alone and enters one
     /// judgment: a GET that did not end complete, whose mark says a step
     /// took a fragment while the record holds no entry of it, fails as an
-    /// incomplete GET that exposed no bytes. The mark names no outcome
-    /// and checks no prefix.
+    /// incomplete GET that exposed no bytes, and a GET that no endpoint
+    /// admitted fails under such a mark as it does under a byte. The mark
+    /// names no outcome and checks no prefix.
     /// The buffer the terminal returns says nothing of the bytes handed: a
     /// driver lends an engine the buffer for the fragments that arrive, in
     /// any order, and clears what it lent where the get fails, though no
@@ -2703,7 +2718,9 @@ impl<'s, 'm> Part<'s, 'm> {
         // took. Where the driver's mark says a step took a fragment and the
         // record holds no entry of it, the evidence is lost, and the read
         // fails as an incomplete GET that exposed none does, whatever ended
-        // it: the mark alone names no outcome and checks no prefix.
+        // it but one: the mark alone names no outcome and checks no prefix.
+        // Under a get that no endpoint admitted the mark is itself the
+        // failure, as a byte is, since such a get took nothing.
         let lost = !complete && handed && exposed.is_none();
         let mut bytes = if complete {
             terminal.bytes().to_vec()
@@ -2762,7 +2779,11 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.acted = true;
         }
         if lost {
-            checker.foreign(rule!("an incomplete GET exposed no bytes"));
+            checker.foreign(if ended == Ended::Unadmitted {
+                rule!("a GET exposed bytes under an outcome that hands none out")
+            } else {
+                rule!("an incomplete GET exposed no bytes")
+            });
             // The GET read nothing the checker can judge, and what the GET
             // before it read stands for no later one.
             (checker.last, checker.missed) = (None, None);

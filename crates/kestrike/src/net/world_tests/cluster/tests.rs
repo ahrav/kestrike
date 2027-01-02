@@ -5548,6 +5548,138 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
     }
 }
 
+/// A get that ends `OwnerUnavailable` is one that no endpoint of its slot
+/// admitted: no step of it ran at an engine, so it took nothing and holds
+/// no byte, and it is judged apart from a get that its driver ended by a
+/// cancel or at its deadline, whose steps may have taken fragments. The
+/// wrong form is a driver that reports `OwnerUnavailable` for a get that
+/// took a fragment. Owner 0 holds an object of key 0 of three fragments,
+/// and each link holds one transmit reference at a time. In the first
+/// three rows client 1 asks for the object and is cancelled behind the
+/// first fragment a step of its get took:
+///
+/// 1. the driver's own terminal, `Cancelled`: the bytes are a prefix of
+///    the upload, and the get counts as refused with no failure;
+/// 2. the same take and the same prefix under a terminal that reads
+///    `OwnerUnavailable`, which the planted driver reports: the get fails
+///    the rule on a GET that exposed bytes under an outcome that hands
+///    none out;
+/// 3. the planted driver under clients that arm no record of the bytes,
+///    so the mark of a take stands alone: the get fails the same rule;
+/// 4. a get submitted ahead of client 1's session with owner 0, which the
+///    driver itself ends `OwnerUnavailable` with no take: it counts as
+///    refused with no failure, and its key learns no publication.
+///
+/// In each row the get leaves the checker no exact read. A judge that
+/// reads a driver's three endings as one passes row 2 as it passes row 1.
+#[test]
+fn a_get_that_no_endpoint_admitted_took_nothing_and_holds_no_byte() {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
+    let one_by_one = crate::net::link::LinkLimits {
+        tx_slots: 1,
+        ..crate::net::link::UNBOUNDED
+    };
+    // Each row: whether a step of the get takes a fragment, whether the
+    // planted driver reports its terminal, and whether the clients arm the
+    // record of the bytes; then the outcome the driver wrote, whether the
+    // get fails the rule, and the count of refused gets.
+    let rows = [
+        ((true, false, true), (Ended::Cancelled, false, 1)),
+        ((true, true, true), (Ended::Cancelled, true, 0)),
+        ((true, true, false), (Ended::Cancelled, true, 0)),
+        ((false, false, true), (Ended::OwnerUnavailable, false, 1)),
+    ];
+    let mut judged = Vec::new();
+    for ((taken, planted, armed), _) in rows {
+        let _unarmed = (!armed).then(super::clients::unarmed);
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, one_by_one),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                if taken {
+                    driven_together(
+                        (&mut cells[..], &mut *clients),
+                        &mut checker,
+                        &mut now,
+                        |cells, _, _| cells[0].active(0) && cells[0].active(1),
+                    );
+                    let put = cells[0].put(0, 0, content(0, 0, 0, len), false, now);
+                    assert_eq!(put, super::APPLIED);
+                    checker.invoked(0, 0, len);
+                    let collection =
+                        upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                    cells[0].apply(&collection, now, &mut checker, Plant::None);
+                    assert!(
+                        checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
+                        "the premise: owner 0 published key 0's upload"
+                    );
+                }
+                let _witness = super::clients::witnessing();
+                let get = cells[0].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                if taken {
+                    driven_together(
+                        (&mut cells[..], &mut *clients),
+                        &mut checker,
+                        &mut now,
+                        |cells, _, _| crate::net::driver::handed_any() || cells[0].pending(1) == 0,
+                    );
+                    assert!(
+                        crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
+                        "the premise: a step took a fragment, and the get stands undecided"
+                    );
+                    assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                } else {
+                    assert!(
+                        !cells[0].active(1),
+                        "the premise: client 1 holds no session with owner 0"
+                    );
+                }
+                // The checker holds an exact read from before this get.
+                checker.last = Some((0, 0, 0));
+                let _planted = planted.then(super::clients::unadmitting);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+                );
+                let wrote: Vec<_> = (super::clients::witnessed().into_iter())
+                    .map(|(outcome, _)| outcome)
+                    .collect();
+                judged.push((
+                    wrote,
+                    (crate::net::driver::handed_any(), cells[0].pending(1)),
+                    (checker.first.get(), checker.reached.refused),
+                    (checker.last, checker.keys[0].published),
+                ));
+            },
+        );
+    }
+    let expected: Vec<_> = (rows.into_iter())
+        .map(|((taken, ..), (wrote, fails, refused))| {
+            let failure = fails.then(|| {
+                super::Failure::Violation(
+                    Obligation::Bytes,
+                    cataloged("a GET exposed bytes under an outcome that hands none out"),
+                )
+            });
+            // The collection took the get's mark, and the key holds the
+            // publication the premise collected and no other.
+            (vec![wrote], (false, 0), (failure, refused), (None, taken))
+        })
+        .collect();
+    assert_eq!(
+        judged, expected,
+        "the four rows: a cancelled get behind a take, the same get reported as unadmitted with and without the record of its bytes, and a get that no endpoint admitted"
+    );
+}
+
 /// The wrong-owner control's key function for key 4: the slot after the
 /// one the contract names.
 fn next_owner_for_key_four(key: &[u8; 32], slots: u32) -> u32 {
