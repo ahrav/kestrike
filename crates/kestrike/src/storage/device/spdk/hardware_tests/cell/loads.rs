@@ -46,140 +46,6 @@ pub(super) fn clock() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
-#[cfg(test)]
-pub(super) mod turns {
-    use std::cell::RefCell;
-    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
-
-    const READS: u32 = 8;
-    const LOOK: Duration = Duration::from_millis(1);
-    const IDLE_NS: u64 = 500_000;
-    const CLOSE_NS: u64 = 3_000;
-    const FINE_NS: u64 = 200;
-
-    struct Clock {
-        now: u64,
-        step_ns: u64,
-        idle_until: u64,
-        reads: Vec<Option<u32>>,
-    }
-
-    #[derive(Clone)]
-    struct Turns(Arc<(Mutex<Clock>, Condvar)>);
-
-    impl Turns {
-        fn clock(&self) -> MutexGuard<'_, Clock> {
-            self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
-        }
-
-        fn seat(&self) -> Seat {
-            let mut clock = self.clock();
-            clock.reads.push(Some(0));
-            Seat {
-                turns: self.clone(),
-                at: clock.reads.len() - 1,
-            }
-        }
-    }
-
-    pub(in super::super) struct Seat {
-        turns: Turns,
-        at: usize,
-    }
-
-    thread_local! {
-        static SEAT: RefCell<Option<Seat>> = const { RefCell::new(None) };
-    }
-
-    impl Seat {
-        fn read(&self) -> u64 {
-            let mut clock = self.turns.clock();
-            let now = clock.now;
-            if clock.reads[self.at] >= Some(READS) {
-                let moved = &self.turns.0.1;
-                let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
-                clock = waited.unwrap_or_else(PoisonError::into_inner).0;
-            }
-            clock.reads[self.at] = clock.reads[self.at].map(|reads| reads + 1);
-            if clock.reads.iter().flatten().all(|reads| *reads > 0) {
-                clock.now += match clock.idle_until.saturating_sub(clock.now) {
-                    0 => clock.step_ns,
-                    left @ 1..=CLOSE_NS => left.min(FINE_NS),
-                    left => (left - CLOSE_NS).min(IDLE_NS),
-                };
-                clock
-                    .reads
-                    .iter_mut()
-                    .flatten()
-                    .for_each(|reads| *reads = 0);
-                self.turns.0.1.notify_all();
-            }
-            clock.now
-        }
-    }
-
-    impl Drop for Seat {
-        fn drop(&mut self) {
-            self.turns.clock().reads[self.at] = None;
-        }
-    }
-
-    pub(in super::super) struct Begun;
-
-    impl Drop for Begun {
-        fn drop(&mut self) {
-            hold(None);
-        }
-    }
-
-    pub(in super::super) fn begin(step_ns: u64) -> Begun {
-        let clock = Clock {
-            now: 1_000_000_000,
-            step_ns,
-            idle_until: 0,
-            reads: Vec::new(),
-        };
-        hold(Some(
-            Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
-        ));
-        Begun
-    }
-
-    pub(in super::super) fn another() -> Option<Seat> {
-        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.seat()))
-    }
-
-    pub(in super::super) fn hold(seat: Option<Seat>) {
-        SEAT.set(seat);
-    }
-
-    /// Takes the calling thread's turn off it.
-    pub(in super::super) fn leave() -> Option<Seat> {
-        SEAT.take()
-    }
-
-    pub(in super::super) fn read() -> Option<u64> {
-        SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
-    }
-
-    pub(in super::super) fn seated() -> bool {
-        SEAT.with_borrow(Option::is_some)
-    }
-
-    pub(in super::super) fn now() -> Option<u64> {
-        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
-    }
-
-    pub(in super::super) fn idle_until(instant: u64) {
-        SEAT.with_borrow(|seat| {
-            if let Some(seat) = seat {
-                seat.turns.clock().idle_until = instant;
-            }
-        });
-    }
-}
-
 /// The load plans `Op::Get` and `Op::Fill` sends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Planned {
@@ -2523,4 +2389,138 @@ pub(super) fn tenure<R: Send>(
             cut,
         }
     })
+}
+
+#[cfg(test)]
+pub(super) mod turns {
+    use std::cell::RefCell;
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    const READS: u32 = 8;
+    const LOOK: Duration = Duration::from_millis(1);
+    const IDLE_NS: u64 = 500_000;
+    const CLOSE_NS: u64 = 3_000;
+    const FINE_NS: u64 = 200;
+
+    struct Clock {
+        now: u64,
+        step_ns: u64,
+        idle_until: u64,
+        reads: Vec<Option<u32>>,
+    }
+
+    #[derive(Clone)]
+    struct Turns(Arc<(Mutex<Clock>, Condvar)>);
+
+    impl Turns {
+        fn clock(&self) -> MutexGuard<'_, Clock> {
+            self.0.0.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        fn seat(&self) -> Seat {
+            let mut clock = self.clock();
+            clock.reads.push(Some(0));
+            Seat {
+                turns: self.clone(),
+                at: clock.reads.len() - 1,
+            }
+        }
+    }
+
+    pub(in super::super) struct Seat {
+        turns: Turns,
+        at: usize,
+    }
+
+    thread_local! {
+        static SEAT: RefCell<Option<Seat>> = const { RefCell::new(None) };
+    }
+
+    impl Seat {
+        fn read(&self) -> u64 {
+            let mut clock = self.turns.clock();
+            let now = clock.now;
+            if clock.reads[self.at] >= Some(READS) {
+                let moved = &self.turns.0.1;
+                let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
+                clock = waited.unwrap_or_else(PoisonError::into_inner).0;
+            }
+            clock.reads[self.at] = clock.reads[self.at].map(|reads| reads + 1);
+            if clock.reads.iter().flatten().all(|reads| *reads > 0) {
+                clock.now += match clock.idle_until.saturating_sub(clock.now) {
+                    0 => clock.step_ns,
+                    left @ 1..=CLOSE_NS => left.min(FINE_NS),
+                    left => (left - CLOSE_NS).min(IDLE_NS),
+                };
+                clock
+                    .reads
+                    .iter_mut()
+                    .flatten()
+                    .for_each(|reads| *reads = 0);
+                self.turns.0.1.notify_all();
+            }
+            clock.now
+        }
+    }
+
+    impl Drop for Seat {
+        fn drop(&mut self) {
+            self.turns.clock().reads[self.at] = None;
+        }
+    }
+
+    pub(in super::super) struct Begun;
+
+    impl Drop for Begun {
+        fn drop(&mut self) {
+            hold(None);
+        }
+    }
+
+    pub(in super::super) fn begin(step_ns: u64) -> Begun {
+        let clock = Clock {
+            now: 1_000_000_000,
+            step_ns,
+            idle_until: 0,
+            reads: Vec::new(),
+        };
+        hold(Some(
+            Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
+        ));
+        Begun
+    }
+
+    pub(in super::super) fn another() -> Option<Seat> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.seat()))
+    }
+
+    pub(in super::super) fn hold(seat: Option<Seat>) {
+        SEAT.set(seat);
+    }
+
+    /// Takes the calling thread's turn off it.
+    pub(in super::super) fn leave() -> Option<Seat> {
+        SEAT.take()
+    }
+
+    pub(in super::super) fn read() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
+    }
+
+    pub(in super::super) fn seated() -> bool {
+        SEAT.with_borrow(Option::is_some)
+    }
+
+    pub(in super::super) fn now() -> Option<u64> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clock().now))
+    }
+
+    pub(in super::super) fn idle_until(instant: u64) {
+        SEAT.with_borrow(|seat| {
+            if let Some(seat) = seat {
+                seat.turns.clock().idle_until = instant;
+            }
+        });
+    }
 }

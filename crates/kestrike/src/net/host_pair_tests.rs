@@ -982,7 +982,14 @@ fn fetch<'m, D: Datagrams<'m>>(
             first.get_or_insert(fragment);
         }
         if let Some(outcome) = client.outcome(id) {
+            // The retire has a patience of its own, read here: a GET that ended late in the loop's
+            // patience still leaves its CANCEL a whole one.
+            let retiring = pump.now_us();
             while !client.retire(id) {
+                assert!(
+                    pump.now_us() - retiring < PATIENCE_US,
+                    "the client's CANCEL left"
+                );
                 pump.turn(client);
             }
             return Fetched {
@@ -1841,6 +1848,50 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
     }
 }
 
+/// A pump whose clock leaps: each turn that leaves the inner pump's clock at or past `from_us` adds
+/// one second to this pump's reading. The inner pump polls the client at its own clock, so the
+/// client's deadlines stand where they were, while a helper that reads its patience from this clock
+/// runs out of it inside some sixty turns.
+struct Leaping<'p, P> {
+    inner: &'p mut P,
+    from_us: u64,
+    /// What the leaps have added to the inner clock.
+    added_us: u64,
+}
+
+impl<'m, D: Datagrams<'m>, P: Pump<'m, D>> Pump<'m, D> for Leaping<'_, P> {
+    fn now_us(&self) -> u64 {
+        self.inner.now_us() + self.added_us
+    }
+
+    /// # Panics
+    ///
+    /// Once the leaps have added twice the module's patience: a helper that still turns then holds
+    /// its loop to no patience.
+    fn turn(&mut self, client: &mut Client<'m, D>) {
+        assert!(
+            self.added_us < 2 * PATIENCE_US,
+            "the helper still turns behind its patience"
+        );
+        self.inner.turn(client);
+        if self.inner.now_us() >= self.from_us {
+            self.added_us += 1_000_000;
+        }
+    }
+
+    fn idle(&mut self, quiet_us: u64) {
+        self.inner.idle(quiet_us);
+    }
+
+    fn served(&mut self, n: usize, bytes: &[u8]) {
+        self.inner.served(n, bytes);
+    }
+
+    fn cut(&mut self) {
+        self.inner.cut();
+    }
+}
+
 /// The fill of [`the_owner_serves_the_volume`] over the simulated owner, with
 /// its disk ending one write command a turn: [`fill_record`] streams the
 /// corpus's large record through a volume with fewer write slots than the
@@ -1963,6 +2014,66 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
     let id = get(&mut client, 2, pump.turn * TURN_US, SIM_WAIT_US).unwrap();
     let closed = fetch(&mut client, id, &mut pump).outcome;
     assert!(ended_by_stop(closed), "{closed:?}");
+}
+
+/// A GET whose CANCEL never leaves fails [`fetch`] inside the module's patience. The GET is handed
+/// to the owner and then cancelled, so its outcome stands and it owes a CANCEL; only then does the
+/// link refuse each send of the client, so no turn sends the CANCEL and the GET's retire stays
+/// false. The pump's clock leaps from its first turn on, so the helper's patience runs out inside
+/// some sixty turns.
+#[test]
+#[should_panic(expected = "the client's CANCEL left")]
+fn a_get_whose_cancel_never_leaves_fails_fetch_inside_the_patience() {
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let (receive, client_pool) = (pool(), pool());
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let n = 2;
+    let bytes = record(n);
+    let published = [(key(n as u8 + 1), RECORDS[n].1, bytes.as_slice())];
+    let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
+    let mut pump = Simulated {
+        owner: &mut owner,
+        control: &control,
+        net,
+        held: 0,
+        turn: 0,
+        quiet: QuietDrains::default(),
+        corpus: Corpus::new(),
+    };
+    let mut client = client(
+        0,
+        &client_pool,
+        &releases,
+        Box::default(),
+        client_end,
+        &mut pump,
+    )
+    .map_err(|_| "no session")
+    .expect("the session opened");
+    let id = get(&mut client, n, pump.now_us(), SIM_WAIT_US).unwrap();
+    pump.turn(&mut client);
+    client.cancel(id);
+    let cancelled = client.outcome(id);
+    assert!(
+        matches!(
+            cancelled,
+            Some(Outcome::Failed(Status::Cancelled) | Outcome::Incomplete(Status::Cancelled))
+        ),
+        "{cancelled:?}"
+    );
+    let blocked = Faults {
+        would_block: 100,
+        ..Faults::default()
+    };
+    pump.net.borrow_mut().set_faults(1, blocked);
+    let mut leaping = Leaping {
+        inner: &mut pump,
+        from_us: 0,
+        added_us: 0,
+    };
+    fetch(&mut client, id, &mut leaping);
 }
 
 /// The PUT and read-back schedule over the simulated owner: the client on

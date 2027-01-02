@@ -228,10 +228,14 @@
 //!   ahead of the run's report: the stop begins the ordered release, and the mark of the
 //!   boot is the stop's to lift, which it does only behind a release that ran to its end
 //!   with the network function out of reach. A signal whose record no read finds, behind
-//!   the driver's last ask, leaves the run's status as it is. The driver writes each line of
-//!   the load's progress on standard error with a plain write: a standard error that takes
-//!   no byte holds the load at that line, ahead of the driver's next ask, so a signal in
-//!   that state reaches no stop until the stream takes the line.
+//!   the driver's last ask, leaves the run's status as it is. The thread that runs the load
+//!   writes no line of the load's progress: the driver forms each line there and hands it to
+//!   the run's writer, its thread `load-progress`, which writes the line to a duplicate of
+//!   standard error, and a run with no writer writes none. So a standard error that takes no
+//!   byte holds that writer and never the load, and the driver's next ask reads a signal in
+//!   that state. The run that stops there flushes its samples file, makes one wait for the
+//!   writer under the driver's timeout `PROGRESS_END` and returns then, so one bounded wait
+//!   stands ahead of the client's stop.
 //! - NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: between the start of its children and its
 //!   call of the client's start, in [`started`], the program sets `SIGXFSZ`, `SIGPIPE` and
 //!   `SIGTTOU` ignored for the process, through the library's `native::ignore_write_signals`,

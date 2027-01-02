@@ -180,9 +180,9 @@
 //! behind the body, at its release of the dataplane; either fails the case behind the line, so its
 //! reader takes it together with the case's own end. The line is written only where the runner comes
 //! back: where neither the body's stop nor the runner's own is shown, the runner holds the process, and
-//! no line is written. A read whose request gives no outcome inside the module's patience
-//! fails the case, and one whose request does not retire holds it to its caller's deadline: in both no
-//! `RESULT` line is printed, which a reader takes as no result.
+//! no line is written. A read whose request gives no outcome, and one whose request does not retire,
+//! each fail the case inside the module's patience: in neither is a `RESULT` line printed, which a
+//! reader takes as no result.
 //!
 //! # The owner side
 //!
