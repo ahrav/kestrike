@@ -6888,7 +6888,8 @@ fn a_capture_holds_the_eni_s_ipv6_routes_against_the_kernel_s_own_listing() {
 /// readings of [`CENSUS`]: four around the two listings of the address table and two around the one answer
 /// the fake kernel gives for the IPv6 program, the second of them the reading behind that program's kept
 /// run. `behind` holds the readings that follow, in order: four around the two listings of the kernel's
-/// route table, which settle where the four are equal, and the one a capture takes behind them. A count
+/// route table, which settle where the four are equal, the one a capture takes behind them, and any that
+/// a case scripts behind that one, which a capture takes none of. A count
 /// that differs between [`CENSUS`] and those so moved behind the listing of `ip` and ahead of the kernel's.
 fn captured_between(
     listed: Vec<Route>,
@@ -6967,6 +6968,12 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// kernel's listing that cannot be taken refuses as well, here as a file that holds no seven counts behind
 /// the ten readings that stood still: a capture that passed over a reading it could not take would return
 /// the record.
+///
+/// The reading behind the kernel's listing decides by its own value, and the capture takes one. In the
+/// last row the four readings around the kernel's two listings stand as the first six do, the reading
+/// behind them counts the deletion, and one more that reads as the first six is scripted behind it: the
+/// capture refuses and leaves that one untaken. A capture that read the census again behind a last
+/// reading that moved, and took a second one that agrees, would return the record and leave none.
 #[test]
 fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_refuses_the_capture()
 {
@@ -6993,6 +7000,13 @@ fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_re
         REFUSED,
         "a reading behind the kernel's listing that holds no seven counts, behind ten that stood \
          still: (the capture, the readings of the census left untaken)"
+    );
+    let last_alone = [CENSUS, CENSUS, CENSUS, CENSUS, deleted, CENSUS];
+    assert_eq!(
+        captured_between(one_entry_s_route(), &one_entry_s_lines(1), &last_alone),
+        (Err(EniError::Unverifiable("ipv6_route")), 1),
+        "a deletion that the reading behind the kernel's listing alone counts, ahead of a scripted \
+         reading that stands as the first ten: (the capture, the readings of the census left untaken)"
     );
 }
 
@@ -7046,6 +7060,26 @@ fn a_line_beyond_an_entry_s_routes_refuses_with_routes_also_where_the_route_cens
         (Err(EniError::Unverifiable("routes")), 1),
         "two lines of one entry beside one route of it, under a census that moved between the two \
          views: (the capture, the readings of the census left untaken)"
+    );
+}
+
+/// The witness of the tables is judged ahead of the counts as well. Here the listing of `ip` holds the
+/// main table's `fe80::/64` of the ENI and no route of another table, so nothing shows it to be of every
+/// table, in a namespace that holds an IPv6 address, across a deletion the census counts between the two
+/// views. The capture refuses with `tables` and leaves the reading behind the kernel's listing untaken. A
+/// capture that judged the counts ahead of the witness would answer `ipv6_route` here and take that
+/// reading.
+#[test]
+fn a_listing_with_no_witness_of_its_tables_refuses_with_tables_also_where_the_route_census_moved() {
+    assert_eq!(
+        captured_between(
+            vec![Route::link_local("ens6")],
+            &one_entry_s_lines(1),
+            &[census_moved_at(6); 5]
+        ),
+        (Err(EniError::Unverifiable("tables")), 1),
+        "a listing of `ip` with no route outside the main table beside an IPv6 address, under a census \
+         that moved between the two views: (the capture, the readings of the census left untaken)"
     );
 }
 
