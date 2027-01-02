@@ -57,17 +57,21 @@
 //! build writes no byte of format 2: a build that reads both formats and writes format 2 records a format 3 file
 //! in that format at its open and drops each presence it held.
 //!
-//! TURN-DOWN-KEPT: beside its marks the watermark holds, by shard, the record that a takeover's or a lineage
-//! restart's own write committed where that sequence turned its last shard read down against it (LAST-READ-JUDGED
-//! in `failover::takeover` and `failover::restart`). A log keeps what the watermark holds, so the client that
+//! TURN-DOWN-KEPT: beside its marks the watermark holds, by shard, the record that a takeover's compare-and-swap
+//! or the bump of a restart's lineage arm would commit. The sequence keeps it ahead of that write and judges its
+//! last shard read against it (LAST-READ-JUDGED in `failover::takeover` and `failover::restart`); the record
+//! leaves where that read passes, where the store refused the write, and where a later start reads a later
+//! tenure, and stands in every other case. A log keeps what the watermark holds, so the client that
 //! opens next over the log holds the kept record ahead of its first request. [`FileLog`] keeps the records in a
-//! second file, the log's name with the suffix [`TURNED_SUFFIX`], and writes that file at a turn-down and at no
-//! other time: the magic `WTRN` and the file's format version, then each kept record in shard order as its
-//! length, a big-endian `u16`, its bytes in the stored form of a shard record, and the SHA-256 of those bytes.
+//! second file, the log's name with the suffix [`TURNED_SUFFIX`], and writes that file where the kept records
+//! changed and at no other time: the magic `WTRN` and the file's format version, then each kept record in shard
+//! order as its length, a big-endian `u16`, its bytes in the stored form of a shard record, and the SHA-256 of
+//! those bytes.
 //! The watermark's own file and its format stand as they are.
-//! A whole record writes the turn-down file ahead of the marks where the watermark holds a record the file does
-//! not, and each write of the log removes the file once the watermark holds none, so a crash inside either leaves
-//! a turn-down that stood. A load reads the file behind the marks: an absent file holds no turn-down, and a file
+//! A whole record writes the turn-down file ahead of the marks where the watermark holds records and they are
+//! not the file's, and each write of the log removes the file once the watermark holds none, so a crash inside
+//! either leaves a turn-down that stood. A load reads the file behind the marks: an absent file holds no
+//! turn-down, and a file
 //! that is not the log's user's alone with mode 0600, that is longer than [`TURNED_LIMIT`] or whose bytes are no
 //! such sequence, a failed seal and a format version this build does not know among them, refuses the load
 //! `InvalidData` as a log that does not decode does. No
@@ -238,8 +242,8 @@ impl Mark {
 }
 
 /// The highest store values one host observed or adopted, with the checkpoint presence it last observed for each
-/// shard record, and the records it keeps behind a turned-down last read (TURN-DOWN-KEPT). Two watermarks are
-/// equal where their marks, those presences and the kept records are.
+/// shard record, and the records it keeps for the last reads of its host's sequences (TURN-DOWN-KEPT). Two
+/// watermarks are equal where their marks, those presences and the kept records are.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Watermark {
     marks: BTreeMap<Entry, Mark>,
@@ -408,8 +412,8 @@ impl Watermark {
         }
     }
 
-    /// Keeps `committed`, the record a sequence's own write committed, for its shard, in the place of any record
-    /// kept for that shard (TURN-DOWN-KEPT). The watermark holds it until [`Watermark::release`].
+    /// Keeps `committed`, the record a sequence's own write would commit, for its shard, in the place of any
+    /// record kept for that shard (TURN-DOWN-KEPT). The watermark holds it until [`Watermark::release`].
     pub(super) fn turn_down(&mut self, committed: ShardRecord) {
         self.turned.insert(committed.shard, committed);
     }
@@ -1656,8 +1660,8 @@ impl WatermarkLog for FileLog {
     /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
     /// replacement (`written`), and behind each the log holds no open file.
     ///
-    /// TURN-DOWN-KEPT: where `mark` keeps a record that the turn-down file does not hold, the record writes
-    /// that file, durably, ahead of the marks, and where `mark` keeps none it removes a file that holds one
+    /// TURN-DOWN-KEPT: where `mark` keeps records and they are not the ones the turn-down file holds, the record
+    /// writes that file, durably, ahead of the marks, and where `mark` keeps none it removes a file that holds one
     /// behind them. A failed write or removal of that file returns its error as a failed record does.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;

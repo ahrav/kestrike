@@ -832,7 +832,8 @@ read of the sequence returned a record that breaks a successor rule against the 
 committed: the ancestry's, the checkpoint's, the page count's or the page cap's rule, or the tenure's rule for a
 record that still names the sequence's own `(g, owner, E)` and active volume
 (LAST-READ-JUDGED in `failover/takeover.rs` and `failover/restart.rs`). No writer of the product writes such a
-record over the committed one. The sequence kept the committed record beside its host's watermark log, in the file
+record over the committed one. The sequence kept the record of its own write beside its host's watermark log, ahead
+of that write, in the file
 of the log's name with `.turned` (TURN-DOWN-KEPT in `storage/store/watermark.rs`), and the host's next starts are
 held by it: the incarnation ends, the supervisor starts the next one, and that start is a restart that reads the
 shard record, finds it at the kept record's tenure and no successor of it, and ends held ahead of its device and its
@@ -840,10 +841,11 @@ bump. That is the second hold, and it repeats at the supervisor's backoff with n
 hold ends by itself, at the first start that reads a record which is a successor of the kept one again, or a record of
 a tenure above the kept one's: a higher generation, or the same generation with a higher `E`, which a flip or
 another host's takeover writes. A record at the kept `(g, E)` that names another owner or another active volume
-holds as well, and a record of a tenure below the kept one is refused at the start's first read as a regression
-(`store-regression`, [RB-route-store](RB-route-store.md)). A takeover of that host over such a record, one that
-names the host its standby again, is refused the same way ahead of its compare-and-swap, with check `records`, the
-class `successor` or `regression` and next `stop`: the standby's wait goes on, and `hold-store` does not read that
+holds as well. A record of a tenure below the kept one is refused at the start's first read as a regression
+(`store-regression`, [RB-route-store](RB-route-store.md)) where the host saw its write commit; where the kept write
+never landed, the start goes on over it. A takeover of that host over a record at the kept `(g, E)`, one that
+names the host its standby again under another owner, is refused ahead of its compare-and-swap, with check
+`records`, the class `successor` and next `stop`: the standby's wait goes on, and `hold-store` does not read that
 entry. No operator step releases the hold, and a new process, a later version
 of the stored item and the passing of time do not. Each of the two holds hands its host a final status
 (`held_status` in `host/recover.rs`), which the agent latches and the reports seal as the paragraph on the latch
@@ -861,7 +863,7 @@ On a lab build that takes a shell on the owner's host as the user its supervisor
 the read is `TBD - BLOCKS EXECUTION`. Escalate to `{escalation_store}` at once with the stored record, the kept
 record where it was read, the check and the class.
 
-The kept record is state of that one host, and four starts are not held by it. Say each in the escalation where it
+The kept record is state of that one host, and three starts are not held by it. Say each in the escalation where it
 applies, since a later entry that reads `serving` for the shard then does not show the record repaired:
 
 - another host's takeover reads the stored record as its first and completes over it, and the product starts one by
@@ -870,9 +872,23 @@ applies, since a later entry that reads `serving` for the shard then does not sh
 - a build from before the kept file, behind a rollback of the host, loads the log without it: roll no host back
   while its entry of this hold stands;
 - a kept file that was removed while the log stands reads as no turn-down: remove, rename and edit nothing in the
-  log's directory;
-- a keep that failed, which reads `hold-store` beside a watermark alarm `log` of the same host, or a process that
-  ended between its last read and the keep, left no kept record.
+  log's directory.
+
+A sequence keeps the record ahead of its write, so a keep that failed sent no write: that takeover reads check
+`take_over`, the class `withdrawn` and next `stop`, beside a watermark alarm `log` of the same host. It committed
+nothing and nothing is kept: follow
+[RB-store-degraded](RB-store-degraded.md#a-host-owners-failed-watermark-log) for the log, as for every entry of
+the class `withdrawn`.
+
+The other way round is not kept. A standby whose takeover reads check `records`, the class `successor` and next
+`stop` at each attempt, while the shard serves under another owner at the tenure the takeover would have taken,
+is held out by the kept record of a write that never landed. Either the store refused that write and the log did
+not record the drop of its record, which a watermark alarm `log` of that host showed when the drop failed, or an
+earlier process of the host ended with the write's fate unknown and a writer of the product took the tenure. No
+row pages for that entry. The standby stays out until the shard's tenure moves: the owner's next restart bumps
+`E`, and a flip or another host's takeover moves it as well. No step of this runbook has the purpose of moving
+it, and nobody removes, renames or edits the kept file by hand: read the stored record and the kept one as above,
+and escalate to `{escalation_store}` with both and the host's watermark alarm.
 
 A bring-up held on a refused warm load, or on one that ended `collided` or `metadata-failed` behind its account,
 is no hold of this section, and the host code builds its final status when `VolumeEntry::held_load` accepts the

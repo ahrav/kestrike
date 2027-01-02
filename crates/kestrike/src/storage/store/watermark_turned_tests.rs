@@ -108,6 +108,55 @@ fn a_keep_is_durable_in_a_second_file_and_a_released_record_leaves_it_at_the_nex
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The durable drop of a kept record removes the record it names and nothing else of the log. The client keeps
+/// a record of its shard and one of another shard, and its log holds a mark of the shard record. A drop that
+/// names a record of another tenure than the kept one drops nothing and writes nothing: the file is as it was.
+/// The drop of the kept record itself is durable before it returns: the file then holds the other shard's record
+/// alone, the log's marks stand as they stood, and the client that opens next holds the other shard's record and
+/// none of this shard.
+///
+/// A drop by shard alone removes the record of the other tenure and fails the second assertion. One that clears
+/// the file removes the other shard's record, and one that writes the marks anew from an empty watermark loses
+/// the mark.
+#[test]
+fn a_durable_drop_removes_the_record_it_names_and_leaves_the_marks_and_every_other_kept_record() {
+    use crate::net::ownership::Shard;
+    let directory = crate::scratch::own_dir(&std::env::temp_dir(), "watermark-dropped", 0o700);
+    let (path, turned) = (directory.join("mark"), directory.join("mark.turned"));
+    let store = seeded();
+    put(&store, at(2));
+    seed(&path);
+    let mut client = opened(&store, &path);
+    client.read::<ShardRecord>(key()).unwrap();
+    let other = ShardRecord {
+        shard: Shard::new(shard().get() + 1).unwrap(),
+        ..at(2)
+    };
+    assert_eq!(client.turn_down(&at(2), 1), Ok(()));
+    assert_eq!(client.turn_down(&other, 1), Ok(()));
+    let marks = Watermark::decode(&std::fs::read(&path).unwrap()).unwrap();
+    assert_ne!(marks, Watermark::default(), "premise: the log holds a mark");
+    let both = std::fs::read(&turned).unwrap();
+
+    assert_eq!(client.release_durably(&at(3), 1), Ok(()));
+    assert_eq!(client.turned_down(shard()), Some(&at(2)));
+    assert_eq!(std::fs::read(&turned).unwrap(), both, "nothing was written");
+
+    assert_eq!(client.release_durably(&at(2), 1), Ok(()));
+    assert_eq!(client.alarm(), Alarm::Clear);
+    assert_eq!(client.turned_down(shard()), None);
+    assert_eq!(client.turned_down(other.shard), Some(&other));
+    assert_eq!(std::fs::read(&turned).unwrap(), file_of(&other));
+    let log = std::fs::read(&path).unwrap();
+    assert_eq!(Watermark::decode(&log), Ok(marks), "no mark fell");
+    drop(client);
+
+    let next = opened(&store, &path);
+    assert_eq!(next.turned_down(shard()), None, "the drop is durable");
+    assert_eq!(next.turned_down(other.shard), Some(&other));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// A turn-down file that stands and is not one of this build's refuses the open, as a log that does not decode
 /// does: `InvalidData` that carries `Unloaded::Decode`. The rows: a format version the build does not know, one
 /// byte of the record changed under its seal, one byte of the seal changed, a file cut one byte short, and a

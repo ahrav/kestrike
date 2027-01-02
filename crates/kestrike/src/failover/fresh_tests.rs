@@ -1396,25 +1396,30 @@ fn reaches_the_boundary_then_activates_in_order() {
     );
 }
 
-/// TURN-DOWN-KEPT reaches the fresh first acquisition. The host's store client keeps a record of this shard at
-/// `E = 2`, as a sequence's turn-down leaves it, and the store holds the record at `E = 0` of the same generation,
-/// which a flip writes once and no writer of the product puts back: the tenure lies below the kept one. The
-/// acquisition refuses `Records` of the successor rule of the tenure with no flip, ahead of its host-local
-/// write, its enrollment and its bump, and issues no device command.
+/// NOT KEPT: a record below a kept tenure, on a host that never saw the kept write land. The host's store
+/// client keeps a record of this shard at `E = 2`, with no mark of that tenure in its log, and the store holds
+/// the record at `E = 0` of the same generation: the tenure lies below the kept one. A read below a kept tenure
+/// shows that the kept write never landed, so the acquisition goes on as if nothing were kept and completes, and
+/// the kept record stays where it is for a read at its tenure or above.
 ///
-/// An acquisition that judges its first read by itself alone completes over the record, as
-/// [`reaches_the_boundary_then_activates_in_order`] shows for a host that kept nothing.
+/// What is lost: a record that was put back below a tenure whose write this host kept, where that write landed
+/// and the host ended before it read the record, is taken for a write that never landed. No state of the host
+/// tells the two apart, and nothing here closes it. Where the host saw the write land, its log holds a mark of
+/// that tenure and the client refuses the read as a regression ahead of this
+/// (`the_start_behind_a_record_put_back_at_an_earlier_attempt_is_refused_at_its_first_read` in
+/// `takeover::starts_tests`).
+///
+/// An acquisition that holds every read at or below a kept tenure refuses here and fails the `expect`.
 #[test]
-fn a_fresh_acquisition_over_a_record_below_a_kept_tenure_refuses_before_any_write() {
-    use crate::failover::records::SuccessorRule;
+fn not_kept_a_fresh_acquisition_over_a_record_below_a_kept_tenure_goes_on_as_if_nothing_were_kept()
+{
     let store = store(shard_record(0), unactivated_record());
-    let seeded = restart::tests::writes(&store);
     let log = Log::default();
     let (mut local, mut card) = (records(&log), Card::new(&log));
     let mut client = fresh_client(&store, &mut local);
     (client.turn_down(&shard_record(2), restart::FENCE_ROUNDS)).expect("the log records the keep");
     let mut monitor = Refusals::default();
-    let refused = fresh()
+    let activated = fresh()
         .run(
             &mut client,
             &mut plane(),
@@ -1422,29 +1427,8 @@ fn a_fresh_acquisition_over_a_record_below_a_kept_tenure_refuses_before_any_writ
             &mut card,
             &mut monitor,
         )
-        .unwrap_err();
-    assert_eq!(
-        (refused.check, refused.flip),
-        (
-            Check::Records(StoreError::Successor(SuccessorRule::Tenure)),
-            None
-        )
-    );
-    assert!(
-        log.borrow().is_empty(),
-        "no local record, no bump and no device command: {:?}",
-        log.borrow()
-    );
-    assert_eq!(
-        restart::tests::writes(&store),
-        seeded,
-        "no enrollment, no bump and no page write"
-    );
-    assert_eq!(
-        shard_now(&store),
-        shard_record(0),
-        "the record is unchanged"
-    );
+        .expect("the acquisition goes on over the record below the kept tenure");
+    assert!(activated.fencing().coverage().is_some());
     assert_eq!(
         client.turned_down(shard()).copied(),
         Some(shard_record(2)),

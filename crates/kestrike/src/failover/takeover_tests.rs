@@ -1479,10 +1479,10 @@ fn a_fence_whose_write_back_got_no_reply_holds_the_takeover_until_a_later_write_
 
 /// A store over [`Shared`] that runs `then` once, behind its read of a volume record that `ahead` such reads went
 /// ahead of.
-struct BehindVolumeRead {
-    inner: Shared,
-    ahead: usize,
-    then: Option<Box<dyn FnOnce()>>,
+pub(crate) struct BehindVolumeRead {
+    pub(crate) inner: Shared,
+    pub(crate) ahead: usize,
+    pub(crate) then: Option<Box<dyn FnOnce()>>,
 }
 
 impl Store for BehindVolumeRead {
@@ -3114,7 +3114,8 @@ fn volume_contradictions_refuse_before_the_cas() {
 
 /// A takeover CAS that committed and then failed its log write or returned a regressed reply refuses with the own
 /// tenure as the hint, and C's same-host restart then preempts A's recorded registration through its lineage arm,
-/// keeping the volume.
+/// keeping the volume. A log that fails from the takeover's read of its host-local record on, ahead of the CAS,
+/// fails the keep that stands ahead of the CAS: no write is sent, no own tenure is named and the attempt stops.
 #[test]
 fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
     use crate::storage::store::sim::MemLog;
@@ -3138,6 +3139,26 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
             self.0.request_us()
         }
     }
+    /// A store whose host's log starts to fail at the store's first write, so the write commits and the log
+    /// write that records its mark fails. The takeover keeps its record ahead of that write, so a log that fails
+    /// any earlier stops the takeover ahead of its write (`starts_tests`).
+    struct FailsLogAtWrite(Shared, Rc<std::cell::Cell<bool>>);
+    impl Store for FailsLogAtWrite {
+        fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+            self.0.read(key)
+        }
+        fn namespace(&self) -> crate::failover::records::Namespace {
+            self.0.namespace()
+        }
+        fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+            self.1.set(true);
+            self.0.write(key, write)
+        }
+
+        fn request_us(&self) -> Option<u64> {
+            self.0.request_us()
+        }
+    }
     for log_failure in [false, true] {
         let store = restart_tests::store(shard_record(), with_c());
         fence_owner(&store);
@@ -3146,10 +3167,9 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
         let mut card = Card::new(c_pair(), &reservation);
         let error = if log_failure {
             let log = MemLog::default();
-            let flag = log.fail.clone();
-            let local = hooked(stored_c(), move || flag.set(true));
-            let mut writer = Client::open(store.clone(), log).unwrap();
-            path.run(&mut writer, &local, &mut card).unwrap_err()
+            let failing = FailsLogAtWrite(store.clone(), log.fail.clone());
+            let mut writer = Client::open(failing, log).unwrap();
+            path.run(&mut writer, &stored_c(), &mut card).unwrap_err()
         } else {
             let mut writer = Client::open(BadReply(store.clone()), MemLog::default()).unwrap();
             path.run(&mut writer, &stored_c(), &mut card).unwrap_err()
@@ -3186,6 +3206,26 @@ fn post_commit_log_and_reply_regressions_retain_the_volume_on_restart() {
         );
         assert_eq!(volume_now(&store), marked(with_c()));
     }
+    // The log fails from the read of the host-local record on. The keep of the record that the CAS would commit
+    // fails, so the client is withdrawn and the CAS is not sent
+    // (`starts_tests::a_takeover_whose_keep_fails_sends_no_compare_and_swap` holds the same end).
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let path = takeover_of(&store, c_host());
+    let reservation = a_holds_c_registered();
+    let mut card = Card::new(c_pair(), &reservation);
+    let log = MemLog::default();
+    let flag = log.fail.clone();
+    let local = hooked(stored_c(), move || flag.set(true));
+    let mut writer = Client::open(store.clone(), log).unwrap();
+    let error = path.run(&mut writer, &local, &mut card).unwrap_err();
+    assert_eq!(
+        (error.check.clone(), error.recovery),
+        (Check::TakeOver(StoreError::Withdrawn), None)
+    );
+    assert!(matches!(path.next(&error), Next::Stop), "{error:?}");
+    assert!(card.log.is_empty());
+    assert_eq!(shard_now(&store), shard_record(), "no write was sent");
 }
 
 /// A modification recorded during Report #1 or Report #2 refuses at the reread after it, with the own tenure as the

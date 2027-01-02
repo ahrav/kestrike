@@ -2441,34 +2441,45 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         logged
     }
 
-    /// Keeps `committed`, the shard record this client's own acknowledged write committed, for the client that
-    /// opens next over the log (TURN-DOWN-KEPT in `storage::store::watermark`): the watermark holds it by
-    /// its shard, and one whole record of the log makes it durable before this returns. The record is tried at
+    /// Keeps `record` for the client that opens next over the log (TURN-DOWN-KEPT in `storage::store::watermark`):
+    /// the watermark holds it by its shard, and one whole record of the log makes it durable before this
+    /// returns. A takeover and a restart's lineage arm call it ahead of their own write of the shard record, with
+    /// the record that the write would commit, so the kept record is an intention until the store shows it. The
+    /// record is tried at
     /// most `tries` times. The client is withdrawn while a try runs and returns to its earlier alarm when one
     /// succeeds (WATERMARK). The call sends the store nothing.
     ///
     /// # Errors
     ///
     /// [`StoreError::Log`] where no try recorded the watermark: the client stays withdrawn, with the alarm at
-    /// `Log` when it was clear before, and the log may hold no kept record.
+    /// `Log` when it was clear before, so every later request of it refuses [`StoreError::Withdrawn`] ahead of
+    /// the store, and the log may hold no kept record.
     pub(crate) fn turn_down(
         &mut self,
         committed: &ShardRecord,
         tries: usize,
     ) -> Result<(), StoreError> {
         self.mark.turn_down(*committed);
+        self.record_whole(tries)
+    }
+
+    /// Makes the watermark as it stands durable with one whole record of the log, tried at most `tries` times:
+    /// the write of a kept record and of its durable release. The client is withdrawn while a try runs and
+    /// returns to its earlier alarm when one succeeds; where none does it stays withdrawn, with the alarm at
+    /// `Log` when it was clear before, and the call returns [`StoreError::Log`] (WATERMARK).
+    fn record_whole(&mut self, tries: usize) -> Result<(), StoreError> {
         let alarm = self.alarm;
         self.withdraw(Alarm::Log);
-        let kept = (0..tries).any(|_| self.log.record(&self.mark).is_ok());
-        if !kept {
+        let recorded = (0..tries).any(|_| self.log.record(&self.mark).is_ok());
+        if !recorded {
             return Err(StoreError::Log);
         }
         self.alarm = alarm;
         Ok(())
     }
 
-    /// The record the watermark keeps for `shard` behind a turned-down last read, as the log this client opened
-    /// over held it or as [`Client::turn_down`] kept it.
+    /// The record the watermark keeps for `shard` (TURN-DOWN-KEPT), as the log this client opened over held it
+    /// or as [`Client::turn_down`] kept it.
     pub(crate) fn turned_down(&self, shard: Shard) -> Option<&ShardRecord> {
         self.mark.turned_down(shard)
     }
@@ -2477,6 +2488,31 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// writes nothing itself.
     pub(crate) fn release(&mut self, shard: Shard) {
         self.mark.release(shard);
+    }
+
+    /// Drops `kept`, the record this client keeps for its shard, and makes the drop durable before this returns,
+    /// with one whole record of the log, tried at most `tries` times. A sequence calls it where the store
+    /// answered the one attempt of its write as not committed and no earlier attempt of that write can have
+    /// landed, so the kept record is the record of no write. It drops that record and nothing else: every mark
+    /// stands, and so does the record kept for any other shard. Where the client keeps another record for the
+    /// shard than `kept`, or none, the call drops nothing and writes nothing. The client is withdrawn while a try
+    /// runs and returns to its earlier alarm when one succeeds (WATERMARK). The call sends the store nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Log`] where no try recorded the watermark: the client stays withdrawn, with the alarm at
+    /// `Log` when it was clear before, and the log may still hold the kept record, which then judges the next
+    /// start of this host at its tenure.
+    pub(crate) fn release_durably(
+        &mut self,
+        kept: &ShardRecord,
+        tries: usize,
+    ) -> Result<(), StoreError> {
+        if self.mark.turned_down(kept.shard) != Some(kept) {
+            return Ok(());
+        }
+        self.mark.release(kept.shard);
+        self.record_whole(tries)
     }
 
     /// Runs a batch's per-element steps. An earlier element may have raised a mark in memory when a later step

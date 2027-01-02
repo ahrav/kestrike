@@ -137,21 +137,36 @@
 //!   them. [`Lineage::Superseded`] is left to a record that names another `(g, owner, E)` or another active
 //!   volume. The refusal holds with no flip and the bumped target, no page fenced and no warm source. No writer
 //!   of the product writes such a record over the committed one, so the refusal shows a write from outside it.
-//!   The comparison stands ahead of the two checks of `completable`, and where it fails the arm keeps the
-//!   committed record in the store client's watermark, durably and ahead of its return, whichever check names
-//!   the refusal (`Client::turn_down`, tried at most [`FENCE_ROUNDS`] times; TURN-DOWN-KEPT in
-//!   `storage::store::watermark`). A read that holds a suffix and names no checkpoint always fails the
+//!   The comparison stands ahead of the two checks of `completable`. The record it compares with is kept for
+//!   this host's next starts ahead of the bump: the arm keeps the record that its bump would commit
+//!   (`flip::bumped` of its step-1 read) in the store client's watermark, durably (`Client::turn_down`, tried
+//!   at most [`FENCE_ROUNDS`] times; TURN-DOWN-KEPT in `storage::store::watermark`), and sends the bump behind
+//!   it, so no bump of the arm stands in the store without its kept record, whatever becomes of the reply, of
+//!   the process or of a later step. The keep costs the arm one whole record of its host's log, and a keep
+//!   that no try made durable sends no bump: the client is withdrawn and the bump refuses
+//!   `StoreError::Withdrawn`. The restart that preempts its own pair judges no last read against its bump and
+//!   keeps nothing. The kept record leaves in two ways. A last read that passes the comparison releases it in
+//!   the client, with no write, and the log drops it at its next write. A definite no of the store to the bump
+//!   drops it durably and ahead of the return (`Client::release_durably`). The bump runs under
+//!   `Client::again`, which asks a throttled write again, and the client returns `StoreError::Refused` for a
+//!   single ask alone: a refusal of a later ask returns `Unknown`, since the earlier ask may have landed. Two
+//!   refusals leave the record kept: one behind a record that stood kept for the shard ahead of this keep,
+//!   since that earlier attempt of this host may still land, and one whose drop no try records, which
+//!   withdraws the client with the alarm `Log`. Every other end leaves it kept as well: an unknown outcome, a
+//!   failed step behind the bump, and a last read that fails the comparison, whichever check names the
+//!   refusal. A read that holds a suffix and names no checkpoint always fails the
 //!   comparison, since step 1 refuses such a record ([`Check::SuffixOnly`]) and the committed record is
 //!   therefore none: over a committed record that names a checkpoint the read cleared it, which the
 //!   checkpoint's rule refuses, and over one that names none the read's ancestry is neither empty nor the
-//!   committed one, which the ancestry's rule refuses. The takeover keeps its committed record the same way
-//!   (LAST-READ-JUDGED in [`takeover`](crate::failover::takeover)).
+//!   committed one, which the ancestry's rule refuses. The takeover keeps the record of its compare-and-swap
+//!   the same way (LAST-READ-JUDGED in [`takeover`](crate::failover::takeover)).
 //!   The kept record reaches the next starts of this host. A client opens over the log that holds it, and each
 //!   sequence judges its first shard record against it ([`turned_down`]) ahead of its first write and its first
 //!   device command: the restart behind step 2, ahead of its device's start and its bump, on the self preempt's
-//!   road and the lineage arm's alike, which part only at Report #1; the takeover ahead of its compare-and-swap;
-//!   and the fresh first acquisition ahead of its host-local write. A step-1 record at or below the kept
-//!   record's tenure that breaks a successor rule against it is refused with no write, no device command, no
+//!   road and the lineage arm's alike, which part only at Report #1; the takeover ahead of its keep and its
+//!   compare-and-swap; and the fresh first acquisition ahead of its host-local write. The kept record is the
+//!   record of an intended write and binds a read at its own tenure. A step-1 record at the kept record's
+//!   `(g, E)` that breaks a successor rule against it is refused with no write, no device command, no
 //!   fence and no warm source: the restart refuses [`Check::Records`] of `StoreError::Successor` and holds at
 //!   the tenure it read, the takeover refuses its `Records` of the same error with no recovery tenure, so the
 //!   standby's wait goes on, and the fresh acquisition refuses its `Records`, which its host reruns. Two things
@@ -160,16 +175,20 @@
 //!   same generation with a higher `E`, shows that another sequence completed over the shard: each writer of
 //!   the product that changes the owner or the active volume writes such a tenure, a flip a new generation and
 //!   a takeover a higher `E`. In both the sequence releases the kept record and goes on, and the log drops the
-//!   record at its next write. At the kept record's `(g, E)` another owner or another active volume holds, and
-//!   so does every tenure below, which no writer of the product puts back and which the client's watermark
-//!   refuses first, as a regression below the mark the sequence's own write raised. A new process, a version of the
+//!   record at its next write. A step-1 record of a tenure below the kept one's shows a write that never
+//!   landed: the sequence goes on over it with the kept record left in place, and the keep of a takeover or of
+//!   the arm then takes that place. Where the write landed and this host saw its reply, no such read passes:
+//!   the client's watermark refuses it first, as a regression below the mark that the write raised. Where the
+//!   write landed with no reply and the host ended ahead of its next read, the log holds no such mark, and a
+//!   store that then went back below the write is taken for a write that never landed. At the kept record's
+//!   `(g, E)` another owner or another active volume holds. A new process, a version of the
 //!   stored item and the passing of time end nothing: the judgment reads the kept record and the step-1 record
 //!   alone. A record of another reach than the host serves is refused ahead of every sequence (`begin` in
 //!   `host::incarnation`), and a fresh first acquisition's resumption stands behind this restart's
 //!   [`Check::Unheld`].
 //!   What the kept record does not reach: a start of another host, which reads the replaced record as its first
-//!   and completes over it; a build that does not read the turn-down file; a file that was removed beside a log
-//!   that stands; and a keep that no try made durable or that its process did not live to make. Each of these
+//!   and completes over it; a build that does not read the turn-down file; and a file that was removed beside a
+//!   log that stands. Each of these
 //!   starts judges the record by its own first read and by no kept record. That first read holds no earlier
 //!   record: the sequence compares no suffix, no cut and no page cap with one, and the client's read under it
 //!   holds the checkpoint to the mark that its host's log kept, the checkpoint it adopted and the presence it
@@ -270,6 +289,7 @@ use crate::storage::{
     DeviceStatus, Fenced, LineagePreempt, ReservationLimits, SelfPreempt, Session, SessionRefusal,
     SpdkAttachError, WarmSource, parse_extended_report,
 };
+use std::cmp::Ordering;
 
 pub const FENCE_ROUNDS: usize = 4;
 
@@ -851,15 +871,40 @@ impl Restart<'_> {
                 return Err(Refused::at(Check::Bump(StoreError::Unknown), read));
             }
         }
-        let bumped = client
-            .again(THROTTLE_HOLDS, |client| client.bump(&shard))
-            .map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
+        let arm = matches!(fence, Fence::Lineage { .. });
+        // The keep stands ahead of the write on the lineage arm, whose last shard read is held to the record its
+        // bump commits: the record that the bump would commit is kept for this host's next start before the bump
+        // is sent. A keep that no try made durable withdraws the client, and the bump below then refuses
+        // `Withdrawn` ahead of any request. Where `flip::bumped` refuses the read, the bump refuses it the same
+        // way and sends nothing. The restart that preempts its own pair judges no last read against its write
+        // and keeps nothing. A record that the client still keeps here stands above the read: an earlier
+        // attempt of this host whose fate is unknown, whose place this keep takes.
+        let earlier = client.turned_down(self.shard).is_some();
+        let intended = match arm {
+            true => crate::failover::flip::bumped(shard.value()).ok(),
+            false => None,
+        };
+        if let Some(intended) = &intended {
+            let kept = client.turn_down(intended, FENCE_ROUNDS).is_ok();
+            debug_assert!(kept || client.withdrawn());
+        }
+        let asked = client.again(THROTTLE_HOLDS, |client| client.bump(&shard));
+        // A definite no of the store drops the kept record, durably and ahead of the return: no attempt of this
+        // write can have landed. The client returns `Refused` for a single attempt alone: where a throttled
+        // attempt went ahead of the refused one it returns `Unknown`, and the kept record stays. It stays as
+        // well where an earlier attempt of this host stood kept, since that attempt may still land and the lost
+        // condition may be its doing. Where no try records the drop, the client is withdrawn with the alarm
+        // `Log` and the kept record stays.
+        if let (Some(intended), false, Err(StoreError::Refused(_))) = (&intended, earlier, &asked) {
+            let _ = client.release_durably(intended, FENCE_ROUNDS);
+        }
+        let bumped =
+            asked.map_err(|error| Refused::at(Check::Bump(error), bump_target(&error, read)))?;
         let refuse = |check: Check| Refused::at(check, bumped_target);
         let committed = bumped.committed().clone();
         let session = Session::activate(bumped)
             .expect("step 1 refused an exhausted generation or attempt counter");
         debug_assert_eq!(session.target(), bumped_target);
-        let arm = matches!(fence, Fence::Lineage { .. });
         let confirm = |check: Check| match check {
             Check::Deposed => check,
             check if arm => Check::Lineage(Lineage::Confirm(Box::new(check))),
@@ -924,15 +969,14 @@ impl Restart<'_> {
         let read = if reread {
             let read = self.current(client, &session).map_err(refuse)?;
             // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The
-            // comparison with the record the bump committed stands ahead of every other check of the read, and
-            // where it fails the committed record is kept for this host's next start, whichever check names
-            // the refusal. The page cap refuses as the completion's fencing would; any other refusal holds as
-            // the arm's confirmation, since `Named` alone carries no hint.
+            // comparison with the record the bump committed stands ahead of every other check of the read. The
+            // committed record is kept since before the bump: where the comparison fails it stays kept for this
+            // host's next start, whichever check names the refusal, and where it passes the client drops it,
+            // with no write of its own. The page cap refuses as the completion's fencing would; any other
+            // refusal holds as the arm's confirmation, since `Named` alone carries no hint.
             let broken = succeeds_own(read.value(), committed.value()).err();
-            if broken.is_some() {
-                // A keep that no try made durable leaves the refusal as it is: the next start then meets the
-                // record alone.
-                let _ = client.turn_down(committed.value(), FENCE_ROUNDS);
+            if broken.is_none() {
+                client.release(self.shard);
             }
             completable(read.value(), &volume.layout).map_err(|check| match check {
                 Check::Coverage(_) => refuse(check),
@@ -1289,8 +1333,10 @@ pub(crate) fn succeeds_own(
 }
 
 /// LAST-READ-JUDGED across the starts of a host: judges `read`, the record of a sequence's first shard read,
-/// against the record the store client keeps for its shard, which a takeover's or a lineage restart's own write
-/// committed and whose last shard read that sequence turned down (TURN-DOWN-KEPT in `storage::store::watermark`).
+/// against the record the store client keeps for its shard (TURN-DOWN-KEPT in `storage::store::watermark`). A
+/// takeover and a lineage restart keep the record that their own write would commit ahead of that write, so the
+/// kept record is an intention until the store shows it, and it stays kept where the sequence's last shard read
+/// was turned down or was never made.
 /// The client holds the kept record from its open, so the judgment sends the store nothing. The restart, the
 /// takeover and the fresh first acquisition each call it behind their first read's own checks and ahead of their
 /// first write and their first device command.
@@ -1299,20 +1345,27 @@ pub(crate) fn succeeds_own(
 ///
 /// - a `read` of a tenure above the kept record's, a higher generation or the same generation with a higher
 ///   `E`. Each writer of the product that changes the owner or the active volume passes here: a flip writes a new
-///   generation and a takeover a higher `E`. Another sequence completed over the shard behind the turn-down, so
+///   generation and a takeover a higher `E`. Another sequence completed over the shard behind the kept write, so
 ///   the kept record judges nothing of it;
-/// - a `read` at the kept record's `(g, E)` that passes [`succeeds_own`] against it, which is the repair.
+/// - a `read` at the kept record's `(g, E)` that passes [`succeeds_own`] against it: the kept write landed and
+///   the store holds it or a rightful successor of it, which is also the repair behind a turn-down.
 ///
-/// Every other `read` holds: one at the kept record's `(g, E)` that names another owner or another active
-/// volume, which breaks the tenure rule, and one of a tenure below the kept record's, which no writer of the
-/// product puts back. Where the client's watermark holds a mark of the shard record, which the sequence's own
-/// write raised to the kept tenure, the client refuses a read below that tenure as a regression ahead of this
-/// judgment, so the judgment meets one only where the log holds no mark of that record. Nothing else releases: the judgment
+/// A `read` at the kept record's `(g, E)` that is no successor of it holds: one that names another owner or
+/// another active volume, which breaks the tenure rule, among them.
+///
+/// A `read` of a tenure below the kept record's shows that the kept write never landed: the judgment passes it
+/// and leaves the kept record where it is, for a read at its tenure or above. A store that went back behind a
+/// write that did land is caught by another watch, and the two do not contradict each other: where this host
+/// saw the write commit, or read the record at the kept tenure, the client's watermark holds a mark of the shard
+/// record at that tenure and refuses a read below it as a regression ahead of this judgment (`Watermark::check`
+/// in `storage::store::watermark`). The judgment meets a read below the kept tenure only where the log holds no
+/// such mark, and there no state of this host tells a write that never landed from one that landed unseen and
+/// was put back. Nothing else releases: the judgment
 /// reads no version and no clock, and a new process opens over the same log.
 ///
 /// # Errors
 ///
-/// The first successor rule `read` breaks against the kept record, for a `read` at or below its tenure.
+/// The first successor rule `read` breaks against the kept record, for a `read` at its `(g, E)`.
 pub(crate) fn turned_down<S: Store, L: WatermarkLog>(
     client: &mut Client<S, L>,
     read: &ShardRecord,
@@ -1320,9 +1373,10 @@ pub(crate) fn turned_down<S: Store, L: WatermarkLog>(
     let Some(kept) = client.turned_down(read.shard).copied() else {
         return Ok(());
     };
-    let above = (read.generation, read.attempts) > (kept.generation, kept.attempts);
-    if !above {
-        succeeds_own(read, &kept)?;
+    match (read.generation, read.attempts).cmp(&(kept.generation, kept.attempts)) {
+        Ordering::Less => return Ok(()),
+        Ordering::Equal => succeeds_own(read, &kept)?,
+        Ordering::Greater => {}
     }
     client.release(read.shard);
     Ok(())

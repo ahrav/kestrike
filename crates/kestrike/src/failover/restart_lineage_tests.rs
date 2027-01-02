@@ -1917,3 +1917,87 @@ fn the_start_behind_a_lineage_restart_turned_down_over_a_lowered_page_count_hold
         "no coverage page is fenced"
     );
 }
+
+/// The arm keeps the record its bump would commit ahead of the bump, and drops it on a definite no alone. The
+/// handoff target's restart runs over a journal of its log's writes, and its bump ends in each way:
+///
+/// - Refused on its condition, the one attempt that was sent, since another incarnation's bump committed first.
+///   No attempt of this bump can have landed: the log got two whole records, the keep and its durable drop, and a
+///   client that opens next over the log holds no kept record.
+/// - Timed out, with the bump committed or not. The log got the keep's one whole record, and the next client
+///   holds the record one attempt above the read.
+/// - Throttled with the bump committed, so that the client asks again and the second ask loses its condition to
+///   the first. Two asks were sent and the client returns `Unknown`, not the refusal: the kept record stays, as
+///   for the timed-out bump that committed.
+///
+/// An arm that keeps behind its bump leaves the next client no record where the reply timed out. One that drops
+/// on every refusal of the store drops the record of the throttled bump that committed.
+#[test]
+fn a_lineage_restart_keeps_the_record_of_its_bump_ahead_of_the_bump_and_drops_it_on_a_definite_no_alone()
+ {
+    use crate::storage::store::Ask;
+    use crate::storage::store::sim::{Asking, Journal};
+    let intended = ShardRecord {
+        attempts: 6,
+        ..shard_record(5)
+    };
+    let refused = StoreError::Refused(Refusal::Condition);
+    for (arm, error, asked, whole, kept) in [
+        (None, refused, 1, 2, None),
+        (
+            Some(Arm::Timeout { commit: false }),
+            StoreError::Unknown,
+            1,
+            1,
+            Some(intended),
+        ),
+        (
+            Some(Arm::Timeout { commit: true }),
+            StoreError::Unknown,
+            1,
+            1,
+            Some(intended),
+        ),
+        (
+            Some(Arm::Throttled { commit: true }),
+            StoreError::Unknown,
+            2,
+            1,
+            Some(intended),
+        ),
+    ] {
+        let store = seeded(shard_record(5), handed());
+        let asking = Asking::over(&store).clocked();
+        let journal = Journal::default();
+        let mut card = predecessor_holds();
+        match arm {
+            Some(arm) => asking.record.borrow_mut().push_back(arm),
+            None => {
+                let racing = store.clone();
+                card.before_report = Some(Box::new(move || {
+                    let mut writer = client(&racing);
+                    let read = writer.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                    writer.bump(&read).unwrap();
+                }));
+            }
+        }
+        let mut restarting = Client::open(asking.clone(), journal.clone()).unwrap();
+        // The open's own whole record is no write of the restart.
+        drop(journal.take());
+        let held = restart()
+            .run(&mut restarting, &sample(), &mut card)
+            .unwrap_err();
+        assert_eq!(held.check, Check::Bump(error), "{arm:?}");
+        let asks = asking.asks.borrow();
+        assert_eq!(asks.len(), asked, "{arm:?}: the asks of the bump");
+        assert!(
+            asked == 1 || matches!(asks[1].1, Ask::Rest),
+            "{arm:?}: the second ask is the bump's again"
+        );
+        let wrote = journal.take();
+        let records = wrote.iter().filter(|(keys, _)| keys.is_none()).count();
+        assert_eq!(records, whole, "{arm:?}: the whole records of the log");
+        let reopened = Client::open(store.clone(), journal.log.clone()).unwrap();
+        assert_eq!(reopened.turned_down(shard()).copied(), kept, "{arm:?}");
+    }
+}

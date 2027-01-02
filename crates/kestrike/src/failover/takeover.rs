@@ -159,26 +159,46 @@
 //!   restart, as for every refusal that names a recovery tenure ([`Next::Restart`]): the takeover sends no further
 //!   store request and no device command, its incarnation ends as a rerun, and the restart of the next one is
 //!   held by the kept record ahead of its device and its bump, which tells the store's owner by the store class
-//!   `successor` under the restart's own status. The comparison stands
-//!   ahead of the two checks of `completable`, and where it fails the sequence keeps the committed record in
-//!   the store client's watermark, durably and ahead of its return, whichever check names the refusal
-//!   (`Client::turn_down`, tried at most `restart::FENCE_ROUNDS` times; TURN-DOWN-KEPT in
-//!   `storage::store::watermark`). A read that holds a suffix and names no checkpoint always fails the
+//!   `successor` under the restart's own status. The comparison stands ahead of the two checks of
+//!   `completable`. The record it compares with is kept for this host's next starts ahead of the CAS: step 1
+//!   keeps the record that the CAS would commit (`flip::taken_over` of its read) in the store client's
+//!   watermark, durably (`Client::turn_down`, tried at most `restart::FENCE_ROUNDS` times; TURN-DOWN-KEPT in
+//!   `storage::store::watermark`), and sends the CAS behind it. No write of this sequence therefore stands in
+//!   the store without its kept record, whatever becomes of the reply, of the process or of a later step. The
+//!   keep costs every takeover one whole record of its host's log, and a keep that no try made durable sends
+//!   no CAS: the client is withdrawn, and the takeover refuses [`Check::TakeOver`] of `StoreError::Withdrawn`
+//!   with no recovery tenure. The kept record leaves in two ways. A last read that passes the comparison
+//!   releases it in the client, with no write, and the log drops it at its next write. A definite no of the
+//!   store to the CAS drops it durably and ahead of the return (`Client::release_durably`): the CAS is one
+//!   attempt, outside `Client::again` and `Client::asking`, so `StoreError::Refused` says that no attempt of
+//!   this write landed. Two refusals leave it kept. Where a record stood kept for the shard ahead of this
+//!   sequence's keep, an earlier attempt of this host may still land and the lost condition may be its doing,
+//!   so nothing is dropped. Where no try records the drop, the client is withdrawn with the alarm `Log`. In
+//!   both the kept record holds this standby out while another owner stands at that `(g, E)` (the cases named
+//!   `not_kept` in `takeover::starts_tests`). Every other end leaves the record kept as well: an outcome that
+//!   is unknown, a failed step behind the CAS, and a last read that fails the comparison, whichever check
+//!   names the refusal. A read that holds a suffix and names no checkpoint always fails the
 //!   comparison, since step 1 refuses such a record and the committed record is therefore none: over a
 //!   committed record that names a checkpoint the read cleared it, which the checkpoint's rule refuses, and
 //!   over one that names none the read's ancestry is neither empty nor the committed one, which the ancestry's
 //!   rule refuses. The incarnation that the supervisor starts behind the refusal reads this
 //!   host as the record's owner and runs a restart, whose client opens over the same log: ahead of its first
 //!   device command and its bump that restart judges its first read against the kept record
-//!   (`restart::turned_down`) and holds while the read is at or below the kept tenure and no successor of the
-//!   kept record. It completes once the store's record passes the comparison again at the kept `(g, E)`, or
-//!   stands at a tenure above the kept one's, which another sequence's write gave it. A takeover of this host
-//!   judges step 1's read against the kept record the same way, ahead of its CAS: a record put back at an
-//!   earlier `E`, or one at the kept `(g, E)` that names another owner, refuses [`Check::Records`] of
+//!   (`restart::turned_down`). The kept record is the record of an intended write and binds a read at its own
+//!   tenure: the restart holds while the read stands at the kept `(g, E)` and is no successor of the kept
+//!   record. It completes once the store's record passes the comparison again at the kept `(g, E)`, or
+//!   stands at a tenure above the kept one's, which another sequence's write gave it. A read of a tenure
+//!   below the kept one shows a write that never landed: the sequence goes on over it and leaves the kept
+//!   record in place, and its own keep takes that place. A takeover of this host
+//!   judges step 1's read against the kept record the same way, ahead of its keep and its CAS: a record at
+//!   the kept `(g, E)` that names another owner refuses [`Check::Records`] of
 //!   `StoreError::Successor` with no recovery tenure, so [`Takeover::next`] names [`Next::Stop`] and the wait
-//!   goes on. What the kept record does not reach: a start of
-//!   another host, a build that does not read the turn-down file, a file that was removed beside a log that
-//!   stands, and a keep that no try made durable or that its process did not live to make. Such a start meets
+//!   goes on. A record put back below the tenure of a write whose reply this host saw is refused ahead of
+//!   that judgment by the mark of the host's log, as a regression. Where the write landed with no reply and the
+//!   host ended ahead of its next read, the log holds no such mark: a store that then went back below the
+//!   write is taken for a write that never landed, and the sequence goes on over it. What the kept record
+//!   does not reach: a start of another host, a build that does not read the turn-down file, and a file that
+//!   was removed beside a log that stands. Such a start meets
 //!   no kept record, and its first read is judged alone: no first read of it compares a suffix, a cut, a page
 //!   count or a page cap with an earlier record; the client's read under it holds a checkpoint to the mark that
 //!   its host's log kept, as for the takeover's own last read. No step of such a start refuses a page count: no
@@ -197,6 +217,7 @@
 use crate::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
+use crate::failover::flip::taken_over;
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
 use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeId, VolumeRecord};
@@ -298,8 +319,8 @@ pub enum Check {
     /// shard read also refuses so, with `StoreError::Successor`, a record at the own tenure that breaks a
     /// successor rule against the record the CAS committed (LAST-READ-JUDGED); that refusal names the own tenure
     /// as its recovery tenure, and the restart behind it is held by the kept record. Step 1 refuses so, with the
-    /// same error and no recovery tenure, a read at or
-    /// below the tenure of a record this host keeps that is no successor of it (`restart::turned_down`).
+    /// same error and no recovery tenure, a read at the tenure of a record this host keeps that is no successor
+    /// of it (`restart::turned_down`).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.
@@ -324,7 +345,8 @@ pub enum Check {
     /// that enrolls no pair or another pair for that attach (`Local::Unenrolled`, `Local::Altered`). Step 2 also
     /// refuses the local record ([`Local`]).
     Local(Local),
-    /// Step 3: the takeover CAS did not acknowledge success.
+    /// Step 3: the takeover CAS did not acknowledge success. A keep that no try made durable refuses so with
+    /// `StoreError::Withdrawn` and no recovery tenure: the CAS was not sent.
     TakeOver(StoreError),
     Driver(Driver),
     Ready(Failed),
@@ -528,14 +550,44 @@ impl<'a> Takeover<'a> {
             return Err(before(Check::Unfenced));
         }
         // TURN-DOWN-KEPT: the record this host keeps for the shard judges step 1's read ahead of the CAS. A
-        // read at or below the kept tenure that is no successor of it takes no CAS and names no recovery tenure.
+        // read at the kept tenure that is no successor of it takes no CAS and names no recovery tenure.
         turned_down(client, shard.value())
             .map_err(|rule| before(Check::Records(StoreError::Successor(rule))))?;
+        // The keep stands ahead of the write: the record that the CAS would commit is kept for this host's next
+        // start before the CAS is sent, so no write of this sequence stands in the store without its kept
+        // record, whatever becomes of the reply, of the process or of the steps behind it. A keep that no try
+        // made durable withdraws the client, and the CAS below then refuses `Withdrawn` ahead of any request.
+        // Where `taken_over` refuses the read, the CAS refuses it the same way and sends nothing.
+        //
+        // A record that the client still keeps here stands above the read, which the judgment above passed as
+        // the sign of a write that never landed. It is an earlier attempt of this host whose fate is unknown,
+        // and this keep takes its place.
+        let earlier = client.turned_down(self.restart.shard).is_some();
+        let intended = taken_over(shard.value(), self.target, self.restart.holder.host).ok();
+        if let Some(intended) = &intended {
+            let kept = client.turn_down(intended, FENCE_ROUNDS).is_ok();
+            debug_assert!(kept || client.withdrawn());
+        }
         let taken = client
             .take_over(&shard, self.target, self.restart.holder.host)
-            .map_err(|error| Refused {
-                recovery: error.may_commit().then_some(own_target),
-                check: Check::TakeOver(error),
+            .map_err(|error| {
+                // A definite no of the store drops the kept record, durably and ahead of the return: no
+                // attempt of this write can have landed. That holds where the one attempt of this call was
+                // answered as not committed, which is the error `Refused` (the client returns a refusal of a
+                // later attempt of one write as `Unknown`), and where no earlier attempt of this host stood
+                // kept: such an attempt may still land, and the lost condition may be its doing, so the kept
+                // record then stays for the next start's read. Where no try records the drop, the client is
+                // withdrawn with the alarm `Log` and the kept record stays, which holds this host at that
+                // tenure.
+                if let (Some(intended), false, StoreError::Refused(_)) =
+                    (&intended, earlier, &error)
+                {
+                    let _ = client.release_durably(intended, FENCE_ROUNDS);
+                }
+                Refused {
+                    recovery: error.may_commit().then_some(own_target),
+                    check: Check::TakeOver(error),
+                }
             })?;
         let committed = *taken.committed().value();
         let session = Session::activate(taken)
@@ -596,13 +648,12 @@ impl<'a> Takeover<'a> {
             .map_err(|refusal| refuse(Check::NotSole(refusal)))?;
         let current = self.current(client, &session).map_err(refuse)?;
         // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source. The comparison
-        // with the record the CAS committed stands ahead of every other check of the read, and where it fails
-        // the committed record is kept for this host's next start, whichever check names the refusal.
+        // with the record the CAS committed stands ahead of every other check of the read. The committed record
+        // is kept since before the CAS: where the comparison fails it stays kept for this host's next start,
+        // whichever check names the refusal, and where it passes the client drops it, with no write of its own.
         let broken = succeeds_own(current.value(), &committed).err();
-        if broken.is_some() {
-            // A keep that no try made durable leaves the refusal as it is: the next start then meets the
-            // record alone.
-            let _ = client.turn_down(&committed, FENCE_ROUNDS);
+        if broken.is_none() {
+            client.release(self.restart.shard);
         }
         completable(current.value(), &volume.value().layout).map_err(refuse)?;
         if let Some(rule) = broken {
