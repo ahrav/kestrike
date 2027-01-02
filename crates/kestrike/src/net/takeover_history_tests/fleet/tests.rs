@@ -4958,8 +4958,8 @@ fn a_removal_record_is_read_exactly_where_its_suffix_reads_whole_up_to_it() {
 /// was settled with the page of that INVALIDATE committed, or the rule that it breaks. A later tenure answers one GET
 /// of the object with `answer`.
 ///
-/// - Not `late`: `T` closes first. The checkpoint that the record names was captured behind the INVALIDATE and lists no
-///   entry of the object, and the later tenure activates from it.
+/// - Not `late`: `T` closes first. The history then records a cut of `T`'s session that lists no entry of the object,
+///   and the later tenure activates from it. No shard record names that cut.
 /// - `late`: `T` is deposed and paused. The later tenure activates from the checkpoint that `T` loaded, restores the
 ///   object where it answers with a hit, and answers, all ahead of the close of `T`.
 fn behind_a_cover(late: bool, answer: super::super::Answer) -> Result<(), Option<&'static str>> {

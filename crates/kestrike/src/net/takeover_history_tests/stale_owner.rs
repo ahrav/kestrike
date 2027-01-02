@@ -380,9 +380,10 @@ enum Ahead {
 ///   of a block behind it count. Such a block does not verify as the suffix's block of its LSN, its payload's checksum
 ///   included, as one never written does not, its sequence does not go on from the block ahead of it, it opens or ends
 ///   inside a record, or it is a pad.
-/// - The record is the INVALIDATE's removal of the entry of `n` that A's checkpoint captured. The read meets none where
-///   that checkpoint captured no entry of the object, and it knows neither a later entry of the object nor a removal by
-///   an eviction or a replacement.
+/// - The record is the INVALIDATE's removal of the entry of `n` that A's checkpoint captured, in the full form alone. A
+///   removal in the short form decodes as `Short`, and both this read and [`removal_anywhere`] miss it. The read meets
+///   none where that checkpoint captured no entry of the object, and it knows neither a later entry of the object nor a
+///   removal by an eviction or a replacement.
 ///
 /// A load applies every record that the read meets, since it applies each exclusion ahead of its suffix's first hole. It
 /// can apply more, so `None` does not show that a load keeps the entry, and a caller that then asks a successor for the

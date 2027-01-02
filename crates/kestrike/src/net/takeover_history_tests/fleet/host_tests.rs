@@ -17328,7 +17328,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
 /// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
 /// the wait stands, and the agent's turn publishes its `Standby` status under the period's child. The store
 /// then commits a version of s0's record that names host 3 owner, and the next period reads the restart role
-/// and ends `Rerun(RoleChanged)`. That exit ends the wait with the process: the agent's turn behind it builds
+/// and ends `Rerun(RoleUnsettled)`. That exit ends the wait with the process: the agent's turn behind it builds
 /// no `Standby` status of the volume, and the supervision log gains no entry. The supervisor reads the child's
 /// end where the host next runs the process, and not at a start taken to publish a wait that ended.
 #[test]

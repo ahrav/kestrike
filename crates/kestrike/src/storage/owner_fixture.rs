@@ -711,8 +711,8 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
 /// the one read ahead of it, when it opens or ends inside a record, and when it is a pad, which holds no record. A
 /// caller ends its read at the first `None`.
 ///
-/// The check by [`verifies`](super::recovery::delta::verifies) stands apart from the decoder's own, so a unit that only
-/// a wrong decoder admits gives no record.
+/// The check by [`verifies`](super::recovery::delta::verifies) stands apart from the decoder's own. It holds a block's
+/// envelope and checksum, and neither the block's content nor how its parts are put together.
 pub(crate) fn whole_suffix_records(
     (shard, session): (crate::net::ownership::Shard, u64),
 ) -> impl FnMut(u64, &[u8]) -> Option<Vec<super::warm_sim::SuffixRecord>> {

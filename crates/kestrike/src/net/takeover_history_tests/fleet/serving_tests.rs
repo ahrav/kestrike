@@ -202,10 +202,27 @@ const LOST: usize = 5;
 /// The sweep still asks for the object, and the retained set is short.
 ///
 /// The set asks for both held objects, so it is short for a successor that serves the later entry as well, by the
-/// second one alone. The outage lasts twice its rounds, past the takeover's sweep.
+/// second one alone. The GETs of the first object tell the two apart: this successor misses them, and one that applies
+/// the INSERT answers them with the later entry. The outage lasts twice its rounds, past the takeover's sweep.
 #[test]
-fn control_a_successor_that_drops_what_filled_a_serving_hold_again_behind_its_committed_page_fails()
-{
+fn control_a_successor_that_drops_what_filled_a_serving_hold_again_ahead_of_its_committed_page_fails()
+ {
+    let short = |served: u8| {
+        let words = format!("shard 6 served {served} of 7");
+        Verdict::Fail(oracles::UNSERVED, words)
+    };
+    let (retained, later) = refilled_hold(Some(DeltaReplayPlant::DropInserts));
+    assert_eq!(retained, short(5));
+    assert!(later.contains(&false) && !later.contains(&true));
+    let (retained, later) = refilled_hold(None);
+    assert_eq!(retained, short(6));
+    assert!(later.contains(&true) && !later.contains(&false));
+}
+
+/// The run with the successor's replay under `plant`: the verdict on the retained set, and for each GET of the refilled
+/// object that the successor answered, whether the answer is the later entry.
+fn refilled_hold(plant: Option<DeltaReplayPlant>) -> (Verdict, Vec<bool>) {
+    use super::super::{Answer, Event};
     use crate::failover::records::CoveragePage;
     let config = Config::serving_outage(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
@@ -214,6 +231,7 @@ fn control_a_successor_that_drops_what_filled_a_serving_hold_again_behind_its_co
     fleet.faults = Faults::new(script, fleet.topology.members.len());
     fleet.alarms.scripted = true;
     let _guards = super::guards(&config);
+    let mut gets = Vec::new();
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
         let mut held = Vec::new();
         for refilled in [false, true] {
@@ -262,14 +280,20 @@ fn control_a_successor_that_drops_what_filled_a_serving_hold_again_behind_its_co
         let lost = fleet.lose_host(live, fleet.cells[LOST].holder, hosts::Up::Down)?;
         assert_eq!(lost, [LOST], "premise: the host held one shard");
         fleet.open_loss(live, lost, hosts::Ends::Hosts)?;
-        DELTA_REPLAY_PLANT.with(|cell| cell.set(Some(DeltaReplayPlant::DropInserts)));
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(plant));
         let ran = fleet.run_hosts(live, slots);
         DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+        let events = fleet.cells[LOST].world.events.iter();
+        gets.extend(events.filter_map(|event| match event {
+            Event::Read { n, tenure: of, answer, .. } if *n == held[0] && *of > tenure => {
+                Some(matches!(answer, Answer::Hit(label, _) if *label == readmitted::relabelled(held[0], 1)))
+            }
+            _ => None,
+        }));
         ran
     });
     let report = played.expect("a run inside the limits");
-    let short = Verdict::Fail(oracles::UNSERVED, "shard 6 served 5 of 7".into());
-    assert_eq!(report.verdicts.retained, short);
+    (report.verdicts.retained, gets)
 }
 
 /// Root 1 of [`serving_latency_on`].
