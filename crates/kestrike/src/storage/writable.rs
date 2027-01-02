@@ -563,7 +563,9 @@ impl<'s, P: Platform> FillAttempt<'s, P> {
     /// [`reserve_storage`](Self::reserve_storage) for an object of several
     /// extents: the whole placement within this one budget, then the shard
     /// hold. A budget that funds the promise and some placements but not
-    /// the rest refuses `BudgetExhausted` with every placed extent returned;
+    /// the rest refuses `BudgetExhausted` and ends the placement by its
+    /// abort: the unplaced charge is refunded and the slot is parked, so
+    /// service returns the placed extents and the block.
     /// [`promise_storage`](Self::promise_storage) spreads the placement over
     /// calls instead.
     #[cold]
