@@ -30,15 +30,48 @@ impl Exchange for Silent {
     }
 }
 
+/// The clock reading at which the service's wait for its next tick ends: one tick period after the start of the
+/// tick whose status the state directory under `scratch` holds, since the loop's deadline is that tick's
+/// `observed_us` plus the period. `None` before the first status, and from the sixth status on: the child's
+/// counter then stands, so the service waits for the parent's SIGTERM.
+fn wait_end_us(scratch: &Path) -> Option<u64> {
+    let bytes = fs::read(scratch.join("state").join("status.json")).ok()?;
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let tick = document["tick"].as_u64().unwrap();
+    let started_us = document["observed_us"].as_u64().unwrap();
+    (tick < STATUSES as u64).then_some(started_us + TICK_US)
+}
+
+/// Microseconds of processor time this process has used, on `CLOCK_PROCESS_CPUTIME_ID`: the time of each of its
+/// threads on a processor, and none of the time a thread waits for one.
+fn cpu_us() -> u64 {
+    let mut used = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `used` is a valid `timespec` the call writes.
+    let failed = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut used) };
+    assert_eq!(failed, 0, "{}", std::io::Error::last_os_error());
+    let seconds = u64::try_from(used.tv_sec).unwrap();
+    seconds * 1_000_000 + u64::try_from(used.tv_nsec).unwrap() / 1_000
+}
+
 /// `CHILD` identifies the parent test's scratch directory.
+///
+/// A reading of the loop's clock is a counter this child steps plus the processor time the process has used since
+/// the clock's first reading, which therefore reads 0. Each failed store read adds one tenth of a tick to the
+/// counter ([`Silent`]). After a published status the counter lifts the reading to the end of the wait for the
+/// next tick ([`wait_end_us`]), so a wait that ends at the loop's deadline ends at its first reading. The
+/// service's computing counts, on whichever thread of the process it runs: libtest's main thread waits for this
+/// case, whose thread runs the service. The time a thread waits for a processor or sleeps counts for nothing.
 #[test]
 fn child() {
     let Some(scratch) = child_of("listed_disks::child") else {
         return;
     };
     let service = config::load(&scratch.join("config.json")).unwrap();
-    let charged = Rc::new(Cell::new(0));
-    let table = Silent(Rc::clone(&charged));
+    let stepped_us = Rc::new(Cell::new(0));
+    let table = Silent(Rc::clone(&stepped_us));
     let log = Log::default();
     let volumes = FakeVolumes {
         log: log.clone(),
@@ -50,9 +83,17 @@ fn child() {
         uncaused: false,
     };
     let instances = FakeInstances(log, false);
+    let first_us = Cell::new(None);
     let clock = || {
         keep_by_tick(&scratch);
-        signal::boot_us().map(|now_us| now_us + charged.get())
+        let used_us = cpu_us();
+        let first = first_us.get().unwrap_or(used_us);
+        first_us.set(Some(first));
+        let computed_us = used_us - first;
+        if let Some(end_us) = wait_end_us(&scratch) {
+            stepped_us.set(stepped_us.get().max(end_us.saturating_sub(computed_us)));
+        }
+        Ok(stepped_us.get() + computed_us)
     };
     let none = || None::<CallFaults>;
     let opener = || Ok((table, none));
@@ -93,13 +134,42 @@ fn start(disks: usize) -> (Scratch, ServiceChild) {
     (scratch, child)
 }
 
+/// Waits up to 60 s for the run's sixth status line. On the child's clock a wait that ends at the loop's deadline
+/// takes no time, so a run that prints no further status waits past that deadline or still computes a tick.
+fn await_statuses(scratch: &Scratch, disks: usize) {
+    let until = Instant::now() + Duration::from_secs(60);
+    loop {
+        let printed = status_lines(scratch).len();
+        if printed >= STATUSES {
+            return;
+        }
+        assert!(
+            Instant::now() < until,
+            "{disks} listed disks: the service printed {printed} of {STATUSES} statuses and no further one in 60 s: it \
+             waits past the deadline of its last tick, or it still computes a tick"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Each of a run's first six ticks ends within `TICK_US` on the loop's clock for 0, 64 and 4,096 listed
 /// disks, and the sixth status ends within six tick periods of the start.
+///
+/// The loop's clock is the one [`child`] reads: the store reads the child charges plus the processor time the
+/// service used. A loaded host moves no reading, since a thread that waits for a processor uses none. A host so
+/// slow that a tick's computing alone fills a period still fails.
+///
+/// The tick's own bound turns away a service whose tick reads the store once for each listed disk, or computes for
+/// longer than a period. The bound on the sixth status turns away a service whose ticks each stay inside their
+/// period and start late: it reads the store or computes between two ticks past the end of the period, and the
+/// late starts of the run add up to more than a period less the sixth tick's span. A service that waits past its
+/// deadline prints no further status, since its waiting moves the clock by the processor time of its readings
+/// alone, and fails the wait for the sixth status ([`await_statuses`]).
 #[test]
 fn a_tick_under_a_store_that_answers_no_read_stays_inside_its_period_whatever_the_list_holds() {
     let runs = [0, 64, 4096].map(|disks| (disks, start(disks)));
     for (disks, (scratch, mut child)) in runs {
-        await_line(&scratch, STATUSES - 1, |_| true);
+        await_statuses(&scratch, disks);
         child.signal(libc::SIGTERM);
         let code = exit_code(&mut child);
         let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
