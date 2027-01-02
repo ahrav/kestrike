@@ -27,7 +27,7 @@ use super::fixture::{
 };
 use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
-use super::lock::{DeviceLock, LOCK_NAME};
+use super::lock::{DeviceLock, LOCK_NAME, OwnerLock};
 use super::mappings::{Mappings, MappingsError, Unconfirmed};
 use super::record_step::{RecordStep, Scripted, scripted_run};
 use super::release_identity_tests::{OTHER_BDF, OTHER_SERIAL, OTHER_VOLUME, on_nvme_as_another};
@@ -938,4 +938,105 @@ fn a_look_at_the_record_s_name_that_fails_beside_a_record_set_aside_refuses_the_
         before,
         "the driver writes and the directory"
     );
+}
+
+/// The device locks that a thread keeps behind a removal whose directory sync failed wait for a sync of that
+/// directory, by its device and inode. The thread's binder names its state directory by a relative spelling.
+/// Behind the failed sync the thread's working directory changes, so the same spelling names another directory,
+/// which holds a lock file and no record. A release there syncs that directory and answers that it holds
+/// nothing to release, and the device's lock stays kept.
+///
+/// A thread that keeps its locks by the spelling of the state path frees them behind the sync of the other
+/// directory.
+#[test]
+fn a_sync_of_another_directory_under_the_same_spelling_frees_no_kept_device_lock() {
+    in_own_working_directory(|| {
+        let (fixture, _binder, _record, _) = interface();
+        let state = fixture.state_dir();
+        let (above, name) = (state.parent().unwrap(), state.file_name().unwrap());
+        std::env::set_current_dir(above).unwrap();
+        let mut here = new_binder(&fixture);
+        here.state_dir = PathBuf::from(name);
+        let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+        let (unsynced, _) = scripted_run(&fault, |_| {}, || here.release(&[]));
+        let kept = || {
+            let taken = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF);
+            taken.map(drop).map_err(|error| error.kind())
+        };
+        let premise = matches!(
+            &unsynced,
+            Err(BindError::Step {
+                step: "mappings",
+                ..
+            })
+        );
+        assert!(
+            premise && kept() == Err(io::ErrorKind::WouldBlock),
+            "premise: a removal whose sync fails keeps the device's lock: {unsynced:?}"
+        );
+        let elsewhere = fixture.root.join("elsewhere");
+        let other = elsewhere.join(name);
+        owner_dir(&other).unwrap();
+        drop(OwnerLock::acquire(&other).expect("premise: the other directory takes a lock file"));
+        std::env::set_current_dir(&elsewhere).unwrap();
+        let released = here.release_found(&[]).0;
+        std::env::set_current_dir(above).unwrap();
+        assert!(
+            matches!(released, Ok(None)),
+            "a release of the other directory under the same spelling: {released:?}"
+        );
+        assert_eq!(
+            kept(),
+            Err(io::ErrorKind::WouldBlock),
+            "the lock kept for the first directory, behind a sync of the other one"
+        );
+    });
+}
+
+/// A record that a lock moved back from the removal's own name, with the directory's sync behind the move
+/// failed, stands at its name, and the thread still keeps its device locks: the sync that they wait for has not
+/// answered. The thread's next lock of that directory syncs it, which frees them, and its release restores the
+/// device and removes the record.
+///
+/// A thread that frees its locks only where its own lock moved a record back meets its own lock at the record's
+/// device, since this lock finds the record at its name and moves nothing.
+#[test]
+fn a_record_moved_back_whose_sync_failed_is_settled_by_the_thread_s_next_lock() {
+    let (fixture, binder, record, text) = interface();
+    let aside = record.with_file_name(REMOVING);
+    let fault = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let (unsynced, _) = scripted_run(&fault, |_| {}, || binder.release(&[]));
+    let kept = || {
+        let taken = DeviceLock::acquire(&fixture.device_locks(), ENI_BDF);
+        taken.map(drop).map_err(|error| error.kind())
+    };
+    let premise = matches!(
+        &unsynced,
+        Err(BindError::Step {
+            step: "mappings",
+            ..
+        })
+    );
+    assert!(
+        premise && kept() == Err(io::ErrorKind::WouldBlock),
+        "premise: a removal whose sync fails keeps the device's lock: {unsynced:?}"
+    );
+    record_at(&aside, &text).unwrap();
+    let (unmoved, _) = scripted_run(&fault, |_| {}, || binder.release_found(&[]).0);
+    assert!(
+        matches!(&unmoved, Err(BindError::Lock(_))),
+        "premise: a lock whose move back no sync followed refuses: {unmoved:?}"
+    );
+    assert_eq!(
+        ([text_at(&record), text_at(&aside)], kept()),
+        ([Some(text), None], Err(io::ErrorKind::WouldBlock)),
+        "premise: the record went back to its name, and the thread keeps the device's lock"
+    );
+    let released = binder.release_found(&[]).0;
+    assert!(
+        matches!(released, Ok(Some(Released::Restored))),
+        "a release behind a move back whose sync failed: {released:?}"
+    );
+    assert_eq!([text_at(&record), text_at(&aside)], [None, None]);
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }

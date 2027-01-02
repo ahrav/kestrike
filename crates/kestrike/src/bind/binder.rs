@@ -102,10 +102,14 @@ use crate::net::MAX_PEERS;
 pub(crate) const VFIO: &str = "vfio-pci";
 const KERNEL_DRIVER: &str = "nvme";
 
+/// The device locks that a thread keeps for one state directory, under the directory's device and inode, and
+/// under `None` where those did not read.
+type Kept = (Option<(u64, u64)>, Vec<DeviceLock>);
+
 thread_local! {
-    /// `UNSYNCED` groups the device locks this thread keeps by state directory while a record's removal awaits
-    /// a directory sync.
-    static UNSYNCED: RefCell<Vec<(PathBuf, Vec<DeviceLock>)>> = const { RefCell::new(Vec::new()) };
+    /// `UNSYNCED` groups the device locks this thread keeps while a record's removal awaits a sync of its
+    /// directory, by the device and the inode of that directory: a path can come to name another directory.
+    static UNSYNCED: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A link listing of a restore, run ahead of its first command and again
@@ -2007,8 +2011,8 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                self.settled(&lock);
                 let unmarked = self.unmarked(&lock);
+                let unmarked = unmarked.and_then(|()| Self::settled(&lock));
                 let bound = unmarked.and_then(|()| self.bound(request, &lock, None, &read, &asked));
                 drop(lock);
                 (bound, kept, read.take(), asked.take())
@@ -2035,8 +2039,8 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                self.settled(&lock);
                 let unmarked = self.unmarked(&lock);
+                let unmarked = unmarked.and_then(|()| Self::settled(&lock));
                 let bound = unmarked.and_then(|()| self.bound_over(request, &lock, &read, &asked));
                 drop(lock);
                 (bound, kept, read.take().classes(), asked.take())
@@ -2323,7 +2327,7 @@ impl<K: Kernel> Binder<K> {
                         // If removal and the record's metadata lookup both fail, the thread retains the device
                         // locks because an unlink may still await a directory sync.
                         if lock.directory().link_metadata(record).is_err() {
-                            let kept = (self.state_dir.clone(), devices);
+                            let kept = (Self::place(lock), devices);
                             UNSYNCED.with_borrow_mut(|unsynced| unsynced.push(kept));
                         }
                         match moved.is_empty() {
@@ -3512,9 +3516,11 @@ impl<K: Kernel> Binder<K> {
         match checkpoint::step("owner", "", acquired) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
-                self.settled(&lock);
                 if let Err(marked) = self.unmarked(&lock) {
                     return (Err(marked), kept);
+                }
+                if let Err(unsettled) = Self::settled(&lock) {
+                    return (Err(unsettled), kept);
                 }
                 let read = checkpoint::step("readRecord", "", || self.own_record(&lock));
                 let name = OsStr::new(MAPPINGS_NAME);
@@ -3525,7 +3531,7 @@ impl<K: Kernel> Binder<K> {
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && stands().is_ok_and(|stands| !stands) =>
                     {
-                        self.absent_synced(&lock).map(|()| Err(absent))
+                        Self::absent_synced(&lock).map(|()| Err(absent))
                     }
                     Err(error) => Err(BindError::Mappings(error)),
                 };
@@ -3542,28 +3548,52 @@ impl<K: Kernel> Binder<K> {
     ///
     /// If the directory open or sync fails, `absent_synced` returns `Mappings(Io(..))` with kind `Other` and the
     /// underlying error text. The thread retains the locks.
-    fn absent_synced(&self, lock: &OwnerLock) -> Result<(), BindError> {
+    fn absent_synced(lock: &OwnerLock) -> Result<(), BindError> {
         Mappings::sync_in(lock.directory()).map_err(|error| {
             let text = format!("the record is absent and its directory's sync failed: {error}");
             BindError::Mappings(MappingsError::Io(io::Error::other(text)))
         })?;
-        self.unkept();
+        Self::unkept(lock);
         Ok(())
     }
 
-    /// Drops the device locks that this thread kept for the binder's state directory.
-    fn unkept(&self) {
-        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(state_dir, _)| state_dir != &self.state_dir));
+    /// The device and the inode of the directory that `lock` holds, under which this thread keeps device locks
+    /// for it, and `None` where they do not read: locks kept under `None` are freed by no sync.
+    fn place(lock: &OwnerLock) -> Option<(u64, u64)> {
+        let held = lock.directory().metadata().ok()?;
+        Some((held.dev(), held.ino()))
     }
 
-    /// A lock whose acquisition moved a record back from the removal's own name synced the directory behind the
-    /// move ([`OwnerLock::returned`]). That sync settles what this thread's kept device locks of the directory
-    /// waited for, as the sync of [`absent_synced`](Self::absent_synced) does, so they are dropped here. An
-    /// unlink that still waits for a sync keeps them.
-    fn settled(&self, lock: &OwnerLock) {
-        if lock.returned() {
-            self.unkept();
+    /// Drops the device locks that this thread kept for the directory that `lock` holds.
+    fn unkept(lock: &OwnerLock) {
+        let place = Self::place(lock);
+        UNSYNCED.with_borrow_mut(|kept| kept.retain(|(at, _)| at.is_none() || *at != place));
+    }
+
+    /// The device locks that this thread keeps for a directory wait for a sync of that directory, and a sync of
+    /// it frees them and nothing else does. A thread that keeps such locks and takes the directory's owner lock
+    /// syncs the directory here, whatever the acquisition moved, and drops them behind a sync that succeeds: the
+    /// sync carries the unlink that waited, and a record that an acquisition moved back whose own sync failed.
+    ///
+    /// # Errors
+    ///
+    /// `Mappings(Io(..))` of kind `Other` with the sync's error in its text where the sync fails. The thread
+    /// keeps the locks.
+    fn settled(lock: &OwnerLock) -> Result<(), BindError> {
+        let place = Self::place(lock);
+        let keeps = |kept: &Vec<Kept>| place.is_some() && kept.iter().any(|(at, _)| *at == place);
+        if !UNSYNCED.with_borrow(keeps) {
+            return Ok(());
         }
+        Mappings::sync_in(lock.directory()).map_err(|error| {
+            let text = format!(
+                "this thread keeps device locks behind a removal in this directory that no sync followed, and \
+                 the directory's sync failed: {error}"
+            );
+            BindError::Mappings(MappingsError::Io(io::Error::other(text)))
+        })?;
+        Self::unkept(lock);
+        Ok(())
     }
 
     /// The `mappings` step of a release that ends ahead of its removal's own call, with the state of the record's
@@ -3760,10 +3790,10 @@ impl<K: Kernel> Binder<K> {
             error: Some(Self::told(error, &released)),
             state: self.state(mappings.first_bdf()),
         });
-        // If removal and the record's metadata lookup both fail, the thread retains the device locks because an
-        // unlink may still await a directory sync.
+        // An unlink that ran and no sync that is known to have followed it: the thread retains the device locks
+        // where the removal fails and the look at the record's name fails or finds nothing.
         if discarded.is_err() && directory.link_metadata(record).is_err() {
-            UNSYNCED.with_borrow_mut(|kept| kept.push((self.state_dir.clone(), locks)));
+            UNSYNCED.with_borrow_mut(|kept| kept.push((Self::place(&lock), locks)));
         }
         discarded.map(|()| (released, record_sha256))
     }
