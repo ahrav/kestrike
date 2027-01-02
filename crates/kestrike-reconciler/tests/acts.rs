@@ -1002,6 +1002,27 @@ fn a_lost_owner_is_ended_detached_and_marked_behind_two_settled_lists_with_no_pe
     let steps = ran.steps();
     let answers: Vec<&str> = steps.iter().map(|(answer, _)| *answer).collect();
     assert_eq!(answers, [END, DETACH, SETTLING, MARK], "{:#?}", ran.lines);
+    // The first line of the run's record, whole: the owner host taken for lost with its shard, its instance
+    // and its volume, and what the service read for it: the verdict, the standby's refused takeover with its
+    // age, and the provider's state of the host with the instant of the round whose listing first showed it.
+    // A line without the host, the shard or one of the three readings fails here.
+    let lost = ran.opening("act: owner host ");
+    assert_eq!(lost.len(), 1, "{:#?}", ran.lines);
+    let read = "act: owner host 2 of shard 1 taken for lost: instance i-00000002, volume vol-a1, read Conflict; \
+                standby host 1 reports kind=Some(Takeover) outcome=Some(Refused) check=Some(Unfenced) \
+                age_us=Some(1000000); the provider lists it Terminated, first shown so at_us=";
+    let instants = lost[0]
+        .strip_prefix(read)
+        .and_then(|rest| rest.split_once("; at_us="));
+    let instants = instants.and_then(|(shown, at)| Some((shown.parse().ok()?, at.parse().ok()?)));
+    let Some((shown_us, lost_us)): Option<(u64, u64)> = instants else {
+        panic!("{lost:?}");
+    };
+    assert_eq!(lost[0], format!("{read}{shown_us}; at_us={lost_us}"));
+    assert!(
+        LOSS_ROUND * TICK_US <= shown_us && shown_us <= lost_us && lost_us <= steps[0].1,
+        "{lost:?} {steps:?}"
+    );
     let (detach_us, mark_us) = (steps[1].1, steps[3].1);
     assert!(
         mark_us >= detach_us + 2 * SETTLE_US,

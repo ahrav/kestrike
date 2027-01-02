@@ -7192,9 +7192,10 @@ volume's instances, which the adapter turns down.
 
 This start creates no volume. Its provider refuses every layout, so a
 step that would start a create writes no receipt and ends at the loop's
-alarm on each round, and a receipt that the table already holds as
-issued stays issued under its alarm. Neither is a wait: such a shard
-stays at its alarm for a person. The round prints
+alarm on each round. A shard that already holds a receipt of a
+replacement that has not ended holds the whole round, so an issued
+receipt stays issued. Neither is a wait: such a shard stays as it is
+for a person. The round prints
 `` tick <n>: act: this service creates no volume: its provider refused <k> layouts in this round, and each step that would create one stays at its alarm ``.
 
 This start hands no request to an owner host. Its sink answers each

@@ -18,9 +18,10 @@
 //!   entry's do. What keeps every round from them is ACT-PREMISES alone: a start of a build that writes no
 //!   loss fence's mark plans.
 //! - NO-CREATE: the effects' provider refuses every layout (`Provider::admits`), so a step that would start a
-//!   create writes no receipt and ends at the alarm the loop gives a refused layout, on each round, and an
-//!   issued receipt that the table holds goes to the settling read, which this provider leaves unread: an alarm
-//!   as well, with the receipt left issued. No step waits on a create. A `create` that a loop sends all the
+//!   create writes no receipt and ends at the alarm the loop gives a refused layout, on each round. A shard
+//!   that already holds a receipt of a replacement that has not ended holds the whole round (NO-LOSS-FENCE), so
+//!   an issued receipt stays issued and no round reaches its settling read. No step waits on a create. A
+//!   `create` that a loop sends all the
 //!   same is answered `Failed`, with no request. A round in which the provider gave such answers prints one
 //!   line that counts them, where the count differs from the round before.
 //! - NO-DELIVERY: the effects' sink hands no request to an owner host: it answers `Delivery::Unknown`, the
