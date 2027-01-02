@@ -31,6 +31,16 @@
 //! or the one above an owner's directory, gets the
 //! word of no volume under `none`, and nobody then names its volume.
 //!
+//! A host that is listed ahead of its volume holds a host key and no assignment, as `init` with `none` leaves
+//! it. For it the command with `none` makes that word on the host key, the instance the host shows and the
+//! zone that the host's metadata names, which it reads as `init` reads it and ahead of the lock (KEY-AHEAD of
+//! the word's module). The assignment is absent where its read and a look at its name under the lock both
+//! find nothing; one that stands verifies and names the instance the host shows, or the command gives no
+//! word, as before. A host with no assignment whose zone cannot be read gets no word, and the line says so:
+//! no zone is taken from a file or a name. The word states the instance the running host shows, so a state
+//! directory copied from another host gives no word that a zone takes: the zone holds a word to the instance
+//! that its directory lists for the host's number.
+//!
 //! Behind the lock's release it writes the bytes to `PATH` as one new file and syncs it. It puts nothing in
 //! the place of an entry that stands there, a link among them, and the file's mode is the process's own for a
 //! new file: the word holds no key. It starts nothing, opens no device, store or port and constructs no gate.
@@ -43,7 +53,8 @@
 //! mappings of another instance or boot, mappings with no volume in a call without `none` and with one in a
 //! call with it, a record that does not read, an owner's directory below a drive's record in a call with
 //! `none`, an assignment that does not verify or that names
-//! another instance than the host shows or another volume than the mappings bind, and a file that was not
+//! another instance than the host shows or another volume than the mappings bind, a call with `none` over no
+//! assignment on a host whose zone cannot be read, and a file that was not
 //! written, one that stands among them.
 
 use std::ffi::OsString;
@@ -52,11 +63,13 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use kestrike::bind::{MappingsError, OwnerLock, drive_above, mappings_path};
+use kestrike::failover::admission::AdmissionError;
+use kestrike::failover::identity::is_az;
 use kestrike::failover::records::Host;
 use kestrike::host::lab::{lab_provision, lab_zone_word};
 
 use super::acts::number;
-use super::{DONE, FAILED, Lab, REFUSED};
+use super::{DONE, FAILED, Lab, REFUSED, ZONE};
 
 const WORD: &str = "zone-word";
 /// The last word of a command line that asks for the word of a host that binds no volume.
@@ -179,23 +192,41 @@ impl Lab<'_> {
             let unread = format!("{WORD}: the host's instance or its boot cannot be read");
             return Err(self.ended(FAILED, unread));
         };
+        // Under `none` the zone, read as `init` reads it and ahead of the lock, so a metadata request that
+        // waits holds no owner out. The maker states it only for a host with no assignment: where one
+        // stands, its zone is stated, and a read that failed changes nothing.
+        let read = (words.none).then(|| self.metadata.get(ZONE).ok());
+        let read = read.flatten().map(|zone| zone.trim().to_owned());
+        let read = read.filter(|zone| is_az(zone));
         let (lock, swept) = self.locked(WORD, &config)?;
         let made = (self.built)(self.host)
             .map_err(|refused| refused.to_string())
             .and_then(|here| {
                 let mapped = bound(&lock, &config.state, (&instance, &boot), words.none)?;
-                lab_zone_word(&lock, here, words.host, &instance, mapped.as_deref())
-                    .map_err(|error| format!("the assignment: {error:?}"))
+                let (mapped, read) = (mapped.as_deref(), read.as_deref());
+                let word = lab_zone_word(&lock, here, words.host, &instance, mapped, read);
+                let word = word.map_err(|error| match error {
+                    AdmissionError::Az => {
+                        "no assignment stands, and the host's zone cannot be read".to_owned()
+                    }
+                    error => format!("the assignment: {error:?}"),
+                })?;
+                // Behind a word that was made, an assignment that does not read is the absent one.
+                Ok((word, lock.verified_assignment().is_ok()))
             });
         drop(lock);
         self.swept(WORD, &swept, &config.state);
-        let bytes = made.map_err(|short| self.ended(FAILED, format!("{WORD}: {short}")))?;
+        let made = made.map_err(|short| self.ended(FAILED, format!("{WORD}: {short}")))?;
+        let (bytes, assigned) = made;
         let (host, out) = (words.host.get(), words.out.display());
-        let stated = match words.none {
-            true => {
+        let stated = match (words.none, assigned) {
+            (true, true) => {
                 ": it states that this host binds no volume, and not the volume that its assignment names"
             }
-            false => "",
+            (true, false) => {
+                ": it states that this host binds no volume, on its host key, the instance it shows and the zone its metadata names: no assignment stands"
+            }
+            (false, _) => "",
         };
         match written(words.out, &bytes) {
             Ok(()) => Ok(self.ended(

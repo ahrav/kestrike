@@ -70,7 +70,9 @@
 //!   directory's verified assignment, sealed under the report key of the host key that assignment verified
 //!   under. It makes none for an assignment that names another instance than the one its caller's host shows, or
 //!   another volume than the one that host's mappings bind. For a host that binds no volume, where its caller
-//!   passes none, it makes the word that states no volume, whatever volume the assignment names. It
+//!   passes none, it makes the word that states no volume, whatever volume the assignment names. Where such a
+//!   host has no assignment yet and its caller passes the zone it read of the host's metadata, that word
+//!   states the instance the host shows and that zone, under the report key of the host key that stands. It
 //!   returns the word's bytes alone, so neither the key nor the assignment reaches its caller, and
 //!   it writes nothing and constructs no gate.
 //!

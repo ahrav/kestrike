@@ -4048,7 +4048,9 @@ zone name of the host's own assignment, with that assignment's volume or
 with no volume, under a seal that verifies
 with the report key the directory lists for that number. It holds no key, no
 assignment, no time and no sequence, so a service that starts again takes
-the word it took before.
+the word it took before. The word of a host that has no assignment yet
+holds the instance that the host shows and the zone name that its metadata
+gives, with no volume, under the same seal.
 
 <!-- figures: bound -->
 | Place | Length | Field |
@@ -4056,9 +4058,9 @@ the word it took before.
 | 0 | 4 | the magic `ZWRD` |
 | 4 | 2 | the version, 1, big-endian |
 | 6 | 8 | the host's number in the directory, big-endian and nonzero |
-| 14 | 64 | the assignment's instance, ASCII, with zero bytes to the field's end |
+| 14 | 64 | the assignment's instance, or the instance the host shows where it has no assignment yet, ASCII, with zero bytes to the field's end |
 | 78 | 64 | the assignment's volume, in the same form, or zero bytes throughout for a host that binds no volume |
-| 142 | 64 | the assignment's zone name, in the same form |
+| 142 | 64 | the assignment's zone name, or the zone name the host's metadata gives where it has no assignment yet, in the same form |
 | 206 | 32 | the seal: HMAC-SHA256 under the host's report key over the label `ebs-zone-word-01` and the bytes ahead of it |
 
 A report carries another magic and another label, so no report verifies as
@@ -4093,7 +4095,8 @@ volume in a call that does not end with `none`, for
 an assignment that does not verify or that names another instance or another
 volume than the mappings bind, and
 for a file it did not write, and at status 2 for another command line and
-for a configuration it refuses. So a state directory that is carried to
+for a configuration it refuses. So a state directory with an assignment
+that is carried to
 another machine gives no word there, and a word names the volume that its
 host holds at the making, or none. The host key and the assignment leave the
 host in no form. `N` is the number under which the zone's directory lists
@@ -4111,7 +4114,8 @@ nothing, as a release reads it. A record that does not read, a link at its
 name among them, is not absent: the command ends at status 1 for it, as it
 does for a record of another instance or boot and for one that binds a
 volume. Over an absent record nothing is held to the boot, and the
-assignment's instance ties the word to the machine. Without `none` a host
+assignment's instance ties the word to the machine; with no assignment the
+word states the instance that the machine shows. Without `none` a host
 whose mappings record no volume gets no word, and with it a host whose
 mappings bind a volume gets none and is told its call, the one without
 `none`, so a host that binds a volume hands in no
@@ -4122,8 +4126,53 @@ ends at status 1 for such a directory, and where that record does not read.
 The assignment may name the volume that
 the host is to get: the word does not state it, and the command's line says
 so. `init` signs an assignment only for a volume that the host's records
-bind, so a host that never bound one has no assignment and gives no word
-until a program signs one for it.
+bind, so a host that never bound one has no assignment. It gives its word
+all the same: `init` with the last word `none` lays its host key, and
+`zone-word` with `none` makes the word on that key, on the instance the host
+shows and on the zone name its metadata gives.
+
+A standby that the zone's service attaches is listed ahead of its volume.
+Its acts stand in this order:
+
+1. `kestrike-owner init --config FILE none` on the standby. It writes the
+   principal key file and the host key, each only where absent, signs no
+   assignment and says both. It writes only where the state directory's
+   record is absent, by its read and by a look at its name, or is of the
+   instance and the boot that the host shows and binds no volume, where the
+   state directory is no owner's below a drive's record, and where nothing
+   stands at the assignment's name. It ends at status 1 with nothing written
+   for a record that binds a volume, for one that does not read or is of
+   another instance or boot, for an assignment that stands, for a host key
+   that is no private file of 32 bytes, for a configuration that names
+   several owners and for a held lock. The zone's directory lists the host
+   under the report key of this host key.
+2. `kestrike-owner zone-word --config FILE --host N --out PATH none` on the
+   standby. With no assignment the word states the instance that the host
+   shows and the zone name that its metadata gives, under the report key of
+   the host key. The assignment is absent where its read and a look at its
+   name both find nothing; one that stands verifies and names the instance
+   the host shows, or the command ends at status 1. A host with no
+   assignment whose zone name cannot be read gets no word: the command takes
+   no zone from a file or a name.
+3. The attach by the service, which has a word of every listed host.
+4. The bind on the standby, which writes the record that names the volume.
+5. `kestrike-owner init --config FILE` once more. It keeps the host key,
+   draws no second one and signs the assignment for the record's volume
+   under it, so the report key that the directory lists stays the host's own.
+6. The start.
+
+A host key with no assignment starts no owner: a start ends at its
+mappings or at the assignment's read, and a supervisor's read gives it no
+agent and no report.
+`init` with `none` is turned down over an assignment that stands, whatever
+it names: such a host holds a volume or held one, and it gives its word of
+no volume on that assignment. A host that held a volume and whose assignment
+a person removed reads as one that never held any, and only its store record
+could tell: the word `none` is then true of today and silent on yesterday. A
+state directory that holds a host key alone and is copied to another machine
+gives a word that no zone takes: the word states the instance of the machine
+that made it, and the zone asks for the instance that its directory lists
+for that number, under the report key it lists there.
 
 The command reads the record and no device. A host that holds a volume and
 whose record a person removed gets the word of no volume under `none`:
@@ -4151,8 +4200,9 @@ listed host that its word holds, or why it does not:
 | `Bytes` | bytes that name it are no word: another version, another length or a text outside its rule |
 
 The zone's answer is yes only where the directory lists a host and every
-listed host has a word that holds. A listed host with no assignment gives
-no word, and the zone then reads no. Every word that names a host has to hold,
+listed host has a word that holds. A listed host with no host key gives
+no word, and the zone then reads no; one with a host key and no assignment
+gives the word of no volume alone. Every word that names a host has to hold,
 and the first that fails, in the order given, is the host's reason: a word
 of another version is a word that does not hold, and never an absent one. A
 word of a host the directory does not list gives nothing and breaks nothing,

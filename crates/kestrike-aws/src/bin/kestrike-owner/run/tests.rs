@@ -89,6 +89,8 @@ use crate::lab_tests::{
     verified,
 };
 
+mod unbound;
+
 /// The usage text, whole.
 const USAGE: &str = concat!(
     "usage: kestrike-owner run --config FILE --incarnation N --ended LABEL --takeover STATE\n",
@@ -3480,7 +3482,7 @@ fn unanswered() {
         let refusal = (Some(2), format!("{lab_line}{UNANSWERED}"));
         assert_eq!(answered_over_a_pipe(line), refusal, "{line:?}");
     }
-    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n";
+    let usage = "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner init --config FILE none\n       kestrike-owner reset --config FILE\n";
     let answer = answered_over_a_pipe(&words(&["reset"]));
     assert_eq!(answer, (Some(2), format!("{lab_line}{usage}")), "`reset`");
     let run: Vec<&str> = std::iter::once("run")

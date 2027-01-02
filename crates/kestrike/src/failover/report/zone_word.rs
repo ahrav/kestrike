@@ -11,9 +11,9 @@
 //! | 0 | 4 | the magic `ZWRD` |
 //! | 4 | 2 | the version, 1 |
 //! | 6 | 8 | the host's number in the zone's directory, nonzero |
-//! | 14 | 64 | the instance of the host's verified assignment |
+//! | 14 | 64 | the instance of the host's verified assignment, or the instance the host shows where it has no assignment yet |
 //! | 78 | 64 | the volume of that assignment, or zero bytes throughout for a host that holds no volume |
-//! | 142 | 64 | the zone's name in that assignment |
+//! | 142 | 64 | the zone's name in that assignment, or the zone the host's metadata names where it has no assignment yet |
 //! | 206 | 32 | the seal |
 //!
 //! Each of the three texts stands as the assignment's codec holds a text: ASCII identifier bytes, at most 63,
@@ -47,6 +47,16 @@
 //!   for a call that asks for that word by the word `none`, over a state directory whose record is absent or is
 //!   this host's from this boot and binds no volume, and that is no owner's directory below a drive's record, so
 //!   a host whose record binds a volume hands in no word of no volume by it.
+//! - KEY-AHEAD: a host that is listed ahead of its volume holds a host key and no assignment, which `init` with
+//!   `none` lays. For it the maker makes the word that states no volume, and no other word: where its caller
+//!   passes no volume and the assignment is absent, by its read and by a look at its name, the word states the
+//!   host's number, the instance the caller's host shows and the zone the caller read of that host's metadata,
+//!   under the report key of the host key that stands. It rests on that key, on the shown instance and on the
+//!   record that its caller showed absent or binding none. An assignment that stands is never passed over: it
+//!   verifies and names the shown instance, or no word is made. A state directory copied from another host
+//!   gives no word that a zone takes: the word states the instance of the host that makes it, under the
+//!   copied key, so under the first host's number it reads [`Unheld::Instance`], and under its own number,
+//!   listed with its own key, [`Unheld::Seal`].
 //! - WORD-ENDS-WITH-ITS-ENTRY: a word carries no age, and no age would be right. What takes a word back is the
 //!   directory: the host's entry goes out of the directory first, ahead of any change on the host, and from the
 //!   next directory on the word names no listed host, so it gives no volume and opens nothing. A number that
@@ -81,7 +91,8 @@ pub const WORD_LEN: usize = BODY + TAG_LEN;
 const _: () = assert!(BODY == 206 && WORD_LEN == 238);
 
 /// What one host states of itself: its number in the zone's directory, the instance and the zone's name of its
-/// verified assignment, and the volume of that assignment, or `None` for a host that binds no volume.
+/// verified assignment, and the volume of that assignment, or `None` for a host that binds no volume. A host
+/// with no assignment yet states the instance it shows and the zone its metadata names (KEY-AHEAD).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ZoneWord {
     host: Host,
@@ -110,9 +121,10 @@ impl ZoneWord {
         body.extend_from_slice(&self.host.get().to_be_bytes());
         for text in [Some(&self.instance), self.volume.as_ref(), Some(&self.zone)] {
             match text {
-                // Each text is a verified assignment's, which holds it inside the codec's rule.
+                // Each text is a verified assignment's, which holds it inside the codec's rule, or one
+                // that the maker held to that rule ahead of this call.
                 Some(text) => {
-                    assignment::text(&mut body, text).expect("a text of a verified assignment");
+                    assignment::text(&mut body, text).expect("a text inside the codec's rule");
                 }
                 // No volume: the field is zero throughout.
                 None => body.resize(body.len() + TEXT, 0),
@@ -138,10 +150,19 @@ impl ZoneWord {
 /// name the volume the host is to get, and the word does not state it (NONE-WHERE-ASKED). The call writes
 /// nothing and constructs no gate (WORDS-OPEN-NO-DOOR).
 ///
+/// A host that is listed ahead of its volume holds a host key and no assignment. For it the maker makes the
+/// word of no volume alone (KEY-AHEAD): where `mapped` is `None` and the assignment is absent, by its read
+/// and by a look at its name ([`unassigned_key`]), the word states `shown` and `read`, the zone that
+/// the caller read of the host's metadata, sealed under the report key of the host key that stands. An
+/// assignment that stands is never passed over: it verifies and names `shown`, or no word is made.
+///
 /// # Errors
 ///
 /// The errors of `OwnerLock::verified_assignment`, then `Instance` for an assignment that names another
 /// instance than `shown`, then `Volume` for one that names another volume than a `mapped` that names one.
+/// Where `mapped` is `None` and no assignment stands: `HostKey` for a host key that does not read, `Az` for
+/// a `read` of `None` and for a zone outside the rule of a word's text, and `Instance` for a `shown` outside
+/// it.
 #[cfg(kestrike_lab)]
 pub fn lab_zone_word(
     lock: &crate::bind::OwnerLock,
@@ -149,8 +170,26 @@ pub fn lab_zone_word(
     host: Host,
     shown: &str,
     mapped: Option<&str>,
+    read: Option<&str>,
 ) -> Result<[u8; WORD_LEN], crate::failover::admission::AdmissionError> {
     use crate::failover::admission::AdmissionError;
+    let unassigned = match mapped {
+        None => unassigned_key(lock)?,
+        Some(_) => None,
+    };
+    if let Some(key) = unassigned {
+        let stated = |text: &str| assignment::text(&mut Vec::new(), text);
+        let zone = read.filter(|zone| stated(zone).is_ok());
+        let zone = zone.ok_or(AdmissionError::Az)?;
+        stated(shown).map_err(|_| AdmissionError::Instance)?;
+        let word = ZoneWord {
+            host,
+            instance: shown.to_owned(),
+            volume: None,
+            zone: zone.to_owned(),
+        };
+        return Ok(word.sealed(&ReportKey::derive(&key)));
+    }
     let (key, assignment) = lock.keyed_assignment()?;
     if assignment.fields().instance != shown {
         return Err(AdmissionError::Instance);
@@ -167,6 +206,45 @@ pub fn lab_zone_word(
         },
     };
     Ok(word.sealed(&ReportKey::derive(&key)))
+}
+
+/// The host key of the state directory that `lock` holds where that directory holds no assignment: the key
+/// where the read of the assignment's name, under the rule of owner and mode that a start reads it under,
+/// and a look at that name through the held directory both find nothing, and `None` where an entry stands
+/// at the name or either fails otherwise than by finding nothing, so the maker passes over no assignment
+/// that stands or does not read. It reads behind the directory check and writes nothing.
+///
+/// # Errors
+///
+/// The directory check's errors, and `HostKey` where no assignment stands and the host key is no private
+/// file of 32 bytes of the directory's owner, an absent one among them.
+#[cfg(kestrike_lab)]
+fn unassigned_key(
+    lock: &crate::bind::OwnerLock,
+) -> Result<Option<[u8; 32]>, crate::failover::admission::AdmissionError> {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::MetadataExt;
+
+    use crate::bind::{ASSIGNMENT_NAME, HOST_KEY_NAME, Mappings};
+    use crate::failover::admission::AdmissionError;
+    let owner = lock.check_authority_directory()?;
+    let directory = lock.directory();
+    let private = |meta: &std::fs::Metadata| meta.mode() & 0o777 == 0o600 && meta.uid() == owner;
+    let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    let name = OsStr::new(ASSIGNMENT_NAME);
+    let read = Mappings::read_bytes_in(
+        directory,
+        name,
+        assignment::ASSIGNMENT_BYTES as u64,
+        private,
+    );
+    let looked = directory.link_metadata(name);
+    if !(read.is_err_and(|read| absent(&read)) && looked.is_err_and(|look| absent(&look))) {
+        return Ok(None);
+    }
+    let key = Mappings::read_bytes_in(directory, OsStr::new(HOST_KEY_NAME), 32, private);
+    let key = key.ok().and_then(|key| <[u8; 32]>::try_from(key).ok());
+    key.map(Some).ok_or(AdmissionError::HostKey)
 }
 
 /// A host as the zone's directory lists it: its number, its instance and its report key.

@@ -5,7 +5,9 @@ a host's own statement of the zone it stands in, for the service of that zone.
 A word holds the host's number in the zone's directory and the instance and
 the zone name of the host's verified assignment, with that assignment's
 volume or with no volume, sealed under the
-host's report key with the label `ebs-zone-word-01`. One function,
+host's report key with the label `ebs-zone-word-01`. A host that has no
+assignment yet gives the word of no volume with the instance it shows and
+the zone name its metadata gives. One function,
 `judge`, takes the words of a zone, the hosts its directory lists and the
 zone's configured name, and answers yes only where every listed host has a
 word that holds. Its answer says whether it names a volume.
@@ -22,6 +24,8 @@ word that holds. Its answer says whether it names a volume.
   to the host's instance and boot as a start of `run` does, and writes one
   new file. The last word `none` behind that line asks for the word that
   states no volume, which the maker makes where its caller passes no volume.
+  Over a host key with no assignment it makes that word alone, as the sixth
+  choice states.
 - The seal is the tag of `report::sha256`, which seals a report and a status.
   The label and the magic are the word's own, so no report verifies as a
   word and no word as a report.
@@ -35,7 +39,7 @@ assignment, and the service holds neither and cannot read them as its user
 stands. The service holds each host's report key in its directory file, so
 it can check a seal of each host of its zone.
 
-Five choices stand with it:
+Six choices stand with it:
 
 - The host's number comes from the maker's command line. The assignment
   states none. The judgment holds the number: a word verifies under the key
@@ -59,6 +63,20 @@ Five choices stand with it:
   such word by it, and a host with no volume gets no word without the word
   `none`. The assignment may name the volume the host is to get, and the
   word does not state it.
+- A host that is listed ahead of its volume gets its host key ahead of its
+  assignment. `kestrike-owner init --config FILE none` writes the principal
+  key file and the host key, each only where absent, and signs no
+  assignment: over a record that is absent or is this host's from this boot
+  and binds no volume, in a directory that is no owner's below a drive's
+  record and that holds no assignment. The maker's word `none` then takes an
+  absent assignment, absent by its read and by a look at its name: the word
+  states the instance the host shows and the zone name its metadata gives,
+  under the report key of that host key. An assignment that stands is never
+  passed over: it verifies and names the instance the host shows, or no word
+  is made. The `init` that follows the bind keeps the key, draws no second
+  one and signs under it, so the report key that the directory lists stays
+  the host's own. A host key with no assignment starts no owner and serves
+  nothing: each start reads the assignment beside it.
 
 Open with the fifth choice: the maker reads the record and no device, so a
 host that holds a volume and whose record a person removed gets the word of
@@ -71,8 +89,33 @@ of this host and boot with a network function alone, and the maker without
 the look wrote the word of no volume for a host that held the drive. The
 word of no volume has no age either: behind the attach it
 holds beside the host's full word and names nothing. `init` signs an
-assignment only for a volume that the host's records bind, so which program
-signs for a host that never bound one is not decided here.
+assignment only for a volume that the host's records bind. For a host that
+never bound one nothing is signed: the sixth choice gives it its key and
+its word with no assignment.
+
+Open with the sixth choice: a host that held a volume and whose assignment
+a person removed reads as one that never held any, and only its store
+record could tell. The word of no volume is then true of today and silent
+on yesterday. A state directory that holds a host key alone and is copied
+to another machine gives a word there, and no zone takes it: the word
+states the instance of the machine that made it, and the zone asks for the
+instance that its directory lists for that number, under the report key it
+lists. The form takes one owner: over a configuration that names several
+owners it is turned down. The lab cases of the form and of the word over a
+host key alone run in the owner binary's lab suite, which starts every case
+of its test target, and no list of `scripts/rust-lane.sh` names them. They
+stand in modules of their own, `lab_tests::unbound` and
+`run::tests::unbound`, which the lane's rule on that list does not read. So
+the lane does not require them by name: a filter that dropped them would
+pass it until the list names them.
+
+Not taken: an assignment for a volume that is not there yet. It would take
+back that a volume is signed for only as the mappings' word, and its reach
+would be a guess. Not taken: an assignment that names no volume, a new form
+that every reader of an assignment would have to turn down. Not taken: a
+file that states the zone. The maker reads the zone name from the host's
+metadata as `init` does, and where it cannot be read and no assignment
+stands it makes no word.
 
 Not taken: a word the service reads from the host's own assignment. The
 service's user cannot read an owner's state directory, and no mode and no

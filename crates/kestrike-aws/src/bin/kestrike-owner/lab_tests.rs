@@ -56,6 +56,8 @@ use kestrike::storage::{OpenReason, ReservationLimits};
 use super::lab::acts::{Asked, UNKNOWN, UNWRITTEN};
 use super::lab::{DONE, FAILED, Lab, REFUSED, format_set, pair};
 
+mod unbound;
+
 /// The host key the stored assignment's tag verifies under.
 const KEY: [u8; 32] = [0x42; 32];
 
@@ -1545,7 +1547,7 @@ fn a_bad_configuration_or_command_line_exits_2_ahead_of_the_owner_lock() {
         let usage = (
             Some(REFUSED),
             String::new(),
-            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE\n"
+            "kestrike-owner: usage: kestrike-owner init --config FILE\n       kestrike-owner init --config FILE none\n       kestrike-owner reset --config FILE\n"
                 .to_owned(),
         );
         let lines: [&[&str]; 4] = [

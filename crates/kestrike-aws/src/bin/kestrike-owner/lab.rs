@@ -21,6 +21,16 @@
 //!   configuration. Over the root of a drive that several owners share it takes each owner's lock behind the root's
 //!   and writes the host key and an assignment for that owner's range in each `owner.<k>` as well, and its line ends
 //!   with the word that no shipped build starts several owners.
+//! - `init --config FILE none`, on a host that binds no volume, as a standby is ahead of its attach: it loads
+//!   and admits as `init` does, reads the host's instance and boot and no zone, takes the owner lock and
+//!   writes, each only where absent, the principal key file and the host key. It signs no assignment, and its
+//!   line says both. It writes only where the state directory's record is absent, by its read and by a look
+//!   at its name, or is this host's from this boot and binds no volume, where the state directory is no
+//!   owner's below a drive's record, and where nothing stands at the assignment's name: a host with an
+//!   assignment holds a volume or held one, and a record that binds a volume is told its call, `init` without
+//!   `none`. A host key that stands is kept and never drawn again, so the `init` that signs once the record
+//!   names the volume signs under this key. A configuration that names several owners is turned down. Every
+//!   other last word is another command line.
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and empties the store's records, its watermark and the volume's
@@ -46,7 +56,7 @@
 //!   It loads no configuration, takes no lock and writes no file.
 //!
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
-//! `init` or `reset` that is not one of the two forms above and for a configuration that the loader refuses or
+//! `init` or `reset` that is none of the forms above and for a configuration that the loader refuses or
 //! whose places are not
 //! admitted, a host whose user or mount table the admission cannot read among them, and for a `format-set`
 //! whose executable could not be read or whose set could not be written.
@@ -77,9 +87,11 @@ pub(crate) const FAILED: u8 = 1;
 /// read its executable or write its set.
 pub(crate) const REFUSED: u8 = 2;
 
-/// The two command lines of `init` and `reset`.
-const USAGE: &str =
-    "usage: kestrike-owner init --config FILE\n       kestrike-owner reset --config FILE";
+/// The command lines of `init` and `reset`.
+const USAGE: &str = "usage: kestrike-owner init --config FILE\n       kestrike-owner init --config FILE none\n       kestrike-owner reset --config FILE";
+
+/// The last word of an `init` for a host that binds no volume.
+const NONE: &str = "none";
 
 /// The metadata path of the host's zone, which admission reads as well.
 const ZONE: &str = "placement/availability-zone";
@@ -162,15 +174,18 @@ impl Lab<'_> {
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (command, rest) = words.split_first()?;
         let command = command.to_str()?;
-        let run: fn(&mut Self, &Path) -> u8 = match command {
+        let run: fn(&mut Self, &Path, bool) -> u8 = match command {
             "init" => Self::init,
-            "reset" => Self::reset,
+            "reset" => |lab, path, _| lab.reset(path),
             _ => {
                 return self.act(command, rest).or_else(|| self.word(command, rest));
             }
         };
         let status = match rest {
-            [flag, file] if flag == "--config" => run(self, Path::new(file)),
+            [flag, file] if flag == "--config" => run(self, Path::new(file), false),
+            [flag, file, last] if command == "init" && flag == "--config" && last == NONE => {
+                run(self, Path::new(file), true)
+            }
             _ => self.ended(REFUSED, USAGE),
         };
         Some(status)
@@ -225,7 +240,9 @@ impl Lab<'_> {
         }
     }
 
-    fn init(&mut self, path: &Path) -> u8 {
+    /// `init` over the configuration at `path`, and with `none` the form of a host that binds no volume, which
+    /// reads no zone and signs no assignment.
+    fn init(&mut self, path: &Path, none: bool) -> u8 {
         let (provision, config) = match self.admitted("init", lab_provision(path, self.host)) {
             Ok(admitted) => admitted,
             Err(status) => return status,
@@ -243,9 +260,15 @@ impl Lab<'_> {
         // The zone is read ahead of the lock, so a metadata request that waits holds no owner out. It is the
         // zone admission reads at a start, held to the same rule of a zone's name: a host whose zone cannot
         // be read gets no assignment, since one of another zone is one its start refuses.
-        let read = self.metadata.get(ZONE);
-        let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
-            return self.ended(FAILED, "init: the host's zone cannot be read");
+        let az = match none {
+            true => None,
+            false => {
+                let read = self.metadata.get(ZONE);
+                let Some(az) = read.ok().filter(|az| is_az(az.trim())) else {
+                    return self.ended(FAILED, "init: the host's zone cannot be read");
+                };
+                Some(az)
+            }
         };
         let (lock, swept) = match self.locked("init", &config) {
             Ok(locked) => locked,
@@ -253,7 +276,10 @@ impl Lab<'_> {
         };
         let host = (instance.as_str(), boot.as_str());
         // The lock is released ahead of the line, so a stream that blocks holds no owner out.
-        let (ended, removed) = provision.write(&lock, host, az.trim());
+        let (ended, removed) = match &az {
+            Some(az) => provision.write(&lock, host, az.trim()),
+            None => provision.write_unbound(&lock, host),
+        };
         drop(lock);
         self.swept("init", &swept, &config.state);
         for (state, report) in &removed {
