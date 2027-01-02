@@ -71,10 +71,34 @@ until the cold tenure's next checkpoint, and a rollback is wanted most where
 the new build fails to publish one. A digest that no release lists still
 counts for formats 2 to 4 alone.
 
+The admission says nothing of the grade. The entry of an attach that opened
+cold reports the account's refusal for the whole attach, and the gate grades a
+refusal on a renewed tenure `LoadDamage` with the action's checkpoint reading
+set or not (`unhealthy` in `failover/rollout/grade.rs`). So a restart that
+the gate admitted over a stored account, and that completes on a cold open
+over that account, halts the wave as `load-damage`, also where the drop is
+older than the action. The gate keeps nothing that tells an older drop from
+the restart's own, and it halts on both. A restart that follows its plan does
+not reach that halt: the planned withdrawal follows a write that names a
+checkpoint (W2 in `failover/planned/machine.rs`), that write ends the account,
+and the restart then loads warm. The halt stands for a restart whose owner
+ended without that withdrawal. What the gate answers under the halt stands in
+RB-wave under "The code at step 5": a `Resume` latches it again while a fresh
+report holds the reading, and a `Rollback` of another release id is accepted
+behind an `Abandon` of the halted restart, which step 7 of that runbook holds
+to its proof. A grade that skipped a refusal beside a cold open where the
+reading is unset was the other form. It is not taken: it would release a
+restart whose own warm load was refused over a checkpoint that no tick read,
+and it would change the wave grade's rule under its version. An account that
+names its dropping tenure could tell the two drops apart. That is a further
+shard format, and it is left to the change that stores the account.
+
 Limits: for an owner's restart, the stored-format check accepts a version in
 the target's listed writes. For stored 8 a listed read of 8 also suffices;
 reads and writes of 2 to 7 fail that check, as does an unlisted restart
 target. This build can write back the account it read but cannot introduce it.
 The store and cold-open cases seed records; the gate case inserts a record
 into its view, the next-record comparisons use records in memory, and the
-codec cases include hand-written bytes.
+codec cases include hand-written bytes. The gate case of the halt writes the
+cold entry's fields by hand: no case runs an owner over a seeded account into
+the gate.

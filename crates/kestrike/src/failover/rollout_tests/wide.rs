@@ -196,6 +196,66 @@ fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_tha
     }
 }
 
+/// A restart that the gate admitted over a stored account completes on a cold open over that account where its owner
+/// ended without the planned withdrawal, which follows a named checkpoint. The cold owner's entry then reports the
+/// account's refusal and cause, and the grade reads the refusal as load damage with the action's checkpoint reading
+/// unset: the gate halts with the restart unreleased, also where the drop is older than the action, since it keeps
+/// nothing that tells the two drops apart. The same cold entry with no refusal halts nothing, so the refusal decides
+/// and the cold open does not. A grade that skipped a refusal beside a cold open under an unset reading would pass the
+/// first row as the second.
+#[test]
+fn a_restart_that_completes_cold_over_a_stored_account_halts_the_load_by_the_account_s_refusal() {
+    use crate::failover::records::Ancestry;
+    use crate::failover::report::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let account = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    let accounted = |world: &mut World| {
+        let record = world.records.get_mut(&shard(1)).unwrap();
+        (record.checkpoint, record.cut) = (None, 0);
+        record.ancestry = Ancestry::accounting(account).unwrap();
+        assert_eq!(record.version(), 8, "premise");
+    };
+    for reported in [Some(account), None] {
+        let mut world = solo();
+        accounted(&mut world);
+        let mut gate = gate();
+        let first = tick(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+        assert_eq!(admitted_pairs(&first), [(1, 1)], "{reported:?}");
+        let action = first.admitted[0];
+        assert!(!action.saved, "premise: the admitted record names none");
+        world.later(20);
+        // The restart's bump carries the account, and `complete` names a checkpoint of the new tenure.
+        world.complete(&action);
+        accounted(&mut world);
+        let entry = world.entry(1);
+        (entry.metadata, entry.retention) = (Some(Metadata::Open), None);
+        entry.load_refusal = reported.map(|dropped| dropped.refusal);
+        entry.load_cause = reported.map(|dropped| dropped.cause);
+        let (graded, halted) = match reported {
+            Some(_) => (Grade::Unhealthy(Reason::LoadDamage), true),
+            None => (Grade::Healthy { full: false }, false),
+        };
+        assert_eq!(
+            grade(&action, &world.observation(), &bounds()),
+            graded,
+            "{reported:?}"
+        );
+        let ticked = tick(&mut gate, &mut world, Vec::new());
+        assert_eq!(
+            (ticked.state, ticked.reason) == (State::Halted, Some(Reason::LoadDamage)),
+            halted,
+            "{reported:?}: {:?} with {:?}",
+            ticked.state,
+            ticked.reason
+        );
+        let unreleased = gate.unreleased().any(|held| held.id == action.id);
+        assert_eq!(unreleased, halted, "{reported:?}");
+    }
+}
+
 #[test]
 fn negative_control_a_gate_without_its_standby_checks_admits_the_handoff_of_a_format_6_shard() {
     let mut world = solo();
