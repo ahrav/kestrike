@@ -3626,3 +3626,59 @@ fn the_writer_writes_format_5_with_the_mark_of_each_device_and_format_4_with_non
     assert_eq!(Mappings::read(&path).ok(), Some(both));
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Rejects a read of a record that answers from a file mounted over the record's name: the owner's record names
+/// a controller, the file over it the network function alone, and a consult of it would leave the controller
+/// free. The mount is a real one, in a user namespace and a mount namespace of a copy's own.
+#[test]
+fn a_record_under_a_file_mounted_over_its_name_is_refused_and_the_file_is_not_read_for_it() {
+    use super::configfs_pin_tests::{
+        MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+    };
+    use super::fixture::{not_run, run_body};
+    use super::held_directory::HeldDirectory;
+    const REFUSED: i32 = 50;
+    const COVERING_FILE: i32 = 51;
+    const OTHER: i32 = 52;
+    run_body(
+        "bind::mappings_tests::a_record_under_a_file_mounted_over_its_name_is_refused_and_the_file_is_not_read_for_it",
+        std::time::Duration::from_secs(60),
+        || {
+            let dir = scratch("covered-record");
+            let held = HeldDirectory::open(&dir).unwrap();
+            let covering = Mappings {
+                nvme: None,
+                eni: Some(eni(1)),
+                ..sample(None)
+            };
+            sample(None).write_in(&held, "mappings".as_ref()).unwrap();
+            covering.write_in(&held, "cover".as_ref()).unwrap();
+            let read = |held: &HeldDirectory| Mappings::read_in(held, "mappings".as_ref());
+            assert_eq!(read(&held).unwrap(), sample(None), "premise: no mount");
+            let code = in_a_copy(|| {
+                if let Err(refused) = own_user_namespace(libc::CLONE_NEWNS) {
+                    return refused;
+                }
+                let (cover, over) = (dir.join("cover"), dir.join("mappings"));
+                if let Err(refused) = mount_code(&cover, &over, c"", libc::MS_BIND) {
+                    return refused;
+                }
+                match HeldDirectory::open(&dir).map(|held| read(&held)) {
+                    Ok(Err(MappingsError::Io(error))) if super::Misplaced::of(&error).is_some() => {
+                        REFUSED
+                    }
+                    Ok(Ok(answer)) if answer == covering => COVERING_FILE,
+                    _ => OTHER,
+                }
+            });
+            fs::remove_dir_all(&dir).unwrap();
+            match code {
+                REFUSED => {}
+                NO_MOUNT => not_run("this host refuses a mount in a user and mount namespace"),
+                MOUNT_FAILED => panic!("premise: the bind mount over the record's name"),
+                COVERING_FILE => panic!("the read answered from the file mounted over the record"),
+                code => panic!("the copy exited {code}"),
+            }
+        },
+    );
+}

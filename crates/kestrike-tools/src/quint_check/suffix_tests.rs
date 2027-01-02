@@ -64,9 +64,37 @@ fn recorded_model() -> String {
     id
 }
 
+/// The blob of the checkout's model where it is not `recorded`. As for every other family's recording,
+/// [`recorded_tests::stands`] refuses a recording over another text that it does not name, and a named one over the
+/// text that stands.
+fn other_model(recorded: &str) -> Result<Option<String>, String> {
+    let other = other_blob(&source().join("suffix.qnt"), recorded);
+    recorded_tests::stands(FAMILY, "suffix.qnt", other.is_none())?;
+    Ok(other)
+}
+
+#[test]
+fn a_stale_pin_of_the_model_refuses_where_no_row_names_it_and_a_row_refuses_a_pin_that_stands() {
+    let standing = other_blob(&source().join("suffix.qnt"), "").expect("no blob is empty");
+    let judged = [standing.as_str(), &"0".repeat(40)].map(other_model);
+    let refusals: Vec<_> = judged
+        .iter()
+        .filter_map(|judged| judged.as_ref().err())
+        .collect();
+    let [refusal] = refusals[..] else {
+        panic!(
+            "one of the two pins is refused, whether or not a row names the recording: {judged:?}"
+        );
+    };
+    assert!(
+        refusal.starts_with("suffix: ") && refusal.contains("suffix.qnt"),
+        "{refusal}"
+    );
+}
+
 static OTHER: LazyLock<Option<String>> = LazyLock::new(|| {
     let recorded = recorded_model();
-    let found = other_blob(&source().join("suffix.qnt"), &recorded)?;
+    let found = other_model(&recorded).unwrap()?;
     println!(
         "{MODEL} is blob {found}, recorded {recorded}: passed over are the model's digest and the mutations' application"
     );
@@ -233,8 +261,14 @@ const CLOSED_CASES: &[Further] = &[
     (
         "mutant-capture-starts-behind-the-drain",
         "DrainedEntryRetained",
-        9,
+        11,
         &["action publish = { val barred = false all { not(barred), S::publish, keep } }"],
+    ),
+    (
+        "mutant-installation-leaves-the-drained-entry-out",
+        "DrainedEntryRetained",
+        11,
+        &["val installed = if (refused) Set() else loaded.map(p => p._2).filter(r => r.id != 1)"],
     ),
     (
         "gate-unread-writes-nothing",
@@ -1310,8 +1344,9 @@ fn every_run_s_twin_and_every_mutant_declares_its_recipe_s_length_plus_one_state
         COMMAND_RUNS,
         COMPLETED_RUNS,
         DRAIN_LOSS_RUNS,
+        UNANSWERED_RUNS,
     ];
-    assert_eq!(tables.map(<[_]>::len), [35, 7, 14, 2, 2, 1]);
+    assert_eq!(tables.map(<[_]>::len), [35, 7, 15, 2, 2, 1, 2]);
     let runs = tables.into_iter().flatten();
     let twins = runs.clone().map(|row| row.0);
     let twins = twins.map(|run| format!("suffix-run-{run}-reached"));

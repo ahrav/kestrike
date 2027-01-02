@@ -1,5 +1,6 @@
 //! C's suffix blocks above its certified end contain a fill, the REMOVE for an acknowledged INVALIDATE, and a
 //! REPLACE. Those blocks fail validation when D loads.
+//! The assertions expect one row failure per failing key group.
 
 use super::held_write::durable;
 use super::readmitted::{
@@ -49,6 +50,7 @@ const IN_CHECKPOINT: u8 = 2;
 const BELOW_THE_END: u8 = 5;
 const REPLACED: u8 = 1;
 const REPLACEMENT_VERSION: u64 = 1;
+const UNCAPTURED: &str = "Restart: a recovery restored an entry its cut never captured";
 
 const BASE: Plan = Plan {
     later: Later::OwnerRestartTwice,
@@ -70,8 +72,12 @@ struct Shown {
     late: Vec<Option<Result<(), FillEnd>>>,
     /// Whether each later tenure's reservation recorded its suffix, or the store's refusal of it as text.
     opens: Vec<Result<bool, String>>,
+    /// The record's ancestry that each later start read, as `(certified, end)` of each suffix.
+    recorded: Vec<Vec<(u64, u64)>>,
     unrecorded: bool,
     judged: Result<usize, String>,
+    /// One line for each judgment of the history that failed ([`World::every_judgment`]).
+    failed: Vec<String>,
 }
 
 fn late_fill(world: &mut World, serving: &mut Serving<'_>, plan: Plan) -> Result<(), FillEnd> {
@@ -211,9 +217,12 @@ fn later_starts(
     plan: Plan,
     (failed_lsns, d, late): (std::ops::Range<u64>, Tenured, Option<Result<(), FillEnd>>),
 ) -> Shown {
-    let (mut starts, mut opens) = (Vec::new(), Vec::new());
+    let (mut starts, mut opens, mut recorded) = (Vec::new(), Vec::new(), Vec::new());
     let mut late = vec![late];
     for round in 0..2 {
+        let ancestry = restart_tests::shard_now(&world.records).ancestry;
+        let ends = (ancestry.as_slice().iter()).map(|suffix| (suffix.certified, suffix.end));
+        recorded.push(ends.collect());
         let started = if plan.later == Later::StandbyTakeoverThenRestart && round == 0 {
             let third = restart_tests::host();
             super::cycles::readmit(&mut world, third);
@@ -253,14 +262,17 @@ fn later_starts(
         opens.push(opened);
     }
     let judged = rule_of(world.judged()).map(|accounts| accounts.len());
+    let failed = world.every_judgment();
     Shown {
         failed_lsns,
         d,
         later: starts,
         late,
         opens,
+        recorded,
         unrecorded: false,
         judged,
+        failed,
     }
 }
 
@@ -479,11 +491,28 @@ fn with_no_suffix_of_the_successor_recorded_a_later_start_applies_the_blocks_tha
             [Ok(true), Ok(true)],
             "each later tenure certifies the ends of its load and records its suffix: {name}"
         );
+        let end = shown.failed_lsns.end;
+        assert_eq!(
+            shown.recorded[1],
+            [(end, end), (end, end + SUFFIX_STEP)],
+            "the second later start reads C's suffix certified to the end of its last block, which the first \
+             later load applied, and behind it the first later tenure's suffix with no block certified: {name}"
+        );
         assert_eq!(
             shown.judged,
             Err("a recovery restored an entry its cut never captured".to_string()),
-            "the history joins C's fill to no captured cut, so its rules read the restore of that fill as one \
-             no cut captured: {name}"
+            "the history joins C's replacement and C's fill to no captured cut, so its rules read the restore \
+             of each as one no cut captured: {name}"
+        );
+        assert_eq!(
+            shown.failed,
+            [
+                format!("the rows of objects [3, {REPLACED}]: {UNCAPTURED}"),
+                format!("the rows of objects [{BELOW_THE_END}, {FILLED}]: {UNCAPTURED}"),
+            ],
+            "that rule fails in the key group of C's replacement and in the key group of C's fill, and the \
+             client judgment, the third key group, the ownership monitor, the loads' reports and the write \
+             guard pass: {name}"
         );
     }
 }
@@ -538,6 +567,13 @@ fn a_later_start_serves_no_version_that_a_successor_with_no_recorded_suffix_inva
             [Ok(true), Ok(true)],
             "each later tenure certifies the ends of its load and records its suffix: {name}"
         );
+        assert_eq!(
+            shown.failed,
+            [format!("the rows of objects [3, {REPLACED}]: {UNCAPTURED}")],
+            "the history records no capture of C's replacement, the newest version of that object ever \
+             published, so its restore names no captured cut, and every other key group and every other \
+             judgment passes: {name}"
+        );
     }
 }
 
@@ -557,6 +593,21 @@ fn control_with_the_coverage_page_cleared_a_later_start_serves_the_fill_an_unrec
         assert_eq!(
             shown.later[0].report.warm.omitted, 0,
             "with the page cleared the first later load omits no entry: {name}"
+        );
+        let covered = "History: a recorded restore of a covered version";
+        let twice = "History: a publication label was published twice";
+        assert_eq!(
+            shown.failed,
+            [
+                format!("the rows of objects [3, {REPLACED}]: {UNCAPTURED}"),
+                format!("the rows of objects [{IN_CHECKPOINT}, 4]: {twice}"),
+                format!("the rows of objects [{BELOW_THE_END}, {FILLED}]: {covered}"),
+            ],
+            "the control's purpose is the third line, the restore of C's fill, which D's INVALIDATE covers; \
+             the first stands as without the plant, for C's replacement, of which the history records no \
+             capture; the second stands since the harness gives the late fills of both later tenures, which \
+             the cleared page admits, one label, the one later label the oracle's bound leaves an object; \
+             every other judgment passes: {name}"
         );
     }
 }

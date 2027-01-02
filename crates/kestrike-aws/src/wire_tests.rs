@@ -905,24 +905,27 @@ fn the_reads_of_a_tick_make_one_lookup_and_the_reads_from_the_renewing_age_one_m
     assert_eq!(server.served.requests(), 3 * TICK_READS);
 }
 
+static NAMED: Mutex<Vec<(String, SocketAddr)>> = Mutex::new(Vec::new());
 static NAMED_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn named_lookup(target: &str) -> io::Result<Vec<SocketAddr>> {
     NAMED_LOOKUPS.lock().unwrap().push(target.to_owned());
-    loopback_at(target)
+    let named = NAMED.lock().unwrap();
+    let address = named.iter().find(|(name, _)| name == target);
+    Ok(vec![address.expect("a name of the case").1])
 }
 
+/// Two names share a port and two ports share a name, and each of the three answers from a server of its own, so
+/// an answer that is kept by the name alone or by the port alone reaches the wrong one.
 #[test]
 fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
-    let (first, second) = (kept_open(), kept_open());
-    let target = |host: &str, server: &crate::loopback::Server| {
-        format!("{host}.invalid:{}", server.address.port())
-    };
-    let targets = [
-        target("first", &first),
-        target("second", &first),
-        target("second", &second),
-    ];
+    let servers = [kept_open(), kept_open(), kept_open()];
+    let ports = [0, 0, 1].map(|at: usize| servers[at].address.port());
+    let targets: Vec<String> = (["first", "second", "second"].iter().zip(ports))
+        .map(|(host, port)| format!("{host}.invalid:{port}"))
+        .collect();
+    let addresses = servers.iter().map(|server| server.address);
+    *NAMED.lock().unwrap() = targets.iter().cloned().zip(addresses).collect();
     let wire = Https::resolving(named_lookup);
     for host in &targets {
         for _ in 0..2 {
@@ -931,8 +934,8 @@ fn a_kept_answer_serves_the_host_and_port_it_was_resolved_for() {
         }
     }
     assert_eq!(*NAMED_LOOKUPS.lock().unwrap(), targets);
-    assert_eq!(first.served.requests(), 4);
-    assert_eq!(second.served.requests(), 2);
+    let served = servers.each_ref().map(|server| server.served.requests());
+    assert_eq!(served, [2, 2, 2]);
 }
 
 fn failed_lookup(_: &str) -> io::Result<Vec<SocketAddr>> {

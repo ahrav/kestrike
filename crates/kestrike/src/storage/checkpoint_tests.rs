@@ -8789,6 +8789,33 @@ fn an_opening_over_the_tenures_open_log_is_unrefused_once_the_cut_passed_its_suf
             let after = (record_state(&store, shard()), log_state(&attached));
             assert_eq!(after, (before, (true, own_suffix)), "{case}");
         }
+        let sent = attached.with_suffix(|log| {
+            use crate::storage::recovery::delta;
+            let mut unit = Box::new([0; delta::UNIT_LEN]);
+            let taken = log.take(&mut unit);
+            let block = delta::Block {
+                shard: shard(),
+                session: SESSION,
+                lsn: 43,
+            };
+            let crc = Crc32c::detect();
+            let parts = delta::open(crc, write, block, SESSION, &mut unit[..], Vec::new());
+            let records = parts.map(|parts| {
+                let record = |(head, body): &delta::Part<'_>| {
+                    let record = Record::decode(head.kind, body);
+                    (head.seq, (head.index, head.count), record)
+                };
+                parts.iter().map(record).collect::<Vec<_>>()
+            });
+            taken.into_iter().for_each(|lsn| log.written(lsn));
+            (taken, records, log.durable(), log.queued())
+        });
+        let sealed = Record::Insert(entry(3, 1, 24));
+        assert_eq!(
+            sent,
+            Ok((Some(43), Ok(vec![(3, (0, 1), Some(sealed))]), 44, (0, 0))),
+            "{write:?}: the block that was sealed ahead of the reopen leaves with its one record, whole and the log's fourth, and its end moves the durable prefix"
+        );
     }
 }
 
@@ -9013,10 +9040,15 @@ fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_
             "premise: {write:?}: the Publish drops the tenure's suffix"
         );
         let state = || {
-            let head = attached.with_suffix(|log| log.head());
-            (record_state(&store, shard()), log_state(&attached), head)
+            let cursors = attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
+            (record_state(&store, shard()), log_state(&attached), cursors)
         };
         let before = state();
+        assert_eq!(
+            before.2.map(|(head, durable, _)| (head, durable)),
+            Ok((end, end)),
+            "premise: {write:?}: the last block is written and retired"
+        );
         let (again, decided) = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,
@@ -9461,6 +9493,27 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     assert_eq!(stops, [(first.start + 1, BlockHole::Closed)]);
     assert_eq!(slot.suffix.unread, Vec::<u64>::new());
     assert!(slot.installable(), "{:?}", slot.suffix);
+    let mut paired = SlotReader::with_read_len(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        &layout,
+        shard(),
+        (ck, 0, &ancestry),
+        SUFFIX_READER,
+        (limits, &EngineBudget::unlimited()),
+        routing(4),
+        (2 * unit, WINDOWS),
+    )
+    .unwrap();
+    let issued = drive(&mut paired, &bytes, |len| len - 1);
+    let suffix = (issued.iter()).filter(|(range, _)| range.start() >= delta);
+    let suffix: Vec<(u64, u32)> = suffix
+        .map(|(range, _)| (range.start() - delta, range.byte_len()))
+        .collect();
+    assert_eq!(
+        suffix,
+        [(first.start % region * unit, IO_UNIT as u32)],
+        "a window of two units holds the blocks below and at the certified end, and the command the first alone"
+    );
 }
 
 #[test]
@@ -9653,28 +9706,39 @@ fn an_opening_on_a_cold_attach_s_ends_is_refused_over_inherited_history_and_one_
     }
 }
 
+/// Each record is one that the store's codec takes: a cut and a predecessor's suffix stand beside the checkpoint that
+/// the record names, and the attempts count the chain's sessions.
 #[test]
 fn the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end() {
-    let other = SESSION + 2;
-    let rows: [(&[crate::failover::records::Suffix], u64, u64); 5] = [
-        (&[], 9, 9),
-        (&[suffix(SESSION, 4, 7, 20)], 9, 9),
-        (&[suffix(SESSION, 4, 12, 20)], 9, 12),
-        (&[suffix(other, 0, 30, 40)], 9, 9),
-        (
-            &[suffix(other, 0, 30, 40), suffix(SESSION, 40, 44, 60)],
-            41,
-            44,
-        ),
+    use crate::failover::records::Record;
+    let session = SESSION + 2;
+    let own_name = NamedCheckpoint { session, ..prior() };
+    let (earlier, own) = (suffix(SESSION, 0, 30, 40), suffix(session, 40, 44, 60));
+    let rows: [(Option<NamedCheckpoint>, &[Suffix], u64, u64); 8] = [
+        (None, &[], 0, 0),
+        (Some(own_name), &[], 9, 9),
+        (Some(own_name), &[suffix(session, 4, 7, 20)], 9, 9),
+        (Some(own_name), &[suffix(session, 4, 12, 20)], 9, 12),
+        (Some(prior()), &[suffix(session, 9, 9, 20)], 9, 9),
+        (Some(prior()), &[earlier], 9, 9),
+        (Some(prior()), &[earlier, own], 30, 44),
+        (Some(own_name), &[earlier, own], 39, 44),
     ];
-    for (chain, cut, end) in rows {
+    for (checkpoint, chain, cut, end) in rows {
         let stored = ShardRecord {
+            attempts: 2,
+            checkpoint,
             cut,
             ancestry: Ancestry::new(chain).unwrap(),
             ..record()
         };
         assert_eq!(
-            crate::storage::checkpoint::certain_end(&stored, SESSION),
+            ShardRecord::decode(&stored.encode()).as_ref(),
+            Ok(&stored),
+            "premise: the store holds {chain:?} at the cut {cut}"
+        );
+        assert_eq!(
+            crate::storage::checkpoint::certain_end(&stored, session),
             end,
             "{chain:?} at the cut {cut}"
         );

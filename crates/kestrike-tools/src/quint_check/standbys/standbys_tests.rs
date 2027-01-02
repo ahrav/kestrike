@@ -25,6 +25,34 @@ use crate::text::newlines;
 
 const RECORDED: &str = include_str!("standbys_recorded.json");
 const MODEL: &str = "quint/standbys.qnt";
+/// The cases behind the recorded ones: a name, a recorded case with the same argv, and the SHA-256 of the model's copy
+/// and of `case.qnt`.
+const ADDED: [[&str; 4]; 2] = [
+    [
+        "standbys-fenced-safety",
+        "standbys-ending-safety",
+        "31f5d29a9d005e58ace3c2af0c17efdaa64b14a9e7851b3b51f869aed985dadb",
+        "6d089f737a133c1b7ba40b0cccd379339f84721850e6145a357c1b14bb97b9e9",
+    ],
+    [
+        "standbys-fenced-reach-witnessOwnerFenced",
+        "standbys-ending-reach-witnessTransferred",
+        "ecb14535f32501f35a892c7716d78fc2ce69e9e463b009b67b5ec5107d5c5855",
+        "d64a5617a29430561eabdecd3e27f521d9918830df850acf0d6c7fc6fd7d1bed",
+    ],
+];
+
+/// The family's cases with a recorded row, without those of [`ADDED`] behind them.
+fn recorded_cases() -> Vec<Case> {
+    let mut all = family_cases().unwrap();
+    let added = all.split_off(all.len() - ADDED.len());
+    let names: Vec<&str> = added
+        .iter()
+        .map(|case| case.fields().name.as_str())
+        .collect();
+    assert_eq!(names, ADDED.map(|row| row[0]));
+    all
+}
 
 static FAMILY_BLOB: LazyLock<()> = LazyLock::new(|| {
     let recorded = blobs(RECORDED).unwrap();
@@ -220,10 +248,10 @@ fn the_recording_names_the_trees_family_module_and_model_by_their_blobs() {
 fn the_standbys_cases_equal_their_rows() {
     let recorded = case_rows(&Value::Array(member("cases")));
     assert_eq!(recorded.len(), 252);
-    assert_eq!(family_cases().unwrap(), recorded);
+    assert_eq!(recorded_cases(), recorded);
     let mut listed = DISPATCH.cases(&source()).unwrap();
     listed.retain(|case| case.fields().family == "standbys");
-    assert_eq!(listed, recorded);
+    assert_eq!(listed, family_cases().unwrap());
     let made_rows = refusals("cases");
     assert_eq!(made_rows.len(), 6);
     for row in &made_rows {
@@ -526,8 +554,24 @@ fn os_texts(argv: &[OsString]) -> Vec<String> {
 }
 
 #[test]
-fn every_case_gives_its_recorded_argv_and_texts() {
+fn each_added_case_shares_a_recorded_argv_and_renders_the_input_texts_of_its_row() {
     let all = family_cases().unwrap();
+    let rows = member("argv");
+    let (quint, evidence) = (OsStr::new("quint"), Path::new("evidence"));
+    for [name, recorded, copy, instance] in ADDED {
+        let case = all.iter().find(|c| c.fields().name == name).unwrap();
+        let row = rows.iter().map(array).find(|row| text(&row[0]) == recorded);
+        let found = DISPATCH.command(case, quint, evidence, Some(1), None);
+        assert_eq!(os_texts(&found.unwrap()), texts(&row.unwrap()[1]), "{name}");
+        let held = [("standbys.qnt", copy), ("case.qnt", instance)]
+            .map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+        row_holds(case, &held, &source(), *RECORDED_MODEL).unwrap();
+    }
+}
+
+#[test]
+fn every_case_gives_its_recorded_argv_and_texts() {
+    let all = recorded_cases();
     let named = |name: &str| all.iter().find(|c| c.fields().name == name).unwrap();
     let names = |rows: &[Value]| -> Vec<String> {
         rows.iter()

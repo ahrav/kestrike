@@ -22,7 +22,7 @@ use crate::net::ownership::ShardGeneration;
 use crate::storage::store::sim::{Arm, AsProvisioner, MemLog, Shared};
 use crate::storage::store::{Client, Key};
 
-use super::actuate::{Cell, Site, stored};
+use super::actuate::{Cell, Site, keeps_volume, stored};
 use super::config::config_of;
 use super::directory::instance;
 use super::disks::{NEEDED, list, named};
@@ -718,6 +718,31 @@ fn a_volume_that_lists_available_behind_a_blank_disk_reads_replacing_and_never_p
     assert_eq!(phases, [Phase::Open, Phase::Open, made, made]);
     assert!(retired(&cell, own.volume));
     cell.clean();
+}
+
+/// A start that its volume's roots hold behind a store that went back parks under the label `stale-session`. Beside a
+/// free disk on the single reaches and a designated standby on the shared one, 600 s of that entry leave the shard's
+/// record and its volume's as they stand: no other volume, generation, owner or standby.
+#[test]
+fn a_start_held_behind_its_roots_keeps_its_volume_its_generation_and_its_hosts() {
+    for reach in [Reach::Instance, Reach::Attached, Reach::Shared] {
+        let mut cell = cell_of(&[reach]);
+        if reach != Reach::Shared {
+            let free = disk(4, "vol-0b1", NEEDED, reach);
+            offer(&mut cell, &[own_disk(1, reach), free]);
+        }
+        ticks(&mut cell, 40);
+        assert_eq!(cell.designated(), reach == Reach::Shared, "{reach:?}");
+        let before = (cell.shard(1), cell.volume(1));
+        let (owner, all) = (owner_of(1, HOSTS).get(), cell.snapshot());
+        let held = parked(&cell, Metadata::StaleSession);
+        for _ in 0..60 {
+            round(&mut cell, owner, held);
+        }
+        assert_eq!((cell.shard(1), cell.volume(1)), before, "{reach:?}");
+        assert!(keeps_volume(&cell, &all), "{reach:?}");
+        cell.clean();
+    }
 }
 
 #[test]
@@ -1642,6 +1667,23 @@ fn a_created_disk_whose_host_lives_at_another_instance_leaves_the_unit_to_anothe
         let made = record_of(&cell, disks[1].volume);
         cell.run_until(16, |cell| in_flight(cell, 2));
         assert_eq!(record_of(&cell, disks[1].volume), made, "{reach:?}");
+        cell.clean();
+    }
+}
+
+#[test]
+fn a_created_disk_of_a_shard_whose_volume_names_another_shard_leaves_the_unit_to_another_shard() {
+    for reach in SINGLE {
+        let (mut cell, _) = created(reach);
+        rewrite::<VolumeRecord>(cell.store(), Key::Volume(volume(1)), |held| VolumeRecord {
+            shard: Some(id(3)),
+            ..held
+        });
+        lose_shared(&mut cell);
+        let written = single_commits(&cell, 1);
+        cell.run_until(16, |cell| in_flight(cell, 2));
+        assert!(in_flight(&cell, 1), "{reach:?}: premise: both past Open");
+        assert_eq!(single_commits(&cell, 1), written, "{reach:?}");
         cell.clean();
     }
 }

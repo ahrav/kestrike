@@ -92,11 +92,12 @@ pub trait Exchange {
         None
     }
 
-    /// The client uses `at_once` to size batches for [`Store::read_all`] and [`Store::write_all`].
+    /// [`Dynamo`] hands `at_once` on as [`Store::at_once`], which states the least value.
     fn at_once(&self) -> usize {
         AT_ONCE
     }
 
+    /// [`Dynamo`] hands `call_bytes` on as [`Store::call_bytes`], which states the least value.
     fn call_bytes(&self) -> usize {
         usize::MAX
     }

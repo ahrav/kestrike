@@ -11073,7 +11073,7 @@ fn a_waiting_get_is_admitted_under_the_state_that_stands_at_its_release() {
     assert_eq!(seen.ends, [WHOLE, WHOLE, (Some(Outcome::Missing), false)]);
     assert_eq!((seen.waited, seen.woken), (1, 1), "the withheld reads");
     let seen = three_hits_one_behind_another(withheld, Behind::Withdrawn);
-    assert_ne!(seen.ends[2], WHOLE);
+    assert_ne!(seen.ends[2].0, Some(Outcome::Complete));
     assert_eq!(
         (seen.waited, seen.woken, seen.live),
         (1, 0, 0),

@@ -116,6 +116,10 @@
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
 //!   During that rebuild, each log row must repeat a row of the record. The gate returns
 //!   [`RebuildError::Conflict`] for the first log row that fails this check.
+//!   The successor takes no name, no superseded pair, no passed name bound and no ended move identity: a new gate
+//!   is the way past the bounds of both. It names anew what the held reports of its own ticks list, and it accepts
+//!   a `HostMove` under an identity that its predecessor ended. So the controller sends a successor no copy of a
+//!   `HostMove` whose `HostMoved` was accepted.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -604,7 +608,8 @@ pub enum Reason {
     Roll,
     /// A needed report is missing or stale, or a zone host reports no build: a host with no unreleased restart, or
     /// the host of the restart a delivery names. For a `HostMove`: the owner of a shard the host stands by for has
-    /// no fresh report.
+    /// no fresh report, or the host itself has none that names its build, where the release's target cannot take that
+    /// shard's record.
     Stale,
     /// The survey's store reads failed, a shard with a census slot has no record, or the tick read no zone view
     /// because its directory or the directory's succession failed. For a restart or transfer beside a standing
@@ -975,7 +980,8 @@ pub struct HostFact<'a> {
 /// `completable` indicates whether the shard's record fits its active volume: the volume's layout holds the
 /// checkpoint the record names, and the record's page cap holds an empty coverage page.
 /// `fencing` holds when the owner's attach of the active volume has ended or the standby's report nominates the owner
-/// for the takeover fence.
+/// for the takeover fence. `unlisted` holds unless the survey's listing of the active volume shows the instance of
+/// the record's standby, so it holds on a tick without that listing.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,
@@ -986,6 +992,7 @@ pub struct ShardFact<'a> {
     pub capped: bool,
     pub completable: Option<bool>,
     pub fencing: bool,
+    pub unlisted: bool,
 }
 
 /// The survey's zone-wide hold and halt inputs.
@@ -4531,14 +4538,16 @@ impl Gate {
         // the check that restart's admission runs for it.
         let guarded = (observation.records()).filter(|record| record.standby == Some(host));
         let held = self.bound();
-        let running = fact.report.and_then(|report| report.host.build.digest);
+        let running = (observation.report(host)).and_then(|report| report.host.build.digest);
         for record in guarded {
             owner_ready(record, observation)?;
-            let leaves = held.is_some_and(|held| {
-                takes(Some(held), running, record, observation)
-                    && !takes(Some(held), Some(held.target), record, observation)
-            });
-            if leaves {
+            let lacks =
+                held.is_some_and(|held| !takes(Some(held), Some(held.target), record, observation));
+            // The target can not keep this shard. A host whose build no fresh report names may be the one that can.
+            if lacks && running.is_none() {
+                return Err(Reason::Stale);
+            }
+            if lacks && takes(held, running, record, observation) {
                 return Err(Reason::Incompatible);
             }
         }
@@ -4775,6 +4784,8 @@ impl Gate {
     /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included.
     /// Before the gate's first install, `release` retains the restarts the gate holds as evidence.
     /// A row whose evidence ended stays `Superseded` until its spacing has passed; the gate then drops the row.
+    /// The row that a dropped retry had replaced stays `Replaced`. It stands for no action any more, and nothing bounds
+    /// how many such rows stay.
     /// `forget` retains an abandoned row with the row's release affiliation unset ([`Admitted::of`]):
     /// it is no canary of its release installed again, and a replaced row whose retry it is stands for nothing
     /// ([`Gate::canary`]). So the accounting holds the unreleased and ended actions, every handoff as the receipt a

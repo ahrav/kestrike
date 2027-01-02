@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::super::fill;
 use super::super::super::owner_fixture::write_tokens;
-use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+use super::super::pace::{HOLD_EASY, HOLD_NEAR_FULL, HOLD_WRITES, Pace};
 use super::super::volume_tests::{ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting};
 use super::super::write::RunState;
 use super::*;
@@ -657,7 +657,8 @@ fn mixed(state: &mut u64) -> usize {
     (word ^ (word >> 31)) as usize
 }
 
-fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 2] {
+/// Returns how often the hold moved to one write, to two and to four while runs waited.
+fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 3] {
     const UPLOADS: usize = 32;
     let mut state = seed;
     let storage = broad_storage(96);
@@ -665,7 +666,7 @@ fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 2] {
     let (mut volume, control) = broad(&storage, &arena);
     volume.bound_open_writes(39);
     volume.pace = Pace::at(limit);
-    let (mut now, mut changes) = (0, [0; 2]);
+    let (mut now, mut changes) = (0, [0; 3]);
     let mut sets: Sets<'_> = Vec::new();
     let mut waiting: Vec<(usize, u32)> = Vec::new();
     let mut out = Vec::with_capacity(16);
@@ -703,10 +704,18 @@ fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 2] {
                 let allowance = mixed(&mut state) % 9;
                 now += limit.map_or(0, |_| mixed(&mut state) as u64 % 120_000);
                 let hold = volume.pace.hold();
+                // Larger uploads and another kind's writes pass the two edges that these pages do not.
+                match mixed(&mut state) % 8 {
+                    0 => (0..64).for_each(|_| volume.pace.took_segment(65_536)),
+                    1 => volume.pace.sent(600_000_000),
+                    _ => {}
+                }
                 volume.begin_write_turn(allowance as u32, now);
                 let before = states(&volume);
                 if !before.is_empty() && volume.pace.hold() != hold {
-                    changes[hold as usize - 1] += 1;
+                    let to = [HOLD_NEAR_FULL, HOLD_WRITES, HOLD_EASY];
+                    let to = to.iter().position(|&hold| hold == volume.pace.hold());
+                    changes[to.expect("one of the three holds")] += 1;
                 }
                 let hold = volume.pace.hold();
                 poll(&mut volume, &mut out);
@@ -795,17 +804,17 @@ fn arrivals(seed: u64, limit: Option<u64>) -> [usize; 2] {
 #[test]
 fn over_random_arrivals_each_byte_is_written_once_in_the_order_of_places_and_every_upload_ends() {
     for seed in 0..64 {
-        assert_eq!(arrivals(seed, None), [0; 2], "seed {seed}: one hold");
+        assert_eq!(arrivals(seed, None), [0; 3], "seed {seed}: one hold");
     }
 }
 
 #[test]
 fn over_random_arrivals_a_hold_that_the_rate_moves_both_ways_passes_no_run_over_and_every_upload_ends()
  {
-    let mut changes = [0; 2];
+    let mut changes = [0; 3];
     for seed in 0..64 {
-        let seen = arrivals(seed, Some(150_000));
-        changes = [changes[0] + seen[0], changes[1] + seen[1]];
+        let seen = arrivals(seed, Some(1_000_000_000));
+        changes = std::array::from_fn(|to| changes[to] + seen[to]);
     }
     assert!(
         changes.iter().all(|&count| count > 64),
@@ -953,6 +962,104 @@ fn a_payload_write_counts_in_the_rate_once_at_its_acceptance_as_a_run_and_as_its
         volume.begin_write_turn(8, Pace::WINDOW_US);
         assert_eq!(volume.pace.hold(), hold, "{counted} bytes a window");
         drain_broad(&mut volume, &control);
+    }
+}
+
+/// The two uploads that a run carries and the one above the join's bytes are three segments, and three filled parts stand beside them. Six parts of 65,536 bytes in a window are 1,572,864 bytes a second. That is one byte more than the easy edge of a limit of 1,072,407, and one less than that of 1,072,408.
+#[test]
+fn each_segment_counts_at_the_easy_edge_once_as_it_comes_in_a_run_and_as_its_own_command() {
+    for (limit, hold) in [(1_072_407, HOLD_WRITES), (1_072_408, HOLD_EASY)] {
+        let storage = storage_changed(1, |volume| {
+            volume.write_join = 2 * UNIT;
+            volume.slot_count = 16;
+        })
+        .expect("valid");
+        let arena = arena_with(4, 16);
+        let (mut volume, control) = broad(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &[1, 1, 4]);
+        control.clear_capture();
+        volume.pace = Pace::at(Some(limit));
+        volume.begin_write_turn(8, 0);
+        (0..3).for_each(|_| volume.pace.took_segment(65_536));
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 0), Ok(()));
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 1), Ok(()));
+        control.refuse_next(super::super::volume_tests::queue_full());
+        volume.flush_writes();
+        volume.flush_writes();
+        assert_eq!(offer_set(&mut volume, &arena, &sets, 2), Ok(()));
+        assert_eq!(
+            accepted_writes(&control).len(),
+            2,
+            "premise: one run of two uploads and one command above the join"
+        );
+        volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(volume.pace.hold(), hold, "an edge of {limit}");
+        drain_broad(&mut volume, &control);
+    }
+}
+
+/// A segment counts where a run takes it, so the close of a window counts one that still waits. Each page lacks 57,344 bytes of half its part and a filled part has 65,536 above it, so eight pages and seven filled parts are even.
+#[test]
+fn uploads_behind_a_window_of_pages_wait_behind_two_writes_and_behind_a_window_of_filled_parts_behind_four()
+ {
+    const PAGES: usize = 8;
+    for (filled, hold, sent, waiting) in [(7, HOLD_WRITES, 2, 1), (8, HOLD_EASY, 4, 1)] {
+        let storage = broad_storage(PAGES + 8);
+        let arena = arena_with(4, 24);
+        let (mut volume, control) = broad(&storage, &arena);
+        let sets = adjacent(&storage, &mut volume, &[1; PAGES + 5]);
+        volume.pace = Pace::at(Some(393_216_000));
+        volume.begin_write_turn(u32::MAX, 0);
+        (0..filled).for_each(|_| volume.pace.took_segment(65_536));
+        for index in 0..PAGES {
+            assert_eq!(offer_set(&mut volume, &arena, &sets, index), Ok(()));
+        }
+        assert_ne!(states(&volume), [], "premise: uploads still wait");
+        volume.begin_write_turn(u32::MAX, Pace::WINDOW_US);
+        assert_eq!(volume.pace.hold(), hold, "{filled} filled parts");
+        drain_broad(&mut volume, &control);
+        control.clear_capture();
+        for index in PAGES..PAGES + 5 {
+            assert_eq!(offer_set(&mut volume, &arena, &sets, index), Ok(()));
+            volume.flush_writes();
+        }
+        assert_eq!(
+            (accepted_writes(&control).len(), volume.open_runs.len()),
+            (sent, waiting),
+            "{filled} filled parts: five more, each with a flush behind it"
+        );
+        drain_broad(&mut volume, &control);
+        for index in 0..PAGES + 5 {
+            holds_its_bytes(&storage, &volume, &control, &sets, index);
+        }
+    }
+}
+
+/// The easy edge of 12,800 GiB is the work of one filled part and 137.4 reads in a window. The reads that the volume sent ahead of a turn count in the window that the turn finds open.
+#[test]
+fn the_reads_of_a_window_count_in_its_work_once_and_set_the_hold_to_two() {
+    for (reads, hold) in [(137, HOLD_EASY), (138, HOLD_WRITES)] {
+        let storage = broad_storage(8);
+        let arena = arena_with(4, 16);
+        let (mut volume, _control) = broad(&storage, &arena);
+        volume.report.reads_submitted = 1_000;
+        volume.pace = Pace::at(Some(393_216_000));
+        let window = |volume: &mut TestVolume<'_, '_>, closed: u64| {
+            volume.pace.took_segment(65_536);
+            volume.begin_write_turn(8, closed * Pace::WINDOW_US);
+        };
+        volume.begin_write_turn(8, 0);
+        window(&mut volume, 1);
+        assert_eq!(
+            volume.pace.hold(),
+            HOLD_EASY,
+            "the reads ahead of the window"
+        );
+        volume.report.reads_submitted += reads;
+        window(&mut volume, 2);
+        assert_eq!(volume.pace.hold(), hold, "{reads} reads");
+        window(&mut volume, 3);
+        assert_eq!(volume.pace.hold(), HOLD_EASY, "{reads} reads, once");
     }
 }
 

@@ -20,7 +20,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -32,6 +32,9 @@ use kestrike::storage::store::{
 
 /// The watermark file's name in the state directory.
 pub const WATERMARK: &str = "watermark";
+/// The entry that a run leaves behind a withdrawn store client. The unit refuses each start while it stands, and a
+/// person who has read the cause removes it.
+pub const WITHDRAWN: &str = "withdrawn";
 
 #[derive(Debug)]
 pub enum StateError {
@@ -245,7 +248,7 @@ impl LockedState {
         let displaced = format!("{WATERMARK}.displaced");
         let written = names
             .into_iter()
-            .chain([staging.as_str(), displaced.as_str()])
+            .chain([staging.as_str(), displaced.as_str(), WITHDRAWN])
             .chain(staged.iter().map(String::as_str));
         for name in written {
             let (held, entry) = (&self.state.handle, OsStr::new(name));
@@ -363,6 +366,20 @@ impl State {
     fn file_log(&self) -> Result<FileLog, StateError> {
         FileLog::in_dir(self.handle.as_fd(), WATERMARK).map_err(StateError::Io)
     }
+}
+
+/// `withdrawn` makes the entry [`WITHDRAWN`] with `alarm` as its one line. An entry that stands counts as made. The
+/// directory's sync goes ahead of a failed write's error, so an entry that a full disk leaves empty stands as well.
+/// The entry outlasts a power loss only behind that sync, which no case of this crate shows.
+pub(crate) fn withdrawn(directory: &HeldDirectory, alarm: &str) -> io::Result<()> {
+    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+    let written = match directory.entry(OsStr::new(WITHDRAWN), flags, 0o600) {
+        Ok(mut file) => writeln!(file, "{alarm}").and_then(|()| file.sync_all()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => return Err(error),
+    };
+    directory.sync()?;
+    written
 }
 
 /// The watermark log of a locked state directory: a `FileLog` that names the watermark through the directory's

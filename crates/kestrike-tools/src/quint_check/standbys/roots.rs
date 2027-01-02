@@ -244,6 +244,8 @@ pub static DEPOSED: Recipe = LazyLock::new(|| chain(&[
     &acts(&["endRead(1, 2)"]), &DESIGNATED, &acts(&["takeover(1)"]), &reserve(0, 1, 3), &designate(0, 1, 3),
     &acts(&["endWrite(1, 2)", "takeover(1)"]),
 ]));
+/// [`DEPOSED`] ahead of its last takeover: owner 2's attach ended, and the record names the enrolled standby 3.
+pub static ENDED_OWNER: Recipe = LazyLock::new(|| DEPOSED[..DEPOSED.len() - 1].to_vec());
 pub static STORM: Recipe = LazyLock::new(|| acts(&["learn(0, 1)", "learn(1, 1)"]));
 pub static STORM_TAKEOVER: Recipe = LazyLock::new(|| chain(&[&STORM, &acts(&["takeover(1)"])]));
 pub static STORM_FREED: Recipe = LazyLock::new(|| chain(&[&STORM_TAKEOVER, &release(0, 1)]));
@@ -408,4 +410,15 @@ pub fn root_cases() -> Result<Vec<Case>, Refusal> {
         cases.extend(projection_cases("standbys", name, root)?);
     }
     Ok(cases)
+}
+
+/// The cases of the root of the takeover fence's step, which the family holds behind those of [`root_cases`].
+///
+/// # Errors
+///
+/// The error of [`projection_cases`].
+pub fn fenced_cases() -> Result<Vec<Case>, Refusal> {
+    let witnesses = ["witnessOwnerFenced"];
+    let fenced = root(ENDED_OWNER.clone(), &witnesses, &[], None, None);
+    projection_cases("standbys", "fenced", &fenced)
 }

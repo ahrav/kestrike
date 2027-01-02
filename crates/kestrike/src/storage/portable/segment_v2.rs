@@ -74,7 +74,7 @@ pub(crate) trait Host {
     /// Reads the marker device's first bytes into `bytes`; the byte count, or `None` when the device is absent or the read fails.
     fn marker(&mut self, bytes: &mut [u8]) -> Option<usize>;
     fn clock(&mut self, clock: ClockId) -> Option<u64>;
-    /// A trusted snapshot requires every CPU to observe the writer's odd generation store before its body stores. On x86-64, `writer_stores_ordered` returns `true` when the segment file's status-change time matches the previous call's reading and differs from the `CLOCK_REALTIME_COARSE` sample.
+    /// A trusted snapshot requires every CPU to observe the writer's odd generation store before its body stores. On x86-64, `writer_stores_ordered` returns `true` when the segment file's status-change time matches the previous call's reading and lies behind the `CLOCK_REALTIME_COARSE` sample.
     fn writer_stores_ordered(&mut self) -> bool;
     fn writer(&self) -> ClockWriter;
     fn admits_none(&self) -> bool;
@@ -756,12 +756,12 @@ struct Recorded {
 pub(crate) struct Stamp(Option<u64>);
 
 impl Stamp {
-    /// `unchanged` returns `true` if `changed` equals the held time and differs from `coarse`. With both samples present, `changed` becomes the held time; if either is `None`, `unchanged` returns `false` and keeps the held time. The caller samples `coarse` from `CLOCK_REALTIME_COARSE`, then reads `changed`.
+    /// `unchanged` returns `true` if `changed` equals the held time and lies behind `coarse`. A time at or ahead of `coarse` can be given to a later change too, also where the clock was set back. With both samples present, `changed` becomes the held time; if either is `None`, `unchanged` returns `false` and keeps the held time. The caller samples `coarse` from `CLOCK_REALTIME_COARSE`, then reads `changed`.
     pub(crate) fn unchanged(&mut self, changed: Option<u64>, coarse: Option<u64>) -> bool {
         let (Some(changed), Some(coarse)) = (changed, coarse) else {
             return false;
         };
-        self.0.replace(changed) == Some(changed) && changed != coarse
+        self.0.replace(changed) == Some(changed) && changed < coarse
     }
 }
 

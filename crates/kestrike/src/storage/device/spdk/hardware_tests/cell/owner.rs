@@ -776,7 +776,7 @@ pub(crate) fn unstated(read: u128) -> serde_json::Value {
     serde_json::json!({"owner_line": "stated none", "volume": format!("{read:032x}")})
 }
 
-/// `opened_row` is the row of `record` with the member [`unstated`] builds where `tenure` took an owner line without an ID.
+/// `opened_row` is the row of `record` with the member [`unstated`] builds where `tenure` took an owner line without an ID. Behind a warm open its members `installed` and `omitted` are the entries the load installed and those its conversion left out, as the volume's recovery report counts them; behind any other open the row names neither.
 pub(crate) fn opened_row<D: crate::storage::Disk>(
     record: &OpenRecord,
     tenure: Option<&Tenure<'_, '_, D>>,
@@ -784,6 +784,11 @@ pub(crate) fn opened_row<D: crate::storage::Disk>(
     let mut row = record.row(warm_reads_peak(record, tenure));
     if let Some(read) = tenure.and_then(|tenure| tenure.unstated) {
         row["format_id"] = unstated(read);
+    }
+    if let Some(warm) = tenure.filter(|_| record.open == Opened::Warm) {
+        let loaded = warm.volume().recovery_report().warm;
+        row["installed"] = loaded.installed.into();
+        row["omitted"] = loaded.omitted.into();
     }
     row
 }

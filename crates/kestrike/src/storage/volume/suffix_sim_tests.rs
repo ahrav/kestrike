@@ -3371,11 +3371,11 @@ fn late_landing(lands: bool) -> LateLanding {
             let mut possible = PossiblyNamed::new((shard(), successor), layout(), named);
             let bounds = SuffixBounds {
                 limits: SUFFIX_LIMITS,
-                step: 4,
-                margin: 1,
+                step: 6,
+                margin: 5,
             };
             let target = Own::of(read.value());
-            let (read, opened) = open_loaded_under_refused_bounds(
+            let (read, opened) = open_loaded(
                 &mut host,
                 &mut possible,
                 (read, target),
@@ -8657,7 +8657,7 @@ fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_fo
  {
     use crate::bind::DeviceKind::Ebs;
     use crate::storage::device::{AttachShape, PoolKind};
-    const POLL_NS: u64 = 10_000;
+    const RETRY_NS: u64 = 1;
     let _kind = of_kind(Ebs);
     let storage = storage(1);
     let buffers = arena_with(4, 9);
@@ -8689,12 +8689,25 @@ fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_fo
         "premise: the block is sealed at its interval and finds no buffer"
     );
     drop(taken);
-    storage.platform.ticks(&[Some(aged + POLL_NS)]);
+    storage.platform.ticks(&[Some(aged + RETRY_NS - 1)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 0), vec![]),
+        "one nanosecond short of the kind's retry time the block waits beside a free buffer"
+    );
+    storage.platform.ticks(&[Some(aged + RETRY_NS)]);
+    tick(&mut dev.volume, &dev.control);
+    assert_eq!(
+        (log_ends(&storage), delta_units(&dev.control)),
+        ((1, 0), vec![DELTA]),
+        "the first tick {RETRY_NS} ns behind the try that found no buffer sends the block"
+    );
     settle(&storage, &mut dev.volume, &dev.control);
     assert_eq!(
         (log_ends(&storage), delta_units(&dev.control)),
         ((1, 1), vec![DELTA]),
-        "a writer that waits one flush interval between tries sends it 2 ms later"
+        "the block ends durable, sent once"
     );
 }
 
@@ -10318,6 +10331,38 @@ fn the_bytes_of_a_journal_command_on_hdd_count_in_the_rate_that_sets_the_hold() 
         );
         dev.volume.begin_write_turn(8, Pace::WINDOW_US);
         assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
+    }
+}
+
+#[test]
+fn a_journal_command_on_hdd_carries_its_sixteen_blocks_at_each_hold_of_the_payload_writes() {
+    use super::super::pace::{HOLD_EASY, HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    for (bytes, hold) in [
+        (0, HOLD_EASY),
+        (4_500_000, HOLD_WRITES),
+        (5_000_000, HOLD_NEAR_FULL),
+    ] {
+        let storage = storage(1);
+        let buffers = long_arena();
+        let mut dev = long_tenure(&storage, &buffers);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..LONG_BLOCKS {
+            sealed_removal(&storage, slot);
+        }
+        dev.volume.pace = Pace::at(Some(4 * 5_000_000));
+        dev.volume.begin_write_turn(8, 0);
+        dev.volume.pace.took_segment(65_536);
+        dev.volume.pace.sent(bytes);
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "premise");
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            quarters(DELTA),
+            "a hold of {hold}: one command of sixteen blocks"
+        );
     }
 }
 

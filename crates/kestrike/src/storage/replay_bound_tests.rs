@@ -189,14 +189,43 @@ fn replayed(kind: Kind, shards: usize, shape: Shape) -> (Replayed, usize) {
 
 type Image = (Layout, NamedCheckpoint, Vec<Suffix>, Vec<u8>);
 
+/// The second job stays live while `halved` measures the first job's peak.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum First {
+    Lists,
+    Rest,
+}
+
+/// For a two-job measurement, `measured` counts live bytes above the replay baseline once and adds each job's peak
+/// increase from the run in which that job ran first.
 fn measured(
-    (layout, ck, ancestry, bytes): &Image,
+    image: &Image,
     from: u64,
     limits: LoadLimits,
     shards: usize,
     failing: bool,
     what: &str,
 ) -> Replayed {
+    let run = |first| halved(image, (from, first), limits, shards, failing, what);
+    let ((lists, listed), (rest, settled)) = (run(First::Lists), run(First::Rest));
+    assert_eq!(lists.load, rest.load, "{what}");
+    let both = (listed.zip(settled)).map_or(0, |((ready, lists), (_, rest))| ready + lists + rest);
+    Replayed {
+        peak: lists.peak.max(rest.peak).max(both),
+        ..lists
+    }
+}
+
+/// `halved` runs one job at a time. For a two-job measurement, it also returns the live bytes above the replay
+/// baseline before the first job, and that job's peak increase.
+fn halved(
+    (layout, ck, ancestry, bytes): &Image,
+    (from, first): (u64, First),
+    limits: LoadLimits,
+    shards: usize,
+    failing: bool,
+    what: &str,
+) -> (Replayed, Option<(usize, usize)>) {
     let region = crate::storage::recovery::delta::blocks(layout);
     let delta = (layout.units - region) * IO_UNIT as u64;
     let blocks = ancestry
@@ -218,7 +247,7 @@ fn measured(
     let (mut slots, mut pending) = (Vec::with_capacity(32), Vec::with_capacity(depth));
     let (mut raw, mut failed, mut reads, mut rereads) = (0, false, 0, 0);
     let mut folding = true;
-    let (mut most, mut ahead) = (0, 0);
+    let (mut most, mut half) = (0, None);
     let live = live_bytes();
     crate::instrument::reset_peak();
     while slots.is_empty() {
@@ -247,24 +276,26 @@ fn measured(
             };
             assert!(job.job().is_none(), "a suffix read");
             while let Some(job) = reader.decode().work() {
-                let lists = match job {
-                    Work::Replay(_) => false,
-                    Work::Lists(_) => true,
+                let mut jobs = match job {
+                    Work::Replay(_) => [Some(job), None],
+                    Work::Lists(_) => [Some(job), reader.decode().work()],
                     other => panic!("{what}: {other:?} ahead of the slot"),
                 };
-                let before = peak_bytes();
-                crate::instrument::reset_peak();
-                let done = run(job);
-                folding &= matches!(done, Done::Folded(_) | Done::Lists(_));
-                // The rest job can run when the lists job reaches its peak, so `ahead` counts the difference between the
-                // lists job's peak and final values.
-                let peak = peak_bytes();
-                most = most.max(before.wrapping_sub(live));
-                most = most.max(peak.wrapping_sub(live) + ahead);
-                if lists {
-                    ahead = peak.wrapping_sub(live_bytes());
+                let halves = jobs[1].is_some();
+                if halves && first == First::Rest {
+                    jobs.reverse();
                 }
-                reader.decode().landed(done);
+                for job in jobs.into_iter().flatten() {
+                    most = most.max(peak_bytes().wrapping_sub(live));
+                    let ready = live_bytes();
+                    crate::instrument::reset_peak();
+                    let done = run(job);
+                    if halves && half.is_none() {
+                        half = Some((ready.wrapping_sub(live), peak_bytes().wrapping_sub(ready)));
+                    }
+                    folding &= matches!(done, Done::Folded(_) | Done::Lists(_));
+                    reader.decode().landed(done);
+                }
             }
         }
     }
@@ -293,7 +324,7 @@ fn measured(
     assert_eq!((slot.verdict, slot.damage), (Ok(()), None), "{what}");
     let entries = slot.shards.iter().flatten().map(Chunk::len).sum();
     let load = (entries, slot.suffix.missed, slot.suffix.installable());
-    Replayed {
+    let read = Replayed {
         blocks,
         peak,
         charge: replayed_bytes(blocks, 1, &limits),
@@ -301,7 +332,8 @@ fn measured(
         reads,
         rereads,
         load,
-    }
+    };
+    (read, half)
 }
 
 fn within(read: &Replayed, per_block: usize) -> bool {

@@ -1316,9 +1316,10 @@ fn a_poisoned_shard_gate_does_not_hold_more_work_forever() {
     assert_eq!(storage.maintain_totals().evicted, 0);
 }
 
-/// Headroom reaches a healthy shard's members when a poisoned shard of two
-/// holds the two oldest: a caller funding while `more_work` is set evicts
-/// one of them before `more_work` clears.
+/// Headroom reaches a healthy shard's one member behind eleven members of a poisoned shard: a caller funding while
+/// `more_work` is set evicts it before `more_work` clears. Three newer members of the poisoned shard stand behind it,
+/// since headroom takes none of the newest. The storage draws its hash keys, so a key's shard is known only from its
+/// route.
 #[test]
 fn a_poisoned_shard_leaves_more_work_while_a_healthy_shard_can_evict() {
     let storage = storage_sharded(
@@ -1327,26 +1328,21 @@ fn a_poisoned_shard_leaves_more_work_while_a_healthy_shard_can_evict() {
         storage_config(SLOTS).body_cap,
         2,
     );
-    let poisoned = |n: u8| storage.route(&key(n)).unwrap().shard() == ShardIndex(0);
-    let oldest: Vec<u8> = (1..=u8::MAX).filter(|&n| poisoned(n)).take(2).collect();
-    for &n in &oldest {
-        publish_big(&storage, n);
-    }
-    // The storage draws its hash keys, so a key's shard is known only from its route. The fill opens with
-    // a key that routes to the healthy shard, chosen as the two oldest are, and goes on in key order.
-    let first = (1..=u8::MAX).find(|&n| !poisoned(n)).unwrap();
-    let mut fill = std::iter::once(first).chain((1..=u8::MAX).filter(|&n| n != first));
-    let mut healthy = 0;
-    while storage.pool_report().unwrap().ledger.unwrap().raw.free != RESERVE {
-        let next = fill.next().unwrap();
-        if !oldest.contains(&next) {
-            publish_big(&storage, next);
-            healthy += usize::from(!poisoned(next));
+    let poisoned = |n: &u8| storage.route(&key(*n)).unwrap().shard() == ShardIndex(0);
+    let mut fill = (1..=u8::MAX).filter(poisoned);
+    let healthy = (1..=u8::MAX).find(|n| !poisoned(n)).unwrap();
+    let mut publish = |count: usize| {
+        for n in fill.by_ref().take(count) {
+            publish_big(&storage, n);
         }
-    }
-    assert!(
-        healthy > 0,
-        "the fill placed no member in the healthy shard"
+    };
+    publish(11);
+    publish_big(&storage, healthy);
+    publish(3);
+    assert_eq!(
+        storage.pool_report().unwrap().ledger.unwrap().raw.free,
+        RESERVE,
+        "premise: fifteen members fill the volume"
     );
     super::attempt_tests::gate(&storage)
         .try_lock()
@@ -1357,8 +1353,9 @@ fn a_poisoned_shard_leaves_more_work_while_a_healthy_shard_can_evict() {
         calls += 1;
         assert!(calls < 50, "more_work never cleared");
     }
-    assert!(
-        storage.maintain_totals().evicted >= 1,
+    assert_eq!(
+        storage.maintain_totals().evicted,
+        1,
         "maintenance reported no work while a healthy shard's member could evict"
     );
 }

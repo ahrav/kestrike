@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-displaced-owner-late-write-model-admits-two-bad-ends",
+  "kind": "contract-change",
+  "changed": "The invariant of displaced-owner-late-write-model says that its payload cases admit two bad ends of the former owner's writes, where they admitted one. Their searches hold 130,133 and 622,549 distinct states, where they held 62,600 and 250,981.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record promises what it promised over more histories: a fill whose error gave its unit back leaves that unit for the next fill, which can end in an error as well. No premise is added, and no rule of the model is weaker."
+  }
+}

@@ -574,3 +574,176 @@ fn a_path_that_holds_an_assertion_adds_no_assertion_when_it_becomes_a_link() {
         .filter(|(_, text)| holds(text));
     assert_eq!((removed.count(), added.count()), (1, 0));
 }
+
+/// A `fn` inside an attribute's token tree declares no test. Each text gives its one test the new ignore
+/// that stands ahead of that attribute: a scan that took the inner `fn` for a header would give the ignore
+/// to a name that the base does not hold, and report it as a new test's.
+#[test]
+fn an_ignore_ahead_of_an_attribute_that_holds_a_fn_belongs_to_the_test_behind_it() {
+    use super::declarations::{declarations, functions};
+    let ignore = concat!("#[", "ignore = \"slow\"]");
+    for payload in [
+        "#[cfg_attr(any(), template(fn ghost))]",
+        "#[cfg_attr(any(), template([fn ghost() {}], fn other))]",
+        "# [ cfg_attr(any(), template(fn ghost)) ]",
+        "#[template { fn ghost() { [0; 1] } }]",
+    ] {
+        let text = format!(
+            "mod held {{\n{ignore}\n{payload}\n#[test]\nfn real() {{}}\n}}\nfn next() {{}}\n"
+        );
+        let found = declarations(&text);
+        let read: Vec<_> = found
+            .iter()
+            .map(|(name, each)| (name.as_str(), each.iter().map(Vec::len).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(
+            read,
+            [("held::real", vec![1]), ("next", vec![0])],
+            "{payload}"
+        );
+        let read: Vec<_> = functions(&text)
+            .into_iter()
+            .map(|function| (function.name, function.test))
+            .collect();
+        assert_eq!(
+            read,
+            [("held::real".to_owned(), true), ("next".to_owned(), false)],
+            "{payload}"
+        );
+    }
+}
+
+/// What an attribute's brackets hold stays there, and an ignore counts for the test that it marks: one in a
+/// token tree of the attribute marks none, one in a `cfg_attr` list marks the fn behind it, and brackets that
+/// follow a `#` and a literal are no attribute, so the tests in them are read.
+#[test]
+fn an_ignore_counts_where_its_own_attribute_marks_a_test() {
+    use super::declarations::declarations;
+    let ignore = concat!("#[", "ignore = \"slow\"]");
+    let arm = "ignore = \"slow\"";
+    for (text, want) in [
+        (
+            format!("#[cfg_attr(any(), template({ignore} fn ghost))]\n#[test]\nfn real() {{}}\n"),
+            ("real", 0),
+        ),
+        (
+            format!("#[template {{ {ignore} fn ghost() {{}} }}]\n#[test]\nfn real() {{}}\n"),
+            ("real", 0),
+        ),
+        (
+            format!(
+                "#[cfg_attr(any(), template({ignore} fn ghost), {arm})]\n#[test]\nfn real() {{}}\n"
+            ),
+            ("real", 1),
+        ),
+        (
+            format!("#[cfg_attr(miri, cfg_attr(unix, {arm}))]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            format!("#[cfg_attr(miri, doc = concat!([1], [2]), {arm})]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            "#[cfg_attr(miri, doc(rows = [1, ignore, 2]))]\n#[test]\nfn real() {}\n".to_owned(),
+            ("real", 0),
+        ),
+        (
+            "#[cfg_attr(ignore, doc(hidden))]\n#[test]\nfn real() {}\n".to_owned(),
+            ("real", 0),
+        ),
+        (
+            "#[cfg_attr(any(miri, ignore), doc(hidden))]\n#[test]\nfn real() {}\n".to_owned(),
+            ("real", 0),
+        ),
+        (
+            "#[cfg_attr(ignore, cfg_attr(any(unix, ignore), ignore))]\n#[test]\nfn real() {}\n"
+                .to_owned(),
+            ("real", 1),
+        ),
+        (
+            format!("# /* slow */ [{arm}]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            format!("#[r#{arm}]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            format!("#[r#cfg_attr(miri, r#{arm})]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            format!(
+                "#[cfg_attr(test, cfg_attr(unix, {arm}), cfg_attr(windows, ignore))]\n#[test]\nfn real() {{}}\n"
+            ),
+            ("real", 2),
+        ),
+        (
+            concat!("#[", "ignore::x]\n#[test]\nfn real() {}\n").to_owned(),
+            ("real", 0),
+        ),
+        (
+            format!("#[cfg_attr(any(), {arm}, ignore\u{301})]\n#[test]\nfn real() {{}}\n"),
+            ("real", 1),
+        ),
+        (
+            "held!($ignore:meta => #[$ignore] #[test] fn real() {});\n".to_owned(),
+            ("real", 0),
+        ),
+        (
+            format!("held!(# \"said\" [ #[test] {ignore} fn real() {{}} ]);\n"),
+            ("real", 1),
+        ),
+        (
+            format!("held!(# /* said */ [ {ignore} fn ghost() {{}} ] #[test] fn real() {{}});\n"),
+            ("real", 0),
+        ),
+    ] {
+        let found = declarations(&text);
+        let read: Vec<_> = (found.iter())
+            .map(|(name, each)| (name.as_str(), each.iter().map(Vec::len).sum::<usize>()))
+            .collect();
+        assert_eq!(read, [want], "{text}");
+    }
+}
+
+/// The text that stands for an ignore holds its own arm and each predicate on the way to it. A change of an arm beside
+/// it, with brackets in an argument or not, leaves it as it was, and a change of its reason or a predicate does not.
+#[test]
+fn an_ignore_is_written_with_its_predicates_and_without_the_arms_beside_it() {
+    use super::declarations::declarations;
+    let written = |attribute: &str| {
+        let found = declarations(&format!("{attribute}\n#[test]\nfn real() {{}}\n"));
+        found[0].1.concat()
+    };
+    let arm = concat!("ignore", " = \"slow, [1]\"");
+    let plain = format!("#[{arm}]");
+    assert_eq!(written(&plain), std::slice::from_ref(&plain));
+    assert_eq!(written(&format!("#[\n    {arm}\n]")), [plain]);
+    let under = format!("#[cfg_attr(any(miri, x = \"y\"), {arm})]");
+    for beside in ["", "doc = concat!([1], [2]), ", "doc = concat!([1], [3]), "] {
+        let one = format!("#[cfg_attr(any(miri, x = \"y\"), {beside}{arm}, doc(hidden),)]");
+        assert_eq!(written(&one), std::slice::from_ref(&under), "{one}");
+    }
+    let nested = format!("#[cfg_attr(miri, doc(a), cfg_attr(unix, doc(b), {arm}))]");
+    assert_eq!(
+        written(&nested),
+        [format!("#[cfg_attr(miri, cfg_attr(unix, {arm}))]")]
+    );
+    let raw = format!("#[r#cfg_attr(miri, r#{arm})]");
+    assert_eq!(written(&raw), [format!("#[cfg_attr(miri, {arm})]")]);
+    let (unix, windows) = (
+        format!("cfg_attr(unix, {arm})"),
+        "cfg_attr(windows, ignore)",
+    );
+    let each = [
+        format!("#[cfg_attr(a, {unix})]"),
+        format!("#[cfg_attr(a, {windows})]"),
+    ];
+    assert_eq!(written(&format!("#[cfg_attr(a, {unix}, {windows})]")), each);
+    let turned = written(&format!("#[cfg_attr(a, {windows}, {unix})]"));
+    assert_eq!(turned, [each[1].clone(), each[0].clone()]);
+    let said = format!("#[cfg_attr(/* as said */ miri, {arm} // and here\n)]");
+    assert_eq!(written(&said), [format!("#[cfg_attr(miri, {arm})]")]);
+}

@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 438] = [
+static CITED: [(&str, &str, &str); 443] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -1552,6 +1552,11 @@ static CITED: [(&str, &str, &str); 438] = [
         "violation TransferNamesOwnCheckpoint",
     ),
     (
+        "suffix-handoff-cut-model",
+        "suffix-mutant-standing-leaves-unanswered-publish",
+        "violation TransferNamesOwnCheckpoint",
+    ),
+    (
         "suffix-transfer-keeps-record-model",
         "suffix-mutant-transfer-moves-cut",
         "violation HandoffCutIsExact",
@@ -1587,6 +1592,11 @@ static CITED: [(&str, &str, &str); 438] = [
         "violation TransferKeepsRecord",
     ),
     (
+        "suffix-transfer-keeps-record-model",
+        "suffix-mutant-unanswered-publish-lands-behind-the-stop",
+        "violation TransferKeepsRecord",
+    ),
+    (
         "suffix-drain-loss-accounts-damage-model",
         "suffix-mutant-drain-loss-drop-without-damage",
         "violation DrainLossAccountsDamage",
@@ -1619,6 +1629,11 @@ static CITED: [(&str, &str, &str); 438] = [
     (
         "suffix-closed-admission-model",
         "suffix-closed-mutant-capture-starts-behind-the-drain",
+        "violation DrainedEntryRetained",
+    ),
+    (
+        "suffix-closed-admission-model",
+        "suffix-closed-mutant-installation-leaves-the-drained-entry-out",
         "violation DrainedEntryRetained",
     ),
     (
@@ -1725,6 +1740,11 @@ static CITED: [(&str, &str, &str); 438] = [
         "suffix-ring-model",
         "suffix-mutant-room-over-a-pending-block",
         "violation HistoryNotReused",
+    ),
+    (
+        "suffix-ring-model",
+        "suffix-mutant-publish-leaves-the-certified-end",
+        "violation StoredRangeOrdered",
     ),
     (
         "suffix-stale-attempt-reused-unit-model",
@@ -2745,6 +2765,11 @@ static CITED: [(&str, &str, &str); 438] = [
         "suffix-stale-attempt-reused-unit-model",
         "suffix-attempt-mutant-publish-asks-the-other-member",
         "violation PublishedBehindItsRun",
+    ),
+    (
+        "suffix-dependency-safe-replay-model",
+        "suffix-mutant-handoff-serves-less-than-its-replay",
+        "violation LoadServesItsReplay",
     ),
     (
         "shared-page-answered-ahead-of-its-write-model",

@@ -196,7 +196,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// no checkpoint, a capture start that found the volume replacing a lost unit, holding its fills for a
     /// Publish, or taking fills while the units its load left out stay held until one settles, and that start's
     /// reading of the log ahead where it found a publication due and the set held a
-    /// spare slot, and which only a settled Publish clears. Otherwise it reads the publication bit of the last
+    /// spare slot, and which only a settled Publish clears. It reads false while a pass carries that publication
+    /// ([`Capture::carries`](super::capture::Capture::carries)), so a healthy pass of any length raises no row.
+    /// Otherwise it reads the publication bit of the last
     /// suffix step's signal, and unavailable when that step sampled none or none ran. A settled Publish clears the
     /// flag and, where a step sampled a signal, that signal's bit, so the entry then reads no publication owed until
     /// a later step samples the signal again. Where no step sampled one, as behind a cold tenure's first Publish,
@@ -205,8 +207,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// one (REPORTS-CONFER-NO-AUTHORITY).
     fn publication_due(&self) -> Option<bool> {
         let owed = (self.capture.as_ref()).is_some_and(|capture| capture.publish_due);
+        let carried = (self.capture.as_ref()).is_some_and(|capture| capture.carries());
         match owed {
-            true => Some(true),
+            true => Some(!carried),
             false => self.due.map(|due| due.publication),
         }
     }
@@ -327,6 +330,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         if let Some(linking) = self.linking.as_mut() {
             let (owed, proven) = owner.owed_commands();
             linking.unanswered.turn(owed, proven, now);
+        }
+        if let Some(capture) = self.capture.as_mut() {
+            capture.room_out = owner.storage().room_out();
         }
         let observed = self.observed();
         let authority = owner.authority_report();

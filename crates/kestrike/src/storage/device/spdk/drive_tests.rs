@@ -2135,6 +2135,33 @@ fn a_driver_refuses_a_submit_behind_its_sibling_s_loss_with_no_pick_between() {
     }
 }
 
+/// A read waits in the driver for the turn's ring, and a write stands in its pair's queue unrung.
+#[test]
+fn a_ring_behind_a_sibling_s_loss_with_no_pick_between_sends_nothing() {
+    for (write, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+        let told = format!("write {write}, lost {lost}");
+        let mut drive = lender(&format!("loss-ahead-of-a-ring-{write}-{lost}"));
+        let (mut seeing, mut sibling) = (owner(&mut drive, 0), owner(&mut drive, 1));
+        assert_eq!(sibling.submit(write, 0, 0), Ok(()), "{told}");
+        if lost {
+            SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(-libc::ENXIO));
+            assert_eq!(seeing.submit(true, 0, 0), Err(RefusalReason::DeviceGone));
+        }
+        let from = calls().len();
+        assert_eq!(sibling.disk.ring(), u32::from(!lost), "{told}");
+        assert_eq!(
+            calls().len() > from,
+            !lost,
+            "{told}: {:?}",
+            &calls()[from..]
+        );
+        let event = lost.then_some(ControllerEvent::Reset);
+        assert_eq!(sibling.disk.controller_event(), event, "{told}");
+        let turned = if lost { Turn::Closing } else { Turn::Lending };
+        assert_eq!(drive.turn(0), turned, "{told}");
+    }
+}
+
 /// A drive of two ranges whose holder read the scripted medium that `seed` left, which the script models.
 fn read_drive(case: &str, seed: impl FnOnce()) -> Lender {
     let (disk, entry) = held(case, 4);
@@ -2683,10 +2710,7 @@ fn written_byte(range: u8, unit: u64) -> u8 {
 
 fn local_drive(case: &str) -> Lender {
     let drive = lender_of(case, ENTRIES, TABLE);
-    SCRIPT.with_borrow_mut(|script| {
-        script.medium = true;
-        script.entries = Some(ENTRIES);
-    });
+    SCRIPT.with_borrow_mut(|script| script.medium = true);
     assert_eq!(
         (drive.limits.commands, drive.limits.depth, drive.per),
         (96, 96, 2),
@@ -3174,7 +3198,6 @@ fn two_owners_of_a_drive_take_first_pairs_of_two_parities_below_the_count_and_a_
         DeviceKind::Nvme,
     ));
     let mut drive = lender_of("parity", 1024, 192);
-    SCRIPT.with_borrow_mut(|script| script.entries = Some(1024));
     let mut owners = [owner(&mut drive, 0), owner(&mut drive, 1)];
     let read = |owner: &mut Owner, token: u64| {
         assert_eq!(owner.submit(false, token, 2 * token), Ok(()));
@@ -3239,7 +3262,6 @@ fn an_owner_of_a_shared_drive_keeps_what_belongs_together_on_one_pair_past_the_c
         DeviceKind::Nvme,
     ));
     let mut drive = lender_of("shared-table", 1024, 192);
-    SCRIPT.with_borrow_mut(|script| script.entries = Some(1024));
     let mut owner = owner(&mut drive, 0);
     let mut token = 0;
     let mut send = |write, unit, lane| {

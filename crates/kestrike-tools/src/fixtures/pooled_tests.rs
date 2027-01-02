@@ -1762,22 +1762,43 @@ fn cut(
 /// The child of a job's start blocks ahead of its search, and the writer records a signal
 /// while it blocks. `launched` ends the child through its process descriptor, reaps it and
 /// returns the signal as the cause, while the hook still blocks.
+///
+/// The start returns once each copy of its status pipe's write end is closed. A child that another thread of this
+/// process forks inside the start takes a copy and keeps it until it ends or runs its program, so the case runs in a
+/// process of its own.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_recorded_while_a_start_blocks_ends_the_starts_child() {
     use super::super::quint::Cause;
 
+    if signalled_role(
+        "a_signal_recorded_while_a_start_blocks_ends_the_starts_child",
+        "KESTRIKE_POOL_SIGNALLED_START",
+    )
+    .is_none()
+    {
+        return;
+    }
     let stalled = stalled(Duration::from_secs(60), Some(libc::SIGTERM));
     cut(stalled, Cause::Signal(libc::SIGTERM));
 }
 
 /// The child of a job's start blocks ahead of its search past the job's limit. `launched` ends
-/// the child at that bound, reaps it and returns the bound as the cause.
+/// the child at that bound, reaps it and returns the bound as the cause. The case runs in a process of its own, as
+/// the one above.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_start_that_blocks_past_the_limit_ends_the_starts_child() {
     use super::super::quint::Cause;
 
+    if signalled_role(
+        "a_start_that_blocks_past_the_limit_ends_the_starts_child",
+        "KESTRIKE_POOL_LIMITED_START",
+    )
+    .is_none()
+    {
+        return;
+    }
     let limit = Duration::from_millis(500);
     let stalled = stalled(limit, None);
     assert!(stalled.1 >= limit, "{:?}", stalled.1);

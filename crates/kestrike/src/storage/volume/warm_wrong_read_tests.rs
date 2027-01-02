@@ -112,6 +112,13 @@ fn attach_cold(medium: &Media, label: Labeled, plan: &Plan) -> End {
     end
 }
 
+/// What happens beside an attach once it submitted more reads than the number says.
+type Beside = (usize, Box<dyn FnOnce()>);
+
+thread_local! {
+    static BESIDE: std::cell::RefCell<Option<Beside>> = const { std::cell::RefCell::new(None) };
+}
+
 fn run<'s>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut TestVolume<'s, '_>,
@@ -139,6 +146,10 @@ fn run<'s>(
             }
         }
         seen = reads.len();
+        let due = BESIDE.with_borrow_mut(|beside| beside.take_if(|(behind, _)| seen > *behind));
+        if let Some((_, happens)) = due {
+            happens();
+        }
         super::super::tests::tick(volume, control);
     }
     let outcome = volume.metadata_outcome();
@@ -626,6 +637,42 @@ fn nth_read_at(end: &End, at: u64, nth: usize) -> usize {
         .expect("premise: the read stands in the attach")
 }
 
+/// Slot A or B holds a root above every session the record names, and the start's first read of one of the two slots
+/// returns wrong bytes with success: changed ones, or those of the block above. The start reads that slot a second
+/// time, holds as over an unread device and writes nothing. The next start reads both slots right and holds as behind a
+/// record that went back.
+#[test]
+fn one_wrong_read_beside_a_higher_root_holds_the_start_and_leaves_the_root_for_the_next() {
+    let (store, _, named, layout, _, _) = checkpointed(3);
+    let clean = store.borrow().clone();
+    let own = Labeled::Committed(own_format(&store, named, layout));
+    for (label, high) in [Labeled::Shared, own]
+        .into_iter()
+        .flat_map(|label| [(label, Slot::A), (label, Slot::B)])
+    {
+        *store.borrow_mut() = clean.clone();
+        super::floor_tests::place(&store, high, (1 << 32) + 1_000);
+        for (at, slot) in [(0, Slot::A), (1, Slot::B)] {
+            for kind in [Kind::Changed, Kind::Above] {
+                let case = format!("{label:?}, {high:?} the higher, {kind:?} at {slot:?}");
+                let wrong = attach(&store, label, (named, layout), &[(at, kind)]);
+                assert_eq!(wrong.planted.len(), 1, "{case}: premise");
+                assert_eq!(
+                    (wrong.outcome, wrong.resident, wrong.writes, wrong.unchanged),
+                    (MetadataOutcome::SlotUnreadable { slot }, 0, 0, true),
+                    "{case}"
+                );
+                let after = attach(&store, label, (named, layout), &[]);
+                assert_eq!(
+                    (after.outcome, after.writes, after.unchanged),
+                    (MetadataOutcome::RecordBehind, 0, true),
+                    "{case}: the next start"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn one_changed_read_of_another_root_position_ends_a_warm_attach_slot_unreadable_where_the_clean_one_reads_format_mismatch()
  {
@@ -862,7 +909,11 @@ fn one_changed_read_of_slot_a_withholds_the_drop_of_a_refused_load_under_the_sha
     );
     assert_eq!(
         (wrong.outcome, wrong.verdict, wrong.cold_root),
-        (clean.outcome, clean.verdict, false),
+        (
+            MetadataOutcome::SlotUnreadable { slot: Slot::A },
+            Verdict::Hold(Held::Outcome),
+            false
+        ),
         "one read that reports success over changed bytes leaves the refusal held: {wrong:?}"
     );
     assert_eq!(
@@ -885,15 +936,44 @@ fn one_changed_read_of_slot_a_withholds_the_drop_of_a_refused_load_under_the_sha
     let beside = attach_behind(&lost, label, source(), &[]);
     assert_eq!(
         (beside.verdict, root_reads(&beside)),
-        (Verdict::Drop, vec![0, 4096, 0, 4096, 0]),
-        "a refused load beside a lost root drops behind a second read of each slot and the confirming read: {beside:?}"
+        (Verdict::Drop, vec![0, 4096, 0, 0, 4096, 0]),
+        "a refused load beside a lost root reads the pair again ahead of its drop: {beside:?}"
     );
     let opened = attach(&lost, label, (named, layout), &[]);
     assert_eq!(
         (opened.outcome, root_reads(&opened)),
-        (MetadataOutcome::Open, vec![0, 4096]),
-        "a load that opens beside a lost root reads each slot once"
+        (MetadataOutcome::Open, vec![0, 4096, 0]),
+        "a load that opens beside a lost root reads that slot twice"
     );
+}
+
+/// Slot A is blank at both of the gate's reads, slot B holds a lower root and the certified suffix is damaged, so the
+/// load is refused and its checkpoint would drop. A root that the former owner sent lands in slot A behind the second
+/// read, under a session past this start's: no fence waits for that write. The refusal reads the pair again and holds
+/// the checkpoint. Where the write does not land it drops.
+#[test]
+fn a_former_owner_s_root_that_lands_behind_the_gate_holds_the_checkpoint_of_a_refused_load() {
+    use crate::host::fallback::Held;
+    let (store, _, named, layout, capturing, _) = checkpointed(3);
+    let (torn, damaged) = damaged_behind(&store, &layout, capturing);
+    torn.borrow_mut()[..IO_UNIT].fill(0);
+    for (lands, verdict) in [(false, Verdict::Drop), (true, Verdict::Hold(Held::Root))] {
+        let medium = copy_of(&torn);
+        if lands {
+            let medium = medium.clone();
+            let root = move || super::floor_tests::place(&medium, Slot::A, (1 << 32) + 84);
+            BESIDE.set(Some((3, Box::new(root))));
+        }
+        let source = (named, layout, vec![damaged]);
+        let end = attach_behind(&medium, Labeled::Shared, source, &[]);
+        assert!(BESIDE.take().is_none(), "premise: the write landed");
+        assert_eq!(root_reads(&end)[..3], [0, 4096, 0], "{lands}: the gate");
+        assert_eq!(
+            (end.verdict, end.cold_root, end.writes, end.unchanged),
+            (verdict, !lands, 0, !lands),
+            "the former owner's root lands: {lands}"
+        );
+    }
 }
 
 #[test]

@@ -1855,6 +1855,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     && let Some(capture) = self.capture.as_mut()
                 {
                     capture.publish_due = true;
+                    capture.presses = true;
                 }
             }
             Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {
@@ -1864,6 +1865,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 (self.open, self.read, self.open_again) = (Open::Opened, None, true);
                 if let Some(capture) = self.capture.as_mut() {
                     capture.publish_due = true;
+                    capture.presses = true;
                 }
             }
             // A stopped open halts capture under every capture policy.
@@ -2278,6 +2280,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     fn publication_settled(&mut self) {
         if let Some(capture) = self.capture.as_mut() {
             (capture.publish_due, capture.waits_ceiling) = (false, false);
+            capture.presses = false;
         }
         if let Some(due) = self.due.as_mut() {
             due.publication = false;

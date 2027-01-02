@@ -267,6 +267,117 @@ fn a_run_waiter_past_its_deadline_leaves_the_count() {
     judge_the_next_waiter(Exit::Deadline, &seen);
 }
 
+/// A failed write whose place the hold set does not take stops the pool's fills for the tenure, and no free run that
+/// forms later helps a waiter. Each waiter ends within two polls of the stop, far ahead of its deadline, and is counted
+/// under failed writes and not under payload pressure.
+#[test]
+fn a_run_waiter_ends_at_once_where_a_failed_write_stops_the_pool_s_fills() {
+    for fill in [Fill::Extent, Fill::Sequence] {
+        run_wait_scene(fragmentable_storage(), one_waiter(), |mut scene| {
+            let pins = pin_holes(scene.storage, 8);
+            let at = request(1, 1);
+            let serial = scene.begin(1, at, 10);
+            let prepare = scene.frame(1, Kind::PutPrepare, at, 10, waiting(fill, serial));
+            scene.inject(1, &prepare);
+            scene.polls(3);
+            assert_eq!(waits(&scene), (1, 3, 0, 0), "{fill:?}: premise: it waits");
+            assert!(scene.replies(1).is_empty(), "{fill:?}: premise: no reply");
+            crate::storage::owner_fixture::stop_fills(scene.storage, true);
+            scene.polls(2);
+            let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+            assert_eq!(errors, [Status::StoragePressure], "{fill:?}");
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    report.run_waiters,
+                    scene.owner.waiting_placements(),
+                    escrow(&scene),
+                    report.reserve_refused_writes_failed,
+                    report.reserve_refused_payload
+                ),
+                (0, 0, 0, 1, 0),
+                "{fill:?}: {report:?}"
+            );
+            crate::storage::owner_fixture::stop_fills(scene.storage, false);
+            drop(pins);
+        });
+    }
+}
+
+/// An owner that goes by the marks gives a maintenance call its least while the volume is under no need. An upload that
+/// waits for a run is a need of its own: each call then takes the owner's most, and its least again behind the upload's
+/// end. The calls are read one by one, from the first turn in which the upload waits.
+#[test]
+fn a_run_waiter_gives_each_maintenance_call_the_owner_s_most_until_it_ends() {
+    let storage = fragmentable_storage();
+    let least = storage.maintain_minimum();
+    let config = OwnerConfig {
+        maintain_by_marks: true,
+        maintain_work: 4 * least,
+        ..one_waiter()
+    };
+    run_wait_scene(storage, config, |mut scene| {
+        let pins = pin_holes(scene.storage, 8);
+        let funded = |scene: &mut Scene<'_, '_>| {
+            let called = scene.owner.report().maintained;
+            for _ in 0..64 {
+                scene.polls(1);
+                if scene.owner.report().maintained > called + 1 {
+                    return scene.owner.maintain_funded().0;
+                }
+            }
+            panic!("premise: the owner calls the maintenance");
+        };
+        // Each call of `turns` polls in which the upload waited, or did not wait, both ahead and behind.
+        let each = |scene: &mut Scene<'_, '_>, turns: u32, waiting: usize| {
+            let mut steps = Vec::new();
+            for _ in 0..turns {
+                let ahead = (
+                    scene.owner.put_report().run_waiters,
+                    scene.owner.report().maintained,
+                );
+                scene.polls(1);
+                let (waits, called) = (
+                    scene.owner.put_report().run_waiters,
+                    scene.owner.report().maintained,
+                );
+                if called > ahead.1 && [ahead.0, waits].map(|waits| waits as usize) == [waiting; 2]
+                {
+                    steps.push(scene.owner.maintain_funded().0);
+                }
+            }
+            steps
+        };
+        assert_eq!(
+            funded(&mut scene),
+            least,
+            "premise: the volume is under no need"
+        );
+        let at = request(1, 1);
+        let serial = scene.begin(1, at, 10);
+        let prepare = scene.frame(1, Kind::PutPrepare, at, 10, waiting(Fill::Extent, serial));
+        scene.inject(1, &prepare);
+        scene.polls(1);
+        assert_eq!(scene.owner.put_report().run_waiters, 1, "premise: it waits");
+        let steps = each(&mut scene, 64, 1);
+        assert!(steps.len() > 1, "premise: the owner calls the maintenance");
+        let most = vec![4 * least; steps.len()];
+        assert_eq!(steps, most, "each call while the upload waits");
+        let frame = scene.frame(1, Kind::PutCancel, at, 10, cancel(serial));
+        scene.inject(1, &frame);
+        scene.polls(2);
+        assert_eq!(scene.owner.put_report().run_waiters, 0, "premise: it ended");
+        let steps = each(&mut scene, 64, 0);
+        assert!(steps.len() > 1, "premise: the owner calls the maintenance");
+        assert_eq!(
+            steps,
+            vec![least; steps.len()],
+            "each call behind the upload's end"
+        );
+        drop(pins);
+    });
+}
+
 /// After a cancelled waiter the next PUT that begins to wait is admitted at the cap of one; the scene runs without the audit, so the verdict is the second PUT's own fate.
 #[test]
 fn the_next_waiter_is_admitted_at_the_cap_after_a_cancelled_waiter() {

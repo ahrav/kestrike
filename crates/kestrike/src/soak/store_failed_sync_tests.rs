@@ -681,6 +681,7 @@ fn a_store_renews_a_record_on_its_first_read_and_writes_a_slot_back_behind_each_
 
 /// SETTLED-READ tracks each key's settled slot independently.
 /// A failed data sync of one record leaves that record unsettled across a read and a committed write of another record.
+/// A cut of the device right behind the other record's answered write holds that write.
 #[test]
 fn a_record_behind_a_failed_sync_is_written_back_behind_a_read_and_a_write_of_another_record() {
     let state = state("settled-read-two-keys");
@@ -691,7 +692,10 @@ fn a_record_behind_a_failed_sync_is_written_back_behind_a_read_and_a_write_of_an
     let told = |item: Item| (item.version.get(), String::from_utf8(item.value).unwrap());
     let device = || {
         put(&image, &model.borrow().cut());
-        record_of(&File::open(image.join(RECORD)).unwrap()).map(told)
+        [&failed, &other].map(|key| {
+            let file = File::open(image.join(record_name(key))).unwrap();
+            record_of(&file).map(told)
+        })
     };
     let exact = |expect: u64, text: &str| Write::Exact {
         expect: Version::new(expect).unwrap(),
@@ -752,9 +756,13 @@ fn a_record_behind_a_failed_sync_is_written_back_behind_a_read_and_a_write_of_an
     );
     assert_eq!(
         (before, behind, model.borrow().failed.clone()),
-        (held(2, "two"), held(3, "six"), vec![3]),
-        "(the device image's record of the failed write before and behind its next read, the syncs the model \
-         failed)"
+        (
+            [held(2, "two"), held(3, "abc")],
+            [held(3, "six"), held(3, "abc")],
+            vec![3]
+        ),
+        "(the device image's records of the failed write and of the other record, right behind the other's \
+         answered write and behind the failed one's next read; the syncs the model failed)"
     );
     remove(&image);
     remove(&state);

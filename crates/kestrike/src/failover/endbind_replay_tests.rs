@@ -32,7 +32,10 @@
 //!
 //! Before each step runs, the action the trace records for it must be the
 //! one its event names. After every step, `init` included, the stored
-//! volume record, read as [`Seen`], must equal the model's.
+//! volume record, read as [`Seen`], must equal the model's, the shard record's
+//! commits must number the model's version, and the shard record must equal
+//! the one the trace began on in every field: the model gives it no value of
+//! its own, because no step of the model changes one.
 //!
 //! Model host 1 is the owner, host 2 the spare host and host 3 the host
 //! after it; model instance `i` is the test instance of model host `i`, and
@@ -73,7 +76,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::{
     Detachable, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
-use crate::failover::records::{ERA, EventKind, Host, Reach, ShardRecord, VolumeRecord};
+use crate::failover::records::{ERA, EventKind, Host, Reach, Record, ShardRecord, VolumeRecord};
 use crate::failover::sim::{host, instance_of_host};
 use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog};
@@ -280,6 +283,9 @@ enum Driver {
     OtherWitness,
     /// A `begin` step also bumps the shard record, as its owner.
     ShardBumped,
+    /// A write of the shard record commits its value with the attempt raised by one, under the operation's own
+    /// version condition.
+    BackAttempt,
     /// A gone mark takes a witness the driver made for its host's test instance, with no `detachable` call.
     ForgedWitness,
     /// A `bind` step issues no write.
@@ -333,15 +339,17 @@ type Step = (String, String, String, String, bool);
 ///     other failure of the driver's own read or write;
 ///   - `entry <event>` when a stored entry has no model counterpart: a forced detach, a host or an instance
 ///     outside the model, or a number other than its place;
-///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, and `<n> shard writes, modeled version
+///   - `stored <seen>, modeled <seen>` when the [`Seen`] tuples differ, `<n> shard writes, modeled version
 ///     <version>` when the commits of the shard record since the trace began, plus one, are not the version the
-///     step records.
+///     step records, and `the shard record holds <record>, the trace began on <record>` when a field of the
+///     shard record changed.
 fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
     let (states, meta) = states(json, MODEL, "endbind")?;
     let store = seeded_with(seeded(meta["root"].as_str().ok_or("fixture root")?)?);
     let volume = record().active;
     let shard = commits(&store, Key::Shard(sid()));
-    if shard_held(&store).reach != Reach::Shared {
+    let kept = shard_held(&store);
+    if kept.reach != Reach::Shared {
         return Err("the trace's shard record is not of shared reach".into());
     }
     let key_of = |key: &str| match key {
@@ -481,7 +489,15 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                     run.read_of(&key).map_err(fail)?;
                     Reply::Read(inner.read(&key))
                 } else {
-                    let write = run.write_of(&key).map_err(fail)?;
+                    let mut write = run.write_of(&key).map_err(fail)?.clone();
+                    if let (Driver::BackAttempt, Key::Shard(_), Write::Exact { value, .. }) =
+                        (driver, key, &mut write)
+                    {
+                        let mut raised = ShardRecord::decode(value)
+                            .map_err(|error| fail(format!("{error:?}")))?;
+                        raised.attempts += 1;
+                        *value = raised.encode();
+                    }
                     match act {
                         "commit" => store.schedule(Arm::Timeout { commit: true }),
                         "lost" => store.schedule(Arm::Timeout { commit: false }),
@@ -491,8 +507,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
                         "hold" => store.schedule(Arm::Hold),
                         _ => {}
                     }
-                    let outcome = inner.write(&key, write);
-                    Reply::Write(match (outcome, write) {
+                    let outcome = inner.write(&key, &write);
+                    Reply::Write(match (outcome, &write) {
                         (
                             Outcome::NotCommitted(Refusal::Condition),
                             Write::Exact { expect, .. },
@@ -603,6 +619,12 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<Step>, String> {
         if written as u64 + 1 != version {
             return Err(fail(format!(
                 "{written} shard writes, modeled version {version}"
+            )));
+        }
+        let tenure = shard_held(&store);
+        if tenure != kept {
+            return Err(fail(format!(
+                "the shard record holds {tenure:?}, the trace began on {kept:?}"
             )));
         }
         let before = model["was"].as_array().ok_or("model was")?;
@@ -739,7 +761,8 @@ fn negative_control_an_endbind_model_whose_step_holds_one_more_choice_is_refused
 /// write that is lost delivers nothing where the model commits it. A refused write that is acknowledged sends the
 /// end on to its shard reread where the model ends it on its condition. An end held to a witness of another
 /// entry fails the result comparison at the first end that returns. A bumped shard record fails the comparison
-/// of its version at that step.
+/// of its version at that step. A write-back that raises the attempt under the end's own version condition commits
+/// once and returns the end's witness, and the comparison of the shard record's value alone refuses it.
 #[test]
 fn negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay() {
     assert_eq!(
@@ -787,6 +810,16 @@ fn negative_control_a_driver_that_changes_one_row_fails_the_endbind_replay() {
     assert_eq!(
         replay(fixture("binding_end"), Driver::ShardBumped).unwrap_err(),
         "begin at 1: 1 shard writes, modeled version 1"
+    );
+    // binding_end: the end of host 2 writes the shard record back at state 11, the first write-back.
+    let kept = shard_held(&seeded_with(seeded("stuck").unwrap()));
+    let raised = ShardRecord {
+        attempts: kept.attempts + 1,
+        ..kept
+    };
+    assert_eq!(
+        replay(fixture("binding_end"), Driver::BackAttempt).unwrap_err(),
+        format!("write at 11: the shard record holds {raised:?}, the trace began on {kept:?}")
     );
     assert_eq!(
         replay(fixture("write_back_outcomes"), Driver::TouchDropped).unwrap_err(),

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::allocation::AllocationId;
 use super::super::device::{
-    Buffer, DeviceRange, Disk, Failure, FewWrites, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
+    Buffer, DeviceRange, Disk, FewWrites, IO_UNIT, LIST_HOLDS, ListRun, Listing, NicHold,
     PoolExhausted, PoolKind, Pools, PutClass, ReadShare, Refusal, RefusalReason, Rejected,
     SMALL_EXTENT, SubmitRefusal, Terminal,
 };
@@ -603,10 +603,7 @@ impl Ending {
     pub(super) fn of(terminal: &Terminal<'_>) -> Self {
         match terminal {
             Terminal::Written { .. } => Self::Written,
-            Terminal::Failed {
-                failure: Failure::Device | Failure::Short { .. },
-                ..
-            } => Self::Device,
+            Terminal::Failed { failure, .. } if failure.posted() => Self::Device,
             _ => Self::Failed,
         }
     }
@@ -1456,7 +1453,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 }
                 self.order.sent(&self.report);
                 self.recovery.submitted_write(&self.storage.readiness);
-                self.count_turn_write(len);
+                self.count_upload_write(len);
+                self.pace.took_segment(len);
                 if !ordered {
                     let sealed = match self.by_place() {
                         true => 1,
@@ -1558,6 +1556,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             return Err((buffer, Refusal::SpanTooLong));
         }
         let mut member = seat(self.storage, &mut self.client_writes, record, set, range);
+        self.pace.took_segment(len);
         self.joins += u64::from(joined.is_some());
         self.adjoining = joined.is_some() || self.segment_end == range.start();
         self.segment_end = range.end();
@@ -2026,7 +2025,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                         }
                     }
                     self.recovery.submitted_write(&self.storage.readiness);
-                    self.count_turn_write(range.byte_len());
+                    self.count_upload_write(range.byte_len());
                     self.observe_recorded_loss();
                 }
                 Err(Rejected { buffer, refusal }) => {
@@ -2107,6 +2106,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let since_us = last_us.map_or(0, |last| now_us.saturating_sub(last));
             (self.large).begin_turn(self.write_room(), self.write_held, since_us);
         }
+        self.pace.reads(self.report.reads_submitted);
         self.pace.begin_turn(now_us);
     }
 
@@ -2139,10 +2139,21 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         self.armed.set(false);
     }
 
-    /// Counts one submitted payload command against the owner turn's allowance.
+    /// Counts one submitted write command beside the uploads against the owner turn's allowance.
     #[inline]
     pub(super) fn count_turn_write(&mut self, len: u32) {
         self.pace.sent(len);
+        self.spend_turn_write();
+    }
+
+    /// Counts one submitted write command of uploads against the owner turn's allowance.
+    #[inline]
+    fn count_upload_write(&mut self, len: u32) {
+        self.pace.sent_upload(len);
+        self.spend_turn_write();
+    }
+
+    fn spend_turn_write(&mut self) {
         if let Some(left) = &mut self.turn_writes {
             *left = left.saturating_sub(1);
         }

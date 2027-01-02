@@ -107,6 +107,22 @@ fn a_volume_of_two_owners_prints_both_readings_with_their_refused_gets_as_the_co
     assert_eq!(alone["second_owners"], json!([]));
 }
 
+/// The two counts of the owner's thread print null where an entry holds none, and each number as it stands: an absent count reads unlike one at 0. Each row sets one count alone, so a count printed under the other's name fails.
+#[test]
+fn the_thread_s_two_counts_print_null_where_absent_and_0_and_a_number_as_they_stand() {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let base = &accepted(&contract, "owner-serving");
+    let counts = [None, Some(0), Some(4_200_000), Some(u64::MAX)];
+    let busy = printed(base, "/entries/0/thread_busy_us", &counts, |r, v| {
+        first(r).thread_busy_us = v;
+    });
+    let wall = printed(base, "/entries/0/thread_wall_us", &counts, |r, v| {
+        first(r).thread_wall_us = v;
+    });
+    let expected = json!([null, 0, 4_200_000, u64::MAX]);
+    assert_eq!((&busy, &wall), (&expected, &expected));
+}
+
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that
 /// variant's place, and the tables are the contract's 25. A row lists its variants in the order of their
 /// codes, so a label that names another variant, and a variant with no label of its own, fails its row.

@@ -160,7 +160,14 @@ fn a_refused_act_counts_its_tick_behind_a_survey_on_time_and_an_admitted_act_end
     let both = read(&mut cell, Some(TICK), &[TICK]);
     assert_eq!(both, (1, vec![overrun]), "late by both readings");
     assert_eq!(read(&mut cell, Some(TICK - 1), &[]), (1, vec![]));
-    assert_eq!(read(&mut cell, Some(2 * TICK), &[TICK]), (2, vec![overrun]));
+    for run in 1..=2 {
+        let late = read(&mut cell, Some(2 * TICK), &[TICK]);
+        assert_eq!(
+            late,
+            (run, vec![overrun]),
+            "a tick on time parts the two runs"
+        );
+    }
     cell.restart();
     assert_eq!(read(&mut cell, None, &[]), (0, vec![]), "a new loop");
     cell.clean();

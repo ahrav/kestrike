@@ -2046,11 +2046,11 @@ impl Session<'_> {
                 if count >= FAILED {
                     let _ = self.stop.set("failed workers");
                 }
-            } else if one.stopped && intake::failing(&failure.artifacts, &BTreeSet::new())? {
+            } else if one.stopped {
                 let filing = self.filing.lock().expect("no thread panics holding it");
                 let full = filing.record.keys.contains_key(super::OTHER);
                 drop(filing);
-                if full {
+                if full && intake::failing(&failure.artifacts, &BTreeSet::new())? {
                     let filed =
                         self.intake(&self.base(), &self.origin(), &failure, Some((pen, slot)))?;
                     one.filed = Some(filed);

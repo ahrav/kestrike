@@ -211,13 +211,34 @@ fn log_sweeps(
     meta: &Metadata,
 ) -> Result<bool, String> {
     let staged = [WATERMARK.as_bytes(), super::STAGING_SUFFIX.as_bytes()].concat();
-    if name.as_bytes() != staged || !meta.is_file() || meta.len() == 0 || meta.nlink() != 1 {
+    let spelled = name.as_bytes() == staged;
+    if !name.as_bytes().eq_ignore_ascii_case(&staged) || !meta.is_file() || meta.len() == 0 {
         return Ok(false);
     }
     let unread = |error: io::Error| format!("its judgment failed: {error}");
+    let absent = |name: &str| match store.link_metadata(OsStr::new(name)) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(unread(error)),
+    };
+    // A stage that the store's sweep keeps without reading its marks. It moves only beside a live name, since it can
+    // hold the store's last marks.
+    let unproved = |why: String| match absent(WATERMARK)? && absent(&shard_record())? {
+        true => Err(format!("{why}, so its marks go unread, and {EMPTY_STORE}")),
+        false => Ok(false),
+    };
+    if !spelled {
+        return unproved("no build stages a watermark under that spelling".to_string());
+    }
+    if meta.nlink() != 1 {
+        return unproved(format!("it has {} names", meta.nlink()));
+    }
     let owner = store.metadata().map_err(unread)?.uid();
     if owner != meta.uid() {
-        return Ok(false);
+        return unproved(format!(
+            "it is user {}'s in a store of user {owner}",
+            meta.uid()
+        ));
     }
     let caller = std::fs::metadata("/proc/self").map_err(unread)?.uid();
     if caller != owner {
@@ -227,18 +248,7 @@ fn log_sweeps(
     }
     // The log reads a stage at the mode of its writer alone, so the marks of a stage at another mode are unknown.
     if meta.mode() & 0o7777 != 0o600 {
-        let absent = |name: &str| match store.link_metadata(OsStr::new(name)) {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(unread(error)),
-        };
-        return match absent(WATERMARK)? && absent(&shard_record())? {
-            true => Err(format!(
-                "it stands at mode {:04o}, so its marks go unread, and {EMPTY_STORE}",
-                meta.mode() & 0o7777
-            )),
-            false => Ok(false),
-        };
+        return unproved(format!("it stands at mode {:04o}", meta.mode() & 0o7777));
     }
     let judged = reopened(name, pin, false)
         .and_then(|file| FileLog::staged_bytes(&file, |_| true))
@@ -246,18 +256,16 @@ fn log_sweeps(
             FileLog::in_dir(store.as_fd(), WATERMARK)?.judged(store.as_fd(), bytes, false)
         });
     match judged {
-        Ok(judged) => Ok(judged.is_some()),
+        Ok(Some(_)) => Ok(true),
+        Ok(None) => unproved("its bytes are no table that this build stages".to_string()),
         Err(error) if Misplaced::of(&error).is_some() => Err(unread(error)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            match store.link_metadata(OsStr::new(&shard_record())) {
-                Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-                    Err(format!("it holds marks, and {EMPTY_STORE}"))
-                }
-                Err(error) => Err(unread(error)),
-                Ok(_) => Ok(false),
-            }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => match absent(&shard_record())? {
+            true => Err(format!("it holds marks, and {EMPTY_STORE}")),
+            false => Ok(false),
+        },
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+            unproved(format!("it was not read: {error}"))
         }
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(false),
         Err(error) => Err(unread(error)),
     }
 }

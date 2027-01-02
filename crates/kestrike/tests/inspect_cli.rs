@@ -3324,11 +3324,11 @@ mod plan_word {
 
     const PLAN: &str = "give plan --config <file> [--layout <words> | --owner <k>], or plan --volume-bytes <n> --keys-max <n> --object-bytes <n> [--engine-bytes <n>] [--kind <ebs|nvme|hdd>] [--volume-iops <n> --volume-bytes-per-sec <n>] [--layout <words>]
   each value is a decimal count with no sign and no leading zero, as an owner's configuration holds it under volume_bytes, keys_max, object_bytes, engine_bytes, volume_iops and volume_bytes_per_sec; without --engine-bytes the plan takes 268435456, the value of a configuration that omits the key, and on nvme and hdd the bytes of the tables of shared tail pages beside it; the two rates are given together or not at all, and without them the plan is of a configuration that omits both keys
-  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; with nvme or hdd it is the plan of an owner's start on that kind, which takes neither rate, so a rate beside it is refused by both keys, as at a start
+  --kind is the kind that the mappings of the owner's host record of its device; without it the plan is of kind ebs; it is the plan of an owner's start on a mapped device of that kind, and nvme and hdd take neither rate, so a rate beside them is refused by both keys, as at a start
   --layout is the layout of a volume that stands, in the words of the line layout: that kestrike-record prints of its volume record, as one quoted argument, units <n> slots <n> slot_units <n> entries <n>; the plan is then the one that a start with these values makes over that volume, by its record, and values under which no start lays that volume out are refused as the start refuses them; the start also holds the volume's name and the shard's reach to its device, which the option does not see; without it the plan is of a start over a new volume and says nothing of one that stands
   builds the start plan of the values with no device, store or port, and prints a first line, sizing, with the values and the kind where it is given
-  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages, and a plan of kind ebs with no --layout is of a volume with no mapped device: exit 0 judges these values for the planned kind alone
-  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with objects, the most objects that rest while maintenance can evict, placed_bytes, the bytes of each with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with the journal blocks a second that a volume of each kind and these keys carries over a full table, by its passes' unit commands alone, one pass behind another, and beside --layout with the count of the recorded volume alone; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
+  every other key of an owner's configuration is held at the values of an owner of one client, with a registrant_max of 8 and a report_deadline_us of 100000, either of which can move the arena's pages: exit 0 judges these values for the planned kind alone
+  for a sizing the plan admits, six lines follow: layout, with units, slots, slot_units and entries of the volume record's layout and its delta_blocks; engine, with charge_bytes, the engine bytes of the storage and its index ahead of the places that keep records' last bytes, budget_bytes, their limit, which is engine_bytes, kept_places, the object slots of an ebs or nvme owner that such a place backs, and tails_lack_bytes, the bytes by which engine_bytes falls short of the tables of shared tail pages, 0 where no figure is known, and - where the plan has the tables or its kind asks for none: a volume with an object on such a page refuses a start whose plan lacks them; budgets, with start_bytes, the most a start charges, headroom_bytes, the most a capture pass charges, and sum_bytes, the two with engine_bytes, which an owner's start holds its host's available memory to; rest, with two counts of objects, held_objects, the most that an owner's start leaves at rest while its maintenance can evict, by the marks with which it begins, where on nvme small fills that take more slots in 132 ms than the mark of free slots keeps raise it and fewer objects rest, and carried_objects, the most that it carries while PUTs seal as many journal blocks a second as it can: two capture passes over more objects do not fit the journal's region, which is the one that a new volume takes for that many keys_max, or beside --layout the recorded one, and a PUT then waits and can end refused, where GETs alone ask nothing of that count; placed_bytes, the bytes of each held object with its metadata, which is the largest object the storage places, and fills_a_second, the fills a second whose removals the free slots of a full table hold for 132 ms, three calls of a store of 44 ms; journal, with blocks_a_second, the journal blocks a second that two capture passes over keys_max objects leave room for in the region of the plan, which beside --layout is that of the recorded volume, sealed_blocks_a_second, the most that the owner seals, and the PUTs a second that the lesser of the two carries at the most, each block full: small_puts_a_second, of objects that evict one object each, and largest_puts_a_second, of objects of object_bytes, each of which evicts the objects that hold its units where keys_max equal ones fill the volume; arena, with pages, the huge pages that the owner's arena maps, page_bytes, the bytes of each, and bytes, those of all of them; with kind hdd a seventh line, queue, follows, with open_writes, the most writes that the owner holds open at its device, and open_writes_at_64_entries, that count on a host whose EBS controller gives a queue pair 64 entries, where a large read leaves in parts and each write as one command
   the owner's process takes more of its host's pool than the arena's pages: the native libraries take a share of their own, which is read at a start and is no figure of the plan; step 9 of docs/runbooks/failover/RB-activation.md names the line in which a start prints how far the free pages fell over the arena and that share together
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands with one of --layout and --owner or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused without --owner, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
@@ -3394,6 +3394,10 @@ mod plan_word {
         sizing.expect("the sizing plans").engine_charge
     }
 
+    /// By hand: two passes over 1,024 keys, 26 units at 30,518 ns and 840 ns a key each, fill 4,099 blocks at 1,239,396 a
+    /// second. A volume of 1 GiB takes 16,387 blocks for 4,096 keys or more, which passes over 1,567,102 objects fill at
+    /// the 3,300 that an owner with no stated rate seals. Over the 4,099 they fill at 391,961 objects. A full block holds
+    /// 3,970 bytes of records behind its header of 116 and 10 of its own, and a put that evicts one object writes 169.
     #[test]
     fn plan_prints_the_layout_the_engine_charge_and_the_objects_at_rest_of_an_admitted_sizing() {
         let one_extent = format!(
@@ -3401,22 +3405,23 @@ mod plan_word {
              layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099\n\
              engine charge_bytes={} budget_bytes=268435456 kept_places=1156 tails_lack_bytes=-\n\
              budgets start_bytes=1073741824 headroom_bytes=1073741824 sum_bytes=2415919104\n\
-             rest objects=1024 placed_bytes=253952 fills_a_second=1000\n\
-             journal ebs_blocks_a_second={} nvme_blocks_a_second={} hdd_blocks_a_second={}\n\
+             rest held_objects=1024 carried_objects=1567102 placed_bytes=253952 fills_a_second=1000\n\
+             journal blocks_a_second=1239396 sealed_blocks_a_second=3300 small_puts_a_second=77520 largest_puts_a_second=77520\n\
              arena pages=21 page_bytes=2097152 bytes=44040192\n",
-            charge(1 << 30, 1024, 253_888),
-            559_232 + 1_118_465,
-            3_334_960,
-            559_510
+            charge(1 << 30, 1024, 253_888)
         );
         assert_eq!(
             plan("1073741824", "1024", "253888"),
             (Some(0), one_extent, String::new())
         );
+        // By hand: 3,852 objects of 63 units rest where a plan keeps no unit for removals. An owner's start on `ebs` with
+        // no stated rate keeps one in 16 of the payload's 244,888 units, which takes the room of 243 objects.
         let units_bind = plan("1073741824", "8192", "253888").1;
         assert_eq!(
             units_bind.lines().nth(4),
-            Some("rest objects=3826 placed_bytes=253952 fills_a_second=4393")
+            Some(
+                "rest held_objects=3609 carried_objects=1567102 placed_bytes=253952 fills_a_second=4393"
+            )
         );
         let (ended, bodiless, _) = plan("1073741824", "1024", "0");
         let lines: Vec<&str> = bodiless.lines().collect();
@@ -3425,7 +3430,7 @@ mod plan_word {
             (
                 Some(0),
                 "layout units=4228 slots=4 slot_units=30 entries=1156 delta_blocks=4099",
-                "rest objects=1024 placed_bytes=64 fills_a_second=1000"
+                "rest held_objects=1024 carried_objects=1567102 placed_bytes=64 fills_a_second=1000"
             )
         );
     }
@@ -3990,21 +3995,36 @@ mod plan_word {
         );
         assert_eq!(fields(&narrow.1, 1), [75_628, 4, 14_808, 607_080, 16_387]);
         assert_eq!(fields(&wide.1, 1), [321_388, 4, 14_808, 607_080, 262_147]);
-        let sizing = ["68719476736", "600000", "1024"];
-        // By hand from the record: a pass writes 14,808 units, one each 8,192 bytes of the kind's pressed rate, over the
-        // half of the 16,387 blocks that a pass leaves the log. On ebs the first half of that half goes at half the rate.
-        let journal = |text: &str| text.lines().nth(5).map(str::to_owned);
+        // By hand: the recorded region carries 905,424 objects at the 7,300 blocks that the owner seals, and the 262,147
+        // blocks of a new volume under the same values 14,484,603.
+        let new = stated(["68719476736", "600000", "1024"], &rates).1;
         assert_eq!(
-            journal(&narrow.1).as_deref(),
-            Some("journal ebs_blocks_a_second=25323")
+            [&narrow.1, &new].map(|text| fields(text, 4)[1]),
+            [905_424, 14_484_603]
         );
+        let sizing = ["68719476736", "600000", "1024"];
+        // By hand from the record: a pass over 600,000 keys writes 14,636 units, one each 8,192 bytes of the kind's
+        // pressed rate, and walks each key in 840 ns, or in 4,250 on nvme. Two of them fill the record's 16,387 blocks.
+        // A put that evicts one object writes 169 of the 3,970 bytes of a full block, or 121 on nvme, at the lesser of
+        // the two rates.
+        let journal = |text: &str| text.lines().nth(5).map(str::to_owned);
+        let carries = |blocks: u64, sealed: u64, puts: u64| {
+            format!(
+                "journal blocks_a_second={blocks} sealed_blocks_a_second={sealed} small_puts_a_second={puts} \
+                 largest_puts_a_second={puts}"
+            )
+        };
+        assert_eq!(journal(&narrow.1), Some(carries(11_015, 7_300, 171_485)));
         let record = "units 75628 slots 4 slot_units 14808 entries 607080";
-        for (kind, blocks) in [("nvme", 27_015), ("hdd", 4_532)] {
+        for (kind, blocks, sealed, puts) in [
+            ("nvme", 2_875, 4_800, 94_328),
+            ("hdd", 3_576, 5_818, 84_004),
+        ] {
             let words = ["--kind", kind, "--layout", record];
             let (ended, printed, said) = stated(sizing, &words);
             assert_eq!((ended, said.as_str()), (Some(0), ""), "{kind}: {printed}");
             assert_eq!(fields(&printed, 1), fields(&narrow.1, 1), "{kind}");
-            let carries = format!("journal {kind}_blocks_a_second={blocks}");
+            let carries = carries(blocks, sealed, puts);
             assert_eq!(journal(&printed), Some(carries), "{kind}");
             let new = stated(sizing, &words[..2]).1;
             assert_ne!(fields(&new, 1), fields(&narrow.1, 1), "{kind}: premise");
@@ -4026,6 +4046,37 @@ mod plan_word {
                 "{printed}"
             );
         }
+    }
+
+    /// The same values plan a new volume over 262,147 delta blocks and the volume that stands over its own 1,048,579.
+    #[test]
+    fn plan_prints_the_region_the_memory_and_the_journal_s_rate_of_a_record_of_1048579_delta_blocks()
+     {
+        let sizing = ["13743895347200", "8700000", "1024"];
+        let owner = ["--kind", "hdd", "--engine-bytes", "8589934592"];
+        let record = "units 1898064 slots 4 slot_units 212369 entries 8707080";
+        let printed = [&[][..], &["--layout", record]].map(|layout| {
+            let (ended, printed, said) = stated(sizing, &[&owner, layout].concat());
+            assert_eq!((ended, said.as_str()), (Some(0), ""), "{printed}");
+            printed.lines().map(str::to_owned).collect::<Vec<_>>()
+        });
+        let [new, stands] = &printed;
+        assert!(new[1].ends_with(" delta_blocks=262147"), "{}", new[1]);
+        assert_eq!(
+            stands[1],
+            "layout units=1898064 slots=4 slot_units=212369 entries=8707080 delta_blocks=1048579"
+        );
+        let start = |lines: &[String]| -> u64 {
+            let bytes = lines[3].strip_prefix("budgets start_bytes=");
+            let bytes = bytes.and_then(|rest| rest.split(' ').next());
+            bytes.expect("the start's bytes").parse().expect("a count")
+        };
+        // By hand: what the records of 786,432 blocks more can leave standing is 7,903,690,288 bytes, and a 32nd of it.
+        assert_eq!((start(stands) - start(new)) / 1_000, 8_150_680);
+        // By hand: a pass writes 212,197 units at 122,071 ns and walks 8,700,000 objects at 840 ns, 33.211 s, and the region
+        // holds the blocks of two. The command rounds down.
+        let journal = "journal blocks_a_second=15786 sealed_blocks_a_second=5818 ";
+        assert!(stands[5].starts_with(journal), "{}", stands[5]);
     }
 
     fn of_kind(words: &[&str]) -> (Option<i32>, String, String) {

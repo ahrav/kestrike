@@ -1074,7 +1074,7 @@ fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() 
     }
     let existing = open(&store.join("shard-0"), &state).err();
     let kept = fs::read(store.join("shard-0")).unwrap();
-    let beside = open(&outside.join("shard-1"), &state).err();
+    let beside = open(&outside.join("shard-1.tmp"), &state).err();
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     for (name, refusal, stages, entries) in results {
@@ -1097,7 +1097,10 @@ fn a_receipt_naming_an_absent_soak_store_entry_is_refused_and_creates_no_file() 
         "an entry that stands in the store is refused by the alias check"
     );
     assert_eq!(kept, b"a shard record", "the store entry keeps its bytes");
-    assert_eq!(beside, None, "the same name in another directory opens");
+    assert_eq!(
+        beside, None,
+        "a name of the store that marks no directory as one opens in another directory"
+    );
 }
 
 /// The swap runs after the receipt's parent opens, so the receipt opens the store's item through the parent while
@@ -2167,6 +2170,9 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
     assert_eq!(kept, [(); 6].map(|()| Some(b"an existing file".to_vec())));
 }
 
+/// An open looks at each of three names in the receipt's directory twice: for the entry's own place, and for the
+/// place its target resolves to, which is the same directory here. Each trial fails one of the two looks, and the
+/// open ends at that look: the count of looks is the failed one's place, so neither look stands in for the other.
 #[test]
 fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_keeps_its_bytes() {
     let state = state("receipt-look-fails");
@@ -2179,34 +2185,74 @@ fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_ke
     let results = marks.map(|mark| {
         let entry = outside.join(&mark);
         fs::create_dir(&entry).unwrap();
-        let plain = open_receipt(&receipt, &lock).map(drop);
-        let looked = mark.clone();
-        crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
-            (asked == "fstat" && opened.to_string() == looked).then_some(libc::EIO)
-        })));
-        let failing = open_receipt(&receipt, &lock).map(drop);
-        crate::bind::STAND_IN_READ.set(None);
+        let trials = [None, Some(1), Some(2)].map(|failing| {
+            let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+            let (seen, looked) = (std::rc::Rc::clone(&looks), mark.clone());
+            crate::bind::STAND_IN_READ.set(Some(Box::new(move |asked, opened| {
+                if asked != "fstat" || opened.to_string() != looked {
+                    return None;
+                }
+                seen.set(seen.get() + 1);
+                (Some(seen.get()) == failing).then_some(libc::EIO)
+            })));
+            let opened = open_receipt(&receipt, &lock).map(drop);
+            crate::bind::STAND_IN_READ.set(None);
+            (opened, looks.get(), fs::read(&receipt).unwrap())
+        });
         fs::remove_dir(&entry).unwrap();
-        (mark, plain, failing)
+        (mark, trials)
     });
     drop(lock);
-    let kept = fs::read(&receipt).unwrap();
     fs::remove_dir_all(&outside).unwrap();
     remove(&state);
     let unread = std::io::Error::from_raw_os_error(libc::EIO);
-    for (mark, plain, failing) in results {
+    for (mark, trials) in results {
+        let refused = || Err(format!("receipt: {unread}"));
+        let bytes = || b"a receipt".to_vec();
         assert_eq!(
-            plain,
-            Ok(()),
-            "{mark}: premise: a directory at the name marks nothing, and the receipt opens"
-        );
-        assert_eq!(
-            failing,
-            Err(format!("receipt: {unread}")),
-            "{mark}: a look that fails shows no absent record"
+            trials,
+            [
+                (Ok(()), 2, bytes()),
+                (refused(), 1, bytes()),
+                (refused(), 2, bytes())
+            ],
+            "{mark}: (the open, its looks at the name, the receipt's bytes) with no look failing, where a \
+             directory at the name marks nothing, with the entry's failing and with the resolved target's failing"
         );
     }
-    assert_eq!(kept, b"a receipt", "the receipt's bytes");
+}
+
+/// The soak store tells its own directory by a file at either of two names. A receipt placed at one of them would
+/// mark its directory as a store, and each later open of that receipt would be refused, so the first open refuses
+/// the name in every directory and makes no entry. Another name in the same directory opens twice.
+#[test]
+fn a_receipt_at_a_name_that_marks_a_store_is_refused_at_its_first_open_in_an_empty_directory() {
+    let state = state("receipt-named-as-a-mark");
+    let lock = Held::acquire(&state).unwrap();
+    let outside = state.with_extension("receipts");
+    let opened = ["watermark".to_owned(), shard_record(), "receipt".to_owned()].map(|name| {
+        fs::create_dir(&outside).unwrap();
+        let path = outside.join(&name);
+        let opens = [(); 2].map(|()| open_receipt(&path, &lock).map(drop));
+        let made = fs::read_dir(&outside).unwrap().count();
+        fs::remove_dir_all(&outside).unwrap();
+        (name, opens, made)
+    });
+    drop(lock);
+    remove(&state);
+    let named = |name: &str| {
+        let line = format!("KESTRIKE_SOAK_RECEIPT names the soak-store/{name} record");
+        [Err(line.clone()), Err(line)]
+    };
+    assert_eq!(
+        opened,
+        [
+            ("watermark".to_owned(), named("watermark"), 0),
+            (shard_record(), named(&shard_record()), 0),
+            ("receipt".to_owned(), [Ok(()), Ok(())], 1),
+        ],
+        "(the name, its first and its second open, the directory's entries behind both)"
+    );
 }
 
 #[test]
@@ -5632,6 +5678,55 @@ fn a_standing_receipt_whose_reservation_fails_behind_a_moved_time_keeps_its_modi
         [(true, Err(refused), stood), (true, Ok(()), stood)],
         "(the open reached its reservation, the open's result, the receipt's length and modification time) \
          for a reservation that moved the time by a day and then failed with ENOSPC, and with EOPNOTSUPP"
+    );
+}
+
+#[test]
+fn an_append_behind_the_room_check_s_reservation_keeps_its_bytes_and_its_modification_time() {
+    const EARLIER: &[u8] = b"the previous run's receipt lines\n";
+    const APPENDED: &[u8] = b"a line another writer appended\n";
+    let state = state("receipt-reserved-append");
+    let receipt = state.join("receipt");
+    fs::write(&receipt, EARLIER).unwrap();
+    let earlier = std::time::SystemTime::UNIX_EPOCH + Duration::new(1_797_501_600, FRACTION);
+    fs::File::options()
+        .write(true)
+        .open(&receipt)
+        .unwrap()
+        .set_modified(earlier)
+        .unwrap();
+    let before = fs::metadata(&receipt).unwrap();
+    let link = state.join("link");
+    std::os::unix::fs::symlink(&receipt, &link).unwrap();
+    let appended = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (at, noted) = (receipt.clone(), appended.clone());
+    BEHIND_RESERVATION.set(Some(Box::new(move |_: &File| {
+        let mut other = fs::OpenOptions::new().append(true).open(&at).unwrap();
+        other.write_all(APPENDED).unwrap();
+        let written = other.metadata().unwrap();
+        noted.set(Some((written.mtime(), written.mtime_nsec())));
+        io::Error::from_raw_os_error(libc::EOPNOTSUPP)
+    })));
+    let opened = open(&link, &state).map(drop);
+    let reserved = BEHIND_RESERVATION.take().is_none();
+    let behind = fs::metadata(&receipt).unwrap();
+    let held = read(&receipt);
+    remove(&state);
+    assert!(
+        reserved,
+        "premise: the other writer appended behind the check's reservation"
+    );
+    assert_ne!(
+        appended.get(),
+        Some((before.mtime(), before.mtime_nsec())),
+        "premise: the append moved the modification time off the seeded one"
+    );
+    assert_eq!(opened, Ok(()));
+    assert_eq!(
+        (held, Some((behind.mtime(), behind.mtime_nsec()))),
+        (Ok([EARLIER, APPENDED].concat()), appended.get()),
+        "(the receipt's bytes, its modification time) behind an open whose room check another writer \
+         appended behind: the standing bytes with the appended line, and the time of that append"
     );
 }
 

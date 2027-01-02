@@ -3,8 +3,8 @@
 //! Model substitutions:
 //!
 //! - The slot's word is a loom atomic laid out as the `word` module states. It starts as the word of a fill whose owner's end parked the slot while one write command was outstanding: incarnation one, `Filling`, the park's flag and the write set's one right.
-//! - The writer is a model-local thread whose one step is the production body, called with the command failed and last.
-//! - Service is the model's main thread. It visits the slot once beside the writer and, when that visit held the slot, once more behind the writer's join, as a later service call does. A visit is the production decision reduced to one slot: the acquire load, [`reusable`] over the sighted count with no journal position to wait for, and the return's one read-modify-write over the bits `return_extent` clears, whose replaced word decides where the extent goes. No other participant takes the pool gate, so the kernel leaves it out.
+//! - The writer is the model's main thread. Its one step is the production body, called with the command failed and last.
+//! - Service is a model-local thread for its visit beside the writer. When that visit held the slot, the main thread makes one more behind the join, as a later service call does. Loom keeps one last access of a word: a store of a thread that loaded the word itself is not held against an earlier load of another thread, so the writer, whose mark loads the word ahead of its exchange, runs first and service's load is held against its stores. A visit is the production decision reduced to one slot: the acquire load, [`reusable`] over the sighted count with no journal position to wait for, and the return's one read-modify-write over the bits `return_extent` clears, whose replaced word decides where the extent goes. No other participant takes the pool gate, so the kernel leaves it out.
 //! - The hold set has room, so the return hands the extent of a marked word to it and the extent of every other word to the free set. Where the extent went is a value only service writes.
 //! - The `Dropped` writer sets [`WRITE_MARKS`] to represent a failed command whose range was dropped. When the replaced word contains both bits, the return sends the extent to the hold set.
 //!
@@ -116,12 +116,12 @@ fn mark_model(writer: Writer) {
         let slot_word = Arc::new(AtomicU64::new(
             INCARNATION | ABANDONED | SlotState::Filling.bits() | REF,
         ));
-        let ending = {
+        let visiting = {
             let slot_word = Arc::clone(&slot_word);
-            thread::spawn(move || writer.end(&slot_word))
+            thread::spawn(move || visit(&slot_word, writer.holds()))
         };
-        let beside = visit(&slot_word, writer.holds());
-        ending.join().unwrap();
+        writer.end(&slot_word);
+        let beside = visiting.join().unwrap();
         if beside.is_some() {
             raced.fetch_add(1, StdOrdering::Relaxed);
         }
@@ -214,7 +214,10 @@ fn claim(gate: &Mutex<Gated>, kept: &AtomicU64) -> bool {
     true
 }
 
+/// The full hold set's kernel: the writer on the main thread, as in [`mark_model`], with service's visit and a claim beside it. It counts the executions in which that visit returned the slot, and those in which the claim beside it came behind the return and was refused.
 fn full_hold_set_model(writer: Writer, refused: Refused) {
+    let raced = Arc::new([StdUsize::new(0), StdUsize::new(0)]);
+    let reached = Arc::clone(&raced);
     let mut builder = loom::model::Builder::new();
     builder.preemption_bound = None;
     builder.check(move || {
@@ -227,17 +230,22 @@ fn full_hold_set_model(writer: Writer, refused: Refused) {
             taken: false,
         }));
         let kept = Arc::new(AtomicU64::new(0));
-        let ending = {
-            let slot_word = Arc::clone(&slot_word);
-            thread::spawn(move || writer.end(&slot_word))
+        let visiting = {
+            let (slot_word, gate, kept) =
+                (Arc::clone(&slot_word), Arc::clone(&gate), Arc::clone(&kept));
+            thread::spawn(move || full_visit(&slot_word, &gate, &kept, refused))
         };
         let claiming = {
             let (gate, kept) = (Arc::clone(&gate), Arc::clone(&kept));
             thread::spawn(move || claim(&gate, &kept))
         };
-        full_visit(&slot_word, &gate, &kept, refused);
-        ending.join().unwrap();
-        claiming.join().unwrap();
+        writer.end(&slot_word);
+        visiting.join().unwrap();
+        let beside = claiming.join().unwrap();
+        let returned = gate.lock().unwrap().returned;
+        for (count, reached) in raced.iter().zip([returned, !beside]) {
+            count.fetch_add(usize::from(reached), StdOrdering::Relaxed);
+        }
         full_visit(&slot_word, &gate, &kept, refused);
         let granted = claim(&gate, &kept);
         let pool = gate.lock().unwrap();
@@ -245,6 +253,12 @@ fn full_hold_set_model(writer: Writer, refused: Refused) {
         assert!(!pool.taken, "a claim took the place of a failed write");
         assert!(!granted, "a claim behind the return was not refused");
     });
+    let [returned, met] = [0, 1].map(|at: usize| reached[at].load(StdOrdering::Relaxed));
+    assert_ne!(
+        returned, 0,
+        "no schedule returned the slot beside its writer"
+    );
+    assert_ne!(met, 0, "no claim beside the return was refused");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 //! The writer holds the slot's counted write right through `record`, and the reader holds its counted read right through `record_read`. After service observes a zero count, it holds the pool gate during `take` and `take_read`. This synchronization must make the recorder's relaxed stores visible to `take` and `take_read`.
 //!
 //! Invariants:
-//! - A free entry is zero until a recorder first takes it and [`CLEARED`] from its first clear on. Each recorder takes the first free entry from the front, or the entry of a mark, so every entry behind a zero one is zero: the walks of a return and of a maintenance call end at the first zero, and on a volume whose commands never failed that is the first entry.
+//! - A free entry is zero until a recorder first takes it and [`CLEARED`] from its first clear on. Each recorder takes the first free entry from the front, or the entry of a mark, so every entry behind a zero one is zero: the walks of a return and of a maintenance call end at the first zero, and on a volume whose commands never failed and that rewrites no object in place that is the first entry.
 //! - A recorder that passes an entry over saw it taken, and its counted right orders that sight before the walk that must find its own entry.
 //! - A recorded entry holds the bits of a locator of at least one unit, which are nonzero.
 //! - `record` tries to claim a free entry by compare-exchange before it tries to replace a mark, and `take` clears an entry it read, so each clear removes the range its take matched.
@@ -46,7 +46,7 @@ pub(crate) enum ReadFault {
     Path,
     /// The second read returns the same bytes that failed the first read's check. The pool offers the units to the hold set.
     Check,
-    /// The device ended the second read with Unrecovered Read Error. The pool keeps the units out of the free set while the volume stays attached.
+    /// The device ended the second read with Unrecovered Read Error, or posted an error for the write that laid a record's own bytes anew. The pool keeps the units out of the free set while the volume stays attached.
     Place,
 }
 
@@ -129,6 +129,21 @@ impl FailedWrites {
             self.clear(place);
         }
         both
+    }
+
+    /// Records the range `span` of a write that goes over a live object's own bytes as a failed place, ahead of that
+    /// write. Returns false where the range stands as one already or no entry is free, and then the write is not sent.
+    ///
+    /// The caller holds a counted right of the object that holds `span` until [`Self::write_settled`] or the end that
+    /// leaves the range standing, so no return takes the range while the write is out.
+    pub(crate) fn write_begins(&self, span: ExtentLocator) -> bool {
+        let place = span.bits() | READ | PLACE;
+        !self.stands(place) && self.record(ExtentLocator::from_bits(place))
+    }
+
+    /// Clears the range that [`Self::write_begins`] recorded for a write of which no byte lands from now on.
+    pub(crate) fn write_settled(&self, span: ExtentLocator) {
+        self.clear(span.bits() | READ | PLACE);
     }
 
     /// Whether an entry holds `bits`, or an object's `bits` with its mark.

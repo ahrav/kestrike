@@ -13,7 +13,7 @@ use super::faults::{
 };
 use super::hosts;
 use super::oracles;
-use super::reconcile::{Repair, Stepped};
+use super::reconcile::{Edit, Repair, Stepped};
 use super::repair_tests::{planted, taken};
 use super::*;
 use crate::failover::retire::Target;
@@ -2208,48 +2208,625 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
 /// is stuck inside the run. From then on the reconciler plans no `End` step for the entry and its actuation
 /// returns `Alarm(Binding)` on an `End` of the entry's host (`Plan::refused`).
 fn refusing() -> (Report, Step, Key) {
-    use crate::failover::records::{AttachmentEvent, ERA, EventKind, Host, VolumeRecord};
+    let kind = crate::failover::records::EventKind::Attach;
+    let (report, shard, host, key) = retaining(kind, None, |_, _| {});
+    let end = Step::End {
+        shard,
+        host,
+        fenced: false,
+    };
+    (report, end, key)
+}
+
+/// The report of the store-outage run on root 1, played 60 rounds past its script's end, whose first shard's volume
+/// record gains one entry of `kind` for a host outside the directory, with the shard, the host and the volume
+/// record's key. An entry with no `instance` enters ahead of the script. One with an instance enters behind it, and
+/// the zone double lists that instance attached to the volume from then on. `ahead` runs ahead of each of the 60
+/// rounds, with the round's number among them.
+fn retaining(
+    kind: crate::failover::records::EventKind,
+    instance: Option<crate::failover::attachments::InstanceId>,
+    mut ahead: impl FnMut(&mut Fleet<'_>, usize),
+) -> (Report, Shard, crate::failover::records::Host, Key) {
+    use crate::failover::records::{AttachmentEvent, ERA, Host, VolumeRecord};
     use crate::storage::store::{Outcome, Store, Write};
     const EXTRA_ROUNDS: usize = 60;
     let config = Config::store_outage(1);
     let mut draws = draws::Draws::record(config.root);
-    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let mut fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
     let retained = Host::new(4000).expect("a host number");
     let members = &fleet.topology.members;
     assert!(members.iter().all(|member| member.host != retained));
-    let shard = fleet.cells[0].placement.shard;
+    let (shard, zone) = (
+        fleet.cells[0].placement.shard,
+        fleet.cells[0].placement.zone,
+    );
     let key = Key::Volume(fleet.cells[0].placement.volume);
-    let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored volume record");
-    let mut volume = VolumeRecord::decode(&item.value).expect("a volume record");
-    volume.events.push(AttachmentEvent {
-        seq: volume.next,
-        kind: EventKind::Attach,
-        host: retained,
-        era: ERA,
-        instance: None,
-    });
-    volume.next += 1;
-    let write = Write::Exact {
-        expect: item.version,
-        value: volume.encode(),
+    let enter = |fleet: &mut Fleet<'_>| {
+        let item = (fleet.store.0.borrow().current(&key).cloned()).expect("a stored volume record");
+        let mut volume = VolumeRecord::decode(&item.value).expect("a volume record");
+        volume.events.push(AttachmentEvent {
+            seq: volume.next,
+            kind,
+            host: retained,
+            era: ERA,
+            instance,
+        });
+        volume.next += 1;
+        let write = Write::Exact {
+            expect: item.version,
+            value: volume.encode(),
+        };
+        let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+        if let Some(instance) = instance {
+            let double = fleet.double(zone).expect("the zone's double");
+            double.attach(volume.volume, instance);
+        }
     };
-    let outcome = Store::write(&mut fleet.store.clone(), &key, &write);
-    assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    if instance.is_none() {
+        enter(&mut fleet);
+    }
     let _guards = super::guards(&config);
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
         fleet.run_hosts(live, slots)?;
-        for _ in 0..EXTRA_ROUNDS {
+        if instance.is_some() {
+            enter(fleet);
+        }
+        for round in 0..EXTRA_ROUNDS {
+            ahead(fleet, round);
             fleet.turn(live);
         }
         Ok(())
     });
     let report = played.expect("a run inside the limits");
-    let end = Step::End {
-        shard,
-        host: retained,
-        fenced: false,
+    (report, shard, retained, key)
+}
+
+/// The instance the ended entry of [`inheriting`] binds.
+fn inherited() -> crate::failover::attachments::InstanceId {
+    crate::failover::sim::instance_of_host(crate::failover::sim::host(4000))
+}
+
+/// A tick whose plan ran or reported a detach of the inherited entry: whether each detach that found its end
+/// unconfirmed wrote a confirmation, and the reads and writes the tick sent on the shard record.
+#[derive(Debug)]
+struct Detaching {
+    wrote: Vec<bool>,
+    sent: (u64, u64),
+    tick: Tick,
+}
+
+/// [`retaining`] over an entry that no reconciler ended, bound to [`inherited`]: the ticks that detach it, with the
+/// report and the shard record's key. Each of those ticks is inside its request bound, and the run passes the judgment
+/// of its ticks.
+fn inheriting(ahead: impl FnMut(&mut Fleet<'_>, usize)) -> (Vec<Detaching>, Report, Key) {
+    use crate::failover::records::EventKind;
+    let (report, shard, ..) = retaining(EventKind::Ended, Some(inherited()), ahead);
+    let key = Key::Shard(shard);
+    let ticks = report.degraded.ticks.iter();
+    let detaching = ticks.filter(|tick| {
+        let detach = (Kind::Detach, shard.get());
+        tick.steps.contains(&detach) || tick.refused.contains(&detach)
+    });
+    let rows = detaching.map(|tick| {
+        assert_eq!(tick.over(), Ok(None), "{tick:?}");
+        let sent = tick.sent.iter().find(|(of, _)| *of == key);
+        let sent = sent.map_or((0, 0), |(_, sent)| (sent.reads, sent.writes));
+        let wrote = tick.unconfirmed.iter().map(|&(of, wrote)| {
+            assert_eq!(of, shard.get());
+            wrote
+        });
+        Detaching {
+            wrote: wrote.collect(),
+            sent,
+            tick: tick.clone(),
+        }
+    });
+    let rows = rows.collect();
+    assert_eq!(oracles::degraded(&report), None);
+    (rows, report, key)
+}
+
+/// Whether `tick` with one more write on `key` is over its request bound.
+fn one_more_is_over(tick: &Tick, key: Key) -> bool {
+    let mut again = tick.clone();
+    for (of, sent) in &mut again.sent {
+        sent.writes += u64::from(*of == key);
+    }
+    match again.over() {
+        Ok(over) => over.is_some_and(|(of, _)| of == key),
+        Err(()) => panic!("a tick with no bound: {tick:?}"),
+    }
+}
+
+/// A loop that finds an entry ended knows of no write-back behind that end, as a loop that restarted between an
+/// end's two writes does, so its first detach of the entry reads the shard record and writes it back ahead of the
+/// request. That tick is inside its request bound, and one more write of the record is over it, as is the same
+/// write in a tick whose detach finds the end confirmed.
+#[test]
+fn a_tick_s_request_bound_grants_the_first_detach_of_an_inherited_end_its_write_back_alone() {
+    let (ticks, report, key) = inheriting(|_, _| {});
+    let Detaching { wrote, sent, tick } = &ticks[0];
+    assert_eq!((&wrote[..], *sent), (&[true][..], (2, 1)), "{tick:?}");
+    assert!(one_more_is_over(tick, key));
+    let over = |tick: &Tick| tick.over().map(|over| over.map(|(key, _)| key));
+    let mut confirmed = tick.clone();
+    confirmed.unconfirmed.clear();
+    assert_eq!(over(&confirmed), Ok(Some(key)));
+    let ticks = report.degraded.ticks.iter();
+    let owed = ticks.filter(|tick| !tick.unconfirmed.is_empty()).count();
+    assert_eq!(owed, 1, "the first detach alone");
+}
+
+/// The first tick of `report` on which the release of the inherited entry writes its gone mark on `volume`.
+fn releasing(report: &Report, shard: Shard, volume: Key) -> Tick {
+    let release = (Kind::ReleaseAttach, shard.get());
+    let writes = |tick: &&Tick| {
+        let wrote = tick
+            .sent
+            .iter()
+            .any(|(key, sent)| *key == volume && sent.writes > 0);
+        tick.steps.contains(&release) && wrote
     };
-    (report, end, key)
+    let found = report.degraded.ticks.iter().find(writes);
+    found.expect("the release's tick").clone()
+}
+
+/// `Reconciler::release_attach` reads the shard record where the volume record holds fewer than two other open hosts,
+/// and [`Tick::allowed`] grants that read there alone. The same release runs over a record that holds the owner and a
+/// standby beside the released entry, and over one that holds the owner alone: the first tick sends no second read of
+/// the shard record and the second one does. Each is inside its bound, and one more read of the record is over it. A
+/// bound that grants the read to every release passes the first tick with that read added.
+#[test]
+fn a_release_is_granted_the_shard_read_where_fewer_than_two_other_hosts_stand_open() {
+    use crate::failover::records::{EventKind, VolumeRecord};
+    use crate::storage::store::{Outcome, Store, Write};
+    let reads = |tick: &Tick, key: Key| {
+        let sent = tick.sent.iter().filter(|(of, _)| *of == key);
+        sent.map(|(_, sent)| sent.reads).sum::<u64>()
+    };
+    let bounded = |tick: &Tick, key: Key| {
+        assert_eq!(tick.over(), Ok(None), "{tick:?}");
+        let mut again = tick.clone();
+        again.sent.push((
+            key,
+            Sent {
+                reads: 1,
+                ..Sent::default()
+            },
+        ));
+        let over = again.over().map(|over| over.map(|(key, _)| key));
+        assert_eq!(over, Ok(Some(key)), "{tick:?}");
+    };
+    let (report, shard, retained, volume) =
+        retaining(EventKind::Ended, Some(inherited()), |_, _| {});
+    let key = Key::Shard(shard);
+    let beside = releasing(&report, shard, volume);
+    assert_eq!((&beside.reread[..], reads(&beside, key)), (&[][..], 1));
+    bounded(&beside, key);
+
+    let at = beside.round;
+    let mut edited = false;
+    let (report, ..) = retaining(EventKind::Ended, Some(inherited()), |fleet, _| {
+        if edited || fleet.round - fleet.host_start + 1 < at {
+            return;
+        }
+        edited = true;
+        let item = (fleet.store.0.borrow().current(&volume).cloned()).expect("a volume record");
+        let mut held = VolumeRecord::decode(&item.value).expect("a volume record");
+        let owner = fleet.record_now(0).owner;
+        held.events
+            .retain(|event| event.host == owner || event.host == retained);
+        held.pairs.retain(|pair| pair.host == owner);
+        let write = Write::Exact {
+            expect: item.version,
+            value: held.encode(),
+        };
+        let outcome = Store::write(&mut fleet.store.clone(), &volume, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+    });
+    let alone = releasing(&report, shard, volume);
+    assert_eq!((alone.round, &alone.reread[..]), (at, &[shard.get()][..]));
+    bounded(&alone, key);
+}
+
+/// The store actor of reconciler 0, whose zone holds the inherited entry.
+fn first_reconciler(fleet: &Fleet<'_>) -> u32 {
+    fleet.reconcilers[0].actor_id(fleet.topology.members.len())
+}
+
+/// A detach that stops ahead of its confirmation is granted no write of the shard record: while the volume's
+/// attachments are unread, and on a tick whose plan only reports the detach. Once the listing answers, the detach
+/// writes its confirmation inside the bound.
+#[test]
+fn a_detach_that_waits_or_only_reports_earns_no_write_of_the_shard_record() {
+    const READ_AGAIN: usize = 12;
+    let (ticks, _, key) = inheriting(|fleet, round| {
+        let volume = fleet.cells[0].placement.volume;
+        let zone = fleet.cells[0].placement.zone;
+        if round == READ_AGAIN {
+            let detach = |step: &Step| matches!(step, Step::Detach { .. });
+            let reports: Edit = Box::new(move |survey| {
+                let plan = survey.edit().plan;
+                let (reported, kept) = plan.steps.iter().partition(|step| detach(step));
+                plan.steps = kept;
+                plan.refused.extend::<Vec<Step>>(reported);
+            });
+            fleet.reconcilers[0].effects.borrow_mut().edit = Some(reports);
+        }
+        let double = fleet.double(zone).expect("the zone's double");
+        match round {
+            0 => drop(double.faults.unlisted.insert(volume)),
+            READ_AGAIN => drop(double.faults.unlisted.remove(&volume)),
+            _ => {}
+        }
+    });
+    let written = ticks.iter().position(|row| row.sent.1 > 0);
+    let written = written.expect("the confirmation");
+    let (waiting, rest) = ticks.split_at(written);
+    let (reported, waiting) = waiting.split_last().expect("the tick that reports");
+    assert!(waiting.len() > 1, "{}", waiting.len());
+    for Detaching { wrote, sent, tick } in waiting {
+        assert_eq!((&wrote[..], *sent), (&[false][..], (1, 0)), "{tick:?}");
+        assert!(one_more_is_over(tick, key), "{tick:?}");
+    }
+    let Detaching { wrote, sent, tick } = reported;
+    assert!(!tick.refused.is_empty() && wrote.is_empty(), "{tick:?}");
+    assert_eq!(*sent, (1, 0));
+    assert!(one_more_is_over(tick, key), "{tick:?}");
+    let Detaching { wrote, sent, tick } = &rest[0];
+    assert_eq!((&wrote[..], *sent), (&[true][..], (2, 1)), "{tick:?}");
+}
+
+/// A confirmation the store acknowledged counts once, also where the tick's clock overran ahead of the detach it
+/// was written for: the next tick's detach is granted no write of the shard record and sends none. A confirmation
+/// whose reply was lost is written again, and granted again, on the next tick.
+#[test]
+fn a_confirmation_is_granted_again_only_while_the_store_has_not_acknowledged_it() {
+    for lost in [false, true] {
+        let (ticks, _, key) = inheriting(|fleet, round| {
+            if round > 0 {
+                return;
+            }
+            if lost {
+                let commits = Arm::Timeout { commit: true };
+                let actor = first_reconciler(fleet);
+                fleet.faults.store.borrow_mut().arm_write(actor, commits);
+            } else {
+                fleet.reconcilers[0].effects.borrow_mut().overruns = true;
+            }
+        });
+        let [first, next, ..] = &ticks[..] else {
+            panic!("two ticks that detach: {ticks:?}");
+        };
+        let of = |row: &Detaching| (row.wrote.clone(), row.sent);
+        assert_eq!(of(first), (vec![true], (2, 1)), "{first:?}");
+        match lost {
+            true => assert_eq!(of(next), (vec![true], (2, 1)), "{next:?}"),
+            false => assert_eq!(of(next), (vec![], (1, 0)), "{next:?}"),
+        }
+        assert!(one_more_is_over(&next.tick, key), "{next:?}");
+    }
+}
+
+/// A loop forgets the ends of a shard that its survey omits, so its first detach behind the shard's return writes
+/// the confirmation again, inside the bound. The zone double attaches the instance again behind each detach, so the
+/// loop detaches it once more each time its settle time passes.
+#[test]
+fn a_detach_behind_its_shard_s_return_to_the_directory_confirms_the_end_again() {
+    const OMITTED: usize = 10;
+    let (ticks, ..) = inheriting(|fleet, round| {
+        let placement = fleet.cells[0].placement;
+        let double = fleet.double(placement.zone).expect("the zone's double");
+        let shown = double
+            .next_listing(placement.volume)
+            .expect("a listed volume");
+        if !shown.iter().any(|id| id == inherited().as_str()) {
+            double.attach(placement.volume, inherited());
+        }
+        if round == OMITTED {
+            let omits: Edit = Box::new(move |survey| {
+                let parts = survey.edit();
+                let view = parts.observation.zone.as_mut().expect("the zone's view");
+                view.shards.retain(|held| held.shard != placement.shard);
+                (parts.plan.steps).retain(|step| step.shard() != placement.shard);
+            });
+            fleet.reconcilers[0].effects.borrow_mut().edit = Some(omits);
+        }
+    });
+    let confirmed = ticks.iter().filter(|row| row.wrote == [true]);
+    let sent: Vec<(u64, u64)> = confirmed.map(|row| row.sent).collect();
+    assert_eq!(sent, [(2, 1), (2, 1)]);
+}
+
+/// An end that found its entry ended and its host named by the shard record wrote the record back, as every end that
+/// returned did, so the detach behind it finds the end confirmed though the step waited. An end that was refused
+/// leaves it unconfirmed, but for one whose host the record names standby and whose second write-back the store
+/// acknowledged. The outcome alone tells no acknowledged write from one that a peer refused. A release of the record's
+/// own standby confirms its entry as a detach does, and one of any other host asks for nothing. The surveys are the
+/// one whose plan detaches the inherited entry and copies of it that end or release the entry.
+#[test]
+fn an_end_that_returned_for_a_named_host_confirms_its_entry() {
+    use super::degraded::Confirmed;
+    use crate::failover::records::EventKind;
+    use crate::failover::zone_loop::actuate::{Outcome, Reclaim, Verdict};
+    use crate::failover::zone_loop::plan::Survey;
+    let surveys: Rc<RefCell<Vec<Survey>>> = Rc::default();
+    let seen = surveys.clone();
+    let (_, report, _) = inheriting(|fleet, _| {
+        let seen = seen.clone();
+        let keeps: Edit = Box::new(move |survey| seen.borrow_mut().push(survey.clone()));
+        fleet.reconcilers[0].effects.borrow_mut().edit = Some(keeps);
+    });
+    let (shard, host) = (
+        report.shards[0].placement.shard,
+        crate::failover::sim::host(4000),
+    );
+    let detach = Step::Detach { shard, host };
+    let detaching = surveys.take().into_iter();
+    let detaching = detaching.filter(|survey| survey.plan().steps.contains(&detach));
+    let detaching = detaching.collect::<Vec<_>>().swap_remove(0);
+    let mut ending = detaching.clone();
+    let parts = ending.edit();
+    parts.plan.steps = vec![Step::End {
+        shard,
+        host,
+        fenced: false,
+    }];
+    let view = parts.observation.zone.as_mut().expect("the zone's view");
+    let held = view.shards.iter_mut().find(|held| held.shard == shard);
+    let held = held.and_then(|held| held.records.as_mut().ok()?.as_mut());
+    let events = &mut held.expect("the shard's records").active.events;
+    let entry = events.iter_mut().find(|event| event.host == host);
+    entry.expect("the inherited entry").kind = EventKind::Attach;
+    let made = |survey: &Survey, reclaim: Option<Reclaim>| -> Vec<Outcome> {
+        let of = |&step: &Step| Outcome {
+            step,
+            verdict: Verdict::Wait(Reason::Moved),
+            reply: None,
+            reclaim,
+            replaced: None,
+        };
+        survey.plan().steps.iter().map(of).collect()
+    };
+    let volume = report.shards[0].placement.volume;
+    let back = |wrote: Option<bool>| {
+        wrote
+            .map(|known| (shard, volume, known))
+            .into_iter()
+            .collect()
+    };
+    let asks = |wrote| vec![(shard.get(), wrote)];
+    for (reclaim, wrote, ends, behind) in [
+        (Some(Reclaim::Ended), None, vec![], vec![]),
+        (Some(Reclaim::EndedNamed), None, vec![], vec![]),
+        (
+            Some(Reclaim::RefusedStandby),
+            Some(true),
+            asks(true),
+            vec![],
+        ),
+        (
+            Some(Reclaim::RefusedStandby),
+            Some(false),
+            asks(true),
+            asks(false),
+        ),
+        (Some(Reclaim::RefusedStandby), None, vec![], asks(false)),
+        (None, None, vec![], asks(false)),
+    ] {
+        let mut confirmed = Confirmed::default();
+        let ended = confirmed.owed(&ending, &made(&ending, reclaim), back(wrote));
+        assert_eq!(ended.unconfirmed, ends, "{reclaim:?} {wrote:?}");
+        let sent = made(&detaching, Some(Reclaim::DetachRequested));
+        let detached = confirmed.owed(&detaching, &sent, Vec::new());
+        assert_eq!(detached.unconfirmed, behind, "{reclaim:?} {wrote:?}");
+    }
+    for named in [true, false] {
+        let mut releasing = detaching.clone();
+        let parts = releasing.edit();
+        parts.plan.steps = vec![Step::ReleaseAttach { shard, host }];
+        let view = parts.observation.zone.as_mut().expect("the zone's view");
+        let held = view.shards.iter_mut().find(|held| held.shard == shard);
+        let held = held.and_then(|held| held.records.as_mut().ok()?.as_mut());
+        let record = &mut held.expect("the shard's records").record;
+        record.standby = if named { Some(host) } else { record.standby };
+        for wrote in [None, Some(false), Some(true)] {
+            let mut confirmed = Confirmed::default();
+            let mut release = |wrote| {
+                let made = made(&releasing, None);
+                confirmed.owed(&releasing, &made, back(wrote)).unconfirmed
+            };
+            let (first, second) = (release(wrote), release(None));
+            let open = |asked: Vec<_>| if named { asked } else { Vec::new() };
+            assert_eq!(first, open(asks(wrote.is_some())), "{named} {wrote:?}");
+            let again = if wrote == Some(true) {
+                Vec::new()
+            } else {
+                asks(false)
+            };
+            assert_eq!(second, open(again), "{named} {wrote:?}");
+        }
+    }
+}
+
+/// The store-outage run on root 1, in which reconciler 0 names a new standby of shard 3 behind the loss of the host
+/// that stood by, and then ends the lost host's attach. Ahead of that end's volume write a designation names the lost
+/// host again. With `lost`, the store drops the end's second write-back. Played 60 rounds past its script's end.
+fn crossed_end(lost: bool) -> Report {
+    use crate::storage::store::Client;
+    use crate::storage::store::sim::MemLog;
+    const SHARD: u32 = 3;
+    let config = Config::store_outage(1);
+    let mut draws = draws::Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _guards = super::guards(&config);
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        let cell = (fleet.cells.iter()).position(|cell| cell.placement.shard.get() == SHARD);
+        let at = cell.expect("the shard's cell");
+        let (tenure, volume) = (
+            Key::Shard(fleet.cells[at].placement.shard),
+            Key::Volume(fleet.cells[at].placement.volume),
+        );
+        let (actor, host) = (first_reconciler(fleet), fleet.record_now(at).standby);
+        let (store, faults) = (fleet.store.clone(), fleet.faults.store.clone());
+        let effects = fleet.reconcilers[0].effects.clone();
+        let crosses = move || {
+            let mut peer = Client::open(store, MemLog::default()).unwrap();
+            let read = peer.read::<ShardRecord>(tenure).unwrap();
+            let host = host.expect("the standby the run starts with");
+            assert_ne!(read.value().standby, Some(host));
+            (peer.designate(&read, Target::of(read.value()), host)).unwrap();
+            let back = match lost {
+                true => Arm::Timeout { commit: false },
+                false => Arm::Pass,
+            };
+            // The end's own shard write, and behind it the second one.
+            for arm in [Arm::Pass, back] {
+                faults.borrow_mut().arm_write(actor, arm);
+            }
+        };
+        // The loop's first write of the volume record is the new standby's attach record, and its second the end.
+        let first = Rc::clone(&effects);
+        let recorded = move || first.borrow_mut().before = Some((volume, Box::new(crosses)));
+        effects.borrow_mut().before = Some((volume, Box::new(recorded)));
+        fleet.run_hosts(live, slots)?;
+        for _ in 0..60 {
+            fleet.turn(live);
+        }
+        Ok(())
+    });
+    played.expect("a run inside the limits")
+}
+
+/// A designation crosses the end of its host's attach. The end is refused, rereads the shard record and the volume
+/// record, and writes the shard record back: with the survey's reads, four reads and two writes of the one and three
+/// reads and one write of the other. The tick is inside its bound, and one more read or write of either is over it.
+/// Where the store acknowledged the second write the entry's detach is granted no write of the shard record and sends
+/// none, and where that write was lost it is granted one.
+#[test]
+fn a_crossed_end_is_granted_what_its_own_outcome_sends() {
+    for lost in [false, true] {
+        let report = crossed_end(lost);
+        let shard = report
+            .shards
+            .iter()
+            .find(|of| of.placement.shard.get() == 3);
+        let placement = shard.expect("the shard's report").placement;
+        let (key, volume) = (Key::Shard(placement.shard), Key::Volume(placement.volume));
+        let sent = |tick: &Tick, key: Key| {
+            let rows = tick.sent.iter().filter(|(of, _)| *of == key);
+            rows.fold((0, 0), |sum, (_, sent)| {
+                (sum.0 + sent.reads, sum.1 + sent.writes)
+            })
+        };
+        let named = |kind: Kind| {
+            let ticks = report.degraded.ticks.iter();
+            let mut ticks = ticks.filter(|tick| tick.steps.contains(&(kind, 3)));
+            ticks.next().expect("the step's first tick")
+        };
+        let end = named(Kind::End);
+        assert_eq!(
+            (sent(end, key), sent(end, volume)),
+            ((4, 2), (3, 1)),
+            "{end:?}"
+        );
+        assert_eq!(end.unconfirmed, [(3, true)], "{end:?}");
+        assert_eq!(end.over(), Ok(None), "{end:?}");
+        for (key, reads, writes) in [(key, 1, 0), (key, 0, 1), (volume, 1, 0), (volume, 0, 1)] {
+            let mut again = end.clone();
+            again.sent.push((
+                key,
+                Sent {
+                    reads,
+                    writes,
+                    ..Sent::default()
+                },
+            ));
+            let over = again.over().map(|over| over.map(|(key, _)| key));
+            assert_eq!(over, Ok(Some(key)), "{reads} {writes} {end:?}");
+        }
+        let detach = named(Kind::Detach);
+        let wrote: Vec<(u32, bool)> = lost.then_some((3, true)).into_iter().collect();
+        assert_eq!(detach.unconfirmed, wrote, "lost {lost}: {detach:?}");
+        assert_eq!(detach.over(), Ok(None), "lost {lost}: {detach:?}");
+    }
+}
+
+/// Where reconciler 1 actuates inside reconciler 0's actuation, its outcomes enter the log ahead of reconciler 0's.
+/// Each tick is granted the confirmation its own loop wrote, and one more write of the shard record is over each.
+#[test]
+fn an_actuation_inside_another_s_is_granted_its_own_confirmation() {
+    use super::degraded::Logged;
+    use super::reconcile::{Effects, loop_now};
+    use crate::failover::reconcile::StandbyGate;
+    use crate::failover::records::{ERA, EventKind, VolumeRecord};
+    use crate::storage::store::{Outcome, Store, Write};
+    let config = Config::racing(1);
+    let mut draws = draws::Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a recorded topology");
+    let _guards = super::guards(&config);
+    let placement = fleet.cells[0].placement;
+    let (shard, volume) = (Key::Shard(placement.shard), Key::Volume(placement.volume));
+    let mut logged = Vec::new();
+    let played = fleet.play_script_with(draws, |fleet, live, slots| {
+        fleet.run_hosts(live, slots)?;
+        while fleet.round.is_multiple_of(super::reconcile::TICK_ROUNDS) {
+            fleet.turn(live);
+        }
+        let item = (fleet.store.0.borrow().current(&volume).cloned()).expect("a volume record");
+        let mut held = VolumeRecord::decode(&item.value).expect("a volume record");
+        let host = crate::failover::sim::host(4000);
+        held.push(EventKind::Ended, host, ERA).expect("an entry");
+        held.events.last_mut().expect("the entry").instance = Some(inherited());
+        let write = Write::Exact {
+            expect: item.version,
+            value: held.encode(),
+        };
+        let outcome = Store::write(&mut fleet.store.clone(), &volume, &write);
+        assert!(matches!(outcome, Outcome::Committed(_)), "{outcome:?}");
+        let at = fleet.double_at(placement.zone);
+        fleet.zones[at].attach(placement.volume, inherited());
+        let before = [0, 1].map(|r: usize| {
+            let actor = fleet.reconcilers[r].actor_id(fleet.topology.members.len());
+            Some(fleet.faults.store.borrow().sent_by(actor))
+        });
+        let [own, inside] = [0, 1].map(|r| fleet.survey_turn(r));
+        let mut other = fleet.reconcilers[1].zone_loop.take().expect("an open loop");
+        let mut calls = Effects {
+            zone: &mut fleet.zones[at],
+            effects: fleet.reconcilers[1].effects.clone(),
+            requests: None,
+            down: false,
+            refused: 0,
+            sent: [0; 3],
+        };
+        let now = loop_now(fleet.round);
+        let outcomes = other.actuate(&StandbyGate::qualified(), &inside, now, &mut calls);
+        fleet.zones[at].attach(placement.volume, inherited());
+        fleet.race_logged = Some(Logged::of(&inside));
+        let outcomes = outcomes.expect("an actuation of the round's survey");
+        *fleet.raced.borrow_mut() = Some((other, inside, outcomes));
+        let [first, second] = before;
+        fleet.turn_of(0, own, first);
+        fleet.raced_tick(second);
+        let ticks = fleet.degraded.ticks.iter().rev().take(2);
+        logged.extend(ticks.cloned());
+        Ok(())
+    });
+    assert!(played.is_ok());
+    assert_eq!(logged.len(), 2);
+    for tick in &logged {
+        assert_eq!(
+            tick.unconfirmed,
+            [(placement.shard.get(), true)],
+            "{tick:?}"
+        );
+        assert_eq!(tick.over(), Ok(None), "{tick:?}");
+        assert!(one_more_is_over(tick, shard), "{tick:?}");
+    }
+    assert_ne!(logged[0].actor, logged[1].actor);
 }
 
 /// A refused `End` is a row of its tick and no step of it. Each tick of the run whose actuation returned
@@ -2379,6 +2956,9 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
         refused: Vec::new(),
         overdue: Vec::new(),
         fenced: Vec::new(),
+        unconfirmed: Vec::new(),
+        reread: Vec::new(),
+        judged: Vec::new(),
         sent: vec![(Key::Standbys(Zone(1)), read)],
     };
     let head = format!(
@@ -2402,10 +2982,23 @@ fn a_tick_s_debug_form_names_its_refused_ends_only_where_it_holds_one() {
     assert_eq!(format!("{waiting:?}"), named);
     let fencing = Tick {
         fenced: vec![(Kind::End, 2)],
-        ..plain
+        ..plain.clone()
     };
     let named = format!("{head}, fenced: [(End, 2)], {tail}");
     assert_eq!(format!("{fencing:?}"), named);
+    let confirming = Tick {
+        unconfirmed: vec![(2, true)],
+        ..plain.clone()
+    };
+    let named = format!("{head}, unconfirmed: [(2, true)], {tail}");
+    assert_eq!(format!("{confirming:?}"), named);
+    let rereading = Tick {
+        reread: vec![2],
+        judged: vec![2],
+        ..plain
+    };
+    let named = format!("{head}, reread: [2], judged: [2], {tail}");
+    assert_eq!(format!("{rereading:?}"), named);
 }
 
 /// The steps of a logged tick are the outcomes its actuation returned: the unplanned rule compares the steps of the

@@ -201,3 +201,81 @@ fn a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_lis
     assert!(last[0] < last[1], "{ahead:?}");
     crossed.cell.clean();
 }
+
+/// Shard 2's live owner is shard 1's standby, so only shard 1's record shows that the fence awaits that host.
+#[test]
+fn a_gone_write_of_another_shard_waits_while_its_last_listing_omits_the_named_shard_s_standby() {
+    let mut crossed = Crossed::due();
+    let clean = attachments(&mut crossed.cell).clone();
+    assert_eq!(clean, [row(crossed.standby)]);
+    let survey = crossed.surveyed();
+    let answers = &mut crossed.cell.fixture.world.faults.answers;
+    answers.insert(volume(1), [Ok(clean), Ok(Vec::new())].into());
+    let (from, outcomes) = crossed.actuated(&survey);
+    let left = &crossed.cell.fixture.world.faults.answers[&volume(1)];
+    assert!(left.is_empty(), "no last listing: {outcomes:?}");
+    assert!(
+        !crossed.complete(),
+        "complete while the standby is detached"
+    );
+    assert_eq!(crossed.released(&outcomes), Verdict::Wait(Reason::Moved));
+    let tick_us = crossed.cell.bounds.config().tick_us;
+    assert_eq!(crossed.tick(), (from + tick_us, Verdict::Advance));
+    assert!(crossed.complete());
+    crossed.cell.clean();
+}
+
+impl Crossed {
+    /// Parks shard 2's gone write of `last`, which completes shard 1's fence, and ends the run behind it.
+    fn parks_and_restarts(&mut self) {
+        self.cell.fault_next(Arm::Hold);
+        self.tick();
+        let store = self.cell.store().0.borrow();
+        let parked: Vec<_> = store.parked().iter().collect();
+        let [(Key::Volume(at), Write::Exact { value, .. })] = parked[..] else {
+            panic!("{parked:?}");
+        };
+        let next = VolumeRecord::decode(value).unwrap();
+        let completes = (*at, next.fenced_beside(self.standby));
+        assert_eq!(completes, (volume(1), Ok(())), "the parked write");
+        drop(store);
+        self.cell.restart();
+    }
+}
+
+/// The new run's directory omits shard 1, so shard 2's read is the only one of the volume. The takeover of shard 1's
+/// standby then waits whether or not its own listing answers: where it does not, the record's marks alone decide.
+#[test]
+fn a_start_that_reads_a_volume_for_another_shard_than_its_record_names_writes_back_over_its_last_write()
+ {
+    use crate::failover::zone_loop::tests::replace::list_shard_1;
+    let mut crossed = Crossed::due();
+    crossed.parks_and_restarts();
+    let (hosts, shards) = (crossed.cell.fixture.hosts, crossed.cell.fixture.shards);
+    crossed.cell.fixture.listing = Some(super::super::directory::listing(hosts, shards));
+    list_shard_1(&mut crossed.cell, false);
+    list(&mut crossed.cell, crossed.marked);
+    let from = volume_commits(&crossed.cell);
+    let survey = crossed.surveyed();
+    let (started_us, _) = crossed.actuated(&survey);
+    assert_eq!(volume_commits(&crossed.cell), from + 1, "one write-back");
+    assert_eq!(crossed.cell.store().release(), LOST);
+    assert!(!crossed.complete(), "the write in flight landed");
+    let takeover = super::takeover::Drive::of(&crossed.cell, (crossed.marked, crossed.standby));
+    for answers in [true, false] {
+        crossed.cell.fixture.world.faults.attachments = !answers;
+        takeover.waits(&crossed.cell, &format!("the listing answers {answers}"));
+    }
+    crossed.cell.fixture.world.faults.attachments = false;
+
+    list_shard_1(&mut crossed.cell, true);
+    unlist(&mut crossed.cell, crossed.marked);
+    let config = crossed.cell.bounds.config();
+    let due_us = started_us + 2 * (config.tick_us + config.detach_settle_us);
+    while !crossed.complete() {
+        let survey = crossed.surveyed();
+        let (at, _) = crossed.actuated(&survey);
+        assert_eq!(crossed.complete(), at == due_us, "at {at}, due {due_us}");
+    }
+    crossed.cell.clean();
+}

@@ -382,7 +382,9 @@ impl Store for SimStore {
     /// The writes reach the store in input order. The last write's deadline is [`ASK_US`] for [`Ask::Short`],
     /// [`FULL_US`] less [`ASK_US`] for [`Ask::Rest`] and [`FULL_US`] for [`Ask::Full`]. A short ask is silent
     /// under `Delay`, `Reorder`, `Hold`, `Timeout`, and `Takes` of at least its deadline. An unarmed write and
-    /// a `Takes` under half of [`ASK_US`] are brisk.
+    /// a `Takes` under half of [`ASK_US`] are brisk. The writes beside the last one take none of its time here, so an
+    /// [`Ask::Rest`] behind a sibling that filled the call's deadline still writes, where the adapter over the real
+    /// store sends nothing and the first ask's outcome stays unknown.
     #[cfg(test)]
     fn write_asked(&mut self, writes: &[(Key, Write)], ask: Ask) -> (Vec<Outcome>, Pace) {
         let Some(((key, write), beside)) = writes.split_last() else {
@@ -575,6 +577,8 @@ pub(crate) struct Asking {
     /// The next nonempty `write_asked` call with [`Ask::Rest`] takes and runs the callback before the batch's
     /// final write.
     pub(crate) rest: Rc<RefCell<Option<Before>>>,
+    /// Each [`Store::pause`] of a store with a clock runs the callback.
+    pub(crate) paused: Rc<RefCell<Option<During>>>,
     /// `clock` holds the time [`Store::pause`] returns, in microseconds, or `None` for a store with no clock.
     pub(crate) clock: Rc<Cell<Option<u64>>>,
     /// A throttled [`Ask::Short`] or [`Ask::Full`] starts the `FULL_US` deadline at `clock`; a throttled
@@ -590,6 +594,9 @@ pub(crate) type Asked = (Vec<Key>, Ask, Pace);
 pub(crate) type Before = Box<dyn FnOnce()>;
 
 #[cfg(test)]
+pub(crate) type During = Box<dyn FnMut()>;
+
+#[cfg(test)]
 impl Asking {
     pub(crate) fn over(inner: &Shared) -> Self {
         Self {
@@ -598,6 +605,7 @@ impl Asking {
             every: Rc::default(),
             asks: Rc::default(),
             rest: Rc::default(),
+            paused: Rc::default(),
             clock: Rc::default(),
             throttled: Rc::default(),
             leads: Rc::default(),
@@ -670,6 +678,9 @@ impl Store for Asking {
 
     fn pause(&mut self, us: u64) -> Option<u64> {
         let now = self.clock.get()?.saturating_add(us);
+        if let Some(during) = &mut *self.paused.borrow_mut() {
+            during();
+        }
         let spent =
             (self.throttled.get()).is_some_and(|first| now.saturating_sub(first) >= FULL_US);
         if us > 0 && spent {

@@ -217,6 +217,63 @@ fn a_record_reader_reports_a_not_found_behind_its_open_with_the_read_and_the_ope
     );
 }
 
+#[test]
+fn a_failed_metadata_read_of_a_record_s_comparison_with_its_pin_reads_as_invalid_data_with_that_read_s_error()
+ {
+    use super::held_directory::{Misplaced, UNALIASED};
+    let dir = scratch("compared");
+    let path = dir.join("record");
+    fs::write(&path, b"kept").unwrap();
+    let held = HeldDirectory::open(&dir).unwrap();
+    let shown = path.display().to_string();
+    let unread = |read: io::Result<Vec<u8>>| {
+        read.map_err(|error| {
+            let held = match Misplaced::of(&error) {
+                Some(Misplaced::Unread(name, read)) => Some((name.clone(), read.raw_os_error())),
+                _ => None,
+            };
+            (error.kind(), held, BehindOpen::of(&error).is_some())
+        })
+    };
+    let (mut seen, mut wanted) = (Vec::new(), Vec::new());
+    for first in [true, false] {
+        let stand_in = StandIn::not_found("fstat", &shown, usize::MAX);
+        UNALIASED.set(Some((first, libc::ENOENT)));
+        let by_path = unread(Mappings::read_bytes(&path, MAPPINGS_BYTES, |_| true));
+        let asked = stand_in.asked_of(&shown);
+        drop(stand_in);
+        let left = UNALIASED.take();
+        UNALIASED.set(Some((first, libc::ENOENT)));
+        let name = OsStr::new("record");
+        let by_name = unread(Mappings::read_bytes_in(&held, name, MAPPINGS_BYTES, |_| {
+            true
+        }));
+        seen.push((first, (asked, left), by_path, by_name));
+        let entry = (std::ffi::OsString::from("record"), Some(libc::ENOENT));
+        let refused = Err((io::ErrorKind::InvalidData, Some(entry), false));
+        wanted.push((
+            first,
+            (vec![("fstat", false)], None),
+            refused.clone(),
+            refused,
+        ));
+    }
+    let plain = unread(Mappings::read_bytes(&path, MAPPINGS_BYTES, |_| true));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        seen, wanted,
+        "(the failed read is the reopened file's for true and the pin's for false, premise (the reads the \
+         stand-in was asked of the path, the failure left unspent), the reader by path, the reader by a held \
+         directory's entry): each holds (the error's kind, the entry and the errno of its `Misplaced::Unread`, \
+         whether it holds a `BehindOpen`)"
+    );
+    assert_eq!(
+        plain,
+        Ok(b"kept".to_vec()),
+        "the control: the record with no failed read"
+    );
+}
+
 fn refusal<T>(result: &Result<T, BindError>) -> Result<Cause, String> {
     match result {
         Ok(_) => Err("Ok".to_owned()),

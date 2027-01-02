@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 
 use super::{
     BUDGET, COVERAGE_SHARE, Hosted, INTERVALS, Plan, PutConfig, RECEIVE, Reader, Refused, SUFFIX,
-    SUFFIX_SMALL, Shaped, TICK, checking, coverage_ceiling, free_slots, receive, recovery_cpus,
-    recovery_cpus_below,
+    SUFFIX_SMALL, Shaped, TICK, checking, coverage_ceiling, free_slots, lowered, receive,
+    recovery_cpus, recovery_cpus_below,
 };
 use crate::bind::{DeviceKind, NvmeBinding};
 use crate::failover::attachments::InstanceId;
@@ -5588,11 +5588,12 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
     if cell.rolls {
         designate(&volume.store, Host::new(9));
     }
-    let object = vec![0x5A_u8; 1024];
+    let object =
+        |index: u32| -> [u8; 1024] { std::array::from_fn(|at| index.to_le_bytes()[at % 4] ^ 0x5A) };
     let (mut clock, mut due, mut next, mut unread) = (0_u64, 0_u64, 0_u32, 1_u32 << 21);
     let mut owed = std::collections::VecDeque::new();
     let (mut reads, mut missing, mut first) = (0_u64, 0_u64, (0_u64, 0_u64));
-    let object = (object.as_slice(), POPULAR_TTL_MS);
+    let mut others = Vec::new();
     for turn in 0..cell.tenures.0 + cell.tenures.1 {
         let begun = next;
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
@@ -5614,7 +5615,8 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
             let reader = &mut round.clients[1];
             if let Some(index) = putting {
                 let key = (turning_key(index), 0);
-                match put_for(reader, &mut refill, key, object, round.now).0 {
+                let body = object(index);
+                match put_for(reader, &mut refill, key, (&body, POPULAR_TTL_MS), round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => putting = None,
                     Some(_) => {
@@ -5623,17 +5625,22 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
                     }
                 }
             } else if let Some(index) = getting {
-                if let Some((outcome, _)) = get(reader, &mut fetch, turning_key(index), round.now) {
+                let ended = get(reader, &mut fetch, turning_key(index), round.now);
+                if let Some((outcome, body)) = ended {
                     getting = None;
                     let counted = u64::from(turn >= cell.tenures.0);
                     let early = counted * u64::from(next - begun <= cell.popular);
                     match outcome {
-                        Fetched::Complete => (reads, first.0) = (reads + counted, first.0 + early),
+                        Fetched::Complete => {
+                            assert_eq!(body, object(index), "key {index} in tenure {turn}");
+                            (reads, first.0) = (reads + counted, first.0 + early);
+                        }
                         Fetched::Missing => {
                             (reads, missing) = (reads + counted, missing + counted);
                             first = (first.0 + early, first.1 + early);
                             owed.push_back(index);
                         }
+                        other if counted == 1 => others.push((turn, other)),
                         _ => {}
                     }
                 }
@@ -5653,8 +5660,9 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
             } else if rest > 0 {
                 rest -= 1;
             } else {
-                let key = (turning_key(unread), 0);
-                match put_for(&mut round.clients[0], &mut upload, key, object, round.now).0 {
+                let (key, body) = ((turning_key(unread), 0), object(unread));
+                let client = &mut round.clients[0];
+                match put_for(client, &mut upload, key, (&body, POPULAR_TTL_MS), round.now).0 {
                     None => {}
                     Some(UploadOutcome::Published) => {
                         (unread, refused, rest) = (unread + 1, 0, cell.gap);
@@ -5681,6 +5689,11 @@ fn popular_reads(cell: &Popular) -> (u64, u64, (u64, u64)) {
             }
         }
     }
+    println!("reads {reads}, missing {missing}, ended otherwise {others:?}");
+    assert!(
+        50 * others.len() as u64 <= reads,
+        "premise: beside {reads} reads that were answered, at most one in fifty ended otherwise: {others:?}"
+    );
     (reads, missing, first)
 }
 
@@ -6950,7 +6963,7 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
         false => LARGEST,
     };
     let mut uploads: Vec<(Upload, Option<u64>)> = vec![(None, None); 2 * EACH];
-    let (mut rounds, mut sent, mut ended) = (0_u64, 0_u64, 0_u64);
+    let (mut rounds, mut sent, mut ended) = (0_u64, 0_u64, (0_u64, 0_u64));
     let (mut from, mut taken) = (None::<u64>, Taken::default());
     let mut step = (0, None::<u64>);
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -6960,7 +6973,7 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
             return;
         }
         volume.blank_behind(&plan.layout(), round.now);
-        if ended >= FILL && from.is_none() {
+        if ended.0 == FILL && from.is_none() {
             from = Some(rounds);
             let domain = round.storage.domain_report().expect("the domain reads");
             let evicted = round.storage.maintain_totals().evicted;
@@ -6995,16 +7008,21 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
             let Some(outcome) = put_for(client, upload, key, body, round.now).0 else {
                 continue;
             };
-            if n >= FILL && outcome == UploadOutcome::Published {
+            // The counts stand over the seconds behind `from`; a large PUT can end while the last small one tries again.
+            if n < FILL || from.is_none() {
+            } else if outcome == UploadOutcome::Published {
                 taken.published += 1;
-            } else if n >= FILL {
+            } else {
                 match taken.refused.iter_mut().find(|(kind, _)| *kind == outcome) {
                     Some((_, count)) => *count += 1,
                     None => taken.refused.push((outcome, 1)),
                 }
             }
             if outcome != UploadOutcome::Failed(Status::RequestPressure) {
-                (*named, ended) = (None, ended + 1);
+                *named = None;
+                let small = u64::from(n < FILL);
+                ended.0 += small;
+                ended.1 += small * u64::from(outcome == UploadOutcome::Published);
             }
         }
     };
@@ -7018,6 +7036,11 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
     assert!(
         evicted > 0 && free <= 2 * low,
         "premise: a full volume: {taken:?}"
+    );
+    assert!(
+        ended.1 + 2 * EACH as u64 >= FILL,
+        "premise: the volume was filled by objects of one unit, {} of {FILL} published",
+        ended.1
     );
     (exit, taken)
 }
@@ -7141,6 +7164,7 @@ fn classed_serving(
 #[test]
 fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_join_past_its_eight_commands()
  {
+    use crate::storage::device::sim::Captured;
     let classed = classed(Classed::EbsRated, CLASSED_KEYS);
     let planned = classed.2.owner.put;
     assert_eq!(
@@ -7154,8 +7178,26 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
     let mut ended = vec![vec![false; each]; 2];
     let (mut published, mut failed) = (0_usize, Vec::new());
     let (mut written, mut most) = (0_u64, 0_u64);
+    let payload = classed.2.layout().units * IO_UNIT as u64;
+    let mut elsewhere = Vec::new();
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = PUTS.get().map_or(0, |puts| puts.write_commands);
+        round.control.set_capture_bound(1 << 16);
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        let sent = (capture.events.iter()).filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() >= payload => Some(u64::from(device.byte_len()) / IO_UNIT as u64),
+            _ => None,
+        });
+        let sent: u64 = sent.sum();
+        round.control.clear_capture();
+        if sent != now - written {
+            elsewhere.push((now - written, sent));
+        }
         most = most.max(now - written);
         written = now;
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -7182,6 +7224,11 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
     assert_eq!(
         most, 16,
         "the bodies one turn wrote at the most: a body of 1,000 bytes is one datagram, so a batch holds sixteen"
+    );
+    assert_eq!(
+        elsewhere,
+        [],
+        "each turn sends the device the one unit of each body that it took: (bodies, units) of the turns that did not"
     );
 }
 
@@ -7701,6 +7748,47 @@ fn an_hdd_owner_on_a_driver_that_keeps_24_of_48_commands_holds_no_more_small_put
         (u64::from(small), 0),
         "{report:?}"
     );
+}
+
+/// The plan's data packets hold 32 for each large PUT once the driver's queue lowers those to 15, 11 or 7, and not at
+/// the plan's own 32. The writes of the volume join and list no packet, so the owner lends no fragment at any of the
+/// four: it copies each one, which the copy budget of its turn pays for. An owner that asks for the packets alone
+/// lends at the three shorter queues.
+#[test]
+fn an_hdd_owner_lends_no_fragment_at_its_plan_s_queue_or_at_a_shorter_one_whose_large_puts_its_packets_hold()
+ {
+    for (queue, large, held) in [
+        (48, 32, false),
+        (24, 15, true),
+        (20, 11, true),
+        (16, 7, true),
+    ] {
+        let classed = classed_hdd();
+        let plan = &classed.2;
+        let reserve = plan.dataplane().reserve;
+        let data = plan.receive() - reserve;
+        assert!(!plan.lends(), "the word that the owner's start prints");
+        let composed = Composed::over(&classed.1, &mapped(DeviceKind::Hdd));
+        let kept = composed.kept(DeviceKind::Hdd, queue);
+        let kept = kept.expect("the gate derives a shape").expect("a shape");
+        let put = lowered(plan.owner, &kept, 2).expect("two clients").put;
+        assert_eq!(
+            (put.puts - put.small_puts, put.lends(data, 8_192)),
+            (large, held),
+            "premise, {queue} commands: the large PUTs, and whether {data} data packets hold 32 for each"
+        );
+        let mut rounds = 0;
+        let script = &mut |round: &mut Round<'_, '_>| {
+            rounds += 1;
+            round.stop.store(rounds > 1, Ordering::Relaxed);
+        };
+        QUEUE.set(Some(queue));
+        KEPT.set(Some(reserve));
+        let report = classed_tenure(&classed, script);
+        KEPT.set(None);
+        QUEUE.set(None);
+        assert!(!report.lends, "{queue} commands: {report:?}");
+    }
 }
 
 #[test]
@@ -12213,6 +12301,12 @@ mod age;
 #[path = "plan_first_pass_tests.rs"]
 mod first_pass;
 
+#[path = "plan_recorded_region_tests.rs"]
+mod recorded_region;
+
+#[path = "plan_new_volume_tests.rs"]
+mod new_volume;
+
 #[path = "plan_pace_tests.rs"]
 mod pace;
 
@@ -14474,11 +14568,14 @@ fn placed_writes(supply: u32) -> Placed {
     let mut uploads = vec![vec![None; places]; 2];
     let mut turns_of = vec![vec![(0_u64, 0_u64); places]; 2];
     let mut writes = Vec::<(u64, u32)>::new();
-    let mut fifo = std::collections::VecDeque::<(u64, u32)>::new();
+    let mut fifo = std::collections::VecDeque::new();
     let (mut turns, mut busy_us, mut head) = (0_u64, 0_i64, 0_u64);
     let (mut longest_us, mut ended) = (0, [0_u64; 2]);
     let payload = classed.2.layout().units * IO_UNIT as u64;
     let script = &mut |round: &mut Round<'_, '_>| {
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
         turns += 1;
         if turns > 300 {
             (classed.3).blank_behind(&classed.2.layout(), round.now);
@@ -14493,10 +14590,13 @@ fn placed_writes(supply: u32) -> Placed {
         assert!(!capture.overflow, "premise: the capture holds every event");
         for event in capture.events.iter().filter(|_| turns > 300) {
             if let Captured::Submitted {
-                operation, device, ..
+                token,
+                operation,
+                device,
+                ..
             } = event
             {
-                fifo.push_back((device.start(), device.byte_len()));
+                fifo.push_back((*token, device.start(), device.byte_len()));
                 if *operation == Operation::Write && device.start() >= payload {
                     writes.push((device.start(), device.byte_len()));
                 }
@@ -14506,12 +14606,13 @@ fn placed_writes(supply: u32) -> Placed {
         if turns > 300 {
             busy_us = (busy_us + ROUND_US as i64).min(ROUND_US as i64);
             while busy_us > 0
-                && let Some((start, len)) = fifo.pop_front()
+                && let Some((token, start, len)) = fifo.pop_front()
             {
                 let seek = if start == head { 0 } else { 700 };
                 busy_us -= 100 + 380 * i64::from(len) / 262_144 + seek;
                 head = start + u64::from(len);
-                round.control.tick(1);
+                // The command that the seek is priced for is the one that ends.
+                round.control.post(token);
             }
         }
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -14546,6 +14647,12 @@ fn placed_writes(supply: u32) -> Placed {
             }
         }
         if writes.len() >= COMMANDS {
+            let standing = (uploads.iter().zip(&turns_of))
+                .flat_map(|(uploads, turns_of)| uploads.iter().zip(turns_of))
+                .filter(|(upload, _)| upload.is_some());
+            for (_, (_, since)) in standing {
+                longest_us = longest_us.max((turns - since) * ROUND_US);
+            }
             round.pace.set(1);
             round.stop.store(true, Ordering::Relaxed);
         }

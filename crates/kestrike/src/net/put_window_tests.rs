@@ -12,14 +12,15 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::parked::FollowConfig;
-use super::put::{OFFERED_PIECES, PutConfig};
+use super::put::{OFFERED_PIECES, OFFERS, Offers, PutConfig, offered_pieces};
 use super::put_ahead_tests::{kinds, set_of};
 use super::put_tests::{
-    Scene, error, fenced_coverage, lending_storage, prepare, request, scene_roomy_over, scene_with,
-    scene_with_client, versions,
+    Scene, error, fenced_coverage, lending_storage, prepare, request, scene_roomy_over,
+    scene_roomy_sourced, scene_with, scene_with_client, versions,
 };
 use super::put_turn_tests::{THREE, Upload, piece, ready};
 use super::serve::ServeConfig;
+use super::session::Caps;
 use super::upload::UploadOutcome;
 
 const PEER: usize = 1;
@@ -184,7 +185,7 @@ fn a_window_that_comes_with_its_begin_and_its_prepare_publishes_with_no_second_c
             let at = (PEER, request(1, 1), NAME);
             let sent = window(&mut scene, at, &object, (first, 3));
             send_whole(&mut scene, &sent);
-            OFFERED_PIECES.set(0);
+            OFFERED_PIECES.set(Some(Vec::new()));
             scene.polls(2);
             let replies = scene.replies(PEER);
             assert_eq!(
@@ -200,7 +201,7 @@ fn a_window_that_comes_with_its_begin_and_its_prepare_publishes_with_no_second_c
             assert_eq!((replies[1].index, replies[2].index), (2, 3));
             scene.turns(12);
             assert_eq!(kinds(&scene.replies(PEER)), [Kind::PutResult]);
-            assert_eq!(OFFERED_PIECES.get(), lent, "the pieces behind the first");
+            assert_eq!(offered_pieces(), lent, "the pieces behind the first");
             assert_eq!(counts(&scene), (0, 0, 0));
             assert_eq!(scene.fetch(NAME), object);
         });
@@ -910,6 +911,138 @@ fn a_prepare_that_names_the_serial_behind_a_lost_one_opens_the_hold_for_flagged_
     let lost = (Kind::PutPrepare, PUT_AHEAD, false, 0);
     let expected = [[BEGIN_LEFT, lost, NAMED_LEFT].as_slice(), &AHEAD_LEFT].concat();
     assert_eq!(left, expected);
+}
+
+/// A client that read no answer to its first frames sends its BEGIN again, and here the link loses the PREPARE behind it. The owner answers that BEGIN with the READY and the receipt of what it holds, so the client goes on with the one fragment that is left.
+#[test]
+fn a_begin_alone_behind_fragments_taken_ahead_draws_ready_and_their_receipt() {
+    const LEN: usize = 32_000;
+    let first = FragmentGeometry::ahead_first(LENT, LEN as u64).expect("a cut") as usize;
+    lending(windowed(3), |mut scene| {
+        let (object, at) = (payload(LEN, 99), (PEER, request(1, 1), NAME));
+        OFFERS.set(Some(Offers::default()));
+        let sent = window(&mut scene, at, &object, (first, 3));
+        assert_eq!(sent.data.len(), 4, "premise: one fragment stays behind");
+        scene.inject(PEER, &sent.begin);
+        scene.inject(PEER, &sent.lengths);
+        send(&mut scene, PEER, &sent, 0..3);
+        scene.polls(4);
+        let lost = scene.replies(PEER);
+        assert!(!lost.is_empty(), "premise: the answers that are lost");
+        let again = scene.frame(PEER, Kind::PutBegin, at.1, NAME, |_| {});
+        scene.inject(PEER, &again);
+        scene.polls(2);
+        let replies = scene.replies(PEER);
+        assert_eq!(
+            kinds(&replies),
+            [Kind::PutReady, Kind::PutAck],
+            "{replies:?}"
+        );
+        let (ready, ack) = (replies[0], replies[1]);
+        assert_eq!((ready.flags, ready.count), (PUT_AHEAD, 4));
+        assert_eq!((ack.index, ack.allocation), (3, ready.allocation));
+        let upload = Upload {
+            peer: PEER,
+            at: at.1,
+            serial: ready.allocation,
+            name: NAME,
+            first,
+        };
+        let (data, body) = piece(&mut scene, upload, &object, 3);
+        scene.inject_edited(PEER, &data, &body, |_| {});
+        scene.turns(12);
+        let offers = OFFERS.take().expect("the record of the claims").offered;
+        assert_eq!(offers.last().map(|&(_, claimed)| claimed), Some(4));
+        assert_eq!(scene.owner.put_report().published, 1);
+        assert_eq!(scene.fetch(NAME), object);
+    });
+}
+
+/// The client sends its first BEGIN, its PREPARE and the fragments ahead of READY, and sends them again where it reads no answer: the link loses the first BEGIN in one row, and every answer ahead of the second BEGIN in the other. Its window and half of its source slots hold 32 fragments, so the count that the owner states is what stops it.
+#[test]
+fn an_upload_whose_begin_leaves_twice_sends_at_most_16_ahead_and_has_each_fragment_claimed_once() {
+    const LEN: usize = 150_000;
+    let config = OwnerConfig {
+        batch: 32,
+        caps: Caps {
+            window: 32,
+            ..THREE.caps
+        },
+        put: PutConfig {
+            ahead: 1,
+            ahead_large: 16,
+            window: 32,
+            copy_bytes: 33 * FRAGMENT_LEN as usize,
+            ..THREE.put
+        },
+        ..THREE
+    };
+    for lost in [true, false] {
+        let storage = lending_storage(6, 4, 6);
+        scene_roomy_sourced(storage, config, None, 64, &PRINCIPALS, |mut scene| {
+            let (object, crc) = (payload(LEN, 97), Crc32c::detect());
+            let start = scene.turn;
+            let id = scene.clients[0].put(key(NAME), CacheVersion(0), start * 100, 1_000_000);
+            let id = id.expect("an active session");
+            let (mut count, mut supplied) = (0, 0);
+            let (mut flights, mut seen) = (Vec::<Vec<u32>>::new(), HashSet::new());
+            OFFERS.set(Some(Offers::default()));
+            let outcome = loop {
+                assert!(scene.turn < start + 400, "the upload ends: {flights:?}");
+                let client = &mut scene.clients[0];
+                let _ = client.prepare(id, 0, LEN as u32, 60_000);
+                if let Some(first) = client.put_first(id) {
+                    count = FragmentGeometry::cut_fragments(first, LEN as u64) as u32;
+                    while supplied < count {
+                        let range = FragmentGeometry::cut_fragment(first, supplied, LEN as u64);
+                        let piece = &object[range.start as usize..range.end as usize];
+                        if client.supply(id, supplied, piece).is_err() {
+                            break;
+                        }
+                        supplied += 1;
+                    }
+                }
+                scene.turn_with(&mut [(Actor::Client(0), &mut |clients, nets, now| {
+                    if !lost && flights.len() < 2 {
+                        nets[0].borrow_mut().clear(0);
+                    }
+                    let _ = clients[0].poll(now);
+                    nets[0].borrow_mut().retain(1, |bytes| {
+                        let frame = parse(crc, bytes, false).expect("the client's frame");
+                        let header = frame.header();
+                        if !seen.insert(header.sequence) {
+                            return true;
+                        }
+                        let begins = header.kind == Kind::PutBegin;
+                        if begins {
+                            flights.push(Vec::new());
+                        } else if header.kind == Kind::PutData && header.flags == PUT_AHEAD {
+                            flights.last_mut().expect("a BEGIN").push(header.index);
+                        }
+                        !(lost && begins && flights.len() == 1)
+                    });
+                })]);
+                if let Some(outcome) = scene.clients[0].put_outcome(id) {
+                    break outcome;
+                }
+            };
+            let offers = OFFERS.take().expect("the record of the claims").offered;
+            assert_eq!(
+                outcome,
+                UploadOutcome::Published,
+                "lost {lost}: {flights:?}"
+            );
+            assert_eq!(count, 19, "premise: the fragments of the body");
+            let ahead: Vec<u32> = (0..16).collect();
+            assert_eq!(flights.len(), 2, "lost {lost}: a BEGIN leaves twice");
+            assert_eq!(flights[0], ahead, "lost {lost}");
+            assert!(ahead.starts_with(&flights[1]), "lost {lost}: {flights:?}");
+            let claimed = offers.last().map(|&(_, claimed)| claimed);
+            assert_eq!(claimed, Some(u64::from(count)), "lost {lost}: {offers:?}");
+            assert!(scene.clients[0].retire(id));
+            assert_eq!(scene.fetch(NAME), object, "lost {lost}");
+        });
+    }
 }
 
 #[test]
