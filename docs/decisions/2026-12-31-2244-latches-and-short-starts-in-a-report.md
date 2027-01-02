@@ -20,9 +20,11 @@ schema 4"**, in its rule REPORT-PER-PERIOD (`Agent::seal` of
 - **A start that began short.** The entry says that a host whose processes send
   no entry seals an empty report. The agent makes an entry itself for a role
   this host owns whose last status is `Starting` or `Recovering`, names no
-  tenure and carries no entry, where that status is labelled `held` or the role
-  has begun more than once since it last served (`Agent::began_short`). It makes
-  it at any age of the status: a fresh one at its row's place, a stale one
+  tenure and carries no entry, where that status is labelled `held` or the agent
+  has counted more than one start of the role in this ownership since it last
+  served (`Agent::began_short`). A start whose statuses a later start's replaced
+  in the status cell ahead of each take is not counted. The agent makes the entry
+  at any age of the status: a fresh one at its row's place, a stale one
   behind the listed pass and its latches and ahead of the unlisted pass. The
   latch of a hold on a collided or metadata-failed load whose volume has no row
   that would itself seal follows both passes, as the entry says, and so follows

@@ -59,6 +59,14 @@ anchor (`Received::since`), is more than one restart grace old. A `Parked` or
 old. A successor's first status turns the bit through the row it becomes, by the
 same rule.
 
+It narrows one more statement of that entry: "where the agent takes the
+successor's first status ahead of that seal, no report holds it, as for an
+unloadable hold". A successor's `Starting` status with no entry that carries the
+exit label `held` leaves the latch of either hold in place and starts its restart
+grace (`Agent::latch` and `Agent::carry` of `crates/kestrike/src/host/agent.rs`),
+so a report that seals while that latch stands can hold the entry. Behind every
+other first status of the successor no report holds it.
+
 The rest of that entry stands, and so does the entry of 2026-12-27 that opens
 "The status cell holds the final status of a restart held in its lineage arm".
 

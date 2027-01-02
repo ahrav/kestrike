@@ -9630,31 +9630,39 @@ fn a_collided_load_s_latch_keeps_its_volume_s_place_in_a_full_report() {
 /// for each of shards 1 to [`MAX_ENTRIES`] + 1, in that order and in one pass, each with an entry that seals. One
 /// turn then takes two final statuses that latch. Shard 5's is a restart held at a named check, of the incarnation
 /// of its volume's row, so it leaves that row as it stood: its latch stands behind the rows of the pass, where the
-/// cap leaves it out, and the row gives no candidate. Shard 7's is a hold on a collided load, of the next
-/// incarnation, which takes no row: its latch stands at its volume's row. The report holds every shard but 5 in the
-/// rows' order, with the hold's final entry for shard 7 between the entries of shards 6 and 8. A seal that puts the
-/// refusal's latch at its row's place holds shard 5 and leaves the last row out, a seal that chains every latch
-/// behind the rows of its pass in the order in which the latches were set holds shard 5's latch and no entry of
-/// shard 7, and a seal that puts the hold's latch behind the rows and ahead of the refusal's seals shard 7's entry
-/// last.
+/// cap leaves it out, and the row gives no candidate. Shard 7's is a hold on a collided load, and in a second run a
+/// hold on a metadata-failed one, of the next incarnation, which takes no row: its latch stands at its volume's row.
+/// The report holds every shard but 5 in the rows' order, with the hold's final entry for shard 7 between the entries
+/// of shards 6 and 8. A seal that puts the refusal's latch at its row's place holds shard 5 and leaves the last row
+/// out, a seal that chains every latch behind the rows of its pass in the order in which the latches were set holds
+/// shard 5's latch and no entry of shard 7, a seal that puts the hold's latch behind the rows and ahead of the
+/// refusal's seals shard 7's entry last, and a seal that keeps the row's place for a collided load's latch alone
+/// leaves shard 7 out of the second run's report.
 #[test]
 fn a_refusal_s_latch_stands_behind_its_pass_and_a_collided_load_s_at_its_row_in_a_full_report() {
+    use crate::failover::report::Metadata;
     let cut = MAX_ENTRIES as u32 + 1;
     let rows: Vec<Status> = (1..=cut).map(reporting_status).collect();
-    let mut agent = wide_agent();
-    let full = sealed_entries(&mut agent, 0, &rows, None);
-    assert_eq!(shards_held(&full), (1..cut).collect::<Vec<_>>());
-    let refused = first_report(&record(5, OWN, None), rows[4].pid);
-    let collided = collided_load_final(&record(7, OWN, None), run(rows[6].pid + 1));
-    let entries = sealed_entries(&mut agent, REPORT_US, &[refused, collided], None);
-    let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
-    assert_eq!(
-        sealed,
-        (1..5).chain(6..=cut).collect::<Vec<_>>(),
-        "the rows of the pass with the hold's latch at its row, and not the refusal's latch"
-    );
-    let own = entries.iter().find(|entry| entry.volume == collided.volume);
-    assert_eq!(own.copied(), collided.entry, "the hold's final entry");
+    for ending in [Metadata::Collided, Metadata::MetadataFailed] {
+        let mut agent = wide_agent();
+        let full = sealed_entries(&mut agent, 0, &rows, None);
+        assert_eq!(shards_held(&full), (1..cut).collect::<Vec<_>>());
+        let refused = first_report(&record(5, OWN, None), rows[4].pid);
+        let hold = unrefused_load_final(&record(7, OWN, None), run(rows[6].pid + 1), ending);
+        let entries = sealed_entries(&mut agent, REPORT_US, &[refused, hold], None);
+        let sealed: Vec<u32> = entries.iter().map(|entry| entry.shard.get()).collect();
+        assert_eq!(
+            sealed,
+            (1..5).chain(6..=cut).collect::<Vec<_>>(),
+            "{ending:?}: the rows of the pass with the hold's latch at its row, and not the refusal's latch"
+        );
+        let own = entries.iter().find(|entry| entry.volume == hold.volume);
+        assert_eq!(
+            own.copied(),
+            hold.entry,
+            "{ending:?}: the hold's final entry"
+        );
+    }
 }
 
 /// A refusal's latch stands behind the rows of its own pass and ahead of the next pass's rows. An agent syncs

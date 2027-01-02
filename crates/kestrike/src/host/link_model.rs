@@ -164,14 +164,16 @@ fn negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status() 
 }
 
 /// An incarnation's status and its final status, a successor with its own final status, a successor taken back ahead
-/// of a late final status, a final status behind a later incarnation's status, and a status behind its own final
-/// status, which differs from the one that waits, each beside two takes.
+/// of a late final status, a final status behind a later incarnation's status, a status behind its own final
+/// status, which differs from the one that waits, and a final status behind the second of two statuses of its
+/// incarnation, each beside two takes. The second of those two statuses is published over the first, untaken, beside
+/// no call: the cell has to accept it, and then gives it and not the first.
 #[test]
 fn two_takes_beside_a_publisher_give_what_one_lock_gives() {
     let [starting, last] = starting_and_final(7);
     let [successor, later] = starting_and_final(8);
     let again = Status { io: 1, ..starting };
-    let programs: [(&[Status], &[Call]); 7] = [
+    let programs: [(&[Status], &[Call]); 8] = [
         (&[], &[Some(starting), Some(last)]),
         (&[last], &[Some(successor), Some(later)]),
         (&[last], &[Some(successor), TAKE, Some(later)]),
@@ -179,6 +181,7 @@ fn two_takes_beside_a_publisher_give_what_one_lock_gives() {
         (&[starting, last], &[Some(successor), TAKE]),
         (&[starting, last], &[Some(again)]),
         (&[successor], &[Some(last)]),
+        (&[starting, again], &[Some(last)]),
     ];
     for (before, calls) in programs {
         explored(before, calls, 2, |_| {});

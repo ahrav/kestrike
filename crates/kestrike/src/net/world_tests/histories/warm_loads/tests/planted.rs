@@ -361,16 +361,18 @@ fn stop_misnamed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
 /// half of `KEY_2_LIVE` asks for more than that second, so it fails. The
 /// change counts as planted only where that half holds for the saved
 /// deadline moved one nanosecond later, so the planted deadline is the
-/// latest one the half refuses. The change alters the saved deadline
+/// latest one the half refuses, and only where the saved deadline still
+/// reads that bound behind the question, so the relaunch is handed it and
+/// no other value. The change alters the saved deadline
 /// alone, which no load of this row reads, so the probe's half holds as in
 /// the registered history: the probe under no coverage ends `Open` with
 /// key 2 kept. The case holds the two halves apart for this row, as it
 /// does for `removal-landed`.
 fn relaunch_at_bound(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     plant_once(world, |world| {
-        let deadline = &mut warm_state(world).deadline_ns;
-        let walked = deadline.replace(LOAD_LATEST_NS + SECOND_NS).is_some();
-        walked && ahead_a_nanosecond_later(world)
+        const BOUND: u64 = LOAD_LATEST_NS + SECOND_NS;
+        let walked = warm_state(world).deadline_ns.replace(BOUND).is_some();
+        walked && ahead_a_nanosecond_later(world) && warm_state(world).deadline_ns == Some(BOUND)
     });
     relaunch_halves_read(world, now)
 }
