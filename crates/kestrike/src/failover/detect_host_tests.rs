@@ -2844,6 +2844,26 @@ fn two_silent_hosts_of_three_counted_renew_a_demand_beside_two_heard_stalled_hos
     assert_eq!(repairs[4..], [demand(5, 70), demand(3, 80), demand(3, 90)]);
 }
 
+/// A demand that a tick at its deadline let end is over, also for a further tick at the same time. Owner 11 counts on
+/// its unhealthy heartbeats to 60, reads declared from 70 on, and is heard healthy with flat counters behind the tick
+/// at 80.
+#[test]
+fn a_further_tick_at_the_deadline_renews_no_demand_that_ended_there() {
+    let mut w = watch(&[record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)]);
+    let mut repairs = Vec::new();
+    for n in 1..=8 {
+        let bytes = if n <= 4 { stalled(11, n) } else { held(11, n) };
+        w.heartbeat(&bytes, key, n * H - 5).unwrap();
+        repairs.push(tick(&mut w, n * H));
+    }
+    assert_eq!(
+        repairs[4..],
+        [demand(3, 70), demand(3, 80), demand(2, 80), None]
+    );
+    w.heartbeat(&stalled(11, 9), key, 80).unwrap();
+    assert_eq!(tick(&mut w, 80), None);
+}
+
 /// Hosts that fell silent together and return together count, as every return of a whole group does, where a spent
 /// probe cycle reads them UNKNOWN at the close that counted their silence. Owners 11, 12 and 23 progress once, report
 /// themselves unhealthy once and send nothing to 80. Owner 14 joins at 5, so a tick at 85 comes ahead of their next
