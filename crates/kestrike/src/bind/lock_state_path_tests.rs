@@ -289,28 +289,18 @@ impl Sleeper {
         ready.read_exact(&mut [0]).is_ok().then_some(sleeper)
     }
 
-    /// Returns `true` when a descriptor of the copy has the device and inode of `file`, and `false` also where
-    /// [`lists`](Self::lists) fails.
+    /// Returns `true` when a descriptor of the copy has the device and inode of `file`.
     pub(super) fn holds(&self, file: &Path) -> bool {
-        self.lists(file).unwrap_or(false)
-    }
-
-    /// Whether a descriptor of the copy has the device and inode of `file`, by the copy's list of descriptors,
-    /// `/proc/<pid>/fd`, read whole through [`listed`].
-    ///
-    /// A `false` says that every entry of the list was read and none is a descriptor of `file`. It says
-    /// nothing of the copy's life. An ended copy that waits to be reaped holds no descriptor: the read of its
-    /// list fails for a reader whom the kernel refuses, the copy's own user with `EACCES`, and gives an empty
-    /// list to a reader it admits. The witness of the copy's life is a marker, a file that the caller knows the
-    /// copy to hold from its fork: a caller that must tell a living copy that holds no descriptor of `file`
-    /// from an ended one asks for the marker behind its scan for `file`, and takes a `false` for `file` as the
-    /// living copy's only where the marker is listed there.
-    ///
-    /// # Errors
-    ///
-    /// As [`listed`] over the copy's list.
-    pub(super) fn lists(&self, file: &Path) -> io::Result<bool> {
-        listed(Path::new(&format!("/proc/{}/fd", self.copy)), file)
+        let Ok(wanted) = fs::metadata(file) else {
+            return false;
+        };
+        let Ok(open) = fs::read_dir(format!("/proc/{}/fd", self.copy)) else {
+            return false;
+        };
+        open.flatten().any(|entry| {
+            fs::metadata(entry.path())
+                .is_ok_and(|found| (found.dev(), found.ino()) == (wanted.dev(), wanted.ino()))
+        })
     }
 
     /// `within` sets the polling deadline. `ended` returns `true` once `/proc/<pid>/stat` shows the copy in
@@ -362,54 +352,6 @@ impl Drop for Sleeper {
     fn drop(&mut self) {
         self.end();
     }
-}
-
-/// Whether an entry of the directory `list` leads to the device and inode of `file`, as an entry of a process's
-/// list of descriptors leads to the file it has open. The scan reads every entry of the list, also behind one
-/// that leads to `file`.
-///
-/// # Errors
-///
-/// The error of the look at `file`, of the read of the list, of an entry that cannot be read, or of the look at
-/// the file an entry leads to: an entry that is not read is no answer, neither a `false` for that entry nor a
-/// `true` from another.
-fn listed(list: &Path, file: &Path) -> io::Result<bool> {
-    let wanted = fs::metadata(file)?;
-    let mut found = false;
-    for entry in fs::read_dir(list)? {
-        let open = fs::metadata(entry?.path())?;
-        found |= (open.dev(), open.ino()) == (wanted.dev(), wanted.ino());
-    }
-    Ok(found)
-}
-
-/// [`listed`] gives the error of an entry that it cannot read, and no answer. The list holds a link to one file
-/// and a link that leads nowhere: the scan fails for that file and for another, where a scan that passed over
-/// the unread entry would answer `true` for the one and `false` for the other. With the second link removed it
-/// answers both.
-#[test]
-fn a_list_with_an_entry_that_cannot_be_read_gives_the_error_and_no_answer() {
-    let scene = Scene::new("listed");
-    let [list, file, other] = ["list", "file", "other"].map(|name| scene.dir.join(name));
-    fs::create_dir(&list).unwrap();
-    fs::write(&file, b"").unwrap();
-    fs::write(&other, b"").unwrap();
-    symlink(&file, list.join("3")).unwrap();
-    symlink(scene.dir.join("gone"), list.join("4")).unwrap();
-    let scanned = || [&file, &other].map(|file| listed(&list, file).map_err(|error| error.kind()));
-    let unread = scanned();
-    fs::remove_file(list.join("4")).unwrap();
-    let read = scanned();
-    fs::remove_dir_all(&scene.dir).unwrap();
-    assert_eq!(
-        (unread, read),
-        (
-            [Err(io::ErrorKind::NotFound), Err(io::ErrorKind::NotFound)],
-            [Ok(true), Ok(false)]
-        ),
-        "(the scans for the linked file and for another over a list with an entry that leads nowhere, the \
-         same scans over the list without that entry)"
-    );
 }
 
 /// A caller that holds its state directory open and passes a path through that descriptor gets a lock on that

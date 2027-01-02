@@ -1856,9 +1856,9 @@ fn a_schedule_set_behind_the_premature_return_holds_the_next_send() {
 /// many device references on the source's buffer, and the link audits
 /// one premature return for a returned piece and none otherwise.
 ///
-/// Each cut under each release is delivered twice, each time over a link
-/// of its own: once into a batch of one place and once into a batch of
-/// two. Right behind each delivering call no datagram waits, the tap
+/// Each cut under each release is delivered once for each of the four
+/// [`BATCHES`], into one place and into two, each time over a link of
+/// its own. Right behind each delivering call no datagram waits, the tap
 /// holds the one capture of the send, the link holds no reference and the
 /// arena counts none. Behind the delivery into two places a receive into
 /// a fresh batch of two answers none and adds no capture.
