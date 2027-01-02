@@ -117,14 +117,35 @@ fn an_attribute_that_is_no_cfg_and_names_the_architecture_or_applies_a_cfg_is_re
         (false, true)
     );
     assert_eq!(holds("#![cfg( not ( test ) )]"), (false, false));
+    // The literal of an attribute that is neither a `cfg` nor a `cfg_attr` names no option
+    // and applies nothing: the run holds as its direct `cfg` attributes do.
+    let literal = [
+        ("#[cfg(test)]\n#[doc = \"target_arch\"]\n", (true, true)),
+        (
+            "#[cfg(target_arch = \"aarch64\")]\n#[doc = \"target_arch\"]\n",
+            (false, true),
+        ),
+        (
+            "#[cfg(not(test))]\n#[doc = \"cfg(test)\"]\n",
+            (false, false),
+        ),
+        ("#[doc = \"target_arch\"]\n#[test]\n", (true, true)),
+        (
+            "#[deprecated(note = \"cfg(target_arch)\")]\n#[cfg(unix)]\n",
+            (true, true),
+        ),
+    ];
+    for (text, expected) in literal {
+        assert_eq!(holds(text), expected, "{text}");
+    }
     let refused = [
         (
             "#[cfg_attr(test,\n  cfg(target_os = \"linux\"))]\n#[test]\n",
             "an attribute that is no cfg applies one: #[cfg_attr(test, cfg(target_os = \"linux\"))] #[test]",
         ),
         (
-            "#[cfg(test)]\n#[doc = \"target_arch\"]\n",
-            "an attribute that is no cfg names target_arch: #[cfg(test)] #[doc = \"target_arch\"]",
+            "#[cfg(test)]\n#[cfg_attr(unix, doc = \"target_arch\")]\n",
+            "an attribute that is no cfg names target_arch: #[cfg(test)] #[cfg_attr(unix, doc = \"target_arch\")]",
         ),
         (
             "#[cfg(kani)]\n#[cfg_attr(a, cfg(b))]",
@@ -147,8 +168,9 @@ fn an_attribute_that_is_no_cfg_and_names_the_architecture_or_applies_a_cfg_is_re
 }
 
 /// `attributes_hold` reads `target_arch` and `cfg(` in the literal of a direct `path` attribute
-/// as a file's name and evaluates a `cfg` beside the attribute. It refuses the same text inside
-/// another attribute's literal, a `cfg_attr` whose `path` literal holds `target_arch`, and a
+/// as a file's name and evaluates a `cfg` beside the attribute. The same text inside the
+/// literal of another attribute that is no `cfg_attr`, as a `doc`, names nothing either. It
+/// refuses a `cfg_attr` whose `path` literal holds `target_arch`, and a
 /// `cfg_attr` whose condition tests `target_arch` when a `path` attribute appears beside it.
 #[test]
 fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
@@ -163,18 +185,16 @@ fn a_direct_path_attribute_whose_file_name_holds_target_arch_weighs_nothing() {
         (true, false)
     );
     assert_eq!(holds("#[ path\n = r#\"cfg(any()).rs\"# ]"), (true, true));
+    for text in [
+        "#[doc = \"#[path = \\\"target_arch.rs\\\"]\"]",
+        "#[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]",
+    ] {
+        assert_eq!(holds(text), (true, true), "{text}");
+    }
     let refused = [
-        (
-            "#[doc = \"#[path = \\\"target_arch.rs\\\"]\"]",
-            "an attribute that is no cfg names target_arch: #[doc = \"#[path = \\\"target_arch.rs\\\"]\"]",
-        ),
         (
             "#[cfg_attr(test, path = \"target_arch.rs\")]",
             "an attribute that is no cfg names target_arch: #[cfg_attr(test, path = \"target_arch.rs\")]",
-        ),
-        (
-            "#[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]",
-            "an attribute that is no cfg applies one: #[doc = \"#[path = \\\"cfg(test).rs\\\"]\"]",
         ),
         (
             "#[path = \"target_arch_cases.rs\"]\n#[cfg_attr(target_arch = \"aarch64\", ignore)]",
@@ -196,11 +216,13 @@ fn a_measure_gate_written_in_a_comment_or_a_doc_literal_excludes_nothing() {
     let commented = [
         "/// `#[cfg(feature = \"measure\")]` gates the binary.\n#[test]\n",
         "/* #[cfg(feature = \"measure\")] */\n#[test]\n",
+        "#[doc = \"#[cfg(feature = \\\"measure\\\")]\"]\n#[test]\n",
     ];
     for text in commented {
         assert_eq!(holds(text), (true, true), "{text}");
     }
-    let literal = "#[doc = \"#[cfg(feature = \\\"measure\\\")]\"]\n#[test]\n";
+    // A `cfg_attr` is read as written, its literal among it, since the reader expands none.
+    let literal = "#[cfg_attr(test, doc = \"#[cfg(feature = \\\"measure\\\")]\")]\n#[test]\n";
     for arch in Arch::LANE {
         let fault = attributes_hold(literal, arch).unwrap_err();
         assert!(unweighed(&fault));
@@ -1573,12 +1595,14 @@ fn a_run_is_weighed_up_to_its_first_cfg_that_fails() {
     for arch in Arch::LANE {
         for run in [
             "#![cfg(feature = \"wide\")]\n#![cfg(any())]",
-            "#![doc = \"target_arch\"]\n#![cfg(any())]",
             "#[cfg_attr(test, cfg(unix))]\n#[cfg(false)]",
         ] {
             let fault = attributes_hold(run, arch).unwrap_err();
             assert!(unweighed(&fault), "{run}: {fault}");
         }
+        // A `doc` literal names no option, so the run ends at its `cfg` that fails.
+        let noted = "#![doc = \"target_arch\"]\n#![cfg(any())]";
+        assert_eq!(attributes_hold(noted, arch), Ok(false));
     }
 }
 

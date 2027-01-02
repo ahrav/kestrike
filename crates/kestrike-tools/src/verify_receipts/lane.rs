@@ -178,9 +178,17 @@ static CFG_ATTRIBUTE: LazyLock<Regex> =
 /// `cfg` and its `(`; the search holds the match to a word edge ahead of `cfg`.
 static APPLIED_CFG: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"cfg{SPACE}*\(")));
 
-/// `MASKED_PATH` matches a direct `path` attribute in masked code, where its literal is blank.
-static MASKED_PATH: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#\[{SPACE}*path{SPACE}*={SPACE}*\]")));
+/// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
+static GATE_ATTRIBUTE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*{}", &ATTRIBUTE[1..])));
+
+/// The first word of the path of `attribute`, one match of [`GATE_ATTRIBUTE`]: `doc` for
+/// `#[doc = ""]`, and `cfg_attr` for an inner `#![cfg_attr(unix, path = "")]`.
+fn head(attribute: &str) -> &str {
+    let opened = |c: char| matches!(c, '#' | '!' | '[' | ':') || is_space(u32::from(c));
+    let path = attribute.trim_start_matches(opened);
+    path.split(|c: char| !is_word(c)).next().unwrap_or_default()
+}
 
 /// U+200E and U+200F, which the Rust lexer reads as white space between tokens and the
 /// patterns of this module do not: a run of attributes that holds one in its code is read
@@ -213,9 +221,11 @@ fn commentless(text: &str) -> String {
 /// The first fault of [`cfg_holds`]. Then an [`unweighed`] fault where the text outside those
 /// attributes holds `target_arch` (`an attribute that is no cfg names target_arch: <text>`) or
 /// applies a `cfg(` (`an attribute that is no cfg applies one: <text>`), with `<text>` the words
-/// of `attributes` joined by one space. That search reads each comment and each direct `path`
-/// attribute, `#[path = "<file>"]`, as blank, since its literal names a file and gates
-/// nothing; the same text inside another attribute's literal is searched. Ahead of both, an
+/// of `attributes` joined by one space. That search reads each comment as blank, and each
+/// literal of a direct attribute that is neither a `cfg` nor a `cfg_attr` as blank too: the
+/// text of a `doc` and the file of a `path` name no option and apply nothing, so such a
+/// run holds as its direct `cfg` attributes do. A `cfg_attr` is searched as the source
+/// writes it, its literals among it, since the reader expands none. Ahead of both, an
 /// [`unweighed`] fault (`an attribute holds U+200E or U+200F between its tokens: <text>`)
 /// for a run that names `cfg` and holds one of those marks in its masked code: the lexer
 /// reads each as white space, so one can stand between the tokens of a `cfg` that the
@@ -237,12 +247,12 @@ pub fn attributes_hold(krate: &str, attributes: &str, arch: Arch) -> Result<bool
         return Err(Fault::new(UNWEIGHED, format!("{marked}{}", joined())));
     }
     let live = commentless(attributes);
-    let mut searched = std::borrow::Cow::Borrowed(live.as_str());
-    // Every `MASKED_PATH` match holds the word `path`.
-    if attributes.contains("path") {
-        for found in MASKED_PATH.find_iter(&masked) {
-            let blank = crate::rust_text::blank(&attributes[found.range()]);
-            searched.to_mut().replace_range(found.range(), &blank);
+    // A literal gates nothing outside a `cfg` and a `cfg_attr`: each other direct attribute
+    // is searched as masked code, where its literals are blank.
+    let mut searched = live.clone();
+    for direct in GATE_ATTRIBUTE.find_iter(&masked) {
+        if !matches!(head(direct.as_str()), "cfg" | "cfg_attr") {
+            searched.replace_range(direct.range(), &masked[direct.range()]);
         }
     }
     let groups = nested(&masked);
@@ -527,11 +537,6 @@ pub(super) enum Mode {
     /// package of [`SANITIZED`] sets that package's flag for such a build.
     Asan,
 }
-
-/// One attribute of a run in masked code, inner or outer, with blanks around the `!`.
-#[cfg(target_os = "linux")]
-static GATE_ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| compiled(&format!(r"#{SPACE}*!?{SPACE}*{}", &ATTRIBUTE[1..])));
 
 /// The head of a direct `cfg` attribute in masked code, through the parenthesis that opens its
 /// predicate.
