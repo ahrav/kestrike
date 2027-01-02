@@ -18,7 +18,9 @@ use std::ops::Range;
 use super::super::geometry::{OBJECT_LIMIT, extent_count, extent_span};
 use super::super::layout::IO_UNIT;
 use super::crc32c::{Chunks, Crc32c, RunningCrc, register_after};
-use super::layout::{CHUNK_TABLE, COMPACT_TABLE, CRC_BYTES, RecordLayout, ValidRecordConfig};
+use super::layout::{
+    CHUNK_TABLE, COMPACT_TABLE, CRC_BYTES, RecordConfig, RecordLayout, ValidRecordConfig,
+};
 use super::predicate::accepts;
 
 /// Identifies a record header: `"IMGCREC1"` read little-endian.
@@ -401,14 +403,27 @@ impl ValidRecordConfig {
         self.claimed_layout(bytes, index, len_units, lengths)
     }
 
-    pub(crate) fn other_format(&self, bytes: &[u8]) -> bool {
-        bytes.get(..CHUNK_TABLE).is_some_and(|fixed| {
-            let ours = match read_u32(fixed, VERSION) {
-                HEADER_VERSION => read_u32(fixed, CHUNK_LEN) == self.chunk_len(),
-                word => Some(word) == self.compact_word(),
-            };
-            u64::from_le_bytes(field(fixed, MAGIC)) == HEADER_MAGIC && !ours
-        })
+    /// Whether the header at the start of `bytes`, which failed its checks under this configuration, is a header of another format: it has the record's magic, it names another version or another chunk length, and it verifies under the format that it names. A header whose version this build does not read, or whose end lies behind `bytes`, counts as one of another format, since nothing here can verify it. A header that names another chunk length and fails its own checksum is a damaged one.
+    pub(crate) fn other_format(&self, crc: Crc32c, bytes: &[u8]) -> bool {
+        let Some(fixed) = bytes.get(..CHUNK_TABLE) else {
+            return false;
+        };
+        if u64::from_le_bytes(field(fixed, MAGIC)) != HEADER_MAGIC {
+            return false;
+        }
+        let chunk_len = match read_u32(fixed, VERSION) {
+            HEADER_VERSION => read_u32(fixed, CHUNK_LEN),
+            word if word & 0xFFFF == COMPACT_VERSION => (word >> 16) * IO_UNIT as u32,
+            _ => return true,
+        };
+        let Ok(named) = (RecordConfig { chunk_len }).validate() else {
+            return false;
+        };
+        chunk_len != self.chunk_len()
+            && matches!(
+                claim_header(crc, &named, bytes),
+                Ok(_) | Err(HeaderMismatch::Truncated { .. })
+            )
     }
 
     /// `compact_word` returns the version word of a compact header under this configuration. It returns `None` when the chunk length exceeds 65,535 I/O units.

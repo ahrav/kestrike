@@ -8,8 +8,11 @@ use super::owner::DrainStage;
 use super::owner_tests::{OWNER, PRINCIPALS, key, payload};
 use super::put::take_progress_visits;
 use super::put_claim_wait_tests::open_log;
-use super::put_tests::{Scene, error, prepare, request, scene_with};
-use crate::storage::{ROOM_UNASKED, SuffixShort, WorkBudget};
+use super::put_tests::suffix_log::{LIMITS, open, seal};
+use super::put_tests::{Scene, error, prepare, request, scene_over, scene_with};
+use crate::storage::owner_fixture::{CHUNK_LEN, FIXTURE, storage_prefixed_as};
+use crate::storage::warm_sim::{SuffixRecord, whole_block_records};
+use crate::storage::{IO_UNIT, ROOM_UNASKED, SuffixShort, WorkBudget};
 
 pub(super) fn granted(
     scene: &mut Scene<'_, '_>,
@@ -40,7 +43,7 @@ pub(super) fn supplied(scene: &mut Scene<'_, '_>, peer: usize, name: u8, (at, se
     scene.turns(10);
 }
 
-fn ended(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
+pub(super) fn ended(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<(Kind, Option<Status>)> {
     let replies = scene.replies(peer);
     replies
         .iter()
@@ -67,10 +70,21 @@ fn waiting_under(
     wait_ms: u32,
     body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize)),
 ) {
+    waiting_behind(0, log, wait_ms, body);
+}
+
+/// [`waiting_under`] for a PUT whose body comes `turns` turns behind its READY.
+fn waiting_behind(
+    turns: u64,
+    log: impl FnOnce(&Scene<'_, '_>),
+    wait_ms: u32,
+    body: impl FnOnce(&mut Scene<'_, '_>, (u64, usize)),
+) {
     scene_with(OWNER, &PRINCIPALS, |mut scene| {
         let rest = held(&scene);
         let put = granted(&mut scene, 1, 10, wait_ms);
         log(&scene);
+        scene.turns(turns);
         supplied(&mut scene, 1, 10, put);
         let report = scene.owner.put_report();
         assert_eq!(
@@ -210,6 +224,8 @@ fn a_moved_word_with_no_room_is_one_visit_of_two_waiting_fills_and_the_room_publ
 fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back()
  {
     const WAIT_MS: u32 = 300;
+    /// 200 of the PUT's 300 ms pass ahead of its body, so a time that counts from the wait ends past the deadline.
+    const AHEAD: u64 = 2_000;
     for opened in [true, false] {
         let refused = if opened {
             Status::ObjectPressure
@@ -225,7 +241,7 @@ fn the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure
                 required(scene);
             }
         };
-        waiting_under(log, WAIT_MS, |scene, rest| {
+        waiting_behind(AHEAD, log, WAIT_MS, |scene, rest| {
             let deadline = begun.get() + u64::from(WAIT_MS) * 1_000;
             let before = scene.owner.put_report();
             while scene.turn * 100 < deadline - 20_000 {
@@ -272,6 +288,7 @@ enum Ending {
     LogClosed,
     LogOpenedAndClosed,
     StorageClosed,
+    DeviceLost,
     Drained,
     OwnerClosed,
 }
@@ -314,8 +331,8 @@ fn a_fill_written_ahead_of_the_journal_s_open_waits_unvisited_and_publishes_at_t
 }
 
 #[test]
-fn a_closed_log_a_closed_storage_a_drain_and_a_close_each_end_a_waiting_fill_ahead_of_its_deadline()
-{
+fn a_closed_log_a_closed_storage_a_lost_device_a_drain_and_a_close_each_end_a_waiting_fill_ahead_of_its_deadline()
+ {
     let short: fn(&Scene<'_, '_>) = |scene| open_log(scene, 0);
     let unopened: fn(&Scene<'_, '_>) = required;
     let endings = [
@@ -327,6 +344,8 @@ fn a_closed_log_a_closed_storage_a_drain_and_a_close_each_end_a_waiting_fill_ahe
         ),
         (short, Ending::StorageClosed, Some(Status::Closed)),
         (unopened, Ending::StorageClosed, Some(Status::Closed)),
+        (short, Ending::DeviceLost, Some(Status::OwnerUnavailable)),
+        (unopened, Ending::DeviceLost, Some(Status::OwnerUnavailable)),
         (short, Ending::Drained, Some(Status::OwnerUnavailable)),
         (unopened, Ending::Drained, Some(Status::OwnerUnavailable)),
         (short, Ending::OwnerClosed, None),
@@ -344,6 +363,7 @@ fn a_closed_log_a_closed_storage_a_drain_and_a_close_each_end_a_waiting_fill_ahe
                         .expect("the capture mutex is free");
                 }
                 Ending::StorageClosed => scene.storage.close(),
+                Ending::DeviceLost => scene.control.set_gone(),
                 Ending::Drained => scene.owner.drain(DrainStage::Fills, now),
                 Ending::OwnerClosed => {
                     let _ = scene.owner.close(now);
@@ -437,6 +457,93 @@ fn an_invalidate_beside_a_waiting_fill_is_recorded_and_one_of_the_fill_s_own_key
             );
         });
     }
+}
+
+/// The same turn for an upload whose body is written: the INVALIDATE of its key came a turn ahead of the end of its
+/// wait for the journal's room. The wrong form answers that the journal is short, and counts the wait as one that
+/// ended so.
+#[test]
+fn an_invalidation_a_turn_ahead_of_the_end_of_a_record_s_wait_is_the_cause_that_the_client_hears() {
+    let mut last = None;
+    for (status, refused) in [(Status::ObjectPressure, 1), (Status::Contended, 0)] {
+        waiting(300, |scene, _| {
+            while scene.owner.put_report().record_waiters == 1 && last != Some(scene.turn) {
+                scene.polls(1);
+            }
+            if last.replace(scene.turn - 1).is_some() {
+                let done = (scene.owner).invalidate(&key(10), 4, &mut WorkBudget::new(1 << 12));
+                assert!(
+                    done.is_ok_and(|done| done.revoked.is_some()),
+                    "premise: the upload still waits, and the INVALIDATE revokes its attempt"
+                );
+                scene.polls(1);
+            }
+            let report = scene.owner.put_report();
+            assert_eq!(
+                (
+                    ended(scene, 1),
+                    (report.failed_publish, report.record_refused),
+                    report.record_waiters
+                ),
+                (vec![(Kind::PutError, Some(status))], (1, refused), 0),
+                "{report:?}"
+            );
+        });
+    }
+}
+
+/// Five reserved blocks refuse the waiting fill's record and hold the REMOVE of another key's resident. The log's
+/// first block on the device then holds that REMOVE and nothing else, under the slot, the incarnation and the version
+/// that the resident's lease named ahead of it. A form that clears the mapping and leaves the record out answers the
+/// INVALIDATE alike, and the next warm load brings the object back.
+#[test]
+fn the_remove_of_a_resident_beside_a_waiting_fill_stands_on_the_device_under_the_resident_s_identity()
+ {
+    let storage = storage_prefixed_as(FIXTURE, CHUNK_LEN);
+    scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        let resident = granted(&mut scene, 0, 12, 2_000);
+        supplied(&mut scene, 0, 12, resident);
+        assert_eq!(ended(&mut scene, 0), [(Kind::PutResult, None)]);
+        let (named, version) = {
+            let mut reader = scene.storage.register().expect("a registration");
+            let lease = reader.lookup(&key(12), 4, &mut WorkBudget::new(1 << 16));
+            let id = lease.expect("premise: key 12 is resident").id();
+            let mut facts = Vec::new();
+            scene.storage.slot_facts_into(&mut facts).unwrap();
+            (id.record_tag(), facts[id.slot_index()].version)
+        };
+        let put = granted(&mut scene, 1, 10, 2_000);
+        open(&scene, LIMITS, (0, 5), 0);
+        supplied(&mut scene, 1, 10, put);
+        let removal = (scene.owner).invalidate(&key(12), 4, &mut WorkBudget::new(1 << 12));
+        assert!(removal.is_ok_and(|done| done.removed.is_some()));
+        assert_eq!(seal(&mut scene), 1, "the REMOVE fills one block");
+        assert_eq!(
+            (
+                ended(&mut scene, 1),
+                scene.owner.put_report().record_waiters
+            ),
+            (vec![], 1),
+            "the fill waits on behind the block"
+        );
+        let (_, session) = (scene.storage.attached_pair()).expect("an attached volume");
+        let unit = (scene.storage.with_suffix(|log| log.unit(0))).expect("a free capture mutex");
+        let at = unit.expect("an open log") as usize * IO_UNIT;
+        let block = scene.control.device(at, IO_UNIT);
+        let records = whole_block_records(&block, session, 0).expect("the log's first block");
+        let [SuffixRecord::Remove { identity, .. }] = records[..] else {
+            panic!("one REMOVE: {records:?}")
+        };
+        assert_eq!(
+            (
+                identity.key,
+                identity.allocation,
+                identity.session,
+                identity.version
+            ),
+            (key(12), named, session, version)
+        );
+    });
 }
 
 #[test]

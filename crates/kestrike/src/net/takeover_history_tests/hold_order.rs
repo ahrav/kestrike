@@ -27,7 +27,7 @@
 //! oracle holds none of them; each test also asserts directly that D serves object 9.
 
 use super::*;
-use crate::storage::page_coverage::{Interval, page_of};
+use crate::storage::page_coverage::{Entry, Interval, page_of};
 use crate::storage::{CacheVersion, WorkBudget};
 
 /// The object the first successor publishes: no object of tenure A's cut.
@@ -84,8 +84,8 @@ pub(super) fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheV
         .covers(key, version)
 }
 
-/// Runs the held INVALIDATEs through their page writes; returns how many the owner acknowledged.
-pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
+/// Runs the held INVALIDATEs through their page writes and returns the entries the owner acknowledged.
+pub(super) fn acknowledged(world: &World, serving: &mut Serving<'_>) -> Vec<Entry> {
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
         let now = serving.step();
@@ -97,7 +97,11 @@ pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
             break;
         }
     }
-    acknowledged.len()
+    acknowledged
+}
+
+pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
+    acknowledged(world, serving).len()
 }
 
 /// Runs the module's history. The burst holds the member's two INVALIDATEs and `others` INVALIDATEs of other keys,

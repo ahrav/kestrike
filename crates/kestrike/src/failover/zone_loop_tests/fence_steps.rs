@@ -11,12 +11,12 @@ use crate::failover::zone_loop::actuate::{Outcome, Reason, Verdict};
 use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::reclaim::Sent;
 
-use super::actuate::{Cell, plant_volume};
+use super::actuate::{Cell, plant_stored, plant_volume};
 use super::directory::instance;
 use super::takeover_fence::{
     FRESH_US, TICKS, detach_calls, fenced_cell, free_host, marked, nominated_tick, nomination, run,
 };
-use super::world::Event;
+use super::world::{Event, ListingHook};
 
 /// An instance ID that the cell's directory gives no host and that no entry of its volume records binds.
 fn unrecorded() -> InstanceId {
@@ -674,6 +674,129 @@ fn an_instance_no_entry_binds_in_an_earlier_listing_of_the_call_holds_the_owners
     assert_eq!(
         (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
         (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    first_detach(&mut fence);
+}
+
+/// Behind the survey another loop marks a third host's ended entry gone, and the entry's instance lists again
+/// beside the owner's. The record that the step reads binds that instance in no attach and no ended entry, so the
+/// step alarms `Foreign` and asks no detach. A step that judges its listings by the survey's record asks it.
+#[test]
+fn an_instance_whose_entry_went_gone_behind_the_survey_holds_the_owners_first_detach() {
+    let (mut fence, _) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    let third = free_host(&fence.cell, &[]);
+    let bound = list_ended_peer(&mut fence.cell, third);
+    fence.cell.fixture.world.detach(volume, bound);
+    let survey = fence.survey();
+    let mut planned = survey.plan().steps.iter();
+    assert!(planned.any(|step| detaches(step, owner)), "{survey:?}");
+    plant_volume(&fence.cell, 1, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+        entry.unwrap().kind = EventKind::Gone;
+    });
+    fence.cell.fixture.world.attach(volume, bound);
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    fence.cell.fixture.world.detach(volume, bound);
+    first_detach(&mut fence);
+}
+
+/// Behind the survey the instance that a third host's ended entry binds lists again beside the owner's. `goes`,
+/// another loop marks that entry gone while the step's listing is in flight: the record then binds the instance in
+/// no attach and no ended entry, so the step alarms `Foreign` and asks no detach. Otherwise the ended entry accounts
+/// for the instance and the detach goes out. A step that judges its listing by a record it read ahead of that
+/// listing asks the detach in both forms.
+#[test]
+fn an_instance_whose_entry_goes_gone_behind_the_steps_listing_holds_the_owners_first_detach() {
+    for goes in [true, false] {
+        let (mut fence, _) = detach_planned();
+        let (volume, owner) = (fence.volume, fence.owner);
+        let third = free_host(&fence.cell, &[]);
+        let bound = list_ended_peer(&mut fence.cell, third);
+        fence.cell.fixture.world.detach(volume, bound);
+        let survey = fence.survey();
+        let mut planned = survey.plan().steps.iter();
+        assert!(planned.any(|step| detaches(step, owner)), "{survey:?}");
+        fence.cell.fixture.world.attach(volume, bound);
+        if goes {
+            let store = fence.cell.store().clone();
+            let mark = move || {
+                plant_stored(&store, volume, |held| {
+                    let entry = held.events.iter_mut().rfind(|entry| entry.host == third);
+                    entry.unwrap().kind = EventKind::Gone;
+                });
+            };
+            fence.cell.fixture.world.faults.listed = Some(ListingHook(volume, Box::new(mark)));
+        }
+        let outcomes = fence.cell.actuate(&survey);
+        fence.cell.after_actuate();
+        let wanted = match goes {
+            true => (Some(Verdict::Alarm(Reason::Foreign)), 0),
+            false => (Some(Verdict::Advance), 1),
+        };
+        let asked = detach_calls(&fence.cell, owner);
+        assert_eq!((fence.detach(&outcomes), asked), wanted, "goes {goes}");
+        if goes {
+            fence.cell.fixture.world.detach(volume, bound);
+            first_detach(&mut fence);
+        }
+    }
+}
+
+/// The survey lists an unbound instance beside the owner's, and the step's own listing omits both. The step alarms
+/// `Foreign` for the survey's row and asks no detach. A step that returns on the omitted owner ahead of that check
+/// advances and reports nothing.
+#[test]
+fn an_instance_no_entry_binds_in_the_survey_alarms_foreign_where_the_steps_own_listing_omits_the_owner()
+ {
+    let (mut fence, _) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    fence.cell.fixture.world.attach(volume, unrecorded());
+    let survey = fence.survey();
+    let mut planned = survey.plan().steps.iter();
+    assert!(planned.any(|step| detaches(step, owner)), "{survey:?}");
+    fence.cell.fixture.world.detach(volume, unrecorded());
+    script_listing_without(&mut fence.cell, instance(owner.get()));
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Alarm(Reason::Foreign)), 0)
+    );
+    first_detach(&mut fence);
+}
+
+/// A row that is no instance identifier, in an earlier listing of the same call, can name any instance. The
+/// owner's first detach waits `Unlisted` behind it, though the step's own listing reads whole and clean.
+#[test]
+fn a_row_that_is_no_instance_id_in_an_earlier_listing_of_the_call_holds_the_owners_first_detach() {
+    let (mut fence, _) = detach_planned();
+    let (volume, owner) = (fence.volume, fence.owner);
+    let third = free_host(&fence.cell, &[]);
+    let bound = list_ended_peer(&mut fence.cell, third);
+    let survey = fence.survey();
+    let plans = |host: Host| survey.plan().steps.iter().any(|step| detaches(step, host));
+    assert!(plans(third) && plans(owner), "{:?}", survey.plan().steps);
+    let own = instance(owner.get()).as_str().to_owned();
+    let earlier = vec![own.clone(), bound.as_str().to_owned(), String::new()];
+    let scripted = [earlier, vec![own]];
+    let listings = &mut fence.cell.fixture.world.faults.listings;
+    listings.insert(volume, scripted.into());
+    let outcomes = fence.cell.actuate(&survey);
+    fence.cell.after_actuate();
+    assert_eq!(
+        detach_calls(&fence.cell, third),
+        1,
+        "the other host's detach"
+    );
+    assert_eq!(
+        (fence.detach(&outcomes), detach_calls(&fence.cell, owner)),
+        (Some(Verdict::Wait(Reason::Unlisted)), 0)
     );
     first_detach(&mut fence);
 }

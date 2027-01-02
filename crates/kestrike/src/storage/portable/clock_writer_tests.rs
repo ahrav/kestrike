@@ -830,15 +830,22 @@ fn a_fifo_at_either_path_does_not_hold_a_reopen() {
             record: std::path::Path::new("/nonexistent"),
             process: &mut process,
         };
+        let counted = crate::instrument::allocations;
+        let before = counted();
+        drop(std::hint::black_box(Box::new(before)));
+        let control = counted() - before;
+        let before = counted();
         facts.reopen();
+        let allocated = counted() - before;
         let regular = facts.segment().map(|file| file.owner.regular);
-        let _ = done.send((regular, facts.marker.is_some()));
+        let _ = done.send((regular, facts.marker.is_some(), (control, allocated)));
     });
     let opened = waited.recv_timeout(std::time::Duration::from_secs(10));
     assert_eq!(
         opened,
-        Ok((None, false)),
-        "each open returns with no writer at the FIFO, and the host keeps neither descriptor"
+        Ok((None, false, (1, 0))),
+        "each open returns with no writer at the FIFO, the host keeps neither descriptor, and the refusals of both \
+         files allocate nothing, where the control's one box counts"
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }

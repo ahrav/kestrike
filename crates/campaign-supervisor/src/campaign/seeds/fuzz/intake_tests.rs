@@ -3123,21 +3123,38 @@ fn an_unclaimed_input_a_bound_kill_and_another_artifact_have_their_own_keys() {
 }
 
 /// A worker the run's forwarded stop ended is no failure: it gives no
-/// finding and no count, whatever it exits with. The worker here exits 1
+/// finding and no count, whatever it exits with and also where its claim
+/// cannot be read. The worker here exits 1
 /// on SIGTERM; the test marks the run stopped once the worker started,
 /// and leaves SIGTERM unblocked so the script takes it.
 #[test]
 #[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
 fn a_worker_the_forwarded_stop_ended_gives_no_finding() {
     let _processes = processes();
-    let host = Delegation::new("intake-stop");
+    for (label, claimed) in [
+        (
+            "intake-stop",
+            "printf 'a claim\\n' > \"$artifacts/first-failure.claim\"",
+        ),
+        (
+            "intake-stop-unread",
+            "mkdir \"$artifacts/first-failure.claim\"",
+        ),
+    ] {
+        ended_by_the_stop(label, claimed);
+    }
+}
+
+fn ended_by_the_stop(label: &str, claimed: &str) {
+    let host = Delegation::new(label);
     let case = Case::new();
     let mut plan = plan(&case, 1);
     plan.seconds = 30;
-    let fuzz = "trap 'exit 1' TERM\nprintf i > \"$artifacts/first-failure.input\"\n\
-                printf 'a claim\\n' > \"$artifacts/first-failure.claim\"\n\
-                printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done";
-    let worker = worker(&case, "worker.sh", fuzz, COPYING);
+    let fuzz = format!(
+        "trap 'exit 1' TERM\nprintf i > \"$artifacts/first-failure.input\"\n{claimed}\n\
+         printf x > \"$artifacts.up\"\nwhile :; do sleep 0.05; done"
+    );
+    let worker = worker(&case, "worker.sh", &fuzz, COPYING);
     let locked = claim(&plan.root).unwrap();
     let session = started(&plan, &worker, PEN, &locked).unwrap();
     let up = session.directory.join("w0.up");
@@ -6537,8 +6554,14 @@ fn one_panic_site_has_one_key_for_each_message_whatever_its_values() {
     assert_eq!(panicked("w4", &two), listed);
     assert_eq!(panicked("w5", &three), listed);
     let lined = format!("{other}: assertion `left == right` failed");
-    let lines = format!("{lined}\n  left: 3\n right: 4");
-    assert_eq!(panicked("w6", &lines), lined);
+    let compared = |left: &str| {
+        let message = format!("assertion `left == right` failed\n  left: {left}\n right: Ledger");
+        format!("{other}: {}", message.escape_debug())
+    };
+    assert_eq!(panicked("w6", &compared("Suffix")), lined);
+    assert_eq!(panicked("w9", &compared("Segment")), lined);
+    let path = format!("{other}: {}", r"no file at C:\new".escape_debug());
+    assert_eq!(panicked("w10", &path), path);
     let payloads = ["a non-text payload", "left: 3"].map(|text| format!("{unknown}: {text}"));
     assert_eq!(panicked("w7", &payloads[0]), payloads[0]);
     assert_eq!(panicked("w8", &payloads[1]), payloads[1]);
@@ -6548,6 +6571,7 @@ fn one_panic_site_has_one_key_for_each_message_whatever_its_values() {
         &refused[1],
         &listed,
         &lined,
+        &path,
         &payloads[0],
         &payloads[1],
     ];
@@ -6555,6 +6579,7 @@ fn one_panic_site_has_one_key_for_each_message_whatever_its_values() {
     for (key, counted, first) in [
         (&valued, 2, "w0"),
         (&listed, 2, "w4"),
+        (&lined, 2, "w6"),
         (&refused[1], 1, "w3"),
     ] {
         assert_eq!(count(&plan.root, key), Some(counted), "{key}");

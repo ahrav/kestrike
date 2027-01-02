@@ -117,6 +117,12 @@ pub(super) struct Script {
     pub(super) origins: Vec<Origin>,
     /// Results for the next I/O-queue submits; an empty queue answers 0.
     pub(super) submit_rc: VecDeque<i32>,
+    /// When set, each I/O-queue submit takes requests of its pair until a poll ends the command: one, and for a
+    /// command longer than the namespace's largest transfer one more for each part. A submit that finds fewer left
+    /// of the count its own pair was allocated with is refused `-ENOMEM`.
+    pub(super) bounded: bool,
+    /// The `io_queue_requests` option of each qpair's allocation, by its handle.
+    pub(super) requests: BTreeMap<usize, u32>,
     /// The callback and the argument of the last timeout registration.
     pub(super) timeout: Option<(sys::spdk_nvme_timeout_cb, *mut c_void)>,
     /// When set, an accepted I/O-queue submit runs its own callback with the next scripted status before it answers, and an accepted Get Features submit does the same with its scripted status.
@@ -169,11 +175,9 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
-    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to `limit.min(qpair_cap())` of them. Each contributes one to the default return count; a scripted `rc` overrides that count.
+    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to its limit or its pair's completion cap of them, whichever is less. Each contributes one to the default return count; a scripted `rc` overrides that count.
     pub(super) children: u32,
     pub(super) poll_returns: Vec<i32>,
-    /// The I/O qpair's entry count.
-    pub(super) entries: Option<u32>,
     /// When set, completion polls that run callbacks model abort fanout beyond the native polling limit: the callback of every queued command the device has finished runs, each past the limit with an abort status.
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
@@ -263,6 +267,8 @@ pub(super) struct Script {
     pub(super) gathered: Vec<Vec<u8>>,
     /// The sector size of the namespace facts the last attach read.
     attached_sector: Option<usize>,
+    /// The bytes each read filled, oldest first: the script chooses a read's length ahead of its write into the payload.
+    pub(super) fills: Vec<usize>,
     /// The extended host identifier and transport address of the last connect.
     pub(super) connected: Option<([u8; 16], String)>,
     /// The `disable_read_changed_ns_list_log_page` byte of the last connect's options.
@@ -314,6 +320,14 @@ pub(super) struct Script {
     registrant_host: Option<([u8; 16], u8)>,
     /// For `Some((call, n))` with `n > 0`, each newly queued reservation command matching `call` becomes eligible for completion on the nth poll of its qpair.
     late: Option<(Call, usize)>,
+    /// [`scripted_pause`]: the call, its submissions to pass over, where it stands still and the pause.
+    pause: Option<(Call, usize, Stands, std::time::Duration)>,
+    /// The submission whose end waits for a pause inside the poll that takes it.
+    paused: Option<(usize, std::time::Duration)>,
+    /// [`scripted_after`]: the call and the time from its submission to its end.
+    after: Option<(Call, std::time::Duration)>,
+    /// The submissions that stay out, each until its instant.
+    due: Vec<(usize, std::time::Instant)>,
     held_back: Vec<(usize, usize)>,
     freed: Option<Box<dyn FnOnce(usize)>>,
 }
@@ -323,6 +337,25 @@ impl Script {
         match &self.shared {
             Some(shared) => act(&mut shared.lock().unwrap()),
             None => act(&mut self.media),
+        }
+    }
+
+    /// The answer to a submit of `count` sectors to `qpair` with no result scripted for it.
+    fn room_for(&self, qpair: usize, count: u32) -> i32 {
+        let most = self.requests.get(&qpair).filter(|_| self.bounded);
+        let Some((facts, &most)) = self.facts.zip(most) else {
+            return 0;
+        };
+        let takes = |count: u32| match count.div_ceil(facts.max_transfer / facts.sector_size) {
+            0 | 1 => 1,
+            parts => 1 + parts,
+        };
+        let out = self.queued.iter().map(|&at| &self.submits[at]);
+        let out = out.filter(|submitted| submitted.qpair == qpair);
+        let held: u32 = out.map(|submitted| takes(submitted.count)).sum();
+        match held + takes(count) <= most {
+            true => 0,
+            false => -libc::ENOMEM,
         }
     }
 
@@ -354,6 +387,24 @@ impl Script {
         {
             self.held_back.push((last, polls));
         }
+        if let (Some((after, time)), Some(&last)) = (self.after, self.queued.back())
+            && after == call
+        {
+            self.due.push((last, std::time::Instant::now() + time));
+        }
+        match self.pause {
+            Some((paused, 0, stands, pause)) if paused == call => {
+                match stands {
+                    Stands::Submit => std::thread::sleep(pause),
+                    Stands::Poll => self.paused = self.queued.back().map(|&last| (last, pause)),
+                }
+                self.pause = None;
+            }
+            Some((paused, over, stands, pause)) if paused == call => {
+                self.pause = Some((paused, over - 1, stands, pause));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -384,6 +435,25 @@ pub(crate) fn scripted_answers(statuses: &[u16], late: Option<(Call, usize)>) {
         script.status.extend(statuses);
         script.late = late;
     });
+}
+
+/// The native call in which [`scripted_pause`] stands still.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Stands {
+    /// The submission itself, which returns `pause` late with the command accepted.
+    Submit,
+    /// The poll that takes the submission's end, `pause` ahead of handing the end over.
+    Poll,
+}
+
+/// `call`'s submission behind its next `over` stands still for `pause` at `stands`.
+pub(crate) fn scripted_pause(call: Call, over: usize, stands: Stands, pause: std::time::Duration) {
+    SCRIPT.with_borrow_mut(|script| script.pause = Some((call, over, stands, pause)));
+}
+
+/// Each later submission of `call` stays out for `time`: a poll ahead of that finds no end of it.
+pub(crate) fn scripted_after(call: Call, time: std::time::Duration) {
+    SCRIPT.with_borrow_mut(|script| script.after = Some((call, time)));
 }
 
 pub(crate) fn scripted_finished(counts: &[usize]) {
@@ -844,7 +914,8 @@ fn submit(
 ) -> i32 {
     record(Call::Submit, qpair.addr());
     let (index, rc, reentry) = SCRIPT.with_borrow_mut(|script| {
-        let rc = script.submit_rc.pop_front().unwrap_or(0);
+        let scripted = script.submit_rc.pop_front();
+        let rc = scripted.unwrap_or_else(|| script.room_for(qpair.addr(), count));
         script.submits.push(Submitted {
             write,
             ns: ns.addr(),
@@ -1245,6 +1316,7 @@ unsafe impl Native for Scripted {
             let lowest = (first..).find(|handle| !script.live_pairs.contains(handle));
             let handle = lowest.expect("a free handle");
             name_ring(opts.cq.vaddr, handle);
+            script.requests.insert(handle, opts.io_queue_requests);
             script.live_pairs.push(handle);
             std::ptr::without_provenance_mut(handle)
         })
@@ -1294,6 +1366,7 @@ unsafe impl Native for Scripted {
             let refused = script.submit_rc.front().is_some_and(|&rc| rc != 0);
             if let Some(sector) = modeled(script, arg) {
                 let zeros = vec![0; sector];
+                script.fills.push(usize::try_from(count).unwrap() * sector);
                 script.sectors(|media| {
                     for at in 0..u64::from(count) {
                         let bytes = media.get(&(lba + at)).unwrap_or(&zeros);
@@ -1314,6 +1387,7 @@ unsafe impl Native for Scripted {
                 (refused, sector_of(arg).or(script.attached_sector))
             {
                 let len = usize::try_from(count).unwrap() * sector;
+                script.fills.push(len);
                 // SAFETY: the driver supplied `count` sectors of writable payload for this read.
                 unsafe { std::ptr::write_bytes(payload.cast::<u8>(), 0, len) };
             }
@@ -1748,8 +1822,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     for (submission, status) in replay {
         run_io(submission, status);
     }
-    let budget = limit.min(qpair_cap());
     let polled = qpair.addr();
+    let cap = qpair_cap(polled);
+    let budget = limit.min(cap);
     let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
         .with_borrow_mut(|script| {
             let (rc, runs) = script
@@ -1758,15 +1833,17 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
                 .map_or((None, true), |(rc, runs)| (Some(rc), runs));
             let children = if runs { script.children.min(budget) } else { 0 };
             script.children -= children;
-            let room = match children {
-                0 => limit,
-                _ => budget - children,
-            };
+            let room = budget - children;
             script.held_back.retain_mut(|(submission, polls)| {
                 *polls -= usize::from(script.submits[*submission].qpair == polled);
                 *polls > 0
             });
-            let held = |at| script.held_back.iter().any(|&(back, _)| back == at);
+            let now = std::time::Instant::now();
+            script.due.retain(|&(_, due)| due > now);
+            let held = |at| {
+                script.held_back.iter().any(|&(back, _)| back == at)
+                    || script.due.iter().any(|&(out, _)| out == at)
+            };
             let mine: Vec<usize> = (script.queued.iter().copied())
                 .filter(|&at| script.submits[at].qpair == polled && !held(at))
                 .collect();
@@ -1791,6 +1868,12 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
                 .retain(|submission| !ready.contains(submission));
             (rc, ready, children, room)
         });
+    let pause = SCRIPT.with_borrow_mut(|script| {
+        (script.paused).take_if(|(submission, _)| ready.contains(submission))
+    });
+    if let Some((_, pause)) = pause {
+        std::thread::sleep(pause);
+    }
     let reaped = ready.len().min(room as usize);
     let retried = match ready.is_empty() {
         true => 0,
@@ -1818,7 +1901,7 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
         });
     }
     let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
-    within_the_cap(limit, rc);
+    within_the_cap(limit, cap, rc);
     SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
     if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
         post(polled, rc.unsigned_abs());
@@ -1831,17 +1914,15 @@ pub(super) fn limits(depth: u32) -> Limits {
     facts().limits(depth).unwrap()
 }
 
-fn qpair_cap() -> u32 {
-    let entries = SCRIPT.with_borrow(|script| {
-        (script.entries)
-            .or(script.allocated.map(|allocated| allocated.0))
-            .unwrap_or(facts().max_queue_size)
+fn qpair_cap(qpair: usize) -> u32 {
+    let entries = RINGS.with_borrow(|rings| {
+        let ring = rings.iter().rfind(|ring| ring.qpair == qpair);
+        ring.map(|ring| ring.entries)
     });
-    completion_cap(entries)
+    completion_cap(entries.unwrap_or(facts().max_queue_size))
 }
 
-fn within_the_cap(limit: u32, rc: i32) {
-    let cap = qpair_cap();
+fn within_the_cap(limit: u32, cap: u32, rc: i32) {
     let most = if limit == 0 { cap } else { limit.min(cap) };
     assert!(
         i64::from(rc) <= i64::from(most),
@@ -3106,9 +3187,17 @@ fn submit_one(
 ) -> Result<(), crate::storage::device::SubmitRefusal> {
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
+    unsafe { submit_into(disk, token, memory) }
+}
+
+unsafe fn submit_into(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    token: u64,
+    memory: DmaRange,
+) -> Result<(), crate::storage::device::SubmitRefusal> {
     disk.mark_verified(memory);
     let device = DeviceRange::new(0, 4096).unwrap();
-    // SAFETY: the scripted native layer never touches `memory`.
+    // SAFETY: the caller keeps `submit_read`'s requirements for `memory` and `token`.
     unsafe { disk.submit_read(CommandToken::from_raw(token), device, memory) }
 }
 
@@ -3453,6 +3542,52 @@ fn a_write_ended_with_the_unsent_status_word_gets_no_terminal_and_the_driver_sub
             1 + usize::from(event.is_none()),
             "{status:#06x}: the writes the native layer was handed"
         );
+    }
+}
+
+/// SPDK ends a command that it could not hand to the device inside the submit that accepted it, with the unsent
+/// status. The driver keeps the write's record and stages no terminal, so the event alone tells of it.
+#[test]
+fn a_write_that_ends_unsent_inside_its_submit_turns_the_driver_gone_ahead_of_any_pick() {
+    use crate::storage::ControllerEvent;
+
+    for list in [true, false] {
+        SCRIPT.take();
+        let address = format!("scripted:unsent-inside-{list}");
+        let mut disk = SpdkDisk::<Scripted>::scripted(&address, limits(2));
+        let mut pages = [0u64; 1024];
+        let whole = NonNull::from(&mut pages).cast::<u8>();
+        disk.mark_verified(DmaRange::new(whole, 0, 8192));
+        // SAFETY: both pages lie inside `pages`.
+        let page = |at: usize| DmaRange::new(unsafe { whole.add(at) }, at, 4096);
+        let (memory, spare) = (page(0), page(4096));
+        SCRIPT.with_borrow_mut(|script| {
+            script.submit_inline = true;
+            script.status.push_back(0x8004);
+        });
+        let (token, device) = (
+            CommandToken::from_raw(0),
+            DeviceRange::new(0, 4096).unwrap(),
+        );
+        // SAFETY: the page is this write's alone until the proven stop below.
+        let taken = unsafe {
+            match list {
+                true => disk.submit_write_list(token, device, &[memory]),
+                false => disk.submit_write(token, device, memory),
+            }
+        };
+        assert_eq!(taken, Ok(()), "list {list}: SPDK accepted the write");
+        let word = disk.loss_word().unwrap();
+        assert!(word.is_lost(), "list {list}: other threads read the loss");
+        assert_eq!(disk.controller_event(), Some(ControllerEvent::Reset));
+        let witness = disk.witness();
+        assert_eq!((witness.accepted, witness.staged), (1, 0), "list {list}");
+        // SAFETY: the second page is this write's alone until the proven stop below.
+        let next = unsafe { disk.submit_write(CommandToken::from_raw(1), device, spare) };
+        let refused = next.map_err(|refusal| refusal.reason);
+        assert_eq!(refused, Err(RefusalReason::DeviceGone), "list {list}");
+        assert_eq!((count(Call::Submit), count(Call::Poll)), (1, 0));
+        super::pairs_tests::stopped(&mut disk);
     }
 }
 
@@ -3997,7 +4132,6 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
         (1024, 128, 200, 200, 200),
     ] {
         SCRIPT.take();
-        SCRIPT.with_borrow_mut(|script| script.entries = Some(entries));
         let limits = NamespaceFacts {
             max_queue_size: entries,
             ..facts()
@@ -4073,6 +4207,105 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
         "premise: the two native polls ran with limit 4 and returned 4, the budget, then 1"
     );
     stop_and_detach(disk, address);
+}
+
+#[test]
+fn a_poll_above_the_cap_of_a_pair_of_16_entries_takes_four_of_five_finished_commands_and_the_next_the_fifth()
+ {
+    SCRIPT.take();
+    let limits = NamespaceFacts {
+        max_queue_size: 16,
+        ..facts()
+    }
+    .limits(8)
+    .unwrap();
+    assert_eq!(
+        (limits.io_queue_size, limits.depth),
+        (16, 8),
+        "premise: the driver's queue holds 16 entries and accepts 8 commands"
+    );
+    let address = "scripted:cap-of-a-pair-of-16";
+    let mut pages = vec![0xFF_u8; 5 * 4096];
+    let backing = NonNull::from(&mut pages[..]).cast::<u8>();
+    let mut disk = SpdkDisk::<Scripted>::scripted(address, limits);
+    for token in 0..5 {
+        let at = token as usize * 4096;
+        unsafe { submit_into(&mut disk, token, DmaRange::new(backing.add(at), at, 4096)) }.unwrap();
+    }
+    assert_eq!(
+        [picked(&mut disk, 8), picked(&mut disk, 8)],
+        [
+            ((0..4).map(succeeded).collect(), false),
+            (vec![succeeded(4)], true)
+        ],
+        "(the completions a pick delivered, whether it read the queue empty) for two picks with room for eight over five finished commands"
+    );
+    assert_eq!(
+        native_polls(),
+        (vec![8, 8], vec![4, 1]),
+        "the two native polls ran with limit 8 and returned 4, a quarter of the pair's 16 entries, then 1"
+    );
+    stop_and_detach(disk, address);
+    assert!(
+        pages.iter().all(|&byte| byte == 0),
+        "each of the five reads filled the page it was lent"
+    );
+}
+
+#[test]
+fn two_pairs_of_unlike_size_polled_in_turn_each_take_up_to_the_cap_of_their_own_ring() {
+    use super::super::identify_tests::SERIAL;
+    use super::attach_tests::{CONFIG, configure_with, script, stop};
+    let env = Environment::detached();
+    for (sizes, expected) in [
+        (
+            [64, 16],
+            [(0..5, true), (5..9, false), (0..0, false), (9..10, true)],
+        ),
+        (
+            [16, 64],
+            [(0..4, false), (5..10, true), (4..5, true), (0..0, false)],
+        ),
+    ] {
+        SCRIPT.take();
+        let arenas = [(); 2].map(|()| registration_tests::new_arena());
+        let mut pages = vec![0xFF_u8; 10 * 4096];
+        let backing = NonNull::from(&mut pages[..]).cast::<u8>();
+        let mut drivers = [0, 1].map(|at| {
+            let bdf = format!("scripted:unlike-{}-{at}", sizes[0]);
+            script(&bdf, SERIAL, 9);
+            SCRIPT.with_borrow_mut(|script| {
+                script.facts = Some(NamespaceFacts {
+                    max_queue_size: sizes[at],
+                    ..facts()
+                });
+            });
+            let mut registration = registration_tests::ready(&env, &arenas[at]);
+            let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+            let mut disk = configure_with(&bdf, &mut registration, CONFIG, limits).unwrap();
+            for token in 5 * at..5 * at + 5 {
+                let at = token * 4096;
+                unsafe {
+                    let memory = DmaRange::new(backing.add(at), at, 4096);
+                    submit_into(&mut disk, token as u64, memory)
+                }
+                .unwrap();
+            }
+            (disk, registration)
+        });
+        assert_eq!(
+            [0, 1, 0, 1].map(|at| picked(&mut drivers[at].0, 8)),
+            expected.map(|(tokens, drained)| (tokens.map(succeeded).collect(), drained)),
+            "picks with room for eight, by turns over pairs of {sizes:?} entries with five finished commands each"
+        );
+        for (disk, registration) in drivers {
+            stop(disk, registration);
+        }
+        assert!(
+            pages.iter().all(|&byte| byte == 0),
+            "{sizes:?}: each of the ten reads filled the page it was lent"
+        );
+    }
 }
 
 #[test]

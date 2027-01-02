@@ -862,6 +862,8 @@ enum Step {
 
 thread_local! {
     static TRACE: std::cell::RefCell<Vec<Step>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The read hints issued ahead of each pin of the trace.
+    static HINTED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 fn hashed_into_one_bucket(key: &crate::index::Key) -> u64 {
@@ -875,6 +877,8 @@ fn trace_pins() {
             Pause::Pin,
             Box::new(|| {
                 TRACE.with(|trace| trace.borrow_mut().push(Step::Pinned));
+                let hints = crate::storage::prefetch::READ_HINTS.with(std::cell::Cell::get);
+                HINTED.with(|hinted| hinted.borrow_mut().push(hints));
                 trace_pins();
             }),
         )));
@@ -895,6 +899,7 @@ struct Packed {
     lookups: u64,
     lookahead_empty: bool,
     trace: Vec<Step>,
+    hinted: Vec<usize>,
     read_hints: usize,
     write_hints: usize,
 }
@@ -941,6 +946,7 @@ fn packed_poll(capacity: usize, chunks: &[Chunk]) -> Packed {
         inject_packed(&mut scene, 0, &frames);
         let lookups = scene.owner.lookups();
         TRACE.with(|trace| trace.borrow_mut().clear());
+        HINTED.with(|hinted| hinted.borrow_mut().clear());
         trace_pins();
         READ_HINTS.with(|count| count.set(0));
         WRITE_HINTS.with(|count| count.set(0));
@@ -954,6 +960,7 @@ fn packed_poll(capacity: usize, chunks: &[Chunk]) -> Packed {
             lookups: scene.owner.lookups() - lookups,
             lookahead_empty: scene.owner.preparation_is_empty(),
             trace: TRACE.with(|trace| trace.take()),
+            hinted: HINTED.with(|hinted| hinted.take()),
             read_hints: READ_HINTS.with(std::cell::Cell::get),
             write_hints: WRITE_HINTS.with(std::cell::Cell::get),
         });
@@ -1051,6 +1058,43 @@ fn a_packed_frame_outside_every_window_is_prepared_alone() {
             (control.read_hints + 3 * forged, control.write_hints),
             "a forged frame takes three read hints and no write hint over a chunk that fails \
              the parse: {at}"
+        );
+    }
+}
+
+/// A packed frame outside every window takes three read hints ahead of its tag. Once the tag verifies it takes two more for its bucket and four for the record, the generation and the version of its candidate slot, all ahead of its own lookup.
+#[test]
+fn a_verified_packed_frame_outside_every_window_is_staged_ahead_of_its_lookup() {
+    use Chunk::{Forged, Hit};
+    const AHEAD_OF_TAG: usize = 3;
+    const STAGED: usize = 2 + 4;
+    let rows = [
+        (3, vec![Hit, Hit, Hit, Hit], vec![Hit, Hit, Hit, Forged(7)]),
+        (1, vec![Hit, Hit], vec![Forged(7), Forged(8)]),
+    ];
+    for (capacity, chunks, failing) in rows {
+        let (hits, fails) = (
+            packed_poll(capacity, &chunks),
+            packed_poll(capacity, &failing),
+        );
+        let alone = fails.unauthenticated as usize;
+        assert_eq!(
+            (hits.windows, hits.unauthenticated, hits.lookups),
+            (fails.windows, 0, chunks.len() as u64),
+            "premise: each frame verifies and is looked up, in the same windows: capacity {capacity}"
+        );
+        assert_eq!(
+            hits.read_hints,
+            fails.read_hints + STAGED * alone,
+            "each verified frame outside a window is staged: capacity {capacity}"
+        );
+        let [.., before, last] = hits.hinted[..] else {
+            panic!("premise: two lookups: capacity {capacity}");
+        };
+        assert_eq!(
+            last - before,
+            AHEAD_OF_TAG + STAGED,
+            "the last frame's hints stand between the lookup ahead of it and its own: capacity {capacity}"
         );
     }
 }

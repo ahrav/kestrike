@@ -7269,6 +7269,12 @@ fn a_shared_client_s_raise_records_the_presence_it_observed_and_the_next_open_ad
     };
     let replaced = one.replace(&read, published).map(|read| read.version());
     drop(one);
+    // The log as the first client left it, in the bytes of its format: 128-byte slots behind a header of one, a
+    // shard's entry with kind 0 and the shard's number at byte 1, and the observation at bytes 52 to 80.
+    let log = fs::read(state.join(STORE_DIR).join("watermark")).unwrap();
+    let (slots, _) = log[128..].as_chunks::<128>();
+    let own = (slots.iter()).find(|slot| slot[0] == 0 && slot[1..5] == SHARD.to_be_bytes());
+    let observed = own.map(|slot| slot[52..81].to_vec());
     let (mut next, _) = gated_client(&lock).unwrap();
     let reread = next
         .read::<ShardRecord>(key)
@@ -7276,6 +7282,23 @@ fn a_shared_client_s_raise_records_the_presence_it_observed_and_the_next_open_ad
     drop(next);
     drop(lock);
     remove(&state);
+    let generation = u32::try_from(read.value().generation.get()).unwrap();
+    let tag_of_a_named_checkpoint = [2];
+    let expected = [
+        &tag_of_a_named_checkpoint[..],
+        &generation.to_be_bytes(),
+        &[0; 4],
+        &named.slot.to_be_bytes(),
+        &named.session.to_be_bytes(),
+        &named.capture.to_be_bytes(),
+        &named.units.to_be_bytes(),
+    ]
+    .concat();
+    assert_eq!(
+        observed,
+        Some(expected),
+        "the observation in the log between the two clients: the next client's read would write a missing one"
+    );
     let committed = read.version().next().unwrap();
     assert_eq!(
         (replaced, reread),
@@ -8828,6 +8851,60 @@ fn a_reset_goes_on_over_a_copy_of_the_watermark_at_its_displaced_name_which_the_
         (Ok(3), vec![], Ok(2)),
         "(the reset, which removes the copy, the local record and the log; the store directory behind it; a \
          first run's session epoch behind the reset)"
+    );
+}
+
+/// PRESENCE-KEPT over a reset. The committed files of the two formats hold one mark for the shard beside the
+/// absent one, and the format 3 file alone holds what the client last observed there. With that file at the
+/// displaced name and the mark without the observation in the watermark, the reset refuses its plan and each
+/// file stands, as the next open refuses; with the observation in the watermark as well, the reset goes on.
+#[test]
+fn a_reset_keeps_a_displaced_log_that_alone_holds_what_the_client_last_observed() {
+    let another = Key::Shard(Shard::new(SHARD + 1).unwrap());
+    let one = |committed: &[u8]| {
+        let mut one = Watermark::default();
+        assert!(one.adopt(&Watermark::decode(committed).unwrap(), &[another]));
+        one.encode().unwrap()
+    };
+    let bare = one(include_bytes!(
+        "../storage/store/fixtures/watermark-v2.marks"
+    ));
+    let observed = one(include_bytes!(
+        "../storage/store/fixtures/watermark-v3.marks"
+    ));
+    assert_ne!(
+        bare, observed,
+        "premise: one of the two holds an observation"
+    );
+    let (state, mut lock) = shardless("reset-plan-displaced-observed");
+    let store = state.join(STORE_DIR);
+    let [watermark, displaced] = ["watermark", "watermark.displaced"].map(|name| store.join(name));
+    fs::write(state.join("authority"), b"a local record").unwrap();
+    fs::remove_file(&watermark).unwrap();
+    staged(&watermark, &bare);
+    staged(&displaced, &observed);
+    let (refused, removal) = reset_stopped_behind_its_first_removal(&mut lock);
+    let opened = volume_session(&mut lock, "vol-0a").map(drop);
+    let left = [&watermark, &displaced].map(|path| fs::read(path).ok());
+    fs::remove_file(&watermark).unwrap();
+    staged(&watermark, &observed);
+    let ended = emptied(&mut lock, &[]);
+    drop(lock);
+    remove(&state);
+    let refused = refused.expect_err("the reset over the observation");
+    let named = "the displaced name \"watermark.displaced\" of its watermark";
+    assert!(refused.contains(named), "{refused}");
+    assert!(!removal, "the refused plan reached no removal");
+    let opening = "soak watermark: the displaced name \"watermark.displaced\" holds an entry";
+    assert!(
+        opened.as_ref().is_err_and(|line| line.starts_with(opening)),
+        "the next open: {opened:?}"
+    );
+    assert_eq!(left, [Some(bare), Some(observed)], "both files stand");
+    assert_eq!(
+        ended,
+        Ok(3),
+        "with the observation in both: the copy, the local record and the log"
     );
 }
 

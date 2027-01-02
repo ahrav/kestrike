@@ -19,7 +19,7 @@ use super::super::lock::SIMULATED_US;
 use super::super::runtime::{
     Failure, OnLoan, Parts, Polling, Runtime, Stage, StartError, serve, spawn,
 };
-use super::super::words::{Answer, Ask, Service};
+use super::super::words::{Answer, Ask, Asker, Service};
 use super::super::{Credential, Kind, Step, parse};
 use super::{FAR_US, KEY, PROMPT, RELEASE, SEED, Scripted, config_tests, done, get, link_config};
 use crate::net::driver::{DriverError, Outcome};
@@ -456,8 +456,10 @@ fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover
     let asked = Arc::default();
     let runtime = owners_start(served_pair(), &asked);
     let (handle, mut service) = (runtime.handle(), Service::default());
+    let (_asker, stream) = std::os::unix::net::UnixStream::pair().expect("a pair of streams");
+    let asker = Asker::of(&stream);
     let mut step = |ask: Ask, fact: &str, place: &str| {
-        let Answer::Reply(reply) = service.answer(ask, &handle) else {
+        let Answer::Reply(reply) = service.answer(ask, &handle, &asker) else {
             panic!("{ask:?} asks for no stop");
         };
         assert!(reply.starts_with("ok "), "{ask:?} {place}: {reply}");

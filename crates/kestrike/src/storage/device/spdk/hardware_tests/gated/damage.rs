@@ -900,7 +900,7 @@ impl Reading<'_> {
             let Some(body) = assembler.feed(part).ok()? else {
                 continue;
             };
-            let (removed, inserted) = match delta::halves(head.kind, &body, journal.session) {
+            let (removed, inserted) = match delta::halves_in(&head, &body, journal.session) {
                 Some(halves) => halves,
                 None => delta::moved(&body).map(|_| (None, None))?,
             };

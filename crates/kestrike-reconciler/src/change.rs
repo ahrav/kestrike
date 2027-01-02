@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use kestrike::failover::records::{Host, Layout};
+use kestrike::failover::records::{Host, Layout, VolumeId};
 use kestrike::failover::zone_loop::directory::{
     Directory, DirectoryState, DiskEntry, HostEntry, MAX_HOSTS, ReconcilerProjection, ShardEntry,
 };
@@ -241,6 +241,11 @@ pub enum Unkept {
     ShardLeft(Shard),
     ShardAdded(Shard),
     ShardChanged(Shard, Vec<&'static str>),
+    DiskLeft(VolumeId),
+    /// The file lists the volume twice, and no field shows which entry is right.
+    DiskKept(VolumeId),
+    DiskAdded(VolumeId),
+    DiskChanged(VolumeId, Vec<&'static str>),
     Value(&'static str),
 }
 
@@ -258,6 +263,13 @@ impl fmt::Display for Unkept {
             Self::ShardChanged(shard, fields) => {
                 let fields = fields.join(", ");
                 write!(f, "it changes the {fields} of shard {}", shard.get())
+            }
+            Self::DiskLeft(volume) => write!(f, "it leaves out disk {}", volume.as_str()),
+            Self::DiskKept(volume) => write!(f, "it keeps disk {}, listed twice", volume.as_str()),
+            Self::DiskAdded(volume) => write!(f, "it adds disk {}", volume.as_str()),
+            Self::DiskChanged(volume, fields) => {
+                let fields = fields.join(", ");
+                write!(f, "it changes the {fields} of disk {}", volume.as_str())
             }
             Self::Value(name) => write!(f, "it changes {name}"),
         }
@@ -303,6 +315,7 @@ pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Named>) -> Vec<Unk
     }
     let added = listed.difference(&held);
     out.extend(added.map(|shard| Unkept::ShardAdded(*shard)));
+    out.extend(unkept_disks(next.disks(), &rows.disks, named));
     if next.zone_hold() != rows.zone_hold {
         out.push(Unkept::Value("zone_hold"));
     }
@@ -350,6 +363,52 @@ fn unkept_hosts(next: &Keyed, rows: &Rows, named: Option<Host>) -> Vec<Unkept> {
     let added = next.hosts().iter().map(|entry| entry.host);
     let added = added.filter(|host| Some(*host) != named && listed.binary_search(host).is_err());
     out.extend(added.map(Unkept::Added));
+    out
+}
+
+/// `unkept_disks` holds each entry of `next` to an entry of `rows` of its own. Behind an error of `disks` entries may
+/// leave and none may change or come in: the whole list, the entries of a [`Named::Disk`] error's host, and behind
+/// [`Named::DoubledDisk`] those of each volume that the file lists twice, of which none stays. An entry of a volume
+/// listed once leaves behind [`Named::DoubledDisk`] with the whole list alone. Behind an error that names no entry,
+/// [`Named::DiskCount`] or [`Named::DiskFormat`], the whole list leaves and nothing less: a part would give up disks that
+/// the error does not name.
+fn unkept_disks(next: &[DiskEntry], rows: &[DiskEntry], named: Option<Named>) -> Vec<Unkept> {
+    let whole = next.is_empty();
+    let doubled = |volume: VolumeId| {
+        let listed = rows.iter().filter(|row| row.volume == volume);
+        named == Some(Named::DoubledDisk) && listed.count() > 1
+    };
+    let leaves = |row: &&DiskEntry| match named {
+        Some(Named::Disk(host)) => whole || row.host == host,
+        Some(Named::DoubledDisk) => whole || doubled(row.volume),
+        Some(Named::DiskCount | Named::DiskFormat) => whole,
+        _ => false,
+    };
+    let (mut out, mut left) = (Vec::new(), rows.iter().collect::<Vec<_>>());
+    for entry in next {
+        let differing = |row: &DiskEntry| -> Vec<&'static str> {
+            let fields = [
+                ("host", entry.host != row.host),
+                ("reach", entry.reach != row.reach),
+                ("units", entry.units != row.units),
+            ];
+            let differs = fields.iter().filter(|(_, differs)| *differs);
+            differs.map(|(name, _)| *name).collect()
+        };
+        let held = (0..left.len()).filter(|at| left[*at].volume == entry.volume);
+        let closest = held.min_by_key(|at| differing(left[*at]).len());
+        match closest.map(|at| differing(left.swap_remove(at))) {
+            None => out.push(Unkept::DiskAdded(entry.volume)),
+            Some(fields) if !fields.is_empty() => {
+                out.push(Unkept::DiskChanged(entry.volume, fields));
+            }
+            Some(_) if doubled(entry.volume) => out.push(Unkept::DiskKept(entry.volume)),
+            Some(_) => {}
+        }
+    }
+    let left = left.into_iter().filter(|row| !leaves(row));
+    let left: BTreeSet<VolumeId> = left.map(|row| row.volume).collect();
+    out.extend(left.into_iter().map(Unkept::DiskLeft));
     out
 }
 

@@ -1,6 +1,7 @@
 use crate::failover::records::Host;
 use crate::failover::zone_loop::evidence::loss_run;
 
+use super::super::actuate::plant_shard;
 use super::super::turns::replace_of;
 use super::*;
 
@@ -130,4 +131,48 @@ fn a_loss_beside_an_impaired_volume_writes_its_hold_once_the_record_names_its_ow
         assert!(receipt(&cell, 1).is_some_and(|held| held.held), "{stood}");
         assert_eq!(calls(&cell), 0, "{stood}");
     }
+}
+
+/// Loses shard 2's volume and returns the ticks until shard 2 serves its replacement.
+fn replaces_shard_2(cell: &mut Cell) -> usize {
+    cell.fixture.world.volume(volume(2), error());
+    let lost = cell.shard(2).generation;
+    let mut ticks = 0;
+    while cell.shard(2).generation == lost {
+        assert!(ticks < FLIP_TICKS, "none: {:?}", receipt(cell, 2));
+        cell.tick();
+        ticks += 1;
+    }
+    cell.clean();
+    ticks
+}
+
+/// The zone holds one replacement unit. Shard 1's step refuses its volume, which names another shard, on each tick.
+#[test]
+fn a_shard_whose_volume_names_another_shard_leaves_the_one_replacement_unit_to_the_next_loss() {
+    let zone = || {
+        let mut cell = Cell::new(4, 2);
+        cell.run_until(80, Cell::designated);
+        assert_eq!(cell.bounds.config().replacements_inflight_max, 1);
+        plant_volume(&cell, 2, |held| held.shard = Some(shard(2)));
+        cell
+    };
+    let alone = replaces_shard_2(&mut zone());
+
+    let mut cell = zone();
+    plant_shard(&cell, 1, |record| record.active = volume(2));
+    assert_eq!(replaces_shard_2(&mut cell), alone, "one lost volume");
+    assert_eq!((receipt(&cell, 1), calls(&cell)), (None, 1));
+
+    let (mut cell, _) = lost_zone();
+    cell.fixture.world.provider.lose = 1;
+    let issued = |cell: &Cell| receipt(cell, 1).map(|held| held.phase) == Some(Phase::Issued);
+    cell.run_until(80, issued);
+    name(&cell, Some(9));
+    cell.fixture.world.volume(volume(1), in_use());
+    for _ in 0..TICKS {
+        cell.tick();
+    }
+    assert_eq!(replaces_shard_2(&mut cell), alone, "a receipt at Issued");
+    assert!(issued(&cell));
 }

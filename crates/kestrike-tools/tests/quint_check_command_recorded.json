@@ -68,9 +68,9 @@
    "quint/saturation.qnt": "72a7552ac2bf5ef6862c8d76d9a00def63425365",
    "quint/session.qnt": "b961b316b5251da9e71b399cfee064d302024397",
    "quint/settle.qnt": "7b424a25bcc7360df1be5d92caf10f43e2a78845",
-   "quint/standbys.qnt": "16063ac3d8ff1daa81f2ab6072fab0c02e29d501",
+   "quint/standbys.qnt": "dabeb108474616ebdaf0d0cd43453bcc642b778e",
    "quint/suffix.qnt": "54c961184b31c8818fe891fbcf13a110dd3d4df9",
-   "quint/tenure.qnt": "ac233342002d3324b3bb4f5def962e20015bd663",
+   "quint/tenure.qnt": "5f739651618251e8ef95ad18ad77a9d2ffaef95f",
    "quint/visit.qnt": "f760bfd56a37c065d28ae0d4f1f27a6684e1c97a",
    "quint/watchdog.qnt": "f37f1bb62e01a939a4a500fe212829c9b12ec727",
    "quint/watermark.qnt": "518ea2b7be48e9b150cc43834cce63ad3f2d98be",
@@ -78,18 +78,18 @@
   },
   "again": [
    {
-    "commit": "d1e17786a26214f998bab2f9fc9d1031315adffb",
+    "commit": "9de13b979ba62c2793d2e5ee784d811a8834be22",
     "paths": [
      "quint/tenure.qnt"
     ],
     "blobs": {
-     "quint/tenure.qnt": "ac233342002d3324b3bb4f5def962e20015bd663"
+     "quint/tenure.qnt": "5f739651618251e8ef95ad18ad77a9d2ffaef95f"
     },
     "rows": [
      "the-workers-option",
      "the-tenure-family-runs-a-case"
     ],
-    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792. Taken again over commit, where a restart sends its throttled bump again under the action again: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 76fbb4a57cbdb1425608db065fe701c14807ad77. Taken again over commit, where a start takes its tenure behind its closing write under the pause schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 9909123c924e8596c6b962c6291643ade8a69d6b. Taken again over commit, where a fence's mark can stay out and the loop's write-back ends it under the mark schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over ba14c7472827c8672bf43d9786a630815d0b9401. Taken again over commit, where an owner holds a listing beside the one under judgment under the listing schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over c5f4c1268accda4702f267ac647522c3eaa3addd. Taken again over commit, where the loop asks twice for one attach and the gone mark waits under the asking schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over bd353de9ee1cd14d13dc5770eee9c6fd58cd4eb7."
+    "command": "each row's start as the recorder makes it, in a worktree of the head's commit with quint/tenure.qnt taken from commit; models names that blob for quint/tenure.qnt, and the same start over the commit's own model gives both rows as recorded before Taken again over commit, where the model holds the resume of a first acquisition beside a host's ready step and its Registers behind its decided ended-key preempt: each row holds the digests and blobs that follow from the text of the model and of the family's tables and from the 21 traces written again for that text, set from the tool's listing, the writer's replay and the files of commit, and every other part of each row stands as it was recorded over 1fb2a94f27125c41d79a75892418531df90b9741. Taken again over commit, where a fresh start settles its first bump under the action settle: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 8b2c2e81cbbabc3e6b68da12dadc406e70d95792. Taken again over commit, where a restart sends its throttled bump again under the action again: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 76fbb4a57cbdb1425608db065fe701c14807ad77. Taken again over commit, where a start takes its tenure behind its closing write under the pause schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over 9909123c924e8596c6b962c6291643ade8a69d6b. Taken again over commit, where a fence's mark can stay out and the loop's write-back ends it under the mark schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over ba14c7472827c8672bf43d9786a630815d0b9401. Taken again over commit, where an owner holds a listing beside the one under judgment under the listing schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over c5f4c1268accda4702f267ac647522c3eaa3addd. Taken again over commit, where the loop asks twice for one attach and the gone mark waits under the asking schedule: both rows hold the SHA-256, the byte length and the blob of the model of commit, and every other part of each row stands as it was recorded over bd353de9ee1cd14d13dc5770eee9c6fd58cd4eb7. Taken again over commit, where the arm's failed Register waits behind a decided preempt of its host, and the landing of an ended-key preempt keeps who held ahead of it in the variable st: each row holds the digests and blobs that follow from the text of the model and from the 33 traces written again for that text, set from the tool's listing, the writer's traces and the files of commit, and every other part of each row stands as it was recorded. Taken again over commit, where two hosts can each have a decided ended-key preempt out, and the variable st holds the one that stands beside the first: each row holds the digests and blobs that follow from the text of the model and from the 33 traces written again for that text, set from the tool's listing, the writer's traces and the files of commit, and every other part of each row stands as it was recorded."
    },
    {
     "commit": "adf1d3f59a897969daa8a6bac12b4e9b50b29685",
@@ -311,6 +311,50 @@
      "the-loss-family-runs-a-case"
     ],
     "command": "the row's values for its copy of loss.qnt, written from the file commit holds with no start of the recorder, where the model holds the flip's one read of the record it displaces, which reads as naming no shard where it names the flip's shard short of active, and leaves the action named to the frame of each case that opens with it: the SHA-256 and the byte length of the copy and that digest in its results.json; models names that blob for quint/loss.qnt, and the row differs from the record of the head's commit in those values and in nothing else"
+   },
+   {
+    "commit": "2ccc8a45ad0875168853bf63f3b927d0999dbae1",
+    "paths": [
+     "quint/standbys.qnt"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "651df005c1341e657a5c75318b4074b90f98cf73"
+    },
+    "rows": "the rows that read quint/standbys.qnt, and its blob in models",
+    "command": "the digests of the input texts the tool's `quint-check cases` lists at commit and the blob of the file commit holds; every other part of each row stands as recorded"
+   },
+   {
+    "commit": "1fca86d141b84bce6d3594fd610aba9e8e16ddba",
+    "paths": [
+     "quint/standbys.qnt"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "cca9863523a500504101a1557b6e2b97aabb4fdd"
+    },
+    "rows": "the rows that read quint/standbys.qnt, and its blob in models",
+    "command": "the digests of the input texts the tool's `quint-check cases` lists at commit, and the blob and the byte length of the file commit holds; every other part of each row stands as recorded"
+   },
+   {
+    "commit": "0c24214ce5713f6fdc436923c98d340f96e26899",
+    "paths": [
+     "quint/standbys.qnt"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "f781ae5b771e9e60476c5b00931e32b9a7be411c"
+    },
+    "rows": "the rows that read quint/standbys.qnt, and its blob in models",
+    "command": "the digests of the input texts the tool's `quint-check cases` lists at commit, and the blob and the byte length of the file commit holds; every other part of each row stands as recorded"
+   },
+   {
+    "commit": "ea018a496e1f7568f0bb82370566a98ad7c2d638",
+    "paths": [
+     "quint/standbys.qnt"
+    ],
+    "blobs": {
+     "quint/standbys.qnt": "dabeb108474616ebdaf0d0cd43453bcc642b778e"
+    },
+    "rows": "the rows that read quint/standbys.qnt, and its blob in models",
+    "command": "the digests of the input texts the tool's `quint-check cases` lists at commit, and the blob and the byte length of the file commit holds; every other part of each row stands as recorded"
    }
   ],
   "note": "Each row is the record of one start of the Python runner quint/check.py in a clean worktree of this commit. The model of the loss family first changed to blob 5f3e877efa59bdb0665177218468ee5906710bfe of quint/loss.qnt; models names the blob of the last commit that again names for that file. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-loss-family-runs-a-case again in a worktree of this commit that held that file in the model's place, on main at 22c6ef1b206c210aa0c3dfc1425c47a4bf19c6cb. That row differs from the record of this commit in the SHA-256 and the byte length of its copy of loss.qnt and in that digest in its results.json, and in nothing else. The model of the watchdog family changed twice since as well: quint/watchdog.qnt stands at blob f37f1bb62e01a939a4a500fe212829c9b12ec727, which models names for it. For that model the same runner, under Python 3.9.25 and over the row's stand-ins, made the start of the row the-watchdog-family-runs-a-case again in a tree of this commit that held that file in the model's place. That row differs from the record of this commit in its copy of watchdog.qnt, which it holds by SHA-256 and byte length where the record held the text, and in that digest in its results.json, and in nothing else. Over the unchanged worktree the same start, read the same way, gave the row of this commit. Every other row, and every other blob of models, is the record of this commit. The model of the overlap family changed once since as well: quint/overlap.qnt stands at blob 8964c4c1495ee39c32426d70404b3cf5bbd0d332, which models names for it. The row the-overlap-family-runs-a-case holds that model's SHA-256 and byte length for its copy of overlap.qnt, and that digest, which the same runner's inputs gave for the row's case under Python 3.9.25, in its results.json; it differs from the record of this commit in nothing else."
@@ -390,7 +434,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"f9f7071e91865367658b6bbac1807fb082ad4dd3ab9aed033d936e2badf76b98\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"8394ab713c71ede0b97c364b08d51a1ed41120ae95333572d033eb4c256f3b20\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -400,8 +444,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "f9f7071e91865367658b6bbac1807fb082ad4dd3ab9aed033d936e2badf76b98",
-     "bytes": 217149
+     "sha256": "8394ab713c71ede0b97c364b08d51a1ed41120ae95333572d033eb4c256f3b20",
+     "bytes": 221616
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 3}\n"
@@ -827,7 +871,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"f9f7071e91865367658b6bbac1807fb082ad4dd3ab9aed033d936e2badf76b98\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"tenure-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"tenure.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"9\"\n      },\n      \"inputs\": {\n        \"tenure.qnt\": \"8394ab713c71ede0b97c364b08d51a1ed41120ae95333572d033eb4c256f3b20\",\n        \"case.qnt\": \"80412e8bfbac1185b1e1260b9077947bd6b1a531c1ae8e75d7813064863cf219\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/tenure-typecheck/": null,
     "out/tenure-typecheck/case.qnt": {
@@ -837,8 +881,8 @@
      "text": ""
     },
     "out/tenure-typecheck/tenure.qnt": {
-     "sha256": "f9f7071e91865367658b6bbac1807fb082ad4dd3ab9aed033d936e2badf76b98",
-     "bytes": 217149
+     "sha256": "8394ab713c71ede0b97c364b08d51a1ed41120ae95333572d033eb4c256f3b20",
+     "bytes": 221616
     },
     "out/tenure-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"
@@ -2299,7 +2343,7 @@
    "written": {
     "out/": null,
     "out/results.json": {
-     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"standbys-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"standbys.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\",\n        \"SHARDS\": \"Set(1, 2)\",\n        \"HOSTS\": \"Set(1, 2, 3)\",\n        \"CAP\": \"1\",\n        \"OWNER\": \"Map(1 -> 1, 2 -> 2)\",\n        \"STANDBY\": \"Map(1 -> 0, 2 -> 0)\",\n        \"PAIRED\": \"Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))\",\n        \"LOST\": \"Set()\",\n        \"ATTACH\": \"9\",\n        \"USED\": \"Map(1 -> 0, 2 -> 0, 3 -> 0)\",\n        \"ROLES\": \"9\",\n        \"LOSSES\": \"1\",\n        \"SUSPECTS\": \"1\",\n        \"OCCUPY\": \"0\",\n        \"GMAX\": \"2\"\n      },\n      \"inputs\": {\n        \"standbys.qnt\": \"bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df\",\n        \"case.qnt\": \"0b0631f8152c58da2ca17dc8ceb399b8f9ab33fcc76d6efe7c8af2c8796a1e8e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
+     "text": "{\n  \"date\": \"{date}\",\n  \"revision\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"dirty\": [\n    \" M quint/a.qnt\",\n    \" M quint/b.qnt\"\n  ],\n  \"quint\": \"0.33.0\",\n  \"runtime\": \"openjdk version \\\"21.0.12\\\" 2026-07-21 LTS\\n\",\n  \"results\": [\n    {\n      \"case\": \"standbys-typecheck\",\n      \"command\": [\n        \"typecheck\",\n        \"standbys.qnt\"\n      ],\n      \"expected\": \"ok\",\n      \"returncode\": 0,\n      \"seconds\": \"{seconds}\",\n      \"port\": null,\n      \"constants\": {\n        \"BOUND\": \"7\",\n        \"SHARDS\": \"Set(1, 2)\",\n        \"HOSTS\": \"Set(1, 2, 3)\",\n        \"CAP\": \"1\",\n        \"OWNER\": \"Map(1 -> 1, 2 -> 2)\",\n        \"STANDBY\": \"Map(1 -> 0, 2 -> 0)\",\n        \"PAIRED\": \"Map(1 -> Set(1, 2, 3), 2 -> Set(2, 3))\",\n        \"LOST\": \"Set()\",\n        \"ATTACH\": \"9\",\n        \"USED\": \"Map(1 -> 0, 2 -> 0, 3 -> 0)\",\n        \"ROLES\": \"9\",\n        \"LOSSES\": \"1\",\n        \"SUSPECTS\": \"1\",\n        \"OCCUPY\": \"0\",\n        \"GMAX\": \"2\"\n      },\n      \"inputs\": {\n        \"standbys.qnt\": \"cb3512f64a1c7b238b2b4ccbb30578c20459ef67053b1491e26735f366847eac\",\n        \"case.qnt\": \"0b0631f8152c58da2ca17dc8ceb399b8f9ab33fcc76d6efe7c8af2c8796a1e8e\"\n      }\n    }\n  ],\n  \"complete\": true,\n  \"failure\": null,\n  \"ci\": {\n    \"GITHUB_RUN_ID\": null,\n    \"GITHUB_RUN_ATTEMPT\": null\n  },\n  \"host\": {\n    \"QUINT_HOST_RUN\": null\n  }\n}\n"
     },
     "out/standbys-typecheck/": null,
     "out/standbys-typecheck/case.qnt": {
@@ -2309,8 +2353,8 @@
      "text": ""
     },
     "out/standbys-typecheck/standbys.qnt": {
-     "sha256": "bb7fb76e01334d705c29705d07f37186b468ea6a47f8dd05afa09811517a86df",
-     "bytes": 55593
+     "sha256": "cb3512f64a1c7b238b2b4ccbb30578c20459ef67053b1491e26735f366847eac",
+     "bytes": 59122
     },
     "out/standbys-typecheck/tlc.json": {
      "text": "{\"workers\": 8}\n"

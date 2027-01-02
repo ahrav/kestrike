@@ -599,3 +599,36 @@ fn a_stated_rate_keeps_no_less_free_than_the_same_ebs_volume_with_no_rate_stated
     let (rest, ..) = kept(&sized(64, Some(4_000 << 20)), mapped);
     assert_eq!(rest.units, 81_920, "80 ms of 4,194,304,000 bytes a second");
 }
+
+/// An `ebs` volume of 98,240 keys has free slots for 16 small PUTs beside its 4 large ones with no rate stated. At
+/// 256,000 operations and 4,194,304,000 bytes a second its 48 large PUTs take every one, and it has no place for a
+/// small PUT.
+///
+/// The wrong form takes what the volume keeps with no rate from the small places of the rated plan: the rated owner
+/// then keeps 4,678 slots for removals where the same volume keeps 6,144 with no rate.
+#[test]
+fn a_rate_that_leaves_no_small_place_keeps_no_fewer_slots_free_than_the_volume_with_no_rate_stated()
+{
+    let kept = |config: &Config, kind: Option<DeviceKind>| {
+        let plan = kind.map_or_else(|| planned(config), |kind| planned_on(config, kind));
+        let plan = plan.expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        let put = plan.owner.put;
+        let places = (put.puts - put.small_puts, put.small_puts);
+        (places, plan.rest.slots, marks.min_free_slots)
+    };
+    let sized = |config: Config| Config {
+        keys_max: 98_240,
+        ..config
+    };
+    for kind in [Some(DeviceKind::Ebs), None] {
+        let (places, slots, floor) = kept(&sized(unrated()), kind);
+        assert_eq!(places, (4, 16), "premise: {kind:?} with no rate");
+        let (places, stated, low) = kept(&sized(rated(256_000, 4_194_304_000)), kind);
+        assert_eq!(places, (48, 0), "premise: {kind:?} at the rate");
+        assert!(
+            stated >= slots && low >= floor,
+            "{kind:?}: the storage is told {stated} slots and keeps {low} free, and {slots} and {floor} with no rate"
+        );
+    }
+}

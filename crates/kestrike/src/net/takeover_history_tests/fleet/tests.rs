@@ -1261,9 +1261,10 @@ fn look_at_a_replacement(report: &mut Report, shard: u32, tenure: Tenure, host: 
 }
 
 fn name_the_replacement_too(report: &mut Report, at: usize, tenure: Tenure) {
-    let look = report.evidence.looks.iter().find(|look| look.1 == tenure);
+    let (shard, versions) = &mut report.evidence.histories[at];
+    let mut looks = report.evidence.looks.iter();
+    let look = looks.find(|look| (look.0, look.1) == (*shard, tenure));
     let replacement = look.expect("the tenure's look").2;
-    let (_, versions) = &mut report.evidence.histories[at];
     let named: Vec<usize> = (0..versions.len())
         .filter(|&version| names(&versions[version], tenure))
         .collect();

@@ -74,6 +74,7 @@ mod peer_turns;
 mod port_counts;
 mod rekeys;
 mod slot_of_two;
+mod spent_page;
 mod upload_share;
 
 use port_counts::{SIX, over_watched_mock_port};

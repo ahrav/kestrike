@@ -220,6 +220,14 @@ pub(super) fn cases() -> Vec<Case> {
             "SkipVerification == TRUE",
         ),
         (
+            "cold-reset-skips-second-survey",
+            "ResetAfterSurvey",
+            "FinishSurvey",
+            COLD,
+            "SkipSecondSurvey == FALSE",
+            "SkipSecondSurvey == TRUE",
+        ),
+        (
             "cold-reset-overruns-clear",
             "ClearWithinJournal",
             "IssueClear",

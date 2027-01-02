@@ -66,8 +66,8 @@ impl fmt::Display for DirectoryError {
             }
             Self::Disks(format) => write!(
                 f,
-                "`disks` in a file of format {format}: raise `format` to {DISKS} once every loop of the zone runs a \
-                 build that reads format {DISKS}"
+                "`disks` in a file of format {format}: delete the key `disks`, and list the disks again in a later \
+                 edit at format {DISKS}, once every loop of the zone runs a build that reads format {DISKS}"
             ),
             Self::Value(value) => f.write_str(value),
             Self::Refused(refusal) => write!(f, "refused: {refusal:?}: {}", condition(refusal)),
@@ -383,10 +383,12 @@ struct Values {
 /// `hosts` preserves duplicate host entries from the file.
 pub(crate) struct Rows {
     pub(crate) version: u64,
+    pub(crate) zone: Zone,
     pub(crate) zone_hold: bool,
     pub(crate) host_roles_max: u32,
     pub(crate) hosts: Vec<HostEntry>,
     pub(crate) shards: Vec<ShardEntry>,
+    pub(crate) disks: Vec<DiskEntry>,
     keys: Vec<(Host, DerivedKey)>,
 }
 
@@ -411,10 +413,12 @@ pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
         version: listing.version,
+        zone: listing.zone,
         zone_hold: listing.zone_hold,
         host_roles_max: listing.host_roles_max,
         hosts: listing.hosts,
         shards: listing.shards,
+        disks: listing.disks,
         keys,
     })
 }
@@ -424,18 +428,32 @@ pub(crate) enum Named {
     Host(Host),
     Shard(Shard),
     RolesMax,
+    /// A disk of the host.
+    Disk(Host),
+    /// A volume that more than one entry names.
+    DoubledDisk,
+    /// A list longer than a directory may hold.
+    DiskCount,
+    /// A list in a file of a format below [`DISKS`].
+    DiskFormat,
 }
 
-pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
+/// What a check of the listing or of `disks`' format names in the file.
+pub(crate) fn named(error: &DirectoryError) -> Option<Named> {
     use DirectoryRefusal as Refusal;
+    let refusal = match error {
+        DirectoryError::Refused(refusal) => refusal,
+        DirectoryError::Disks(_) => return Some(Named::DiskFormat),
+        _ => return None,
+    };
     match *refusal {
-        Refusal::DuplicateHost(host)
-        | Refusal::DuplicateInstance(host)
-        | Refusal::UnlistedDisk(host)
+        Refusal::UnlistedDisk(host)
         | Refusal::ForeignDisk(host)
         | Refusal::SharedDisk(host)
-        | Refusal::EmptyDisk(host)
-        | Refusal::DuplicateDisk(host)
+        | Refusal::EmptyDisk(host) => Some(Named::Disk(host)),
+        Refusal::DuplicateDisk(_) => Some(Named::DoubledDisk),
+        Refusal::DuplicateHost(host)
+        | Refusal::DuplicateInstance(host)
         | Refusal::MissingKey(host)
         | Refusal::ForeignKey(host)
         | Refusal::DuplicateKey(host)
@@ -445,7 +463,8 @@ pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
         | Refusal::ForeignShard(shard)
         | Refusal::Layout(shard, _) => Some(Named::Shard(shard)),
         Refusal::RolesMax => Some(Named::RolesMax),
-        Refusal::TooMany | Refusal::TooManyDisks => None,
+        Refusal::TooManyDisks => Some(Named::DiskCount),
+        Refusal::TooMany => None,
     }
 }
 

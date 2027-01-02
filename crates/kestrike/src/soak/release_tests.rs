@@ -16,9 +16,10 @@ use crate::failover::records::Reach;
 use crate::native::{Environment, registration_tests};
 use crate::storage::device::connect;
 use crate::storage::device::{
-    Call, ReservationLimits, Scripted, calls, refuse_submit_as_gone, scripted_answers,
-    scripted_attached, scripted_freed, scripted_medium, scripted_registers, scripted_registrants,
-    scripted_reservations, scripted_reserving, scripted_silent_over,
+    Call, ReservationLimits, Scripted, Stands, calls, refuse_submit_as_gone, scripted_after,
+    scripted_answers, scripted_attached, scripted_freed, scripted_medium, scripted_pause,
+    scripted_registers, scripted_registrants, scripted_reservations, scripted_reserving,
+    scripted_silent_over,
 };
 use crate::storage::gate_fixture::encode_report;
 use crate::storage::owner_fixture::TestPlatform;
@@ -51,6 +52,8 @@ struct Case {
     vacant: u8,
     statuses: &'static [u16],
     unanswered: Option<Call>,
+    /// The call, its submissions that end in time, where its next one stands still and for how long.
+    late: Option<(Call, usize, Stands, Duration)>,
     failure: Option<SoakFailure>,
     proof: Quiesced,
     /// How long the release waits for its table to quiesce.
@@ -67,6 +70,8 @@ struct Ran {
     device: Vec<Call>,
     /// At the qpair's free: the commands it aborted and the reservation buffers free, of two.
     freed: Option<(usize, u32)>,
+    /// Whether the controller was attached as the release returned, ahead of the stop.
+    held: bool,
     detached: bool,
 }
 
@@ -142,6 +147,9 @@ fn ran(case: Case) -> Ran {
         case.statuses,
         case.unanswered.map(|call| (call, usize::MAX)),
     );
+    if let Some((call, ahead, stands, pause)) = case.late {
+        scripted_pause(call, ahead, stands, pause);
+    }
     let freed = Rc::new(Cell::new(None));
     let seen = Rc::clone(&freed);
     scripted_freed(Box::new(move |aborted| {
@@ -156,6 +164,7 @@ fn ran(case: Case) -> Ran {
         EBS.table_depth,
         case.patience,
     );
+    let held = scripted_attached(case.address);
     let (sent, report) = scripted_reservations();
     connect::stop(disk, registration, PATIENCE).expect("the stop behind the release");
     Ran {
@@ -166,6 +175,7 @@ fn ran(case: Case) -> Ran {
         rtype: report[4],
         device: calls().split_off(ahead),
         freed: freed.get(),
+        held,
         detached: !scripted_attached(case.address),
     }
 }
@@ -178,6 +188,7 @@ fn clean(address: &'static str) -> Case {
         vacant: 0,
         statuses: &[],
         unanswered: None,
+        late: None,
         failure: None,
         proof: Quiesced::AllReturned,
         patience: PATIENCE,
@@ -320,6 +331,84 @@ fn a_report_with_no_answer_ahead_of_the_unregister_sends_none() {
     assert_eq!(ran.freed, Some((1, 0)), "the abort finds its buffer held");
     assert_eq!(ran.rows, [(ran.own, true)]);
     assert!(ran.detached);
+}
+
+/// The release's first poll stands for twice the Report's deadline and then takes an answer that shows this run as the
+/// holder. A wait that asks its deadline of an unanswered Report alone sends the unregister.
+#[test]
+fn a_report_answered_behind_its_deadline_ahead_of_the_unregister_sends_none() {
+    let ran = ran(Case {
+        limits: Some(limits(30_000, 20_000_000)),
+        late: Some((Call::Report, 0, Stands::Poll, Duration::from_millis(60))),
+        ..clean("scripted:soak-release-late")
+    });
+    let unread = line(
+        ran.own,
+        UNSENT,
+        "the Report ahead of the unregister had no answer within 30000 us",
+    );
+    assert_eq!(ran.outcome, Err(unread));
+    assert_eq!(ran.sent, [REPORT]);
+    assert_eq!(ran.rows, [(ran.own, true)]);
+    assert!(ran.detached);
+}
+
+/// Each row's command ends with success and is first seen past its bound, which begins ahead of the submit: once
+/// the poll that takes the end returns late, and once the submit itself does, with the end ready at the first
+/// poll behind it. The release counts such an end as no answer, as the volume's own deadline pass does: it sends
+/// nothing behind it and returns unconfirmed with the controller still attached.
+#[test]
+fn a_good_end_first_seen_past_its_bound_is_no_answer_at_each_of_the_release_s_three_commands() {
+    const BOUND_US: u64 = 400_000;
+    let pause = Duration::from_micros(BOUND_US + 100_000);
+    type Sent = fn(Pair) -> Vec<(Call, u32, u32, [u8; 16])>;
+    /// The address, the call and its ends in time, the release's head, the command's name and what was sent.
+    type Late = (
+        &'static str,
+        (Call, usize),
+        &'static str,
+        &'static str,
+        Sent,
+    );
+    let rows: [Late; 3] = [
+        (
+            "scripted:soak-release-late-ahead",
+            (Call::Report, 0),
+            UNSENT,
+            "the Report ahead of the unregister",
+            |_| vec![REPORT],
+        ),
+        (
+            "scripted:soak-release-late-unregister",
+            (Call::Register, 0),
+            UNSHOWN,
+            "the unregister",
+            |own| vec![REPORT, unregister(own)],
+        ),
+        (
+            "scripted:soak-release-late-behind",
+            (Call::Report, 1),
+            UNSHOWN,
+            "the Report behind the unregister",
+            |own| vec![REPORT, unregister(own), REPORT],
+        ),
+    ];
+    let stood = [Stands::Poll, Stands::Submit].map(|stands| rows.map(|row| (stands, row)));
+    for (stands, (address, (call, ahead), head, named, sent)) in stood.into_iter().flatten() {
+        let ran = ran(Case {
+            limits: Some(limits(BOUND_US, BOUND_US)),
+            late: Some((call, ahead, stands, pause)),
+            ..clean(address)
+        });
+        let why = format!("{named} had no answer within {BOUND_US} us");
+        let row = format!("{address}, late in its {stands:?}");
+        assert_eq!(ran.outcome, Err(line(ran.own, head, &why)), "{row}");
+        assert_eq!(ran.sent, sent(ran.own), "{row}");
+        assert!(
+            ran.held && ran.detached,
+            "{row}: the release returns with the controller attached, and the stop behind it detaches"
+        );
+    }
 }
 
 #[test]
@@ -803,7 +892,11 @@ struct Soaked {
     device_applies_commands: bool,
     /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
+    /// The time that each Report stays out from the first flush of the close's cut on.
+    slow: Option<Duration>,
     refuses_stop: bool,
+    /// The platform refuses the first unmap of the storage's drain.
+    refuses_unmap: bool,
     /// Whether the controller's stop outlasts its patience, which then ends at the disconnect. The run keeps its own.
     outlasted: bool,
 }
@@ -813,9 +906,17 @@ struct Ended {
     status: u8,
     line: Option<String>,
     receipt: Vec<String>,
+    /// The Reports sent from the first flush of the close's cut on.
+    reports: usize,
     sent: Vec<(Call, u32, u32, [u8; 16])>,
     rows: Vec<(Pair, bool)>,
     detached: bool,
+}
+
+fn undrained_storage() -> crate::storage::Storage<TestPlatform> {
+    let platform = TestPlatform::heap(4096);
+    platform.fail_at(super::bound_tests::REFUSED_UNMAP);
+    super::bound_tests::soak_storage(&SMOKE, platform)
 }
 
 fn soaked(soak: &Soaked) -> Ended {
@@ -834,7 +935,10 @@ fn soaked(soak: &Soaked) -> Ended {
         None,
     )
     .unwrap();
-    let mut storage = super::bound_tests::smoke_storage();
+    let mut storage = match soak.refuses_unmap {
+        true => undrained_storage(),
+        false => super::bound_tests::smoke_storage(),
+    };
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);
     let mut disk = scripted_silent_over(soak.address, &mut registration, 0, grant);
@@ -850,7 +954,9 @@ fn soaked(soak: &Soaked) -> Ended {
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
     scripted_registrants(host, encode_report(2, &[row(own, true)]));
-    let (mut begun, mut late) = (false, soak.late);
+    let (mut begun, mut late, mut slow) = (false, soak.late, soak.slow);
+    let cut = Rc::new(Cell::new(None));
+    let reports = Rc::clone(&cut);
     SERVED.set(false);
     AT_FLUSH.set(Some(Box::new(move || {
         // The run's first line waits in its receipt until a poll has seen the volume serve.
@@ -859,12 +965,19 @@ fn soaked(soak: &Soaked) -> Ended {
         }
         // One flush lets the first line go. The next is the first of the close's cut, since the loop's one step
         // cuts no window.
-        if std::mem::replace(&mut begun, true)
-            && let Some(polls) = late.take()
-        {
+        if !std::mem::replace(&mut begun, true) {
+            return false;
+        }
+        reports.set(reports.get().or_else(|| Some(calls().len())));
+        if let Some(polls) = late.take() {
             // The next poll finds the period past and sends a Report.
             std::thread::sleep(PERIOD);
             scripted_answers(&[], Some((Call::Report, polls)));
+            return true;
+        }
+        if let Some(time) = slow.take() {
+            std::thread::sleep(PERIOD);
+            scripted_after(Call::Report, time);
             return true;
         }
         false
@@ -895,6 +1008,7 @@ fn soaked(soak: &Soaked) -> Ended {
         driven.and_then(|(outcome, _watchdog)| outcome)
     });
     AT_FLUSH.take();
+    let behind = calls().split_off(cut.get().unwrap_or_default());
     let (sent, report) = scripted_reservations();
     let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
     let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));
@@ -904,6 +1018,7 @@ fn soaked(soak: &Soaked) -> Ended {
         status,
         line,
         receipt: written.lines().map(str::to_owned).collect(),
+        reports: positions(&behind, Call::Report).len(),
         sent,
         rows: rows_of(&report),
         detached: !scripted_attached(soak.address),
@@ -914,7 +1029,9 @@ const CLEAN: Soaked = Soaked {
     address: "scripted:soak-run-clean",
     device_applies_commands: true,
     late: None,
+    slow: None,
     refuses_stop: false,
+    refuses_unmap: false,
     outlasted: false,
 };
 const HEAD: &str =
@@ -1009,6 +1126,47 @@ fn a_clean_end_waits_for_a_renewal_report_that_the_device_answers_late() {
     );
 }
 
+/// Each Report of the close ends behind the Report period and ahead of its own deadline, so a volume that kept
+/// its period would send the next one in the turn that takes the last one's end, and its table would never
+/// empty. The close's wait for its commands sends none: the one Report that the cut's poll sent comes home, and
+/// the release's own three commands follow it. A host that holds the close between the cut and that wait for
+/// longer than the Report stays out adds one.
+#[test]
+fn a_clean_end_over_reports_that_each_outlast_their_period_waits_for_the_last_and_sends_no_further_one()
+ {
+    in_a_child(
+        "a_clean_end_over_reports_that_each_outlast_their_period_waits_for_the_last_and_sends_no_further_one",
+        || {
+            let time = PERIOD * 3 / 2;
+            assert!(
+                PERIOD < time && time < Duration::from_micros(REPORT_US),
+                "premise: later than the period and ahead of the shorter deadline of the two"
+            );
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-slow",
+                slow: Some(time),
+                ..CLEAN
+            });
+            assert_eq!((ended.status, ended.line), (0, None));
+            let [.., ahead, unregistered, behind] = ended.sent[..] else {
+                panic!("the release's three commands: {:?}", ended.sent);
+            };
+            assert_eq!(
+                [ahead, unregistered, behind],
+                [REPORT, unregister(ended.own), REPORT]
+            );
+            assert!(
+                (3..=4).contains(&ended.reports),
+                "behind the cut the close sends one Report, or two on a host that holds it, and the release \
+                 two: {}",
+                ended.reports
+            );
+            assert_eq!(ended.rows, []);
+            assert!(ended.detached);
+        },
+    );
+}
+
 #[test]
 fn a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits_2() {
     in_a_child(
@@ -1046,6 +1204,33 @@ fn a_stop_refused_behind_the_release_exits_2_and_says_that_the_registration_is_r
             assert!(line.ends_with(said), "{line}");
             assert_eq!(ended.rows, []);
             assert!(!ended.detached, "the refused stop keeps the controller");
+        },
+    );
+}
+
+/// The environment's teardown behind the drain runs under the watchdog, whose park prints these lines.
+#[test]
+fn a_park_behind_a_refused_drain_names_the_drain_s_error_and_the_removed_registration() {
+    in_a_child(
+        "a_park_behind_a_refused_drain_names_the_drain_s_error_and_the_removed_registration",
+        || {
+            let error = super::bound::drain(&mut undrained_storage())
+                .expect_err("premise: the platform refuses the drain's first unmap");
+            let ended = soaked(&Soaked {
+                address: "scripted:soak-run-undrained",
+                refuses_unmap: true,
+                ..CLEAN
+            });
+            assert!(ended.detached, "premise: the stop was proven");
+            assert_eq!(ended.rows, [], "premise: the release removed the row");
+            let line = format!(
+                "kestrike-soak: {error}; ahead of this drain a Report showed the run's registration removed"
+            );
+            assert_eq!(
+                connect::ahead_of_a_park(None),
+                Some(format!("{line}\n{PARK_ACT}"))
+            );
+            assert_eq!((ended.status, ended.line), (2, Some(line)));
         },
     );
 }

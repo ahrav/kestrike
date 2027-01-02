@@ -406,6 +406,7 @@ const ROWS: &[(&str, &str)] = &[
     ("MetadataOutcome::FormatMismatch", "metadata_outcome_format_mismatch"),
     ("MetadataOutcome::TiedRoots", "foreign_format_ids_tied_roots_and_a_root_above_the_session_refuse_with_no_write"),
     ("MetadataOutcome::StaleSession", "stale_session_refuses_before_any_write"),
+    ("MetadataOutcome::RecordBehind", "a_root_above_every_session_the_record_names_holds_each_warm_start_with_no_write"),
     ("MetadataOutcome::EntropyUnavailable", "metadata_outcome_entropy_unavailable"),
     ("MetadataOutcome::MetadataFailed", "a_poisoned_shard_gate_ends_publication_metadata_failed"),
     ("MetadataOutcome::Collided", "a_fingerprint_collision_in_a_later_publication_group_ends_collided"),
@@ -852,6 +853,17 @@ fn printed() -> Vec<(OpenReason, &'static str)> {
         ),
     ];
     printed
+}
+
+/// The line of a start that the volume's roots held says what the start saw, the three causes that it cannot tell apart,
+/// and the one act that is right for each: the shard stays as it is until the escalation owner has compared.
+#[test]
+fn a_start_held_behind_its_roots_prints_what_it_saw_and_leaves_the_shard_as_it_is() {
+    let held = OpenReason::Metadata(MetadataOutcome::RecordBehind);
+    assert_eq!(
+        held.to_string(),
+        "MetadataOutcome::RecordBehind the volume's highest root lies above every session that this shard's record names; this start cannot tell a store that went back from another volume under this name or from another shard's root; leave this shard as it is, with no start, no stop and no write for it, while the escalation owner compares the shard's record, the volume and the table's history"
+    );
 }
 
 #[test]

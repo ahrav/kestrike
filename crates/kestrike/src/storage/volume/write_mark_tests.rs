@@ -230,9 +230,21 @@ fn a_failed_joined_command_records_the_own_span_of_each_member_of_several_extent
         }
         let mut out = Vec::with_capacity(8);
         let token = submit(&mut volume, &control, &mut out);
+        // Each fill goes on to its next extent while its command is at the device.
+        let later = |index: u64| ExtentLocator::new((1 << 21) + index, 1).expect("a locator");
+        for (index, (_, set)) in (0..).zip(&sets) {
+            volume.next_extent(*set, later(index));
+        }
         control.fault(token, Fault::Status(EIO));
         settle(&mut volume, &control);
         every_member_failed(&storage, &volume, &sets, &format!("premise: full {full}"));
+        assert!(
+            [0, 1]
+                .map(later)
+                .iter()
+                .all(|next| !pool.failed_writes.take(*next)),
+            "full {full}: no range on the extent that a member took behind the command"
+        );
         let found = order.map(|index| {
             let member = &sets[index].0;
             let marks = pool.word(member.id().slot_index()) & WRITE_MARKS;
@@ -355,6 +367,7 @@ fn a_failed_terminal_over_a_lone_dropped_range_bit_keeps_the_word_and_the_right_
         "premise: the parked slot holds the set's write right and no write mark"
     );
     pool.edit_word(slot, |word| word | RANGE_DROPPED);
+    let planted = pool.word(slot);
     control.fault(token, Fault::Status(EIO));
     control.tick(64);
     let ended = catch_unwind(AssertUnwindSafe(|| volume.poll_storage(0, &mut out)));
@@ -364,9 +377,9 @@ fn a_failed_terminal_over_a_lone_dropped_range_bit_keeps_the_word_and_the_right_
         "the failed command's terminal panics on the word it would mark"
     );
     assert_eq!(
-        (refs(pool.word(slot)), pool.word(slot) & WRITE_MARKS),
-        (1, RANGE_DROPPED),
-        "the terminal keeps the write right and leaves the lone bit"
+        pool.word(slot),
+        planted,
+        "the terminal leaves the word, its right and its incarnation as they stood"
     );
     let served = catch_unwind(AssertUnwindSafe(|| {
         storage.service(&mut WorkBudget::new(1 << 12)).map(|_| ())

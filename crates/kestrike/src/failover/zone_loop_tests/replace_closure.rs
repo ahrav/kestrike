@@ -29,6 +29,7 @@ use super::super::super::super::actuate::{
 };
 use super::super::super::super::directory::instance;
 use super::super::super::super::observe::{error, in_use, unvalued};
+use super::super::super::super::slot_host::part_tick;
 use super::super::super::super::spend::foreign_instance;
 use super::super::super::super::takeover_detach::{
     Table, invalidate, lists, local_of, restart_of, take_over,
@@ -977,6 +978,13 @@ fn a_volume_that_reads_lost_and_healthy_in_turn_spends_the_attempts_and_ends_at_
         assert_eq!(commits(&cell), written, "no further end");
         assert_eq!(cell.shard(1).spare, None);
     }
+    let standby = cell.shard(1).standby.unwrap();
+    plant_record(&cell, lost.active, |held| {
+        let entry = held.events.iter_mut().rfind(|entry| entry.host == standby);
+        entry.unwrap().kind = EventKind::Ended;
+    });
+    let part = part_tick(&mut cell).part;
+    assert_eq!(part.needs, [1, 0], "the spent attempt serves no need");
 }
 
 struct NoDevice;

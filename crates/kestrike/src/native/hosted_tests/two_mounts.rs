@@ -76,6 +76,28 @@ fn judged_on_two_mounts(root: &Path) -> i32 {
         );
     }
 
+    // A record's name, or the socket's, that is a mount of its own refuses the start ahead of each removal.
+    drop(std::os::unix::net::UnixListener::bind("/state/requests").unwrap());
+    let earlier = kept_files(state);
+    for name in ["end", "ready", "requests"] {
+        let entry = state.join(name);
+        if let Err(refused) = mount_code(&entry, &entry, c"", libc::MS_BIND) {
+            return refused;
+        }
+        let words = start("/state", "/state/mappings");
+        let refused = admitted_on(&host, &words, TRIES, &mut Vec::new()).map(drop);
+        let refused = refused.expect_err("an entry that is a mount of its own");
+        assert!(
+            refused.contains(name) && refused.contains("another mount"),
+            "{name}: {refused}"
+        );
+        assert_eq!(kept_files(state), earlier, "{name}: nothing was removed");
+        let path = CString::new(entry.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::umount2(path.as_ptr(), libc::MNT_DETACH) }, 0);
+    }
+    std::fs::remove_file("/state/requests").unwrap();
+
     let moved = std::cell::Cell::new(0);
     WALKED.set(Some(Box::new(move |walked: &Path| {
         moved.set(moved.get() + u32::from(walked == Path::new("/state")));

@@ -551,8 +551,41 @@ fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call()
     let (mut cell, before, _) = two_attaches_requesting();
     let layout = crate::failover::sim::layout();
     cell.fixture.world.volume(before.active, error());
-    let issued = issued_at(&mut cell, &before, layout, true);
     cell.fixture.world.provider.volume_units = Some(layout.units + 1);
+    assert!(cell.fixture.world.provider.admits(&layout).is_err());
+    settles_beside_two_attach_requests(cell, &before, layout);
+}
+
+/// The provider admits every layout, and `Layout::check_created` alone refuses the issued one, of five delta blocks.
+/// The volume reads in use, so no loss admits the receipt's create.
+#[test]
+fn two_attach_requests_on_every_tick_leave_a_settling_read_of_an_admitted_short_layout_its_call() {
+    let (mut cell, before, _) = two_attaches_requesting();
+    let held = crate::failover::sim::layout();
+    let floor = crate::failover::records::prefix_floor(held.slots.into(), held.entries.into());
+    let short = Layout {
+        units: floor.unwrap() + 5,
+        ..held
+    };
+    cell.fixture.world.volume(before.active, in_use());
+    assert_eq!(cell.fixture.world.provider.admits(&short), Ok(()));
+    assert!(short.check_created().is_err());
+    let served = cell.shard(3);
+    let cell = settles_beside_two_attach_requests(cell, &before, short);
+    assert_eq!(cell.fixture.world.provider.calls, 0, "no create");
+    let now = cell.shard(3);
+    assert_eq!(
+        (now.active, now.generation),
+        (served.active, served.generation)
+    );
+}
+
+fn settles_beside_two_attach_requests(
+    mut cell: Cell,
+    before: &ShardRecord,
+    layout: Layout,
+) -> Cell {
+    let issued = issued_at(&mut cell, before, layout, true);
     let settle_ticks = cell.bounds.config().create_settle_us / cell.bounds.config().tick_us;
     let (mut reads, mut waits) = (Vec::new(), 0);
     let mut turns = [0_usize; 2];
@@ -592,6 +625,7 @@ fn two_attach_requests_on_every_tick_leave_a_confirming_settling_read_its_call()
     };
     assert_eq!(receipt(&cell, 3), Some(reopened));
     assert!(turns[0] >= 4 && turns[1] >= 4, "{turns:?}");
+    cell
 }
 
 #[test]

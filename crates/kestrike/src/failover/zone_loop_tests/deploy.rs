@@ -7510,9 +7510,9 @@ fn transfer_sent(number: u32) -> Actuated {
 fn send_transfer(cell: &mut Actuated, number: u32) {
     let sent = cell.fixture.world.requests.len();
     let record = cell.shard(number);
-    let id = [6 + u8::try_from(number).unwrap(); 16];
+    let id = ExitOperation::new([6 + u8::try_from(number).unwrap(); 16]).unwrap();
     let command = Command::Handoff {
-        id: ExitOperation::new(id).unwrap(),
+        id,
         shard: record.shard,
         generation: record.generation,
         attempts: record.attempts,
@@ -7525,8 +7525,11 @@ fn send_transfer(cell: &mut Actuated, number: u32) {
         "{admitted:?}"
     );
     turn_over(cell, None);
-    let copies = cell.fixture.world.requests.len() - sent;
-    assert!((1..=2).contains(&copies), "{copies} copies");
+    let left = operations_sent(&cell.fixture).split_off(sent);
+    assert!(
+        left.len() <= 2 && left.contains(&id),
+        "a copy of the admitted handoff leaves, beside one resend at most: {left:?}"
+    );
 }
 
 /// Ticks `cell`'s loop with every owner serving until the survey reads shard 1 as `label`: each of those ticks.

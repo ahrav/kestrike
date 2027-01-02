@@ -55,7 +55,7 @@
 
 use std::collections::VecDeque;
 
-use crate::failover::records::{Ancestry, Layout, MAX_CHAIN, NamedCheckpoint, ShardRecord, Suffix};
+use crate::failover::records::{Layout, MAX_CHAIN, NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::retire::Target;
 use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
@@ -842,7 +842,7 @@ pub enum WriteRefused {
     /// rewrite or a retry that found its stage named, on a read below the version the set last settled at, cannot
     /// commit and entered no slot.
     Store(StoreError),
-    /// When `LossWord::is_lost` returns `true` on the lane thread, `Job::Publish` returns `Lost` with `possible` and `staged` unchanged. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain.
+    /// When `LossWord::is_lost` returns `true` as `Job::Publish` looks ahead of its first ask, the job returns `Lost` with `possible` and `staged` unchanged. Behind a throttled ask the same answer ends the job with `Store(StoreError::Unknown)`: the first ask consumed the stage's reservation, and its slot stays in the set. `Lost` describes only this attempt; an earlier attempt's uncertain outcome remains uncertain. A look is a sample: a loss that is told behind it lets that one ask go out. The ask can name no checkpoint that the device did not hold, whatever became of the device since, because every unit of the stage had read back equal ahead of it (`VerifiedBeforePublish`).
     Lost,
 }
 
@@ -937,7 +937,8 @@ pub fn publish<S: Store, L: WatermarkLog>(
     let next = ShardRecord {
         checkpoint: Some(staged.named()),
         cut: cut.cut(),
-        ancestry: Ancestry::new(&kept).expect("a kept chain is no longer than the record's"),
+        ancestry: (record.ancestry.carried(&kept))
+            .expect("a kept chain is no longer than the record's"),
         ..*record
     };
     possible.consume(staged);
@@ -1725,7 +1726,7 @@ fn rewrite_chain<S: Store, L: WatermarkLog>(
         chain.remove(0);
     }
     let next = ShardRecord {
-        ancestry: Ancestry::new(&chain).ok_or(WriteRefused::Chain)?,
+        ancestry: (record.ancestry.carried(&chain)).ok_or(WriteRefused::Chain)?,
         ..*record
     };
     write(client, possible, read, next)

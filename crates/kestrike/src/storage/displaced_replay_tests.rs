@@ -768,6 +768,10 @@ impl Driver {
             return Err("load of a damaged slot".into());
         }
         if let Some(hole) = slot.suffix.damage.first() {
+            // The records behind the hole stand whole, so only this word keeps the start from taking what they left.
+            if slot.installable() {
+                return Err("load of a damaged suffix that installs".into());
+            }
             self.live.clear();
             return Ok(Load::Damage(hole.lsn));
         }

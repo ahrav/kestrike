@@ -715,6 +715,21 @@ fn a_wrong_byte_fails_the_byte_monitor() {
     }
 }
 
+/// Control: a DATA frame with the object's offset and bytes that names another allocation fails the byte monitor at the poll that sends it. A client takes its manifest from that frame, so the fault counts ahead of any ACK.
+#[test]
+fn a_data_frame_of_another_allocation_fails_the_byte_monitor_ahead_of_any_ack() {
+    let report = run(SHALLOW, owned, Sender::Takes, Plant::WrongAllocation);
+    let Verdict::Violation { obligation, path } = &report.verdict else {
+        panic!("{report:?}");
+    };
+    assert_eq!(*obligation, Obligation::Bytes, "{path:?}");
+    assert!(
+        !path.iter().any(|action| matches!(action, Action::Ack(..))),
+        "{path:?}"
+    );
+    assert!(!credited(Some(&report)));
+}
+
 /// Control: a chunk released while the device holds it fails the custody
 /// monitor.
 #[test]

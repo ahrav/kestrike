@@ -16691,10 +16691,11 @@ fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_chil
 /// write's effect from the records its next survey reads. On the standby-loss fleet the designation of s2's
 /// replacement standby takes `Arm::Hold` on the reconciler's actor: the store parks the exact-version write on the
 /// record's stored version, its reply is unknown, the step waits and the record still names the lost standby.
-/// Released before the next tick, the parked write commits, and that tick plans the end of the lost standby's
-/// attach with no write of the record. Left parked over the next tick, that tick designates again from its own
-/// survey with one more write, which commits; the released write is then refused on its version condition, and the
-/// tick after plans the same end. In both orders the record commits one designation and the run's credit passes.
+/// The tick behind it writes the record back unchanged ahead of its steps. Released before that tick, the parked
+/// write commits, and the tick plans the end of the lost standby's attach. Left parked over that tick, the write-back
+/// moves the record's version and the tick designates again; the released write is then refused on its version
+/// condition, and the tick after plans the same end. In both orders the record commits one designation and the run's
+/// credit passes.
 #[test]
 fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_once_released() {
     use super::reconcile::{REPAIR_SETTLE_ROUNDS, TICK_ROUNDS};
@@ -16794,17 +16795,18 @@ fn a_parked_designation_is_its_tick_s_one_write_of_the_shard_record_and_commits_
     let (ticks, released, committed, [designate, end]) = parked(false);
     let waits = (vec![(designate, StepVerdict::Wait(Reason::Unknown))], 1, 1);
     let ends = |writes: u64| (vec![(end, StepVerdict::Advance)], writes, 0);
-    assert_eq!(ticks, [waits.clone(), ends(2)]);
+    // The tick behind an unknown reply writes the record back unchanged ahead of its steps.
+    assert_eq!(ticks, [waits.clone(), ends(3)]);
     assert!(
         matches!(released[..], [Outcome::Committed(_)]),
         "{released:?}"
     );
-    assert_eq!(committed, 2, "the designation and the end's write-back");
+    assert_eq!(committed, 3, "the designation and the two write-backs");
     let (ticks, released, committed, _) = parked(true);
-    let retries = (vec![(designate, StepVerdict::Advance)], 2, 1);
-    assert_eq!(ticks, [waits, retries, ends(3)]);
+    let retries = (vec![(designate, StepVerdict::Advance)], 3, 1);
+    assert_eq!(ticks, [waits, retries, ends(4)]);
     assert_eq!(released, [Outcome::NotCommitted(Refusal::Condition)]);
-    assert_eq!(committed, 2, "the designation and the end's write-back");
+    assert_eq!(committed, 3, "the designation and the two write-backs");
 }
 
 #[test]
@@ -19191,6 +19193,9 @@ fn a_reconciler_fault_reaches_its_named_reconciler_alone() {
         refused: Vec::new(),
         overdue: Vec::new(),
         fenced: Vec::new(),
+        unconfirmed: Vec::new(),
+        reread: Vec::new(),
+        judged: Vec::new(),
         sent: Vec::new(),
     };
     let key = Key::Standbys(crate::failover::standbys::Zone(2));

@@ -5,12 +5,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
 
-use super::super::handle::{Counters, Handle, Shell, Taken};
+use super::super::config::PrincipalKey;
+use super::super::handle::{Counters, Handle, Rekeyed, Shell, Taken};
 use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
+use super::rekeys::NEW_KEY;
 use super::{
-    Custody, Gate, KEY, SEED, Scripted, config_tests, dark_start, kind_of, link_config, link_up,
+    Custody, FAR_US, Gate, KEY, PROMPT, SEED, Scripted, config_tests, dark_start, kind_of,
+    link_config, link_up,
 };
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
@@ -30,6 +35,10 @@ pub(super) const SIX: PortCounts = PortCounts {
 
 /// The interval between two reads that the cases script: one second, the contract's working value, in microseconds.
 const INTERVAL_US: u64 = 1_000_000;
+
+thread_local! {
+    static AT_DRAW: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
+}
 
 /// Scripts the runtime's clock on this thread: a caller's `now_us` and the reading a turn takes with a note answer `now_us` from here on.
 pub(super) fn clock(now_us: u64) {
@@ -165,6 +174,9 @@ pub(super) fn over_endpoints(
     // Each client's boot nonce is its own: the driver's build refuses a fill that hands two clients one.
     let mut drawn = 0;
     let nonce = |nonce: &mut [u8; 16]| {
+        if let Some(act) = AT_DRAW.take() {
+            act();
+        }
         *nonce = [0xC0 + drawn; 16];
         drawn += 1;
         Ok(())
@@ -354,14 +366,16 @@ fn the_port_is_read_on_a_note_once_an_interval_and_the_instant_dates_each_read()
     );
 }
 
-/// A note is judged where it is taken. The first read is dated at the production clock's reading, which the case then holds as the script. A caller whose clock reads the interval's end leaves its note there. The turn behind that call drains inside the interval, on the production clock, which the script does not move, and takes the note with the clock at the interval's end: it reads the port, once, and dates the read at the caller's instant. A turn that judged the note by its drain's time would drop it, and the call at the interval's end would have asked no read. The case's one thread leaves the note ahead of the turn; the drain reads no note, so the turn cannot tell that note from one left between its drain and its pickup.
+/// A note is judged where it is taken. The first read is dated at the production clock's reading, which the case then holds as the script. A caller on another thread asks a rekey, and the turn whose drain claims it decides it ahead of its pickup, with a draw of a boot nonce. Inside that draw the case moves the script to the interval's end and leaves a note through a second handle. That turn drained inside the interval, on the production clock, which the script does not move, and takes the note with the clock at the interval's end: it reads the port, once, and dates the read at that reading. A turn that judged the note by its drain's time would drop it, and a turn that took its note ahead of its drain would leave it to the next turn.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_note_posted_behind_a_turn_s_drain_is_judged_by_the_clock_at_its_pickup() {
-    let (mut first_us, mut bound_us) = (0, 0);
+    let mut first_us = 0;
+    let noted = Rc::new(Cell::new(false));
+    let (mut caller, began) = (None, Instant::now());
     over_mock_port(
         SIX,
         |_| {},
@@ -375,13 +389,36 @@ fn a_note_posted_behind_a_turn_s_drain_is_judged_by_the_clock_at_its_pickup() {
                 }
                 2 => {
                     assert_eq!(reads, 1, "the turn behind the first note read once");
-                    clock(first_us + INTERVAL_US);
-                    bound_us = handle.now_us();
-                    assert_eq!(handle.counters().port_read_us, Some(first_us));
+                    assert_eq!(handle.counters_unnoted().port_read_us, Some(first_us));
+                    let (other, noted) = (handle.clone(), Rc::clone(&noted));
+                    AT_DRAW.set(Some(Box::new(move || {
+                        clock(first_us + INTERVAL_US);
+                        other.counters();
+                        noted.set(true);
+                    })));
+                    let handle = handle.clone();
+                    caller = Some(thread::spawn(move || {
+                        let deadline_us = handle.now_us() + FAR_US;
+                        handle.rekey(2, PrincipalKey::from_bytes(NEW_KEY), deadline_us)
+                    }));
+                }
+                _ if !noted.get() => {
+                    assert_eq!(reads, 1, "turn {turn}: no note, no read");
+                    assert!(began.elapsed() < PROMPT, "a turn claims the rekey");
                 }
                 _ => {
-                    assert_eq!(reads, 2, "the note is judged by the clock at its pickup");
-                    assert_eq!(handle.counters().port_read_us, Some(bound_us));
+                    assert_eq!(
+                        (reads, handle.counters().port_read_us),
+                        (2, Some(first_us + INTERVAL_US)),
+                        "the turn whose draw left the note took it behind its drain and judged it by the clock \
+                         at its pickup"
+                    );
+                    let decided = caller.take().expect("the caller's thread").join();
+                    assert_eq!(
+                        decided.expect("the caller returned"),
+                        Rekeyed::Done { decision: 1 },
+                        "premise: the draw stood in a turn that decided the rekey"
+                    );
                     return false;
                 }
             }

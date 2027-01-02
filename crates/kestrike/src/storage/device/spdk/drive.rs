@@ -503,7 +503,9 @@ impl<'l, N: Native> Drive<'l, N> {
     /// `entry.volume` and `entry.capacity`, splits the queue pairs evenly over them, gives each range a
     /// staging cell for `config.queue_depth` commands, and, where `config.timeout_io_us` is `Some`, registers
     /// the controller's timeout callback over the table from queue pair to cell. `disk` attached the whole
-    /// namespace of `entry` with no pair and no authority, and holds no command.
+    /// namespace of `entry` with no pair and no authority, and holds no command. The caller keeps
+    /// `config.queue_depth` at most the depth that it attached `disk` with, since each pair has the requests of that
+    /// depth alone.
     ///
     /// # Errors
     ///
@@ -633,7 +635,10 @@ impl<'l, N: Native> Drive<'l, N> {
         self
     }
 
-    /// Lends range `range` for one tenure.
+    /// Lends range `range` for one tenure. No driver of a lent range sees a change of the namespace ahead of the
+    /// drive's stop, since nobody polls the admin queue meanwhile (LEND-QUIET). That rests on what is lent: a local
+    /// drive alone. The driver assumes that nobody changes its namespace under a running machine. No check holds the
+    /// machine to that.
     ///
     /// # Errors
     ///

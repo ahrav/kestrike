@@ -1567,6 +1567,75 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     client.check_timers();
 }
 
+/// The final ACK of a GET names that GET's wire ID and the manifest it received, also where its wire slot came from a completed GET whose own final ACK was still owed. Each row gives the second object's bytes; an empty object arrives in one frame with no fragment.
+#[test]
+fn the_final_ack_of_a_get_on_a_completed_get_s_wire_slot_names_its_own_manifest() {
+    let crc = Crc32c::detect();
+    for bytes in [1000u32, 0] {
+        let mut budget = EngineBudget::new(1 << 24);
+        let pool = pool8();
+        let releases = Releases::new(4, &mut budget).unwrap();
+        let mut client =
+            Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+        let mut frames = Vec::new();
+        for (key, allocation, total) in [([7; 32], 9, 1000), ([8; 32], 11, bytes)] {
+            let id = client
+                .fetch(SESSION, key, 1 << 10, 1 << 20, 0, 1_000_000)
+                .unwrap();
+            let header = Header {
+                kind: Kind::Data,
+                allocation,
+                total: u64::from(total),
+                metadata_len: 0,
+                body_len: total,
+                index: 0,
+                count: u32::from(total != 0),
+                offset: 0,
+                grant: 0,
+                remaining_ms: 0,
+                ..last_sent(&mut client, 0)
+            };
+            let datagram = datagram(crc, header, 3, 1, [&vec![7; total as usize], &[]]);
+            let header = parse(crc, &datagram, false).unwrap().header();
+            client.data(SESSION, &header, lease_of(&pool, &datagram), 0);
+            assert_eq!(client.outcome(id), Some(Outcome::Complete));
+            drop(client.take(id));
+            assert!(client.close(id));
+            frames.push((header, datagram));
+        }
+        let [(first, _), (second, again)] = &frames[..] else {
+            panic!("two objects were received");
+        };
+        assert_eq!(first.request >> 48, second.request >> 48, "one wire slot");
+        let acks = |client: &mut Fetcher<'_>, now_us| {
+            let mut acks = Vec::new();
+            client.tick(now_us);
+            client.poll(now_us, 4, |ask| {
+                let Header {
+                    kind,
+                    request,
+                    key,
+                    allocation,
+                    total,
+                    ..
+                } = ask.header;
+                acks.push((kind, request, key, allocation, total));
+                true
+            });
+            acks
+        };
+        let own = (Kind::Ack, second.request, [8; 32], 11, u64::from(bytes));
+        assert_eq!(acks(&mut client, GAP_WAIT_US), [own], "{bytes} bytes");
+        client.data(SESSION, second, lease_of(&pool, again), 2 * GAP_WAIT_US);
+        assert_eq!(
+            acks(&mut client, 2 * GAP_WAIT_US),
+            [own],
+            "a second copy of the last frame, {bytes} bytes"
+        );
+        client.check_timers();
+    }
+}
+
 #[test]
 fn an_empty_object_s_data_frame_binds_its_manifest_and_completes_the_request() {
     let crc = Crc32c::detect();

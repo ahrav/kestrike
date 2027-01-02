@@ -1,8 +1,10 @@
 //! Owner transfer core checks: frames for scripted verified reads, retention against cumulative receipt, finite retries, duplicate and terminal handling, pacing and allocation.
 
-use crate::storage::{EngineBudget, EngineBudgetExceeded};
+use crate::native::port_offset;
+use crate::storage::{Crc32c, EngineBudget, EngineBudgetExceeded};
 
 use super::datagram::{FRAME_OVERHEAD, HEADER_LEN, PeerId};
+use super::fetch_tests::datagram;
 use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
@@ -3805,6 +3807,118 @@ fn an_empty_object_leaves_as_one_data_frame_and_its_ack_completes_the_request() 
     assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
     core.ack(session(2), &ack(&later, &manifest, 1, 3), 0);
     assert!(core.is_ended(id), "the final ACK ends the request");
+}
+
+/// An ACK that names an empty object's manifest ahead of its one frame's first send is stale: the client cannot hold a manifest that never left. The frame goes out behind it, and the same ACK then completes the request.
+#[test]
+fn an_ack_ahead_of_an_empty_object_s_frame_completes_nothing() {
+    let mut core = core();
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let empty = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    core.read_done(id, ReadEnd::Complete(empty), 0);
+    let done = ack(&request, &empty, 0, 2);
+    core.ack(session(2), &done, 0);
+    let report = core.report();
+    assert_eq!((report.stale_acks, report.completed), (1, 0));
+    assert!(!core.is_ended(id), "the frame is still to go");
+    assert_eq!(kinds(&poll(&mut core, 0)), [(Kind::Data, 0)]);
+    core.ack(session(2), &done, 0);
+    assert!(core.is_ended(id));
+    let report = core.report();
+    assert_eq!((report.stale_acks, report.completed), (1, 1));
+}
+
+/// Each repeat of an empty object's one frame tells the transport that the frame went out before, and so leaves from the other of an owner's two source ports: a flow that drops the frame does not drop its repeats. The first send states 0, also where a send left the frame untaken ahead of it. The retries state 1 and 2, and a duplicate GET between them repeats the last word.
+#[test]
+fn each_repeat_of_an_empty_object_s_frame_leaves_from_another_port_than_its_first_send() {
+    let mut core = core();
+    let request = get(1, 0, 2);
+    let id = started(&mut core, &request, 2);
+    let empty = Manifest {
+        allocation: 7,
+        metadata_len: 0,
+        body_len: 0,
+    };
+    core.read_done(id, ReadEnd::Complete(empty), 0);
+    assert_eq!(core.poll(0, 64, |_| 0), 0, "the send takes no frame");
+    let sent = |core: &mut Core<Chunk>, now_us| {
+        let mut sent = Vec::new();
+        core.poll(now_us, 64, |frames| {
+            sent.extend(frames.map(|out| {
+                assert_eq!((out.header.kind, out.header.count), (Kind::Data, 0));
+                let bytes = datagram(Crc32c::detect(), out.header, 4, 1, [&[], &[]]);
+                (out.resend, port_offset(&bytes, out.resend, 2))
+            }));
+            sent.len()
+        });
+        sent
+    };
+    // The request's wire slot is 1, so a first send leaves from port 1 of 2.
+    assert_eq!(sent(&mut core, 0), [(0, 1)], "the first send");
+    let (first, second) = (CONFIG.retry_us, 3 * CONFIG.retry_us);
+    core.tick(first);
+    assert_eq!(sent(&mut core, first), [(1, 0)], "the first retry");
+    let again = core.get(session(2), &request, first + 100);
+    assert_eq!(again, GetOutcome::Duplicate);
+    assert_eq!(sent(&mut core, first + 100), [(1, 0)], "a duplicate GET");
+    core.tick(second);
+    assert_eq!(sent(&mut core, second), [(2, 0)], "the second retry");
+}
+
+/// A reply of one frame states no repeat on its first send, also where the transport left an earlier offer of it, and each later send states the request's retries, at least one: the repeat a duplicate GET draws ahead of any retry, each of the three retries, and the repeat a duplicate draws between two of them. An empty object's frame states what a fragment with a body does.
+#[test]
+fn a_repeated_reply_of_one_frame_states_its_repeats_and_its_first_send_states_none() {
+    for body_len in [0, 100] {
+        let mut core = core();
+        let request = get(1, 0, 2);
+        let id = started(&mut core, &request, 2);
+        let manifest = Manifest {
+            allocation: 7,
+            metadata_len: 0,
+            body_len,
+        };
+        if body_len > 0 {
+            let body = payload(body_len as usize).into();
+            assert!(core.chunk_open(id, manifest, 0..u64::from(body_len), body, &[], 0));
+        }
+        core.read_done(id, ReadEnd::Complete(manifest), 0);
+        let stated = |core: &mut Core<Chunk>, now_us, take: usize| {
+            let mut stated = Vec::new();
+            core.poll(now_us, 4, |frames| {
+                stated.extend(frames.map(|out| (out.header.kind, out.resend)));
+                take
+            });
+            stated
+        };
+        assert_eq!(stated(&mut core, 0, 0), [(Kind::Data, 0)], "left unsent");
+        assert_eq!(stated(&mut core, 0, 1), [(Kind::Data, 0)], "the first send");
+        for (now_us, duplicate, repeats) in [
+            (100, true, 1),
+            (1_000, false, 1),
+            (1_100, true, 1),
+            (3_000, false, 2),
+            (7_000, false, 3),
+        ] {
+            core.tick(now_us);
+            assert!(duplicate || core.report().retries == u64::from(repeats));
+            if duplicate {
+                assert_eq!(
+                    core.get(session(2), &request, now_us),
+                    GetOutcome::Duplicate
+                );
+            }
+            assert_eq!(
+                stated(&mut core, now_us, 1),
+                [(Kind::Data, repeats)],
+                "{body_len} bytes at {now_us}"
+            );
+        }
+    }
 }
 
 /// A copy of a core keeps its count of live GET records, so a twin history the copy runs is admitted against the same count. With one GET live the copy reads a count of one and passes the index check, which holds the count to the table's GET records.

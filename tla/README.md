@@ -1060,7 +1060,15 @@ that the attempt still sends, one ID standing for the bytes.
 `OneAskBehindSilence` checks that at most one ask follows a silent one.
 `MovedByAnother` checks that a caller told that the record moved has no commit
 of its own on that basis. `GoesOnByOwnWrite` checks that an attempt passes a
-write only in the step that commits it on its basis. The first two restate the
+write only in the step that commits it on its basis. A confirm writes the
+record's own bytes, so the record reads the same behind its commit and behind a
+read. What tells the two apart is the version, which each commit moves: the
+model holds no number for it and voids each late copy (`owed.valid`), and the
+property asks for that. Where no late copy stands, a commit of a confirm and a
+read of the unchanged record leave one state, so the property refuses an
+attempt that goes on by a read on the runs that leave a late copy of that write
+alone. The reread behind an unanswered confirm counts as standing at that
+confirm. The first two restate the
 guard of the step they read, so their controls are reachable counterexamples to
 the weakened guards. This mode runs one process at a time and names no
 session, so the reuse of an epoch behind a throttled bump is a case of
@@ -1125,7 +1133,16 @@ permanent failures or other park reasons.
 
 The cold branch includes two root slots, three journal units and two survey
 cells. The cells read disjoint parts of the bound interval and can complete
-in either order. A failed or short terminal marks the entire range. A clear
+in either order. A failed or short terminal marks the entire range. A read can
+also end with success over other bytes than the medium holds there (`CompleteRead`),
+as the read of another range does: it marks what it returned. So a survey that
+marks nothing is followed by a second one of the whole interval (`resurvey`), and
+the first root waits for both. In the code two sweeps precede the roots of every
+first format and cold RESET, and
+`a_survey_read_that_reports_success_over_other_bytes_lets_no_reset_go_on_over_a_block_its_own_reader_takes`
+of `crates/kestrike/src/storage/volume/format_clear_tests/survey_misread.rs` holds
+the misread. One read fault is available, a failure or a misread, so the model
+says nothing of two sweeps that miss the same claim. A clear
 zeros a single contiguous marked run of at most two units. A failed terminal
 can retry that span; an unanswered or stopped command can leave any subset
 of its units zeroed. The journal tracks recognized claims at or above the
@@ -1134,7 +1151,8 @@ other bytes and the claim decoder abstract. Old device writes finish or are
 fenced before the next survey.
 
 `ClearWithinJournal` checks issued ranges. `ResetAfterSurvey` requires the
-current incarnation's completed, clean initial survey behind RESET. The
+current incarnation's completed, clean second survey behind RESET, over a
+journal that holds no claim. The
 verification survey after clearing grants no such evidence. It ends the
 attempt held if clean and refused on a failed or marked range. A new start
 can survey clean. `OrderedReset` checks that both qualified terminals have
@@ -1145,8 +1163,8 @@ stop, both read-back outcomes and a later start's cold Open.
 
 | Case | Outcome or broken rule |
 |---|---|
-| `reopen-live` | Joint safety and liveness, 730,402 distinct configurations |
-| `reopen-safety` | Joint safety with the reread's fault and a held name, 742,978 distinct configurations |
+| `reopen-live` | Joint safety and liveness, 1,270,874 distinct configurations |
+| `reopen-safety` | Joint safety with the reread's fault and a held name, 1,283,450 distinct configurations |
 | `reopen-held-name-stays` | The unmutated model with a held name. Repeated starts meet the same refusal and never reach Live. |
 | `reopen-hold-until-named` | A stop leaves a named checkpoint under the hold. The restart parks as unconfirmed. |
 | `reopen-names-under-hold` | With the same late release, the first checkpoint is named while the hold stands. |
@@ -1159,17 +1177,20 @@ stop, both read-back outcomes and a later start's cold Open.
 | `reopen-third-ask-behind-silence` | The ask behind a silent one is answered throttled, and a third ask goes out. |
 | `reopen-later-ask-encoded-anew` | The ask behind an uncertain one carries other bytes on the same basis. |
 | `reopen-goes-on-by-a-read-between-asks` | The attempt reads the moved record between two asks and goes on with no acknowledged write. |
-| `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 5,780 distinct configurations each |
-| `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,255 distinct configurations |
+| `reopen-confirms-with-no-commit` | The attempt passes its confirm with the record's version as it was: a late copy of that confirm can still land. |
+| `reopen-goes-on-by-the-reread-of-a-confirm` | The reread behind a lost confirm reply shows the record unchanged, and the attempt goes on by it. |
+| `cold-reset`, `cold-reset-live` | Cold-only safety and liveness, 12,577 distinct configurations each |
+| `cold-reset-verify-fault` | Cold-only safety with a forced verification read failure, 2,682 distinct configurations |
+| `cold-reset-skips-second-survey` | The first root follows one survey that marked nothing. A misread hid a claim from it. |
 | `cold-reset-skips-verification`, `cold-reset-skips-failing-verification` | The last clear enters RESET without a clean initial survey. In the forced case, the unchanged verification would end with a failed read. |
 | `cold-reset-overruns-clear` | A clear starting at the last journal unit includes its neighbor. |
 | `cold-reset-opens-after-one-root` | The cold volume opens with only the first slot acknowledged. |
 
 The joint cases check three stops and the late copies of one write, two at most.
-In `reopen-safety`, 282,280 of the configurations are those of the model with no
-further ask. Of the others, 169,874 have an uncertain ask of the attempt's basis
-out, 233,166 owe two copies behind an attempt that ended or went on, 53,134
-stand behind such an attempt with one void copy owed or none, and in 4,524 the
+In `reopen-safety`, 558,782 of the configurations are those of the model with no
+further ask. Of the others, 170,338 have an uncertain ask of the attempt's basis
+out, 457,480 owe two copies behind an attempt that ended or went on, 92,310
+stand behind such an attempt with one void copy owed or none, and in 4,540 the
 caller was told that the record moved. The cold-only
 cases check one stop and no store faults, from both first-format and RESET
 entries. Each has one survey fault and one clear fault available. The
@@ -1177,7 +1198,7 @@ epoch is exact below four. Its final value represents four or more with a
 fresh version basis on each successful bump. The model checks no attempt
 exhaustion or numeric epoch reuse property. TLC explores the complete finite
 graph, without symmetry or state constraints. The cold-only safety graph
-reaches depth 52 because the survey issues, terminals and retries take
+reaches depth 61 because the survey issues, terminals and retries take
 separate steps. The links register a source mapping, not trace conformance
 or proof of the Rust, driver or medium.
 

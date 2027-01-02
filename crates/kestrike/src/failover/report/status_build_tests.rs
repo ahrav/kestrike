@@ -211,11 +211,14 @@ fn build_classed(
     let fed = hosts.iter().copied();
     let mut builder = Builder::new((Zone(1), &status), fed, memory, bounds, store, clock);
     builder.page_zero(page_zero);
+    builder.attempts_max(CREATES_MAX);
     let classes = (shards.iter())
         .map(|(row, records)| builder.shard(row, records.as_ref(), false))
         .collect();
     (builder.finish(), classes)
 }
+
+const CREATES_MAX: u32 = 3;
 
 fn wide() -> Bounds {
     Bounds::new(8, 2, 100, 10, 20, 5).unwrap()
@@ -1609,8 +1612,16 @@ fn a_standby_that_the_shard_s_own_running_attempt_ended_counts_as_no_need() {
         (receipt.phase, receipt.attempt) = (phase, attempt);
     };
     assert_eq!(needs(&|_| {}), [0, 0], "the attempt's flip serves the need");
-    let next = needs(&|held| phase(held, Phase::Open, 2));
-    assert_eq!(next, [0, 0], "the attempt behind one that detached");
+    for later in 2..=CREATES_MAX {
+        let next = needs(&|held| phase(held, Phase::Open, later));
+        assert_eq!(next, [0, 0], "attempt {later} behind one that detached");
+    }
+    let spent = needs(&|held| phase(held, Phase::Open, CREATES_MAX + 1));
+    assert_eq!(
+        spent,
+        [1, 0],
+        "an open attempt past the bound creates nothing"
+    );
     for first in [Phase::Open, Phase::Issued] {
         let counted = needs(&|held| phase(held, first, 1));
         assert_eq!(counted, [1, 0], "no attempt has detached: {first:?}");

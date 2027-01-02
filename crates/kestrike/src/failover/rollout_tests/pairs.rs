@@ -205,6 +205,61 @@ fn a_planned_exit_of_the_pair_s_owner_holds_the_wave_halts_nothing_and_the_resta
     );
 }
 
+/// Rejects the state of the pair's shard in the place of its volume's listing: an impaired volume hides an
+/// attachment that is gone, and a shard can enroll another host beside a standby that waits.
+#[test]
+fn the_listing_of_a_pair_s_volume_releases_the_restart_whatever_state_its_shard_reads() {
+    let impaired = (ShardState::VolumeImpaired, Some(Blocker::VolumeImpaired));
+    let protected = (ShardState::Protected, None);
+    for (state, blocker) in [protected, impaired, (enrolling(4), None)] {
+        for gone in [true, false] {
+            let (mut gate, mut world) = behind_host_1();
+            let record = world.records[&shard(3)];
+            let active = volume(SIXTH);
+            world.put(ShardRecord { active, ..record });
+            world.states.insert(shard(3), (state, blocker));
+            if gone {
+                world.relist = owner_alone;
+            }
+            tick(&mut gate, &mut world, Vec::new());
+            let held = (gate.unreleased()).any(|action| action.shard.0 == shard(5));
+            assert_eq!(held, gone, "{state:?}");
+        }
+    }
+}
+
+/// A store read of another kind that fails leaves every pair known, also beside a listed shard that never started.
+#[test]
+fn a_tick_that_read_every_listed_record_releases_the_restart_beside_another_failed_read() {
+    let (mut gate, mut world) = behind_host_1();
+    world.inputs.store = false;
+    let initial = sixth(4, 1);
+    let number = initial.shard;
+    world.put(initial);
+    world.states.insert(number, (ShardState::Initial, None));
+    world.unread.push(number);
+    world.unreported.push(number);
+    world.unlisted.push(number);
+    tick(&mut gate, &mut world, Vec::new());
+    assert!((gate.unreleased()).all(|action| action.shard.0 != shard(5)));
+}
+
+/// A reading that passes over a shard whose record the tick did not read releases the restart for good on the one
+/// tick on which nobody can tell whether the shard's standby waits.
+#[test]
+fn a_tick_that_did_not_read_the_pair_s_record_releases_no_restart() {
+    let (mut gate, mut world) = behind_host_1();
+    let (unread, read) = (vec![shard(3)], Vec::new());
+    for (missed, released) in [(unread, false), (read, true)] {
+        world.inputs.store = missed.is_empty();
+        world.unread = missed;
+        tick(&mut gate, &mut world, Vec::new());
+        let held = (gate.unreleased()).any(|action| action.shard.0 == shard(5));
+        assert_eq!(!held, released, "unread {:?}", world.unread);
+        world.later(TICK_US);
+    }
+}
+
 #[test]
 fn a_standby_entry_that_returns_inside_the_progress_bound_releases_the_restart_and_one_past_it_halts()
  {

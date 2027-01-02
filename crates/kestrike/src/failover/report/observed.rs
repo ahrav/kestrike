@@ -54,7 +54,8 @@ pub struct Observed {
     /// checkpoint, and owes its first publication from that open, a capture start found the volume replacing a
     /// lost unit, holding its fills for a Publish, or taking fills while the units its load left out stay held
     /// until one settles, or that start's reading of the log ahead found one due while
-    /// the set held a spare slot. Otherwise the publication bit of the signal the
+    /// the set held a spare slot, and false while a healthy pass that can settle it walks, encodes or writes its
+    /// units. Otherwise the publication bit of the signal the
     /// last suffix store step sampled before its writes. `None` when the driver holds neither, no publication due
     /// and no sampled signal: before the first step of a tenure whose open set none due, between the settlement
     /// of a cold tenure's first Publish and the first step behind it, and after a step that found the capture

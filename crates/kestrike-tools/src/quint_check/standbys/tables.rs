@@ -319,7 +319,7 @@ pub(super) static MUTANTS: LazyLock<Vec<MutantRecipeRow>> = LazyLock::new(|| vec
     // after the end the entry owes an attach again.
     ("end-clears-failed", "HostAttachmentsWithinLimit", chain(&[&LOST_1, &reserve(0, 2, 3), &op(0, "record", 2, 3, 2),
         &acts(&["attachEnds(2, 3, false)", "occupy(3)", "endRead(2, 3)", "endWrite(2, 3)"])]),
-        &[("attached: if (owner) st.attached else st.attached.exclude(Set((s, h)))},", "attached: if (owner) st.attached else st.attached.exclude(Set((s, h))), failed: st.failed.exclude(Set((s, h)))},")],
+        &[("attached: if (holds) st.attached else st.attached.exclude(Set((s, h)))},", "attached: if (holds) st.attached else st.attached.exclude(Set((s, h))), failed: st.failed.exclude(Set((s, h)))},")],
         Some(S2H.clone())),
     // A landed end keeps the ended attach's enrolled pair: a later designation of the host passes
     // its enrollment check and names a standby with no live attach.

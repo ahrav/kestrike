@@ -12,6 +12,7 @@ use super::binder_tests::{
     ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
     untouched,
 };
+use super::entering_task_tests::{Step as Read, played};
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
     record_at,
@@ -1105,6 +1106,68 @@ fn a_record_of_another_instance_a_boot_id_of_another_form_and_an_unread_host_bin
             (record(&binder), kernel_logs(&binder), drivers(&fixture)),
             (stale, logs, kernel_drivers()),
             "{case}: the record, the kernel's logs and the drivers"
+        );
+    }
+}
+
+/// The requests that set the namespace's block size, which the kernel's count of its open files makes.
+fn counts(binder: &Binder<FakeKernel>) -> usize {
+    let calls = binder.kernel.disk.calls.borrow();
+    calls.iter().filter(|call| call.starts_with("set")).count()
+}
+
+/// The fixture's closing passes wait for no clock, so 300 windows take the time of their reads.
+#[test]
+fn a_host_that_started_a_task_in_every_window_of_one_run_keeps_the_earlier_record_and_the_next_call_binds()
+ {
+    for (label, still) in [("rings-moving", 0), ("processes-moving", 2)] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (true, true));
+        let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
+        let request = request(true, true, &metadata, &manifest, &[]);
+        let left = || {
+            (
+                Mappings::read(&mappings_path(&binder.state_dir)).ok(),
+                binder.kernel.writes.borrow().len(),
+                counts(&binder),
+                drivers(&fixture),
+            )
+        };
+        let before = left();
+        assert_eq!(
+            (
+                before.0.as_ref().map(|record| record.boot.as_str()),
+                &before.3
+            ),
+            (Some(BOOT), &kernel_drivers()),
+            "premise: {label}"
+        );
+        let stat = fixture.host.proc.join("stat");
+        let counted = (0..still).map(|_| 1).chain(1..=301);
+        let reads: Vec<Read<'_>> = counted
+            .map(|entered| Read::at(&stat, &format!("processes {entered}\n"), || ()))
+            .collect();
+        let expected = reads.len();
+        let (refused, made) = played(reads, || earlier(&binder, &request));
+        assert_eq!(
+            made, expected,
+            "premise: {label}: the readings of the count"
+        );
+        assert!(
+            matches!(refused, Err(BindError::Identity(IdentityError::Unverifiable(of))) if of == label),
+            "{label}: {refused:?}"
+        );
+        assert_eq!(
+            left(),
+            before,
+            "{label}: (the record of the earlier boot, driver writes, counts, the drivers)"
+        );
+        let (cleared, _) = earlier(&binder, &request).expect("the same command binds");
+        assert_eq!(cleared, BOOT, "{label}");
+        assert!(
+            counts(&binder) > before.2,
+            "premise: {label}: a bind counts"
         );
     }
 }

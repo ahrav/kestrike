@@ -399,7 +399,7 @@ Writes == {"enroll", "bump", "confirm", "pending", "commit", "drop", "name"}
 Asks == {"first", "again", "last", "third"}
 Copies == 2
 NoLate == [op |-> "none", id |-> "a", valid |-> FALSE, n |-> 0]
-ColdPCs == {"survey", "clear", "verify", "first", "second", "opened", "commit"}
+ColdPCs == {"survey", "resurvey", "clear", "verify", "first", "second", "opened", "commit"}
 LivePCs == {"warm-live", "cold-live", "name", "release-after"}
 PCs == Writes \cup ColdPCs \cup LivePCs \cup
     {"down", "hold", "recheck", "release", "inspect", "warm", "fallback",
@@ -620,7 +620,7 @@ OfferName ==
     /\ At("name")
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, io, readFault, clearFault>>
 
-Surveying == p.pc \in {"survey", "verify"}
+Surveying == p.pc \in {"survey", "resurvey", "verify"}
 IssueRead(i) ==
     /\ ReopenRun
     /\ Surveying /\ io.reads[i] = 0
@@ -628,12 +628,17 @@ IssueRead(i) ==
     /\ io' = [io EXCEPT !.reads[i] = 1]
     /\ UNCHANGED <<r, hold, roots, newest, p, owed, cuts, lossy, journal, readFault, clearFault>>
 
+\* A read ends with success over the bytes that it returned. They hold the
+\* medium's claims of the span, or others, as a read of another range does.
 CompleteRead(i) ==
     /\ ReopenRun
     /\ Surveying /\ io.reads[i] = 1
     /\ ~(ReadFaultAt = "verify" /\ readFault /\ p.pc = "verify")
-    /\ io' = [io EXCEPT !.reads[i] = 2, !.marked = @ \cup (ReadSpan(i) \cap journal)]
-    /\ UNCHANGED <<r, hold, roots, newest, p, owed, cuts, lossy, journal, readFault, clearFault>>
+    /\ \E returned \in SUBSET ReadSpan(i) :
+        /\ io' = [io EXCEPT !.reads[i] = 2, !.marked = @ \cup returned]
+        /\ IF returned = ReadSpan(i) \cap journal THEN UNCHANGED readFault
+           ELSE ReadFaultAt = "either" /\ readFault /\ readFault' = FALSE
+    /\ UNCHANGED <<r, hold, roots, newest, p, owed, cuts, lossy, journal, clearFault>>
 
 FailRead(i) ==
     /\ ReopenRun
@@ -643,14 +648,21 @@ FailRead(i) ==
     /\ io' = [io EXCEPT !.reads[i] = 3, !.marked = @ \cup ReadSpan(i)]
     /\ UNCHANGED <<r, hold, roots, newest, p, owed, cuts, lossy, journal, clearFault>>
 
+\* A survey that marks nothing is followed by a second one of the whole range,
+\* and the roots wait for both.
+SkipSecondSurvey == FALSE
 FinishSurvey ==
     /\ ReopenRun
     /\ Surveying /\ \A i \in Cells : io.reads[i] \in {2, 3}
-    /\ IF p.pc = "survey"
-       THEN /\ At(IF io.marked = {} THEN "first" ELSE "clear")
-            /\ io' = [io EXCEPT !.clean = (io.reads = <<2, 2>> /\ journal \cap Journal = {})]
-       ELSE /\ At(IF io.marked = {} THEN "clear-held" ELSE "clear-refused")
-            /\ UNCHANGED io
+    /\ CASE p.pc = "verify" ->
+               /\ At(IF io.marked = {} THEN "clear-held" ELSE "clear-refused")
+               /\ UNCHANGED io
+         [] p.pc = "survey" /\ io.marked = {} /\ ~SkipSecondSurvey ->
+               /\ At("resurvey")
+               /\ io' = [io EXCEPT !.reads = <<0, 0>>]
+         [] OTHER ->
+               /\ At(IF io.marked = {} THEN "first" ELSE "clear")
+               /\ io' = [io EXCEPT !.clean = (io.reads = <<2, 2>> /\ journal \cap Journal = {})]
     /\ UNCHANGED <<r, hold, roots, newest, owed, cuts, lossy, journal, readFault, clearFault>>
 
 ClearRun(lo) == IF lo + 1 \in io.marked THEN lo..(lo + 1) ELSE {lo}

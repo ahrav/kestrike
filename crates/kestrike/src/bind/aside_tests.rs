@@ -136,10 +136,8 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
     for name in listed.iter().chain(&beside) {
         file(&state.join(name), name.as_bytes());
     }
-    for name in stored
-        .iter()
-        .chain(&["keep.tmp", "mappings.tmp", "shard-0.tmp"])
-    {
+    let standing = ["keep.tmp", "mappings.tmp", "shard-0.tmp", "watermark"];
+    for name in stored.iter().chain(&standing) {
         file(&store.join(name), name.as_bytes());
     }
     let before: Vec<u64> = (listed.iter().map(|name| inode(&state.join(name))))
@@ -165,7 +163,7 @@ fn each_staging_name_of_the_directory_s_users_moves_and_every_other_entry_stays(
         .chain([LOCK_NAME, STORE_DIR].map(OsString::from))
         .collect();
     left.sort();
-    let mut kept: Vec<OsString> = (["keep.tmp", "mappings.tmp", "shard-0.tmp"].map(OsString::from))
+    let mut kept: Vec<OsString> = (standing.map(OsString::from))
         .into_iter()
         .chain(
             stored
@@ -582,6 +580,7 @@ fn a_store_directory_whose_lock_a_store_value_holds_refuses_the_run_whole() {
     let state = state_in(&root);
     let store = store_in(&state);
     file(&state.join("mappings.tmp"), b"abc");
+    file(&store.join("watermark"), b"live");
     file(&store.join("watermark.tmp"), b"abc");
     let held = DirectoryLock::held(&HeldDirectory::open(&store).unwrap()).unwrap();
     let (ended, _) = run(&state);
@@ -734,6 +733,7 @@ fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_
     let state = state_in(&root);
     let store = store_in(&state);
     file(&state.join("mappings.tmp"), b"abc");
+    file(&store.join("watermark"), b"live");
     file(&store.join("watermark.tmp"), b"abc");
     let refused = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
     let ((ended, lines), _) = scripted_run(&refused, |_| {}, || run(&state));
@@ -754,7 +754,9 @@ fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_
         [LOCK_NAME, "mappings.tmp.legacy", STORE_DIR]
             .map(OsString::from)
             .to_vec(),
-        vec![OsString::from("watermark.tmp.legacy")],
+        ["watermark", "watermark.tmp.legacy"]
+            .map(OsString::from)
+            .to_vec(),
     );
     assert_eq!((&between, &after), (&moved, &moved));
     assert_eq!(

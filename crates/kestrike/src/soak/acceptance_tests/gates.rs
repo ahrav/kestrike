@@ -153,6 +153,68 @@ fn a_stop_due_behind_its_teardown_s_arm_parks_the_owner_ahead_of_the_first_undo_
     );
 }
 
+/// A stop whose deadline passed ahead of its call starts no disconnect: the watchdog's containment has begun, and
+/// the controller takes no new order behind it.
+#[test]
+fn a_stop_called_at_its_deadline_parks_the_owner_ahead_of_its_disconnect() {
+    child(
+        "gates::a_stop_called_at_its_deadline_parks_the_owner_ahead_of_its_disconnect",
+        || {
+            let bdfs = ["0000:5d:14.0", "0000:5d:14.1"];
+            assert_eq!(bdfs.len(), LATENESS.len());
+            for (bdf, (how, late)) in bdfs.into_iter().zip(LATENESS) {
+                let (holding, held) = std::sync::mpsc::channel();
+                let stopping = std::thread::spawn(move || {
+                    let setup = recorded_attach(0, Live::Recorded, bdf);
+                    let mappings = setup.lock.mappings().unwrap();
+                    let provenance = Provenance {
+                        instance: &mappings.instance,
+                        boot: &mappings.boot,
+                    };
+                    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+                    let (mut registration, _) =
+                        registration_tests::registered_counted(&env, &arena);
+                    let (attaching, _) = reserved_for(PHASE, Arc::new(Contained::default()));
+                    let within = Within {
+                        deadline: &attaching.begin(),
+                        claim: &mut None,
+                    };
+                    let disk = attach::<Scripted>(
+                        setup.host(),
+                        &setup.lock,
+                        &mut registration,
+                        provenance,
+                        mappings.nvme.as_ref().unwrap(),
+                        limits().unwrap(),
+                        (within, None),
+                    )
+                    .unwrap();
+                    let attached = calls().len();
+                    HELD.set(Some(Box::new(move |why: &str| {
+                        let ordered = calls().split_off(attached);
+                        holding.send((why.to_owned(), ordered)).unwrap();
+                    })));
+                    let (reserved, clock) = reserved_for(PHASE, Arc::new(Contained::default()));
+                    let deadline = reserved.begin();
+                    late(&clock);
+                    let arm = || panic!("the teardown's deadline began");
+                    drop(disk.stop(registration, SMOKE.patience, &deadline, arm));
+                });
+                let (why, ordered) = held
+                    .recv_timeout(SETTLED)
+                    .expect("the stop's thread parked in `hold`");
+                assert_eq!(ordered, [], "{how}: the calls behind the attach");
+                assert_eq!(
+                    why, "the stop outlived its deadline ahead of its disable",
+                    "{how}"
+                );
+                assert!(scripted_attached(bdf), "{how}: the address stays attached");
+                assert!(!stopping.is_finished(), "{how}: the owner stays parked");
+            }
+        },
+    );
+}
+
 const CONNECT: &str = "the attach outlived its deadline ahead of its connect";
 const QPAIR: &str = "the attach outlived its deadline ahead of its queue pair";
 const TIMEOUT: &str = "the attach outlived its deadline ahead of its timeout registration";

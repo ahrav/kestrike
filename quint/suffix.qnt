@@ -233,9 +233,12 @@ module suffix {
   action sameLive = all { live' = live, ever' = ever, nextId' = nextId, held' = held, payload' = payload, sameGhost }
   /// The store's record holds a suffix of the running tenure.
   val recorded = start < reserved
+  /// The certified end of the tenure's suffix in the stored record. A Publish that raises the start of the suffix
+  /// raises this end to it. The end that the tenure counts from, `certified`, stays at or below its durable end.
+  val storedEnd = if (certified > start) certified else start
   /// The suffixes that a load of the record reads, oldest first; none where the record names no checkpoint.
   val suffixes: List[Suffix] = if (not(named)) [] else if (not(recorded)) chain
-    else chain.append({ session: session, start: start, certified: certified, end: reserved })
+    else chain.append({ session: session, start: start, certified: storedEnd, end: reserved })
   def last(sfxs: List[Suffix]): Suffix = sfxs[sfxs.length() - 1]
   def raised(sfxs: List[Suffix], end: int): List[Suffix] =
     sfxs.replaceAt(sfxs.length() - 1, { ...last(sfxs), certified: end })
@@ -467,10 +470,10 @@ module suffix {
     stray' = stray, hidden' = hidden.exclude(Set(b)),
   }
   /// The pass's Publish is sent and the store's answer does not arrive. The writer's view stands: no capacity rises
-  /// and no start moves.
+  /// and no start moves. A pass under way when a planned exit stops fills can meet it as well.
   action sendPass: bool = all {
-    phase == "serving", passCut >= 0, askedCut < 0, tick("sendPass"), phase' = phase, sameBlocks, sameLive,
-    sameAttempts, sameReach,
+    Set("serving", "fillsStopped").contains(phase), passCut >= 0, askedCut < 0, tick("sendPass"), phase' = phase,
+    sameBlocks, sameLive, sameAttempts, sameReach,
     lsnHead' = lsnHead, open' = open, reserved' = reserved,
     start' = start, capacity' = capacity, askedCut' = passCut,
     askedBase' = passBase, askedRaises' = ring == "turns", askedLanded' = false,
@@ -584,15 +587,17 @@ module suffix {
     sameMedia, sameStore, drainPublished' = false, sameLive,
   }
   /// All mutations stop with the open block sealed, behind the exit's publish at the head or over a standing
-  /// checkpoint: one cut at the tenure's start or above, with no pass under way. Each checkpoint that a tenure
+  /// checkpoint: one cut at the tenure's start or above, with no pass under way and no Publish unanswered, whose
+  /// commit would put another checkpoint in the record. Each checkpoint that a tenure
   /// publishes has such a cut. A predecessor's checkpoint has one where it was cut at the predecessor's reserved
   /// end. The code runs a pass of its own over that one, so the model holds more exits than the code.
   action stopMutations: bool = {
     val sealed = open.length() == 0
     val standing = phase == "fillsStopped" and named and cut >= start and passCut < 0
+    val answered = askedCut < 0
     all {
-      phase == "published" or standing, sealed, tick("stopMutations"), phase' = "sealed", sameLog, sameMedia, sameRecord,
-      sameLive,
+      phase == "published" or standing, answered, sealed, tick("stopMutations"), phase' = "sealed", sameLog,
+      sameMedia, sameRecord, sameLive,
     }
   }
   /// The withdrawal and the transfer write, once the certified end reached the head, the durable end of the sealed
@@ -767,6 +772,10 @@ module suffix {
   /// The free scheduler with a planned exit: fills stop, all mutations stop, the transfer, and a resume before it.
   action drainStep = any { step, stopFills, resumeDrain, stopMutations, transfer }
 
+  /// The scheduler of a planned exit that can meet a Publish with no answer, which the store commits or not ahead of
+  /// the tenure's next sight of the record.
+  action askedDrainStep = any { drainStep, sendPass, landAsked, settle }
+
   /// The block holding LSN `l` is on the medium and undamaged.
   def intact(l: int): bool = region.get(l % J).lsn == l and not(region.get(l % J).damaged)
   /// The newest tombstone of `id` that no closed end hides is whole on the medium: its first and last blocks are intact.
@@ -851,10 +860,11 @@ module suffix {
   }
   /// The losses that R2 admits for `r`: a whole tombstone that no closed end hides excludes it, a later level superseded
   /// it after its removal, a block of its suffix before its insert is not intact, or a block of its own insert is not
-  /// intact.
+  /// intact. Damage below the cut admits no loss: no replay reads a block there, and the named checkpoint owes the entry.
   def lossAdmitted(r: Mutation): bool = tombstoned(r.id)
     or behindHole(r) or (supersededIds.contains(r.id) and removedIds.contains(r.id))
-    or (insAt.keys().contains(r.id) and not(intact(insAt.get(r.id)) and (not(r.split) or intact(insAt.get(r.id) + 1))))
+    or (insAt.keys().contains(r.id) and insAt.get(r.id) >= cut
+      and not(intact(insAt.get(r.id)) and (not(r.split) or intact(insAt.get(r.id) + 1))))
   /// R2 with fault-local loss: every entry live at the last durable block recovers, apart from the admitted losses.
   val Retained = recovering implies before.forall(r => recovered.contains(r) or lossAdmitted(r))
   /// P6 within one level: no two entries of one level claim a unit.
@@ -866,6 +876,10 @@ module suffix {
   /// while the tenure's ring turned, so the bound is the floor's. `HistoryNotReused` covers the floor.
   val InTenureCapacity = lsnHead <= capacity and reserved <= capacity and capacity <= start + J
   val RefusalChangesNothing = ev == "refusedRange" implies (live, held, open, lsnHead, reserved) == prior
+  /// Each suffix of the stored record starts at or below its certified end and has that end at or below its reserved
+  /// end, as the check of a record asks. A Publish of a turning tenure can cut above the blocks that are durable.
+  val StoredRangeOrdered =
+    suffixes.foldl(true, (ok, sfx) => ok and sfx.start <= sfx.certified and sfx.certified <= sfx.end)
   /// No pending block shares its unit with an attempt of another block that may still land.
   val AttemptsApart = pending.forall(p => stray.union(hidden).forall(s => s.lsn == p.lsn or s.lsn % J != p.lsn % J))
   /// P7/R9: the head runs at most `UNCERTIFIED` blocks past the certified end, so the acknowledged records a replay
@@ -880,8 +894,9 @@ module suffix {
   val TransferFollowsPublish = (ev == "transfer" and drainPublished) implies 0.to(J - 1).forall(u =>
     region.get(u).lsn < cut or region.get(u).recs.foldl(true, (rems, r) => rems and r.kind == "rem"))
   /// At every planned transfer the record names a checkpoint cut at the tenure's start or above, so the recovery
-  /// replays the tenure's own suffix alone, and no pass is under way whose publish would name another cut.
-  val TransferNamesOwnCheckpoint = ev == "transfer" implies (named and cut >= start and passCut < 0)
+  /// replays the tenure's own suffix alone, and no pass is under way and no Publish unanswered that would name another
+  /// cut.
+  val TransferNamesOwnCheckpoint = ev == "transfer" implies (named and cut >= start and passCut < 0 and askedCut < 0)
   /// HANDOFF-CUT-IS-EXACT (END): the recovery after a planned transfer loads exactly the membership at the
   /// withdrawal, the exit's checkpoint and the sealed suffix certified through the head, unless a fault damaged a
   /// block from the cut to the head and the replay reports damage. `prior` holds the state the recovery started
@@ -890,8 +905,7 @@ module suffix {
     or (damage and damagedLsns.exists(l => l >= cut and l < prior._4)))
   /// The transfer's write keeps the record: in the phases `sealed` and `transferred` the record's cut, checkpoint and
   /// chain, and whether it names a checkpoint, are as the stop of all mutations left them. The recovery reads all four.
-  /// This holds of the schedules of `drainStep`: `landAsked`, which it leaves out, writes the record in `sealed` where
-  /// a Publish stands asked and not landed at that stop.
+  /// `landAsked` writes the record in `sealed` where a Publish stands asked and not landed at that stop.
   val TransferKeepsRecord = Set("sealed", "transferred").contains(phase) implies (cut, base, chain, named) == sealedRecord
   /// What a host loss inside the drain costs, judged until the tenure that opens behind it acts in `serving`. Behind a
   /// loss in `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live
@@ -915,10 +929,14 @@ module suffix {
   val UnnamedHoldsNothing = not(named) implies (base.size() == 0 and chain.length() == 0)
   /// A cold open loads no entry and leaves none live.
   val ColdOpenIsEmpty = ev == "coldOpen" implies (recovered == Set() and live == Set())
+  /// A load that is not refused serves exactly the entries that its replay gives, so each property on those speaks of the
+  /// successor's own entries.
+  val LoadServesItsReplay = (recovering and phase != "refused") implies live == recovered
   val safety = OneOwner and ReplayReflectsCut and NoResurrection and RecoveredIntact and Retained and NoConflict
     and HistoryNotReused and InTenureCapacity and RefusalChangesNothing and UncertifiedBounded and HandoffCutIsExact
     and TransferAtCertifiedHead and TransferFollowsPublish and DroppedNeverReturns and UnnamedHoldsNothing
     and ColdOpenIsEmpty and ClosedEndExact and TransferNamesOwnCheckpoint and AttemptsApart and NoLateReturn
+    and StoredRangeOrdered and LoadServesItsReplay
     and DamageFromFault and LostBlockReported and LandingsWithinRun and TransferKeepsRecord and DrainLossAccountsDamage
 
   val witnessRecovered = ev == "recover" and recovered.size() >= 1
@@ -953,11 +971,11 @@ module suffix {
   val witnessHandoffDamage = ev == "handoffRecover" and damage
   /// A recovery after a planned transfer reports no damage and excludes an entry by a REMOVE of the sealed suffix.
   val witnessHandoffSuffixReplayed = ev == "handoffRecover" and not(damage) and excludedIds.size() >= 1
-    and recovered == prior._1
+    and live == prior._1
   /// A recovery after a planned transfer reports no damage and loads an entry by an INSERT above the cut, and one
   /// that does so leaves out an entry of the checkpoint by a REMOVE above it.
-  val witnessHandoffInsertLoaded = ev == "handoffRecover" and not(damage) and recovered == prior._1
-    and recovered.exists(r => not(base.contains(r)))
+  val witnessHandoffInsertLoaded = ev == "handoffRecover" and not(damage) and live == prior._1
+    and live.exists(r => not(base.contains(r)))
   val witnessHandoffInsertAndRemoval = witnessHandoffInsertLoaded and base.exists(r => excludedIds.contains(r.id))
   /// A successor falls back behind a host loss that ended a drain phase.
   val witnessDrainLostDamaged = ev == "fallBack" and drainLoss != noLoss
@@ -1147,6 +1165,7 @@ module suffixClosed {
   }
   action seal = all { S::seal, keep }
   action land = { nondet b = S::pending.oneOf() all { S::land(b), keep } }
+  action corrupt(u: int): bool = all { S::corrupt(u), keep }
   action complete = { nondet b = S::pending.oneOf() all { S::complete(b), keep } }
 
   /// The running tenure's drain ended a mapping, so no capture starts.
@@ -1187,7 +1206,7 @@ module suffixClosed {
     all { S::extend, keep },
     publish, startPass, prove, publishPass,
     nondet u = 0.to(S::J - 1).oneOf()
-    all { S::corrupt(u), keep },
+    corrupt(u),
     lose, recover,
     all { S::fallBack, keep },
     close, begin("sampled"), begin("promised"), grant, write,
@@ -1207,11 +1226,14 @@ module suffixClosed {
   val ClosedReturnUngranted = claim.kind == "granted" implies not(returnedHere.contains(claim.unit))
   /// Such a unit holds the bytes it was returned with until the tenure ends: no later fill of the tenure writes it.
   val ClosedReleaseUnclaimed = returned.forall(p => p.session == S::session implies S::payload.get(p.unit) == p.bytes)
-  /// A recovery loads each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses
-  /// that `Retained` admits: no checkpoint of the tenure left it out.
+  /// What a load gives: the entries that the successor serves, and for a refused load, which installs none, what its
+  /// replay computes.
+  val given = if (S::phase == "refused") S::recovered else S::live
+  /// A recovery gives each entry that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses
+  /// that `Retained` admits: no checkpoint of the tenure left it out, and no installation does.
   val DrainedEntryRetained = S::recovering implies S::ever.forall(r =>
     drained.contains({ session: S::session - 2, id: r.id }) implies (not(S::insAt.keys().contains(r.id))
-      or S::recovered.contains(r) or S::lossAdmitted(r)))
+      or given.contains(r) or S::lossAdmitted(r)))
   val closedSafety = S::safety and ClosedReturnUntaken and ClosedReturnUngranted and ClosedReleaseUnclaimed
     and DrainedEntryRetained
 
@@ -1219,12 +1241,12 @@ module suffixClosed {
   /// was recorded, and otherwise behind the drain.
   def recoveredBehindReturn(logged: bool): bool = S::ev == "recover" and returned.exists(p =>
     drained.contains({ session: p.session, id: p.id }) != logged
-      and S::recovered.exists(r => r.unit == p.unit and r.id == p.id))
+      and S::live.exists(r => r.unit == p.unit and r.id == p.id))
   val witnessClosedReleaseRecovered = recoveredBehindReturn(true)
   val neverClosedReleaseRecovered = not(witnessClosedReleaseRecovered)
   val witnessDrainedReleaseRecovered = recoveredBehindReturn(false)
   val neverDrainedReleaseRecovered = not(witnessDrainedReleaseRecovered)
   /// A recovery loads a drained entry from the checkpoint.
   val neverDrainedEntryInCheckpoint = not(S::ev == "recover"
-    and drained.exists(d => S::base.exists(r => r.id == d.id and S::recovered.contains(r))))
+    and drained.exists(d => S::base.exists(r => r.id == d.id and S::live.contains(r))))
 }

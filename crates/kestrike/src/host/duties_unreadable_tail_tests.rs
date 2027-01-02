@@ -344,6 +344,18 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         (control.checkpoint, control.cut, control.ancestry),
         "the drop leaves the record as the control's drop leaves it"
     );
+    assert_eq!(
+        (ended.checkpoint, ended.cut, ended.ancestry),
+        (None, 0, crate::failover::records::Ancestry::default()),
+        "the stored record names no checkpoint, no cut and no suffix behind the drop"
+    );
+    let empty = world.incarnate(Identity::owner(), VERIFY, None);
+    assert_eq!(empty.before.checkpoint, None, "the start behind the drop");
+    assert_eq!(
+        tally(empty.ran(), ledger.0, ledger.1),
+        cold(ledger.0),
+        "the start behind the drop opens cold and serves no object of the dropped checkpoint"
+    );
 
     let mut world = later.fork();
     let incs = recover_beside(&mut world, twice, below_the_end, [1, 0]);
@@ -497,6 +509,11 @@ fn stays_out_on(
     assert_eq!(firing(&read.ran().entries), NONE, "{what}");
 }
 
+/// The block stays out at each later start. What its records had taken out can come back: the removal here is the
+/// storage's own, with no coverage page, and at a seed whose insert of the key lies in an earlier block the following
+/// tenure serves the key again. `docs/durability-guarantees.md` states that limit for a block that reads wrong twice
+/// alike. The key of an acknowledged INVALIDATE stays out by its coverage page
+/// (`no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invalidate_covers`).
 #[test]
 fn a_block_the_following_tenure_misread_as_the_tail_stays_out_at_each_later_start_on_both_hosts() {
     for (one, lying) in [One::Fill, One::Replace, One::Remove]
@@ -522,7 +539,7 @@ fn a_block_the_following_tenure_misread_as_the_tail_stays_out_at_each_later_star
                 (absent, behind.back.contains(&key)),
                 (one != One::Remove, false),
                 "{what}: the following tenure serves without the fill or the replacement of the tenure's last \
-                 block, and an invalidated key stays out: {behind:?}"
+                 block, and at this seed the removed key stays out: {behind:?}"
             );
             assert_eq!(
                 (behind.lost.contains(&key), behind.stale.contains(&key)),
