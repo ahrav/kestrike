@@ -26,6 +26,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use crate::paths::tests::Scratch;
 use crate::restart::{bounded, shell_word};
@@ -67,6 +68,12 @@ esac
 echo "the stand-in pkg-config holds no answer for: $*" >&2
 exit 1
 "#;
+
+/// The time `install.sh` has, ten seconds inside the shared runner's limit. At its end `timeout`
+/// sends the script `SIGTERM`, and the script's trap then ends the process group of its job, which
+/// the runner's `SIGKILL` of the first group does not reach. The trap waits some five seconds for
+/// the job's end ahead of its own `SIGKILL`, so the ten seconds hold it.
+const INSIDE: Duration = LIMIT.saturating_sub(Duration::from_secs(10));
 
 /// A directory of one case under the cases' scratch root, which the helper removes when it drops.
 fn case_scratch() -> Scratch {
@@ -517,14 +524,28 @@ impl<'a> Tree<'a> {
         }
     }
 
-    /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`.
+    /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`, under
+    /// `timeout`, which sends the script `SIGTERM` at [`INSIDE`] and then exits with 124. A run that
+    /// `timeout` ended is no answer of the script: it fails the case here, by a line of its own.
+    #[track_caller]
     fn install_sh(&self, args: &[&str]) -> Output {
-        let mut command = program("bash", self.scratch);
+        let mut command = program("timeout", self.scratch);
         command
+            .args(["--foreground", "-s", "TERM"])
+            .arg(INSIDE.as_secs().to_string())
+            .arg("bash")
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
             .env("PATH", led_by(&self.scratch.0.join("bin")));
-        bounded(command, LIMIT)
+        let call = format!("{command:?}");
+        let output = bounded(command, LIMIT);
+        assert_ne!(
+            output.status.code(),
+            Some(124),
+            "{call} ran past {INSIDE:?}, and `timeout` ended it: {}",
+            said(&output)
+        );
+        output
     }
 
     /// Writes a stand-in install under the scratch directory's `name`, with `lcores` in its
