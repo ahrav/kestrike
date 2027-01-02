@@ -10,12 +10,10 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 
-use kestrike_tools::temp_dir::make_temp_dir;
-
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
     Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
-    spawn_with_input, which,
+    spawn_with_input, try_fresh, which,
 };
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -510,50 +508,33 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
             ));
         }
     }
-    // The crate's helper draws a name of its own for each call, and a new one while a name is taken,
-    // so two cases of one test program that probe one directory at the same time do not meet at one
-    // name.
-    let unmade = |error: &dyn std::fmt::Display| {
-        format!("the test's user makes no directory in {shown}: {error}")
-    };
-    let probe = make_temp_dir("kestrike-probe-", &resolved).map_err(|error| unmade(&error))?;
-    fs::remove_dir(&probe).map_err(|error| unmade(&error))
+    // Each call draws a name of its own, and a new one while a name is taken, so two cases of one
+    // test program that probe one directory at the same time do not meet at one name. The helper
+    // stands on every host the test target builds on.
+    let unmade =
+        |error: std::io::Error| format!("the test's user makes no directory in {shown}: {error}");
+    let probe = try_fresh(&resolved, "kestrike-probe-").map_err(unmade)?;
+    fs::remove_dir(&probe).map_err(unmade)
 }
 
-/// Two cases of one test program ask at the same time whether a directory is taken, each on a thread
-/// of its own, so each probe needs a name of its own. Eight threads that probe the fixture's scratch
-/// directory two hundred times each, from one start, get the answer that one probe alone gets. A
-/// probe named by the process ID alone fails here: a thread meets the directory another made, or
-/// removes it.
+/// Two cases of one test program probe one directory at the same time where the directory of one
+/// probe stands while the other asks, and the two share the process ID. The case makes that state
+/// with no thread: it makes the name that a probe of the process ID alone would take in the
+/// fixture's scratch directory, and asks the probe. The probe answers as one probe alone does,
+/// which a probe of that name cannot, and the directory then holds the one entry it held, which a
+/// probe that removes nothing fails.
 #[test]
 fn probes_of_one_directory_at_the_same_time_get_the_answer_of_one_probe() {
     let fx = Fixture::checking();
-    let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
-    let alone = takes_a_worktree(&real);
-    if let Err(reason) = &alone {
-        eprintln!(
-            "skipped: the fixture's scratch directory is not taken, so no probe is made: {reason}"
-        );
-        return;
-    }
-    let start = std::sync::Barrier::new(8);
-    let differing: Vec<Result<(), String>> = std::thread::scope(|threads| {
-        let probing: Vec<_> = (0..8)
-            .map(|_| {
-                threads.spawn(|| {
-                    start.wait();
-                    (0..200)
-                        .map(|_| takes_a_worktree(&real))
-                        .find(|taken| *taken != alone)
-                })
-            })
-            .collect();
-        probing
-            .into_iter()
-            .filter_map(|thread| thread.join().expect("a probing thread ends"))
-            .collect()
-    });
-    assert_eq!(differing, Vec::<Result<(), String>>::new());
+    let in_flight = fx
+        .tmp
+        .join(format!("kestrike-probe-{}", std::process::id()));
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&in_flight)
+        .expect("the name of a probe in flight is made");
+    assert_eq!(takes_a_worktree(&fx.tmp), Ok(()));
+    assert_eq!(fx.left(), [in_flight]);
 }
 
 /// A link whose text is the directory's resolved path, or its name beside the link, is judged by that

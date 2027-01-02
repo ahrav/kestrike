@@ -337,14 +337,7 @@ exit "${STUB_CARGO:-0}"
 pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
     let mut random = File::open("/dev/urandom").expect("the random device opens");
     loop {
-        let mut bytes = [0u8; 8];
-        random
-            .read_exact(&mut bytes)
-            .expect("the random device reads");
-        let name: String = bytes
-            .iter()
-            .map(|byte| char::from(b"abcdefghijklmnopqrstuvwxyz012345"[usize::from(byte % 32)]))
-            .collect();
+        let name = drawn(&mut random).expect("the random device reads");
         let path = parent.join(format!("{prefix}{name}"));
         match DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return path,
@@ -352,6 +345,33 @@ pub fn fresh(parent: &Path, prefix: &str) -> PathBuf {
             Err(error) => panic!("{}: {error}", path.display()),
         }
     }
+}
+
+/// `drawn` is eight letters read from the random device `random`.
+fn drawn(random: &mut File) -> io::Result<String> {
+    let mut bytes = [0u8; 8];
+    random.read_exact(&mut bytes)?;
+    Ok(bytes
+        .iter()
+        .map(|byte| char::from(b"abcdefghijklmnopqrstuvwxyz012345"[usize::from(byte % 32)]))
+        .collect())
+}
+
+/// `try_fresh` is the fallible form of [`fresh`]: it draws a hundred names at most and returns the
+/// error where the random device does not read, where a name is taken a hundred times, or where the
+/// directory cannot be made for another reason.
+pub fn try_fresh(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
+    let mut random = File::open("/dev/urandom")?;
+    let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..100 {
+        let path = parent.join(format!("{prefix}{}", drawn(&mut random)?));
+        match DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(taken)
 }
 
 pub use crate::restart::executable;

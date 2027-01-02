@@ -1512,8 +1512,8 @@ included, are compiled for Linux alone. A host of `cargo test -p kestrike-tools 
 user service manager that gives `systemd-run --user --scope -p Delegate=yes`, since
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
 fails, with `systemd-run`'s reason, where no delegated scope opens; where its map of user IDs holds
-one line that maps one user ID and its set-up fails, it prints a line that opens with `skipped:` and
-replays no row
+one line that maps one user ID and its own reading of the scratch root's lineage refuses a directory
+or no scope opens, it prints a line that opens with `skipped:` and replays no row
 ([the fast tier](ci.md#fast-tier) of the CI guide lists what the cases of this target read of their
 host). A host of
 `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the close-on-exec marking of the library

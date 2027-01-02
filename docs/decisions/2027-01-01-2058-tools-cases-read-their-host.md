@@ -11,12 +11,13 @@ are.
 The case of the delegated cgroup,
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`,
 is told as not run where, and only where, the map of its test process's
-user IDs holds one line that maps one user ID and the case's set-up
-fails. It reads `/proc/self/uid_map` ahead of the scope and prints one
-line that opens with `skipped:`, gives the map's line and the reason, and
-replays no row. The set-up fails there in one of two ways, and the reason
-says which: the lineage of the scratch root is refused, or no scope
-opens. A scope that opens is replayed whole under every map. Under every
+user IDs holds one line that maps one user ID and one of two things
+fails: the case's own reading of the scratch root's lineage, which it
+makes ahead of the scope and of the scratch root's preparation, or the
+opening of the scope. It reads `/proc/self/uid_map` ahead of the scope
+and prints one line that opens with `skipped:`, gives the map's line and
+the reason, and replays no row. Every other failure of its set-up fails
+the case. A scope that opens is replayed whole under every map. Under every
 other map a host that gives no delegated cgroup fails the case, as
 before, and
 `the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run`
@@ -24,7 +25,7 @@ holds both arms. This choice was ruled in the owner's place. Reason: a
 map of one user ID is the state in which the case failed on right code.
 There an account that the map leaves out reads as another account's, and
 the user's service manager was not reached. The map proves neither, so
-the line is printed only where the set-up failed as well; the map is a
+the line is printed only where one of those two failed as well; the map is a
 fact the kernel states, and the rule needs no setting that a lane could
 set or forget. A host under another map that lacks a user service manager
 still fails, so the recorded whole runs are not lost in silence where

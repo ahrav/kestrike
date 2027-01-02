@@ -322,7 +322,7 @@ fn a_scratch_parent_others_can_write_is_refused_on_standard_error_unless_it_is_s
                 (run.code, run.stdout.as_str(), run.stderr.as_str()),
                 (Some(1), "", expected.as_str())
             );
-            assert!(!tree.marked(".where").exists(), "no judge starts");
+            assert!(!tree.marked(".where").exists(), "a judge reached its place");
         } else {
             assert_eq!(
                 (run.code, run.stdout.as_str(), run.stderr.as_str()),

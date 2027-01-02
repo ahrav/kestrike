@@ -406,13 +406,15 @@ Pull requests and pushes to `main` run, in dependency order:
    `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
    delegated scope opens, with one exception. The case reads
    `/proc/self/uid_map` ahead of the scope. Where the map holds one line
-   that maps one user ID and the case's set-up fails, the case prints one
-   line and replays no row: the line opens
+   that maps one user ID, the case prints one line and replays no row in
+   two events, and the reason in the line says which. One: the case's own
+   reading of the scratch root's lineage, which it makes ahead of the
+   scope and of the scratch root's preparation, refuses a directory, as
+   where one above the root belongs to an account that the map leaves
+   out. Two: no scope opens. The line opens
    `skipped: the test process stands in a user namespace whose map holds one user ID alone`
-   and gives the map's line in parentheses and the reason. The set-up
-   fails there in one of two ways, and the reason says which: the lineage
-   of the scratch root is refused, as where a directory above it belongs
-   to an account that the map leaves out, or no scope opens. A scope that
+   and gives the map's line in parentheses and the reason. Every other
+   failure of the case's set-up fails the case. A scope that
    opens is replayed whole under every map. So a run of this target that
    prints that line shows nothing about the recorded whole runs
    under a delegated cgroup. The lane in which the case has to run to its

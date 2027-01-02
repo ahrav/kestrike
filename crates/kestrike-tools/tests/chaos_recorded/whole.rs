@@ -23,11 +23,12 @@
 //! service manager gives no delegated cgroup this case fails with the reason the scope did not
 //! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason. One
 //! exception: the case reads `/proc/self/uid_map` ahead of the scope, and where the map holds one
-//! line that maps one user ID and the case's set-up fails, the case prints one line that opens
-//! with `skipped:`, gives the map's line and the reason, and replays no row. The set-up fails
-//! there in one of two ways: the scratch root's lineage is refused, which the case reads as a
-//! value ahead of the scope, or no scope opens. A scope that opens is replayed whole under every
-//! map. The control case holds a second start under a map of one user ID to that line.
+//! line that maps one user ID, the case prints one line that opens with `skipped:`, gives the
+//! map's line and the reason, and replays no row in two events. One: the case's own reading of
+//! the scratch root's lineage, made ahead of the scope and of the scratch root's preparation,
+//! refuses a directory. Two: no scope opens. Every other failure of the set-up fails the case. A
+//! scope that opens is replayed whole under every map. The control case holds a second start
+//! under a map of one user ID to that line.
 //! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
 //! `chaos_harness::run::run_under` in a process of its own, a second start of this test
 //! executable, with `Root::open_directory` on a scratch directory that holds an empty
@@ -1100,9 +1101,10 @@ fn replayed(arm: &Arm<'_>) {
     assert_eq!((ran, sent), (rows, 10));
 }
 
-/// `one_user_of` judges the text of a user ID map, as `/proc/<pid>/uid_map` holds it. It is the
-/// map's one line, its three fields a space apart, where the map holds one line that maps one user
-/// ID, and `None` for every other text.
+/// `one_user_of` takes a user ID map in the kernel's form, as `/proc/<pid>/uid_map` holds it:
+/// lines of three numbers, the third the count of IDs the line maps. It is the map's one line,
+/// its three numbers a space apart, where the map holds one line and that line's count is 1, and
+/// `None` for every other map of that form. It judges no other text.
 fn one_user_of(map: &str) -> Option<String> {
     let fields: Vec<&str> = map.split_whitespace().collect();
     (fields.len() == 3 && fields[2] == "1").then(|| fields.join(" "))
@@ -1114,17 +1116,23 @@ fn one_user() -> Option<String> {
     one_user_of(&fs::read_to_string("/proc/self/uid_map").ok()?)
 }
 
-/// The judgment of a map's text, held to three texts written out by hand in the kernel's form of
-/// three numbers a line, each ten columns wide. A map of one line that maps one user ID gives that
-/// line. The initial namespace's map, one line of the full range, gives none, and neither does a
-/// map of two lines whose first maps one user ID.
+/// The judgment of a map, held to five maps written out by hand in the kernel's form of three
+/// numbers a line, each ten columns wide. A map of one line that maps one user ID gives that
+/// line, also where its two IDs differ. The initial namespace's map, one line of the full range,
+/// gives none, and neither does one line of a range of 65536 IDs, nor a map of two lines whose
+/// first maps one user ID.
 #[test]
 fn a_map_is_of_one_user_alone_where_it_holds_one_line_that_maps_one_id() {
     assert_eq!(
         one_user_of("      2000       2000          1\n"),
         Some("2000 2000 1".to_owned())
     );
+    assert_eq!(
+        one_user_of("         0     100000          1\n"),
+        Some("0 100000 1".to_owned())
+    );
     assert_eq!(one_user_of("         0          0 4294967295\n"), None);
+    assert_eq!(one_user_of("         0     100000      65536\n"), None);
     assert_eq!(
         one_user_of("         0       1000          1\n         1     100000      65536\n"),
         None
@@ -1135,7 +1143,8 @@ fn a_map_is_of_one_user_alone_where_it_holds_one_line_that_maps_one_id() {
 fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
     let alone = one_user();
     // `Scope::open` takes the scratch root, which panics where its lineage is refused. Under a map
-    // of one user ID that refusal is a set-up that failed, so the case reads it as a value first.
+    // of one user ID the case reads that lineage itself first, as a value, ahead of the scope and
+    // of the preparation that the scratch root runs.
     let opened = match &alone {
         Some(_) => judgment(Path::new(env!("CARGO_TARGET_TMPDIR"))).and_then(|_| Scope::open()),
         None => Scope::open(),

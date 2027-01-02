@@ -99,7 +99,7 @@ fn a_sigterm_pending_at_the_start_exits_143_with_no_scratch_tree_and_no_judge() 
                 (run.code, run.stdout.as_str(), run.stderr.as_str()),
                 (Some(143), "", "")
             );
-            assert!(!tree.marked(".where").exists(), "no judge starts");
+            assert!(!tree.marked(".where").exists(), "a judge reached its place");
             assert_eq!(
                 made,
                 Vec::<String>::new(),
