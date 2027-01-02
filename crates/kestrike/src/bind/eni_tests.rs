@@ -7034,6 +7034,12 @@ fn census_moved_at(place: usize) -> [u32; 7] {
 /// census to the kept run's and no more would return the record, and the bind would take the interface
 /// with the other table's route on it.
 ///
+/// A listing that the census moved across counts for that as a listing that the read discarded. In the
+/// row of the listing passed over, the reading behind the kernel's first listing holds a seventh count one
+/// higher than the reading ahead of it, so the read passes over that listing, and the second and the
+/// third, of the same text, stand under the counts of the kept run: the capture refuses. A read that held
+/// to each other only the readings around the listings it counted would return the record there.
+///
 /// A reading that fails is not taken again. In the last row the reading behind the kernel's first listing
 /// holds no seven counts, and one that stands as the first seven is scripted behind it: the capture
 /// refuses and leaves that one untaken. A read that took a failed reading again would take the reading
@@ -7094,6 +7100,17 @@ fn a_route_census_that_moved_between_a_capture_s_two_views_of_the_ipv6_routes_re
         "the kernel's first listing, with no line on the ENI, under counts that count a deletion, and \
          its second and third, which agree, under the counts of the kept run: (the capture, the \
          readings of the census left untaken, the listings of the kernel's left untaken)"
+    );
+    assert_eq!(
+        captured_over(
+            one_entry_s_route(),
+            &[&stands, &stands, &stands],
+            &[CENSUS, discarded, CENSUS, CENSUS, CENSUS, CENSUS]
+        ),
+        (Err(EniError::Unverifiable("ipv6_route")), 0, 0),
+        "the kernel's first listing across a seventh count that moves, and its second and third, of \
+         the same text, under the counts of the kept run: (the capture, the readings of the census \
+         left untaken, the listings of the kernel's left untaken)"
     );
     let mut failed: Vec<String> = std::iter::repeat_n(census_line(&CENSUS), 7).collect();
     failed.extend([

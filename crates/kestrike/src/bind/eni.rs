@@ -570,7 +570,11 @@ fn still_counts(mut counts: [u32; 7]) -> [u32; 7] {
 /// that the call took, the readings around a listing that agreed with none behind it and around one that the
 /// census moved across among them: counts that read otherwise around an earlier listing and as around the
 /// answering one again stood still by no reading of that listing. The three counts that traffic moves are
-/// in no compare of that answer. No reading is taken for it.
+/// in no compare of that answer. No reading is taken for it. That answer holds the readings of this one
+/// call to each other and to nothing outside the call: it compares no count with the reading behind the
+/// kept run, which the capture does beside it, so it is one part of what the capture asks of the census and
+/// not the whole rule. A listing that the census moved across in one of the four counts, which the call
+/// passes over, sets it as well.
 ///
 /// # Errors
 ///

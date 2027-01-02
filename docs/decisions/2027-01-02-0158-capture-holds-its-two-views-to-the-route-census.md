@@ -84,7 +84,9 @@ of that answer, and no reading is taken for it. The two other reads of
 that kind keep what they answered: the read of the kernel's IPv6 routes
 in `Host::ena_function_pass`, which looks for a default route on the
 device, and the capture's read of the kernel's address table both take
-the table's text alone.
+the table's text alone. That answer holds the readings of the one read to
+each other and compares none with the kept run's reading: the compare
+with the kept run stands beside it, and the capture asks both.
 
 **What no count shows.** A replacement of a route in place moves none of
 the four counts, so no reading of the census shows it. Changes that leave
@@ -125,7 +127,9 @@ four counts, for counts that read otherwise at the listing and as before
 behind it, for the later of the kernel's two listings under counts that
 the first did not stand under, for counts that read otherwise around the
 first of three listings and as behind the kept run around the two that
-agree, and for a reading inside the listing that fails and is not
+agree, for a first listing that the census moved across ahead of two
+that agree under the kept run's counts, and for a reading inside the
+listing that fails and is not
 taken again; the record under still counts with no reading behind the
 listing, where a reading of other counts stands behind it and is left
 untaken; the three counts that are left out; and `routes` and `tables`
