@@ -1,0 +1,82 @@
+# 2027-01-02. Credit the 42 rows of the ledger invariants at `cc1c7165c6f6`
+
+The 42 rows of `verification/invariants/ledger.json` read `credited`. The credit
+names the commit `cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f` and speaks for that
+commit alone.
+
+Each row has three receipts in `verification/invariants/receipts/`:
+`<row id>.run1.json` and `<row id>.run2.json`, two live judgments over two runs
+of its lane, and `<row id>.mutant.json`, the judgment that refused its mutant by
+the row's own text. All 126 receipts name that commit. Each one's commit and the
+digest of the row judge that it names were compared with that commit ahead of
+the validator, which passes a receipt that names another.
+
+**The former credit stays true for its own commit.** The rows were credited
+before at `a131ec793089df6a134441aae75a8d140e292ae5`, by [the decision of that
+credit](2026-12-31-2105-ledgers-credited.md), which spoke for that commit alone.
+Its 126 receipts of this ledger leave the directory with this change, and the
+history holds them: they stand at `e23b43032e888059044d282fb15b78d11231ccfb`,
+the parent of this change.
+
+This replaces, for this ledger alone, the first paragraph of [the decision that
+opened the rows](2026-12-31-2240-ledgers-open-again.md), and its sentence that
+names the landing of 4 January 2027. The rows of every other ledger keep their
+status.
+
+No file under the 61 entries of `frozen_paths` in
+`verification/invariants/project.yaml` differs between the judged commit and the
+parent of this change.
+
+**A reading ahead of the credit, by hand, which is no receipt.** The mutant of
+each of the 29 rows of the lane `workspace` was planted alone in a clean tree of
+the judged commit's product files, and the test of its row ran: each was refused
+by its row's own text. Each of these rows has one test. Without a mutant all of
+them passed.
+
+**Sentences that are not what they were on 2 December.** Each row's own sentence
+was played and held. A program looked for each sentence, word for word, in every
+change on `main` from 2 December to the judged commit. Every sentence but those
+of the rows below stands as it stood on that day, or as it was first laid on it
+or behind it. Each row below names the day on which its change reached `main`;
+what the change says stands in its file under `verification/intake/`:
+
+- `i3-ebs-no-predecessor-effect-behind-the-boundary`, 30 December: **narrower.**
+  "No write of an ended incarnation lands" became "of an ended incarnation that
+  held a tenure". A start that ended between its boundary and its tenure can
+  still land its activation record, which carries no authority.
+- `s2-ebs-acceptance-atomic-unit`, `s2-nvme-acceptance-atomic-unit` and
+  `s2-hdd-acceptance-atomic-unit`, 28 December: **narrower in words, and the
+  product refuses more.** "For every derived unit" became "on a disk of at least
+  524,288 bytes"; a smaller disk is refused ahead of any read of its roots.
+- `i5-nvme-superseded-device-refused` and `i5-hdd-superseded-device-refused`, 27
+  December: **another outcome.** The device that carries roots of the older
+  generation ends refused short of Live, where it was held.
+- `i4-ebs-replayed-unit-matches-payload`, 28 December: **not said.** The older
+  and the newer words were not held against each other.
+- `i3-nvme-released-volume-refuses-reads`, 14 December, when its record was
+  written anew: **not said.**
+- `s3-nvme-shared-namespace-refuses` and `s3-hdd-shared-namespace-refuses`, 6
+  December, two hours behind the record's first form: **not said.**
+
+Of 13 further rows the own sentence stands, and the record that it comes from or
+that the row names changed in other sentences. Three of them are **narrower by
+one exception** since 14 December:
+`i2-ebs-acknowledged-invalidation-misses-after-takeover`,
+`i6-ebs-standby-opens-the-same-volume-warm` and
+`i6-ebs-model-warm-after-successor-crash`. A warm load that the successor
+refuses with the cause Saved or Limit is outside the retention, and the next
+start opens cold. `i6-ebs-cold-behind-a-damaged-suffix` changed both ways: since
+25 December a run whose drop did not commit passes its history, where it failed
+before.
+
+`verification 0.2.0`, sha256
+`80cbb8759f0c4e2cebf2021e9a193bfa69430ea2719d78ebc3e63f1e7aea6093`, read the
+ledger with these receipts and the judged commit as its freeze at exit 0, and
+`formal 0.1.0`, sha256
+`b19b286f6e32af94e3b05195b25d0a0662371273954be10f546526b2be2af6d4`, read the
+contract under `formal/` at exit 0. Neither stands in this tree.
+`formal/project.yaml` keeps the commit that it names: no check asks that it be
+the one of this credit.
+
+A credit covers the part of a row's sentence that its `bounds` name, and no
+more.
