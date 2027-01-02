@@ -31,10 +31,13 @@ struct Document<'v> {
 }
 
 /// Whether `path` is the list `members` of a qualified row, `qualified.LANE.rows[ROW].members`, whose length is
-/// the row's count of runs. No key and no `id` holds a `.`, so each part of the path is one key.
+/// the row's count of runs. No key and no `id` holds a `.` or a bracket, so a part of the path without a bracket
+/// is one key, and each `[` of a part is one step into a list.
 fn states_runs(path: &Text) -> bool {
     let parts: Vec<&[u8]> = path.as_bytes().split(|byte| *byte == b'.').collect();
-    matches!(parts[..], [b"qualified", _, row, b"members"] if row.starts_with(b"rows["))
+    let steps = |part: &[u8]| part.iter().filter(|byte| **byte == b'[').count();
+    matches!(parts[..], [b"qualified", lane, row, b"members"]
+        if steps(lane) == 0 && row.starts_with(b"rows[") && steps(row) == 1)
 }
 
 impl<'v> Document<'v> {

@@ -120,6 +120,7 @@ fn sim_answers_help_at_exit_0_and_refuses_a_word_beside_it() {
     let help = campaign(&["sim", "--help"]);
     assert_eq!((help.status.code(), text(&help.stderr)), (Some(0), ""));
     let usage = text(&help.stdout);
+    assert!(usage.starts_with("usage: campaign sim archive "), "{usage}");
     let forms = [
         "archive --output DIR",
         "run --archive DIR --manifest PATH",
@@ -146,6 +147,7 @@ fn sim_answers_help_at_exit_0_and_refuses_a_word_beside_it() {
         &["sim", "help"],
         &["sim", "-h"],
         &["sim", "--help", "run"],
+        &["sim", "--help", "extra"],
         &["sim", "archive", "--help"],
     ] {
         let ended = campaign(refused);

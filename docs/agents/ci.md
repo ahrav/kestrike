@@ -8795,12 +8795,12 @@ Weakens-Test: CLASS:PATH: REASON
 ```
 
 The length of the list `members` of a qualified row in the inventory is a
-declared budget, as the row's numbers are. A list that grows shorter, or leaves
-a row that stays, is `budget-lowered`. A member that is added is no finding, and
-neither is one that is renamed with the count kept: the scan compares no
-name, so read what a renamed member ran. The count does not see a row that
-moves to another lane or takes another ID. Nor does it see an empty list that
-goes.
+declared budget, as the row's numbers are. At the same lane and row ID, a
+shorter list, or one that goes or stops being a list where it had members,
+reports `budget-lowered`; a row that leaves no row behind at its old place is
+not compared. A member that is added is no finding, and neither is one that is
+renamed with the count kept: the scan compares no name, so read what a renamed
+member ran.
 
 The scan reads `preemption_bound = Some(3)`, but neither the ends of a literal
 range, as `1..=16` turned to `1..=2` in a constant or in the line of a `for`,
@@ -9234,9 +9234,9 @@ pull request that cites a mutation report, follow
   `cargo test --locked --doc` on the same packages with the original
   features, filters and lane settings. For other cases run
   `bash scripts/tool.sh reproduce-test`. Give it the ID that the run's own
-  list of failures names. The ID that a child's quoted output names passes
-  alone only where it is a role that returns without its parent's setup, as
-  the tools' `role_of_` tests are, and such a pass checks nothing. Use a
+  list of failures names. A role that returns without its parent's setup, as
+  the tools' `role_of_` tests do, passes alone with nothing checked, so take
+  the ID from the list of failures, not from a child's quoted output. Use a
   separate Cargo target
   directory. Finish the run before the next merge that touches the same
   Cargo package, with three exceptions.
@@ -9332,11 +9332,14 @@ pull request that cites a mutation report, follow
   `command` from the tree's top where the path lies below it and by its
   last name otherwise. To run an attempt again, start the file that the first
   word of its `command` names, with the words behind it, in `package_root`, the
-  package's root, where each attempt ran. A path inside the tree is found from
-  the tree's top. Of a path outside it the record holds the file's name alone:
-  take the file from the place where the run's build wrote it, and check that
-  its digest is the recorded `sha256` of the executable. Cite neither the
-  record's own path nor a value that
+  package's own directory, where the command was to run; a recorded command need
+  not have started. A path inside the tree is found from the tree's top. Of a
+  package outside the tree the record holds the directory's name alone: take the
+  directory from the package's own metadata, as that of the `manifest_path` that
+  `cargo metadata` gives. Of an executable outside the tree the record holds the
+  file's name alone: take the file from the place where the run's build wrote
+  it, and check that its digest is the recorded `sha256` of the executable. Cite
+  neither the record's own path nor a value that
   names the checkout's place or a user's directory, as the result line does
   where a refusal quotes a path and as a recorded `environment` value or a
   failed probe's words can; a lane's own setting, such as

@@ -1,11 +1,13 @@
 # 2027-01-01. The scan for weakened tests reads the length of a row's `members` list as a budget
 
-`bash scripts/tool.sh scan-weakened-tests` reports `budget-lowered` where a
-qualified row of `scripts/test-inventory.json` stands at both ends of the range
-and its list `members` grows shorter or goes absent. A list of that name
-elsewhere in the file is no budget. The line names the list, its old length and
-its new one or `absent`, as `members: 16 -> 2`, and the class blocks until a
-commit of the range gives a reason, as for every other budget of the file.
+`bash scripts/tool.sh scan-weakened-tests` compares the list `members` of each
+qualified row of `scripts/test-inventory.json`. At the same lane and row ID, a
+shorter list, or one that goes or stops being a list where it had members,
+reports `budget-lowered`; a row that leaves no row behind at its old place is
+not compared. A list of that name elsewhere in the file is no budget. The line
+names the list, its old length and its new one or `absent`, as
+`members: 16 -> 2`, and the class blocks until a commit of the range gives a
+reason, as for every other budget of the file.
 
 Reason: 24 rows of the qualified lanes state their runs as that list, and in
 22 of them no number beside it counts the runs. The scan compared numbers and
@@ -13,9 +15,10 @@ texts alone, so a change could take most seeds out of a row that stays and
 pass with no line.
 
 What it asks for is one `Weakens-Test` line with its reason, also where a
-member goes because its case went. That line clears this finding of the
-inventory alone: a case of the tools crate that the same change removes is
-`case-removed` and asks for a line of its own. One change of `main` since
+member goes because its case went. That line clears every shortened number and
+list of `scripts/test-inventory.json`, and no other finding: a case of the
+tools crate that the same change removes is `case-removed` and asks for a line
+of its own. One change of `main` since
 1 December would have been asked for it: a scheduled root of the fleet left
 its row, which went from 333 members to 332, when the case behind it had
 changed.

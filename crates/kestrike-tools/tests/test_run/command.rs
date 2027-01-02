@@ -759,10 +759,13 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
     // A guide that gives this word and `package_root` one base is wrong: from there the word leads nowhere.
     assert!(top.join(built).is_file() && !top.join("crates/kestrike").join(built).exists());
     for words in [
-        "with the words behind it, in `package_root`, the package's root, where each attempt ran.",
+        "with the words behind it, in `package_root`, the package's own directory, where the command was to run; \
+         a recorded command need not have started.",
         "A path inside the tree is found from the tree's top.",
-        "Of a path outside it the record holds the file's name alone",
-        "check that its digest is the recorded `sha256` of the executable.",
+        "Of a package outside the tree the record holds the directory's name alone: take the directory from the \
+         package's own metadata",
+        "Of an executable outside the tree the record holds the file's name alone: take the file from the place \
+         where the run's build wrote it, and check that its digest is the recorded `sha256` of the executable.",
     ] {
         assert!(guide().contains(words), "the guide says: {words}");
     }

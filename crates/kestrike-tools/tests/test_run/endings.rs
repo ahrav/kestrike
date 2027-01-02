@@ -517,7 +517,9 @@ fn a_failed_limited_role_names_the_case_that_repeats_it() {
         );
         let last = failed.lines().next_back().expect("a line");
         assert!(
-            last.contains(&format!("reproduce-test --test {case}:")),
+            last.starts_with(&format!(
+                "in the original reproduce-test call, set --test to {case}: "
+            )),
             "the last line names the case to repeat: {failed}"
         );
         let alone = run(&["--exact", role]);
@@ -533,7 +535,8 @@ fn a_failed_limited_role_names_the_case_that_repeats_it() {
     }
     for words in [
         "Give it the ID that the run's own list of failures names.",
-        "passes alone only where it is a role that returns without its parent's setup",
+        "A role that returns without its parent's setup, as the tools' `role_of_` tests do, passes alone with \
+         nothing checked, so take the ID from the list of failures",
     ] {
         assert!(guide().contains(words), "the guide says: {words}");
     }

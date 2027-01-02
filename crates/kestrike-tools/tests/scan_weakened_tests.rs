@@ -1583,8 +1583,9 @@ fn a_count_or_a_field_that_leaves_an_object_that_remains_blocks() {
 }
 
 /// The row that loses runs holds no number of them beside its list, and each change cuts a list `members` at the
-/// root and one inside another row as well. It rejects a scan that reads a row's numbers and texts alone, one that
-/// counts a list only beside `executions`, and one that takes each list of this name for a row's runs.
+/// root, one inside another row, one in a list among the lane's rows and one in the rows of a list beside the lane
+/// as well. It rejects a scan that reads a row's numbers and texts alone, one that counts a list only beside
+/// `executions`, and one that takes each list of this name, or that of an item of a nested list, for a row's runs.
 #[test]
 fn a_row_that_remains_and_loses_members_blocks() {
     let repo = Repo::new("members");
@@ -1594,7 +1595,14 @@ fn a_row_that_remains_and_loses_members_blocks() {
         let note = object(&[("members", list(others))]);
         let g = object(&[("id", s("g")), ("deadline_seconds", J::N(30))]);
         let g = runs.map_or(g.clone(), |runs| g.with("members", list(runs)));
-        document(&[a.clone(), b.with("note", note.clone()), g], 10)
+        let staff = J::A(vec![note.with("id", s("staff"))]);
+        let rows = vec![a.clone(), b.with("note", note.clone()), g, staff.clone()];
+        let qualified = object(&[
+            ("lane", object(&[("rows", J::A(rows))])),
+            ("notes", J::A(vec![object(&[("rows", staff)])])),
+        ]);
+        document(&[], 10)
+            .with("qualified", qualified)
             .with("note", note)
             .dump(Some(0))
             + "\n"
@@ -1616,7 +1624,7 @@ fn a_row_that_remains_and_loses_members_blocks() {
     for (text, kept) in [
         (
             held(Some(&three), &others[..1]),
-            "the two other lists alone are cut",
+            "the other lists alone are cut",
         ),
         (
             held(Some(&["seed 1", "seed 2", "seed 3", "seed 4"]), &others),

@@ -28,7 +28,8 @@ pub(super) const LIMIT: Duration = Duration::from_secs(120);
 /// nothing starts it.
 pub(super) fn role_failed(shown: &str, case: &str, role: &str) -> String {
     format!(
-        "{shown}\nrepeat it with reproduce-test --test {case}: {role} started alone checks nothing and passes"
+        "{shown}\nin the original reproduce-test call, set --test to {case}: {role} started alone checks \
+         nothing and passes"
     )
 }
 
