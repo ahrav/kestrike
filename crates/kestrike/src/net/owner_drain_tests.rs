@@ -60,6 +60,15 @@ pub(crate) fn planted(plant: Plant) -> bool {
     PLANTED.with(Cell::get) == Some(plant)
 }
 
+/// Whether a control of the owner's drain is set on the calling thread: a plant, whichever [`Plant`] it is, or the
+/// countdown of [`lose_at_gate_read`] at a count above zero.
+pub(crate) fn armed() -> bool {
+    PLANTED.with(Cell::get).is_some()
+        || GATE_READS_TO_LOSS
+            .with(Cell::get)
+            .is_some_and(|reads| reads > 0)
+}
+
 pub(crate) fn with_plant<T>(plant: Plant, f: impl FnOnce() -> T) -> T {
     PLANTED.with(|cell| cell.set(Some(plant)));
     let out = f();
