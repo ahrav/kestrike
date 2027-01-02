@@ -718,8 +718,8 @@ pub const CASES: &[(&str, fn())] = &[
         an_unreadable_list_or_cursor_starts_a_confirm,
     ),
     (
-        "a_confirm_that_cannot_start_waits_and_the_sweep_continues",
-        a_confirm_that_cannot_start_waits_and_the_sweep_continues,
+        "a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can",
+        a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can,
     ),
     (
         "an_exhausted_stint_counter_starts_no_sweep",
@@ -6464,7 +6464,12 @@ fn an_unreadable_list_or_cursor_starts_a_confirm() {
     stop(runner);
 }
 
-fn a_confirm_that_cannot_start_waits_and_the_sweep_continues() {
+/// A confirm that cannot start is recorded as failed, and one starts once the
+/// fault is gone. While its log path stays blocked, another sweep begins. The
+/// case times no wait: the unit case
+/// `a_confirm_that_cannot_start_is_due_again_one_stint_behind_the_failure`
+/// holds the next start to the runner's own deadline.
+fn a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can() {
     let case = Case::new("confirm-spawn");
     let build = case.build("one");
     case.assign(&build, &["a"], 2);
@@ -6479,7 +6484,6 @@ fn a_confirm_that_cannot_start_waits_and_the_sweep_continues() {
                 .as_str()
                 .is_some_and(|reason| reason.contains("did not start"))
     });
-    let observed = fake::now_ms();
     let sweeps = case.events("sweep", "start").len();
     case.wait_for("a sweep while the confirm waits", |case| {
         case.events("sweep", "start").len() > sweeps
@@ -6489,8 +6493,6 @@ fn a_confirm_that_cannot_start_waits_and_the_sweep_continues() {
         !case.events("confirm", "start").is_empty()
     });
     stop(runner);
-    let start = time(&case.events("confirm", "start")[0]);
-    assert!(start - observed >= 1_500, "the retry waited a stint");
     let case = Case::new("confirm-cgroup");
     let build = case.build("one");
     case.assign(&build, &["a"], 2);
