@@ -66,12 +66,20 @@ struct Load {
     longest_ask: (u64, u64),
     /// When each span of 5 ms or more with no published PUT ended, and its length, in microseconds.
     stands: Vec<(u64, u64)>,
+    /// The checkpoints that passes published over the load.
+    passes: u32,
+    /// The most blocks that the suffix's reserved end stood past its head at a turn, which a start behind a crash there
+    /// reads beside its replay.
+    farthest: u64,
+    /// The head at rest behind the load, and the reserved end that the store holds once a step certified that head.
+    rest: (u64, u64),
     puts: crate::net::PutReport,
 }
 
 /// An owner and its load: `kind` is the device kind its volume is mapped to, `stated` whether its file states the
-/// volume's rates, `body` the bytes of a PUT, `each` the PUTs that each of two clients keeps in flight, and `rate` the
-/// PUTs a second.
+/// volume's rates, `body` the bytes of a PUT, `each` the PUTs that each of two clients keeps in flight, `rate` the
+/// PUTs a second, and `long_removals` whether the journal names each removed object by its key, as on a kind whose
+/// removals the plan does not shorten.
 #[derive(Debug, Clone, Copy)]
 struct Loaded {
     kind: Option<DeviceKind>,
@@ -81,6 +89,7 @@ struct Loaded {
     rate: u64,
     round_us: u64,
     turns: u32,
+    long_removals: bool,
 }
 
 const DRIVE: Loaded = Loaded {
@@ -91,6 +100,7 @@ const DRIVE: Loaded = Loaded {
     rate: 80_910,
     round_us: ROUND_US,
     turns: OWNER_TURNS,
+    long_removals: false,
 };
 
 const FAST_DRIVE: Loaded = Loaded {
@@ -108,6 +118,7 @@ const FAST_EBS: Loaded = Loaded {
     rate: 100_000,
     round_us: ROUND_US,
     turns: OWNER_TURNS,
+    long_removals: false,
 };
 
 /// The PUTs of `loaded` for `span_us`, each of a key of its own, over a volume that holds as many objects as it takes,
@@ -129,6 +140,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         rate,
         round_us,
         turns,
+        long_removals,
     } = loaded;
     let config = match stated {
         true => rated(256_000, 4_194_304_000),
@@ -138,10 +150,16 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         Some(kind) => planned_on(&config, kind),
         None => planned(&config),
     };
-    let plan = plan.expect("the configuration plans");
-    let single_reach = kind == Some(DeviceKind::Nvme);
-    let volume = match single_reach {
-        true => {
+    let mut plan = plan.expect("the configuration plans");
+    if long_removals {
+        plan.configured.volume.short_removals = false;
+        let storage = plan.configured.validate();
+        plan.storage = storage.expect("the plan's storage in the long form");
+    }
+    let single_reach = matches!(kind, Some(DeviceKind::Nvme | DeviceKind::Hdd));
+    let volume = match kind {
+        Some(DeviceKind::Hdd) => super::rotating(&plan, config.volume_bytes),
+        Some(DeviceKind::Nvme) => {
             let record = VolumeRecord {
                 layout: plan.layout(),
                 ..volume_record()
@@ -153,7 +171,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
                 registry: shared_table(Vec::new()),
             }
         }
-        false => Volume::fresh(&plan, config.volume_bytes),
+        _ => Volume::fresh(&plan, config.volume_bytes),
     };
     let _set = Set;
     SLOTS.set(Some(each as u32));
@@ -169,6 +187,8 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
     let (mut offered, mut published, mut evicted) = (0_u32, 0_u64, 0_u64);
     let (mut least_free, mut stands) = (usize::MAX, Vec::new());
     let (mut raised, mut asked, mut longest_ask) = (0_u64, None::<(u64, u64)>, (0_u64, 0_u64));
+    let (mut cut, mut passes, mut farthest) = (None::<u64>, 0_u32, 0_u64);
+    let mut rest = (0_u64, 0_u64);
     let script = &mut |round: &mut Round<'_, '_>| {
         round.control.clear_capture();
         if !std::mem::replace(&mut placed, true) {
@@ -205,7 +225,15 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         }
         let domain = round.storage.domain_report().expect("the domain reads");
         least_free = least_free.min(domain.free_slots);
-        let certified = (volume.shard().ancestry.as_slice().last()).map_or(0, |own| own.certified);
+        let shard = volume.shard();
+        let own = (shard.ancestry.as_slice().last()).copied();
+        let head = round
+            .storage
+            .with_suffix(|log| log.head())
+            .expect("the log");
+        farthest = farthest.max(own.map_or(0, |own| own.end.saturating_sub(head)));
+        passes += u32::from(cut.replace(shard.cut).is_some_and(|cut| cut != shard.cut));
+        let certified = own.map_or(0, |own| own.certified);
         let commits = super::shard_commits(&volume);
         if certified != raised {
             raised = certified;
@@ -241,7 +269,9 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
                 }
             }
         }
-        if elapsed >= span_us && lanes.iter().all(|(_, lane)| lane.is_none()) {
+        let rests = own.is_some_and(|own| own.certified == head);
+        if elapsed >= span_us && rests && lanes.iter().all(|(_, lane)| lane.is_none()) {
+            rest = (head, own.map_or(0, |own| own.end));
             evicted = round.storage.maintain_totals().evicted;
             round.stop.store(true, Ordering::Relaxed);
         }
@@ -255,7 +285,11 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
     let serving = (2, Some(stepping));
     let exit = match kind.filter(|_| single_reach) {
         Some(kind) => {
-            let device = (kind, nvme_facts(config.volume_bytes));
+            let facts = match kind {
+                DeviceKind::Hdd => super::hdd_facts(config.volume_bytes),
+                _ => nvme_facts(config.volume_bytes),
+            };
+            let device = (kind, facts);
             let held = (config.volume_bytes, &volume);
             single_reach_serving(device, &plan, held, serving, script)
         }
@@ -273,6 +307,9 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
         least_free,
         longest_ask,
         stands,
+        passes,
+        farthest,
+        rest,
         puts,
     }
 }
@@ -364,6 +401,7 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_50_milliseconds_with_a_call_
         rate: 58_480,
         round_us: ROUND_US,
         turns: OWNER_TURNS,
+        long_removals: false,
     };
     let rows = [(DRIVE, 200_000), (mapped, 250_000)];
     let runs = rows.map(|(loaded, view_us)| {
@@ -411,6 +449,79 @@ fn a_full_drive_at_250_000_small_puts_a_second_beside_a_store_of_40_milliseconds
         (625_000, 625_000),
         "{load:?}"
     );
+}
+
+/// A pass's Publish and the view behind it stand between two steps of the store lane, so 80 ms pass from the sample of
+/// the step ahead of them until the step behind them lands. At 340,000 PUTs a second the log takes more than 1,024
+/// blocks in that time where a block holds 22 evicting PUTs, in the long form of a removal. The first blocks of that
+/// load come fast enough for a pass to be asked within its first 50 ms. In the short form they do not, and the first
+/// pass waits for half the region, which this load does not reach.
+///
+/// A step that raises the reserved end within the margin alone can leave 1,024 blocks and a few for it: every PUT
+/// then stands behind the pass that publishes half a second into the load.
+#[test]
+fn a_full_drive_at_340_000_small_puts_a_second_beside_a_store_of_20_milliseconds_has_no_stand_behind_a_pass()
+ {
+    let loaded = Loaded {
+        rate: 340_000,
+        long_removals: true,
+        ..FAST_DRIVE
+    };
+    let load = puts_on_a_full_table(loaded, 700_000, (20_000, 50_000));
+    assert_eq!(
+        (load.offered, load.published),
+        (238_000, 238_000),
+        "{load:?}"
+    );
+    assert!(
+        load.passes >= 1,
+        "premise: a pass publishes in the load: {load:?}"
+    );
+    // The first 60 ms spend the mark's free slots before the store's first answer returns a removed one.
+    let behind = load.stands.iter().filter(|(at, _)| *at > 100_000);
+    assert_eq!(behind.count(), 0, "{load:?}");
+}
+
+/// A start reads the blocks up to the reserved end that the store holds. Behind a crash at any turn of a load those are
+/// at most the 2,048 blocks of one step past the head, on each device kind. Behind the load the head rests, and the step
+/// that certifies it leaves the end 2,048 blocks past it.
+///
+/// A step that counts its blocks from the reserved end, or a longer one, passes that bound. One that reserves a block too
+/// many shows at the resting head, where no later record hides the block.
+#[test]
+fn the_reserved_end_stands_at_most_2_048_blocks_past_the_head_on_each_device_kind() {
+    let slow = Loaded {
+        each: 100,
+        round_us: ROUND_US,
+        turns: OWNER_TURNS,
+        ..DRIVE
+    };
+    let loads = [
+        (DeviceKind::Nvme, 80_910),
+        (DeviceKind::Ebs, 50_000),
+        (DeviceKind::Hdd, 5_000),
+    ];
+    let runs = loads.map(|(kind, rate)| {
+        let loaded = Loaded {
+            kind: Some(kind),
+            rate,
+            ..slow
+        };
+        let run =
+            std::thread::spawn(move || puts_on_a_full_table(loaded, 500_000, (20_000, 100_000)));
+        (kind, run)
+    });
+    for (kind, run) in runs {
+        let load = run.join().expect("the load ends");
+        assert!(load.published > 0, "premise: {kind:?}: {load:?}");
+        assert_eq!(load.farthest, 2_048, "{kind:?}: {load:?}");
+        let (head, end) = load.rest;
+        assert!(
+            head > 0,
+            "premise: {kind:?}: the log took the load: {load:?}"
+        );
+        assert_eq!(end - head, 2_048, "{kind:?}: at rest: {load:?}");
+    }
 }
 
 fn a_load_finds_room(loaded: Loaded, span_us: u64, store: (u64, u64)) -> Load {

@@ -49,6 +49,7 @@ pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
 pub use command::{Declared, run, run_declared};
 pub use derive::{Runner, derive, pins};
 pub use identity::{Paths, Shard, identity};
+pub(crate) use installation::hosted;
 pub use installation::{
     REGISTRY, check_identity, declared_version, declared_versions, installed, trees,
 };

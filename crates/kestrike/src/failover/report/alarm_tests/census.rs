@@ -419,14 +419,15 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
 }
 
-/// The shipped row `id` with `key` counting `reports`, a number that the owner of the edited row chooses. The edited
-/// row stands in the shipped catalog and passes its validator, so a case walks no row that the catalog would refuse.
-fn edited(id: &str, key: &str, reports: u64) -> Value {
+/// The shipped row `id` with `key` counting `count` of `unit`, a number that the owner of the edited row chooses. The
+/// edited row stands in the shipped catalog and passes its validator, so a case walks no row that the catalog would
+/// refuse.
+fn edited(id: &str, key: &str, unit: &str, count: u64) -> Value {
     let mut catalog = catalog();
     let at = row_at(&catalog, id);
     let row = &mut catalog["rows"][at];
-    row[key] = serde_json::json!({"reports": reports});
-    row["basis"][format!("{key}.reports")] = "owner".into();
+    row[key] = serde_json::json!({unit: count});
+    row["basis"][format!("{key}.{unit}")] = "owner".into();
     assert_eq!(validate(&catalog, &controls::names()), []);
     catalog["rows"][at].take()
 }
@@ -437,7 +438,7 @@ fn edited(id: &str, key: &str, reports: u64) -> Value {
 #[test]
 fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
     for (id, reports) in [("shard-blocked", 1), ("read-defect", 2)] {
-        let (line, refusals) = walk(&edited(id, "window", reports));
+        let (line, refusals) = walk(&edited(id, "window", "reports", reports));
         assert_eq!(refusals, [""; 0]);
         assert!(line.contains("Flipping 1 of "), "{line}");
     }
@@ -449,7 +450,7 @@ fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
 /// next step is absent, as a completed restart's is, or it is present and is another one, as a refusal's that stops.
 #[test]
 fn a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count() {
-    let row = edited("hold-device", "again", 3);
+    let row = edited("hold-device", "again", "reports", 3);
     let (line, refusals) = walk(&row);
     assert_eq!(refusals, [""; 0]);
     assert!(line.ends_with("Flipping 6 of 6"), "{line}");
@@ -500,6 +501,24 @@ fn a_run_behind_a_clear_report_counts_from_its_own_first_hold() {
     let shows = [Hold, Hold, Hold, Clear, Hold, Hold, Hold];
     assert_eq!(shape.fired(&shows[..6]).len(), 1);
     assert_eq!(shape.fired(&shows).len(), 2);
+}
+
+/// The census refuses a window in microseconds that is no whole number of the fixtures' steps, since no record of its
+/// series stands exactly such a window behind another: `status-late` over fifteen seconds, one step and a half.
+#[test]
+#[should_panic(expected = "\"status-late\": a window of no whole number of steps")]
+fn a_window_of_no_whole_number_of_steps_is_refused() {
+    walk(&edited("status-late", "window", "us", 15_000_000));
+}
+
+/// The census refuses a row whose operator it composes no series for: `load-refused` under the operator `unknown`.
+/// The row goes past the catalog's validator, which admits no operator without a series.
+#[test]
+#[should_panic(expected = "\"load-refused\": the census composes no series for unknown")]
+fn an_operator_with_no_series_is_refused() {
+    let mut row = row(&catalog(), "load-refused");
+    row["condition"]["op"] = "unknown".into();
+    walk(&row);
 }
 
 /// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.

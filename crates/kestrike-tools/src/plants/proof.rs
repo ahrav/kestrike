@@ -3,7 +3,9 @@
 //!
 //! The proof's worktree, `<work>/proof/tree`, holds the run's `Cargo.lock`, written by the run or
 //! tracked by the head with the same bytes; the proof reruns use the target directory
-//! `<work>/proof/target` and resolve from that lockfile. Each rerun starts the running image,
+//! `<work>/proof/target`, resolve from that lockfile and build at optimization level 1 over any level the
+//! caller sets: at the dev profile's own level 0 a test program of the package holds more code than one
+//! aarch64 call reaches. Each rerun starts the running image,
 //! `/proc/self/exe`, as the tool `reproduce-test` with the proof's worktree as its top and its working
 //! directory, so the reruns on the head and on every plant start one executable. The run judges a
 //! rerun's exit of 0 or 1 with [`reported`] and [`RESULTS`](crate::red_green::runner::RESULTS). A
@@ -201,7 +203,11 @@ impl Run<'_> {
             os(proof),
             joined("--artifacts", kept.as_os_str()),
         ];
-        let env = self.cargo_env(&place.join("target"), Some(&tree.join("Cargo.lock")), &[]);
+        let env = self.cargo_env(
+            &place.join("target"),
+            Some(&tree.join("Cargo.lock")),
+            &[("CARGO_PROFILE_DEV_OPT_LEVEL", OsStr::new("1"))],
+        );
         let started = Logged {
             log: &log,
             argv: &argv,

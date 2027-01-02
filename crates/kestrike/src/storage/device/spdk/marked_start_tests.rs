@@ -1595,6 +1595,87 @@ fn a_lift_that_lacks_an_owner_s_record_lock_claim_or_certificate_keeps_every_ran
     kept(refused, why);
 }
 
+/// Each file below `start`, a range's under its `owner.<k>`, with its own length.
+fn sized(start: &Path) -> Vec<(String, u64)> {
+    let mut found = Vec::new();
+    for name in names(start) {
+        let at = start.join(&name);
+        if !at.is_dir() {
+            found.push((name, fs::metadata(&at).unwrap().len()));
+            continue;
+        }
+        for file in names(&at) {
+            let len = fs::metadata(at.join(&file)).unwrap().len();
+            found.push((format!("{name}/{file}"), len));
+        }
+    }
+    found
+}
+
+/// THE CLEAR WAITS FOR THE CARD'S PROOF. A killed process of two ranges leaves its list and two files of the
+/// library in its start's directory and an arena in each range's, each of a length of its own. The next start
+/// certifies the controller and asks the card, whose reset does not end: the start is refused, each of the
+/// five files stands under its name at its length, the list among them, and the mark stands with its inode
+/// and its bytes. The start behind it, over a card that answers, gives the same five files back, 43,008
+/// bytes by the lengths above, and lifts the mark.
+///
+/// The case rejects a clear that runs behind the controller's certificate alone, which leaves no file behind
+/// the refused start, and a clear that cuts a file and leaves its name, which the lengths show.
+#[test]
+fn the_clear_of_an_earlier_start_waits_for_the_card_s_proof_with_each_file_at_its_length_and_the_mark()
+ {
+    let place = Place::new("0000:cb:0a.0");
+    place.killed();
+    stated(&place, Place::bound());
+    let two = std::num::NonZeroU32::new(2).unwrap();
+    for owner in 0..two.get() {
+        place.card(owner);
+    }
+    let lock = &place.rig.setup.lock;
+    let laid = lock.held_ranges(&place.pool(), two).unwrap();
+    let library = laid.start().directory().unwrap();
+    for (name, len) in [
+        ("held-pages", 2048),
+        ("library-0", 8192),
+        ("library-1", 12288),
+    ] {
+        library.mapped(name, len, |_| Ok(())).unwrap();
+    }
+    for (k, len) in [(0, 4096), (1, 16384)] {
+        let range = laid.range(k).unwrap().directory().unwrap();
+        range.mapped("arena", len, |_| Ok(())).unwrap();
+    }
+    let start = laid.killed();
+    let files = [
+        ("held-pages", 2048),
+        ("library-0", 8192),
+        ("library-1", 12288),
+        ("owner.0/arena", 4096),
+        ("owner.1/arena", 16384),
+    ]
+    .map(|(name, len)| (name.to_owned(), len));
+    assert_eq!(sized(&start), files, "premise: the killed start's files");
+    let mark = place.standing();
+    assert!(mark.is_some(), "premise: the killed start's mark");
+
+    let mut stuck = port::Scene::killed();
+    stuck.ends = None;
+    let refused = start_over(&place, stuck).expect("the start is refused");
+    let why = "owner 0 of the earlier process: the network function at 0000:00:06.0: step 6 (the device's \
+               reset): reset in progress stayed set in DEV_STS for 2s";
+    assert!(refused.contains(why), "{refused}");
+    assert!(refused.ends_with("; reboot the host before the next start"));
+    assert_eq!(sized(&start), files, "each file stands at its length");
+    assert_eq!(place.standing(), mark, "the mark stands");
+
+    let lifted = start_over(&place, port::Scene::killed()).expect("the lift's line");
+    let back =
+        "; 5 files of 43008 bytes in length of this owner's earlier starts went back to the pool";
+    assert!(lifted.contains(back), "{lifted}");
+    assert!(!start.exists(), "the start's directory is gone");
+    assert_eq!(place.standing(), None, "the proof lifts the mark");
+}
+
 /// The scripted function `card` at the address `at`, which its certificate names.
 struct Addressed<'c> {
     card: &'c port::Double,

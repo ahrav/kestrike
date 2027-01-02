@@ -15,8 +15,8 @@ use super::volume_fixture::{
 };
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{
-    EXTENT_PAYLOAD, FULL_FROM_US, FULL_STEP_US, FillPublishError, LookupError, ReadStatus, Storage,
-    StorageConfig, WritableFill,
+    ClientWrites, EXTENT_PAYLOAD, FULL_FROM_US, FULL_MOST_US, FULL_STEP_US, FillPublishError,
+    LookupError, ReadStatus, Storage, StorageConfig, WritableFill,
 };
 use crate::index::IndexConfig;
 
@@ -60,6 +60,15 @@ fn storage_over(read_ahead: u8, units: usize) -> Storage<TestPlatform> {
 }
 
 fn storage_shaped(read_ahead: u8, units: usize, write_join: u32) -> Storage<TestPlatform> {
+    storage_admitting(EXTENT_PAYLOAD as usize, read_ahead, units, write_join)
+}
+
+fn storage_admitting(
+    body_cap: usize,
+    read_ahead: u8,
+    units: usize,
+    write_join: u32,
+) -> Storage<TestPlatform> {
     let mut volume = super::test_volume(units * IO_UNIT, SLOTS);
     (volume.read_ops, volume.read_commands) = (8, 8);
     volume.read_ahead = read_ahead;
@@ -68,7 +77,7 @@ fn storage_shaped(read_ahead: u8, units: usize, write_join: u32) -> Storage<Test
     let config = StorageConfig {
         engine_budget: 1 << 27,
         lease_limit: 2 * SLOTS,
-        body_cap: EXTENT_PAYLOAD as usize,
+        body_cap,
         metadata_cap: Some(0),
         volume,
         ..storage_config(SLOTS)
@@ -600,6 +609,26 @@ fn thirty_four_bodies_that_all_stand_unpublished_each_go_in_eight() {
 
 const ONE: [(u64, u32); 1] = [(0, 241_664)];
 
+/// A read holds the commands of the largest object that its host admits beyond the first. Two extents of four commands each
+/// hold seven, as one extent of eight does, on a volume whose rates afford four: each body of one extent leaves in four,
+/// beside no other write and on a volume that has stood full.
+#[test]
+fn a_volume_that_admits_two_extents_and_affords_each_four_commands_takes_a_body_in_four() {
+    for full in [false, true] {
+        let two = EXTENT_PAYLOAD as usize + 1_000;
+        let (storage, arena) = (storage_admitting(two, FAST, 720, 262_144), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.bound_open_writes(52);
+        let open = small_writes_open(&storage, &mut dev, if full { 2..50 } else { 2..2 });
+        turns(&mut dev, 0, FULL_FROM_US);
+        let body = Body::whole(&storage, &arena, &mut dev, 1);
+        assert_eq!(body.spans(&storage, &dev.control), FOUR, "full: {full}");
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "full: {full}");
+        drop(open);
+    }
+}
+
 /// Of 52 places, one in thirteen is four. A volume whose rates afford eight counts as full with so many free or fewer, and
 /// one whose rates afford four keeps its commands.
 #[test]
@@ -628,9 +657,9 @@ fn a_body_goes_in_one_command_beside_at_most_one_free_place_in_thirteen() {
 }
 
 /// A burst takes the places for a moment, and the volume ends one long command later than four short ones. So a body goes
-/// in one only where more than one part in five of the owner's time has begun full of late. A full turn counts its time four
-/// times, up to 64,000, any other takes it once, and 16,000 is the edge. A spell is a time and whether its turns begin full;
-/// one of no time is a pause of the owner behind which one turn begins.
+/// in one only from a score of 16,000. A full turn adds its time four times, up to 64,000, and any other takes it once, down
+/// to 0, so at one part in five the score keeps its place where neither end cuts a turn short. A spell is a time and whether
+/// its turns begin full; one of no time is a pause of the owner behind which one turn begins.
 #[test]
 fn a_body_goes_in_one_command_only_where_the_places_have_stood_full_for_a_time() {
     const EDGE: (Option<u64>, bool) = (Some(4_000), true);
@@ -797,7 +826,60 @@ fn a_body_that_finds_no_free_place_leaves_whole_at_the_first_one() {
     assert!(body.stands_whole(&storage, &dev));
 }
 
-/// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing.
+/// A run that ends where a copied body begins has room for a part of it alone, and the rest would be a second command. The
+/// body goes in one behind that run, and its client's count stands at the one place that a body in one command takes.
+#[test]
+fn a_copied_body_chosen_for_one_command_joins_no_run_ahead_of_it() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    dev.volume.bound_open_writes(52);
+    let open = small_writes_open(&storage, &mut dev, 3..54);
+    for body in &open {
+        for (token, _) in body.sent(&storage, &dev.control) {
+            dev.control.hold(token);
+        }
+    }
+    turns(&mut dev, 0, FULL_FROM_US);
+    let mut ahead = Body::new(&storage, 2, 32_000);
+    let mut body = Body::new(&storage, 1, LEN);
+    let [first, second] = [&ahead, &body].map(|body| locator_of(&storage, &body.fill));
+    assert_eq!(
+        device_byte(&storage, first) + 32_768,
+        device_byte(&storage, second),
+        "premise: the body begins where the run ends"
+    );
+    ahead.offer(&mut dev, 32_000);
+    assert_eq!(
+        ahead.spans(&storage, &dev.control),
+        [],
+        "premise: the run waits"
+    );
+    dev.volume.count_clients(ClientWrites::new(1, 1));
+    dev.volume.tag_client(0, 0);
+    body.offer(&mut dev, 40_960);
+    assert!(body.fill.tag_writes(&mut dev.volume, 0));
+    body.offer(&mut dev, LEN);
+    end_all(&storage, &mut dev, &open[0]);
+    let taken = (body.fill).receive(&mut dev.volume, &[], &mut ample_io());
+    assert_eq!(taken, Ok(0));
+    assert_eq!(body.spans(&storage, &dev.control), ONE);
+    assert_eq!(
+        dev.volume.writes_of(0),
+        1,
+        "one place of its client's share"
+    );
+    assert_eq!(ahead.spans(&storage, &dev.control), [(0, 32_768)]);
+    for small in &open[1..] {
+        end_all(&storage, &mut dev, small);
+    }
+    settle(&mut dev.volume, &dev.control);
+    for body in [&ahead, &body] {
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
+/// The count is read as the body's second 32,768 bytes begin. Places that come free or go behind that change nothing, and
+/// no more do the turns that begin so for a time.
 #[test]
 fn a_body_keeps_the_form_that_it_read_while_the_free_places_change_behind_it() {
     for (free, ends, form) in [(4, 40, &ONE[..]), (5, 0, &FOUR)] {
@@ -822,6 +904,7 @@ fn a_body_keeps_the_form_that_it_read_while_the_free_places_change_behind_it() {
         }
         let now = u32::from(free) + ends as u32 - u32::from(ends == 0);
         assert_eq!(dev.volume.write_room(), now, "{row}: premise");
+        turns(&mut dev, FULL_FROM_US, FULL_FROM_US + 2 * FULL_MOST_US);
         body.offer(&mut dev, LEN);
         assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
         for small in &open {
