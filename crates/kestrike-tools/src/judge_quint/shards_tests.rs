@@ -52,7 +52,7 @@ impl Join {
         let cases = cases();
         let revision = Text::from("f".repeat(40));
         let (mut manifest, mut reads) = (Object::new(), Reads::new());
-        let view = Made { fails: false };
+        let view = Made::default();
         let found = match select {
             None => judge_shards(
                 &view,

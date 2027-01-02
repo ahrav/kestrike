@@ -5,16 +5,16 @@
 //! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
 //! script's reasons or the class of the exception it raised.
 //!
-//! The recording predates the situation names and the digest rows, so the cases judge each row and
-//! its lines, with their edits, as [`head_form`] writes them. A row whose result then differs from
-//! the script's says how under `stated` and holds the library's result under `library`: its reasons,
-//! or its fault's sentence.
+//! The recording predates the situation names, the names on a run line and the digest rows, so the
+//! cases judge each row and its lines, with their edits, as [`head_form`] writes them. A row whose
+//! result then differs from the script's says how under `stated` and holds the library's result under
+//! `library`: its reasons, or its fault's sentence.
 
 use std::panic::AssertUnwindSafe;
 use std::slice;
 use std::sync::LazyLock;
 
-use super::{closing_line, counts_of, judge_fleet_scenarios};
+use super::{DIGEST_CASE, SWEEP, closing_line, counts_of, judge_fleet_scenarios, printer};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
 use crate::selector::Error;
@@ -317,8 +317,30 @@ fn judged(name: &str) -> Judged {
 }
 
 fn judged_entry(entry: &Value) -> Judged {
-    let (row, lines) = head_form(&edited_row(entry), &lines_of(entry));
-    judge_fleet_scenarios(&row, &lines)
+    let (row, swept, own) = head_form(&edited_row(entry), &lines_of(entry));
+    judged_cases(&row, &swept, &own)
+}
+
+/// `judged_cases` judges a run of the row's two tests in which the sweep printed `swept` and the digest
+/// case `own`.
+fn judged_cases(row: &Value, swept: &[Text], own: &[Text]) -> Judged {
+    let (sweep, digests) = (Text::from(SWEEP), Text::from(DIGEST_CASE));
+    judge_fleet_scenarios(row, &[(&sweep, swept), (&digests, own)])
+}
+
+/// `judged_sweep` judges a run in which the sweep printed `lines` and the digest case no line.
+fn judged_sweep(row: &Value, lines: &[Text]) -> Judged {
+    judged_cases(row, lines, &[])
+}
+
+/// `judged_lines` judges `lines` as a run of the row's two tests prints them: each digest row with no
+/// label as a line of the digest case, and every other line as a line of the sweep.
+pub(crate) fn judged_lines(row: &Value, lines: &[Text]) -> Judged {
+    let (own, swept): (Vec<Text>, Vec<Text>) = lines
+        .iter()
+        .cloned()
+        .partition(|line| printer(line) == DIGEST_CASE);
+    judged_cases(row, &swept, &own)
 }
 
 fn texts(values: &[Value]) -> Vec<Text> {
@@ -337,9 +359,9 @@ fn stated(entry: &Value) -> Option<&Text> {
     has(entry, "stated").then(|| text_of(at(entry, "stated")))
 }
 
-/// The `stated` word of a row that the situation names move: the library reads the names a scenario
-/// requires and compares the situations line with the runs name by name, where the script reads one
-/// count for a group and compares one sum.
+/// The `stated` word of a row that the situation names move: the library holds the names on a run line
+/// to the names its scenario requires and compares the situations line with the run lines name by
+/// name, where the script reads one count for a group and compares one sum.
 const NAMES: &str = "names";
 
 /// `library` is the result that a row's `library` member holds for the judge: its reasons, or its
@@ -431,7 +453,7 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         compared += 1;
     }
     assert_eq!(rows("judge_fleet_scenarios").len(), 191);
-    assert_eq!((compared, moved), (191 - 3 - 28 - 69, 69));
+    assert_eq!((compared, moved), (191 - 3 - 28 - 57, 57));
 }
 
 /// `LOADED` holds each file the recorder loaded at commit `4798111d36` with its blob, in the order of the
@@ -529,13 +551,10 @@ fn a_legal_run_of_a_scenario_in_no_group_is_no_legal_scenario() {
         ],
     );
     let found = judged("a table that lacks a scenario the lines run").expect("the row is judged");
-    let mut each: Vec<Text> = (1..=16)
+    // Each run line names what it reached, so the situations line counts the unnamed scenario's runs.
+    let each: Vec<Text> = (1..=16)
         .map(|root| Text::from(format!("stall root {root} is no legal scenario of the row")))
         .collect();
-    // No run requires the three situations of the unnamed scenario on its 16 roots.
-    each.push(Text::from(
-        "the situations line counts 3440 of attach-deferred, 3392 runs require it",
-    ));
     assert_eq!(found, each);
     assert_eq!(
         judged(
@@ -842,7 +861,7 @@ fn each_hostile_scenario_stands_once_on_each_root_of_the_count_line_s_range() {
 }
 
 #[test]
-fn the_situations_line_counts_for_each_name_the_runs_that_require_it() {
+fn the_situations_line_counts_for_each_name_the_run_lines_that_name_it() {
     holds(
         &[
             "a situations line that disagrees with its lines",
@@ -868,8 +887,8 @@ fn the_situations_line_counts_for_each_name_the_runs_that_require_it() {
     assert_eq!(
         judged(moved),
         Ok(vec![
-            Text::from("the situations line counts 15 of veto, 16 runs require it"),
-            Text::from("the situations line counts 17 of withdrawn, 16 runs require it"),
+            Text::from("the situations line counts 15 of veto, 16 runs reach it"),
+            Text::from("the situations line counts 17 of withdrawn, 16 runs reach it"),
         ])
     );
 }
@@ -1132,10 +1151,7 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     };
     assert_eq!(judged(name), fault(419));
     let lines = lines_of(judge_row(name));
-    assert_eq!(
-        judge_fleet_scenarios(&Value::Array(Vec::new()), &lines),
-        fault(419)
-    );
+    assert_eq!(judged_sweep(&Value::Array(Vec::new()), &lines), fault(419));
     let ended = |line: &str, code: u32| {
         Text::from_code_points(line.chars().map(u32::from).chain([code])).expect("code points")
     };
@@ -1145,13 +1161,13 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     let situations = "fleet: situations reached: veto 1";
     for second in [count, hostile, situations, "other"] {
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xd800)];
-        assert_eq!(judge_fleet_scenarios(row, &lines), fault(2), "{second}");
+        assert_eq!(judged_sweep(row, &lines), fault(2), "{second}");
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xfffd)];
-        assert!(judge_fleet_scenarios(row, &lines).is_ok(), "{second}");
+        assert!(judged_sweep(row, &lines).is_ok(), "{second}");
     }
     let lines = [Text::from("other"), ended(count, 0xfffd)];
     assert_eq!(
-        judge_fleet_scenarios(row, &lines),
+        judged_sweep(row, &lines),
         Ok(vec![
             Text::from("the count line names 1 legal and 0 hostile runs, the lines 0 and 0"),
             Text::from(
@@ -1210,19 +1226,21 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
             "the judge cannot read `judged` of the row: it is absent",
         ),
     ];
+    let sweep = Text::from(SWEEP);
     for (row, lines, sentence) in &cases {
-        let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(row, lines));
+        let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(row, &[(&sweep, *lines)]));
         assert_eq!(found, Err(Error::Fault(Text::from(*sentence))));
         assert!(bytes < 4096, "{sentence}: {bytes} bytes");
     }
     let item = "s".repeat(1 << 22);
     let lines = [Text::from(format!("fleet: situations reached: {item} 1"))];
     let whole = &*ROW;
-    let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(whole, &lines));
+    let (found, bytes) =
+        crate::heap::asked(|| judge_fleet_scenarios(whole, &[(&sweep, &lines[..])]));
     assert_eq!(
         found,
         Ok(vec![Text::from(format!(
-            "the situations line counts 1 of {item}, 0 runs require it"
+            "the situations line counts 1 of {item}, 0 runs reach it"
         ))])
     );
     // The reason names the item, and the judge copies the item nowhere else.
@@ -1352,7 +1370,7 @@ fn a_run_line_that_ends_in_a_line_feed_is_outside_the_run_line_s_form() {
     let expected = [
         "1 scenario lines are outside the run line's form",
         "the count line names 1872 legal and 80 hostile runs, the lines 1871 and 80",
-        "the situations line counts 3440 of attach-deferred, 3437 runs require it",
+        "the situations line counts 3440 of attach-deferred, 3437 runs reach it",
     ];
     assert_eq!(found, expected.map(Text::from));
 }
@@ -1371,4 +1389,279 @@ fn a_name_that_holds_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_i
         .collect();
     assert_ne!(escaped, script_reasons(name));
     assert_eq!(judged(name), Ok(escaped));
+}
+
+/// The recorded passing run as the head's rules read it: the sweep's lines, then the digest case's.
+fn passing_cases() -> (Vec<Text>, Vec<Text>) {
+    let (_, swept, own) = head_form(at(&RECORDED, "row"), &PASSING);
+    (swept, own)
+}
+
+/// `moved` takes the one line of `from` that starts with `start` and puts it at the end of `to`.
+fn moved(from: &mut Vec<Text>, to: &mut Vec<Text>, start: &str) {
+    let start = Text::from(start);
+    let mut places = (0..from.len()).filter(|at| from[*at].starts_with(&start));
+    let (Some(at), None) = (places.next(), places.next()) else {
+        panic!("one line starts with {start}");
+    };
+    to.push(from.remove(at));
+}
+
+/// The judge reads a line from the test that prints it alone. The row's witnesses and its member
+/// expression search the joined lines of the row's tests, so a run that moves a line from one of the
+/// row's two tests into the other keeps every line they search. The judge refuses such a run by the
+/// line that stands in the output of another test of the row, with one reason for each pair of such
+/// a test and the test whose lines it printed, and holds that line to no other rule of its own: a
+/// digest row that moved is a row its process did not report, a digests line that moved closes no
+/// digest row, and a run line that moved is no run. Where the digests line moves from the sweep's
+/// output into the digest case's and a row of the lane's own process from the digest case's into the
+/// sweep's, the judge gives two reasons and no other, one for each test, which prints a line of the
+/// other: a judge that took a digests line from the digest case's output as well as from the
+/// sweep's would add the reason of a row the lane's process did not report.
+///
+/// The recorded row lists those two tests alone; the third, `fleet::another`, is one the case itself
+/// hands to the judge. The judge takes a count line, a situations line and a digest row in that
+/// test's output as no count line, situations line or digest row of the run, though they contradict
+/// the run. A digests line there starts no comparison of the digest rows: with a row of the lane's
+/// own process moved beside it, a judge that started the comparison would add the reason of a row
+/// that process did not report, and the judge gives the reasons of the two lines in another test's
+/// output alone. Where the sweep prints neither a count line nor a situations line, the judge takes
+/// none from the digest case's output: two such lines that contradict the run lines give the reason
+/// of the lines in another test's output and none that rests on what they count.
+#[test]
+fn a_line_in_the_output_of_another_test_of_the_row_counts_for_no_other_rule_of_the_judge() {
+    let row = &*ROW;
+    let (swept, own) = passing_cases();
+    assert_eq!(own.len(), 123);
+    assert_eq!(judged_cases(row, &swept, &own), Ok(Vec::new()));
+    let misplaced = |test: &str, lines: usize, owner: &str| {
+        Text::from(format!("{test} prints {lines} lines that {owner} prints"))
+    };
+    let unlabelled = "fleet: scenario-digest restarts-six root 1: ";
+    let labelled = "fleet: process 1 scenario-digest restarts-six root 1: ";
+    let closing = "fleet: 123 scenario digests of root 1 ";
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut case, &mut sweep, unlabelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            Text::from("the lane's process reports no digest row of restarts-six root 1"),
+            misplaced(SWEEP, 1, DIGEST_CASE),
+        ])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, labelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            Text::from("process 1 reports no digest row of restarts-six root 1"),
+            misplaced(DIGEST_CASE, 1, SWEEP),
+        ])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, closing);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 1, SWEEP)])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, "fleet: scenarios: ");
+    moved(&mut sweep, &mut case, "fleet: situations reached: ");
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 2, SWEEP)])
+    );
+
+    // A run line in the digest case's output is no run: the count line and the situations line, which
+    // stay in the sweep, count it, and the judge does not.
+    let short = "the count line names 1872 legal and 80 hostile runs, the lines 1871 and 80";
+    let unnamed = "the situations line counts 3440 of attach-deferred, 3437 runs reach it";
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, "fleet: scenario stall root 3 ");
+    let member_moved = vec![
+        Text::from(short),
+        Text::from(unnamed),
+        misplaced(DIGEST_CASE, 1, SWEEP),
+    ];
+    assert_eq!(judged_cases(row, &sweep, &case), Ok(member_moved.clone()));
+
+    // A third test, which the case hands to the judge beside the two the recorded row lists, prints a
+    // count line and a situations line that contradict the run lines and a digest row of another
+    // value, while the sweep and the digest case hold every line of theirs, the digests line among
+    // them: the judge takes none of the three as a count line, a situations line or a digest row of
+    // the run, and counts each among the lines in another test's output.
+    let third = [
+        "fleet: scenarios: 1 legal runs passed and 0 hostile runs ended in their required outcome on roots 1 to 1, each replayed to an equal report".to_owned(),
+        "fleet: situations reached: veto 1".to_owned(),
+        format!("{unlabelled}pass; digest {}", "6b".repeat(32)),
+    ]
+    .map(Text::from);
+    let names = [SWEEP, DIGEST_CASE, "fleet::another"].map(Text::from);
+    let another = vec![
+        misplaced("fleet::another", 2, SWEEP),
+        misplaced("fleet::another", 1, DIGEST_CASE),
+    ];
+    let printed = [
+        (&names[0], &swept[..]),
+        (&names[1], &own[..]),
+        (&names[2], &third[..]),
+    ];
+    assert_eq!(judge_fleet_scenarios(row, &printed), Ok(another.clone()));
+
+    // The judge reads a test's lines by the test's name, in whatever order the tests stand.
+    let turned = [
+        (&names[2], &third[..]),
+        (&names[1], &own[..]),
+        (&names[0], &swept[..]),
+    ];
+    assert_eq!(judge_fleet_scenarios(row, &turned), Ok(another));
+    let turned = [(&names[1], &case[..]), (&names[0], &sweep[..])];
+    assert_eq!(judge_fleet_scenarios(row, &turned), Ok(member_moved));
+    let turned = [(&names[1], &own[..]), (&names[0], &swept[..])];
+    assert_eq!(judge_fleet_scenarios(row, &turned), Ok(Vec::new()));
+
+    // The digests line stands in the output of `fleet::another`, and beside it the `restarts-six` row
+    // of the lane's own process, which the digest case then lacks. A digests line outside the sweep's
+    // output starts no comparison of the digest rows, so the judge gives the reasons of the two lines
+    // in another test's output and none of a row the lane's process did not report.
+    let (mut sweep, mut case, mut other) = (swept.clone(), own.clone(), Vec::new());
+    moved(&mut sweep, &mut other, closing);
+    moved(&mut case, &mut other, unlabelled);
+    let printed = [
+        (&names[0], &sweep[..]),
+        (&names[1], &case[..]),
+        (&names[2], &other[..]),
+    ];
+    assert_eq!(
+        judge_fleet_scenarios(row, &printed),
+        Ok(vec![
+            misplaced("fleet::another", 1, SWEEP),
+            misplaced("fleet::another", 1, DIGEST_CASE),
+        ])
+    );
+
+    // The sweep prints neither a count line nor a situations line, and the digest case prints the two
+    // of `third`, which contradict the run lines. The judge takes neither from the digest case's
+    // output: it gives the reason of the two lines in another test's output and none that rests on
+    // what they count.
+    let (mut sweep, mut case, mut dropped) = (swept.clone(), own.clone(), Vec::new());
+    moved(&mut sweep, &mut dropped, "fleet: scenarios: ");
+    moved(&mut sweep, &mut dropped, "fleet: situations reached: ");
+    case.extend_from_slice(&third[..2]);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 2, SWEEP)])
+    );
+
+    // The digests line moves from the sweep's output into the digest case's, and the `restarts-six`
+    // row of the lane's own process from the digest case's into the sweep's. A digests line in the
+    // digest case's output starts no comparison of the digest rows either: the judge gives the
+    // reason of each test that prints a line of the other and none of a row the lane's process did
+    // not report, which a judge that took the digests line from either test of the row would add.
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, closing);
+    moved(&mut case, &mut sweep, unlabelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            misplaced(SWEEP, 1, DIGEST_CASE),
+            misplaced(DIGEST_CASE, 1, SWEEP),
+        ])
+    );
+}
+
+/// The recording holds two cases with no line at all: the whole row, which gives no reason, and the row
+/// without its `judged` table, which is a fault. [`head_form`] hands each of the two the rows of the
+/// digest case, so neither judges a run that printed nothing. These assertions hold the
+/// judge to both recorded results on two tests that printed no line, and on no test.
+#[test]
+fn the_two_recorded_cases_without_a_line_give_their_results_where_nothing_is_printed() {
+    let absent = "the judge cannot read `judged` of the row: it is absent";
+    let results: [(&str, Judged); 2] = [
+        ("no line", Ok(Vec::new())),
+        (
+            "a row without its judged table and no line",
+            Err(Error::Fault(Text::from(absent))),
+        ),
+    ];
+    for (name, result) in results {
+        let entry = judge_row(name);
+        assert!(lines_of(entry).is_empty(), "{name}");
+        let (row, swept, own) = head_form(&edited_row(entry), &[]);
+        assert!(swept.is_empty(), "{name}");
+        assert_eq!(own.len(), 123, "{name}");
+        assert_eq!(judged_cases(&row, &[], &[]), result, "{name}");
+        assert_eq!(judge_fleet_scenarios(&row, &[]), result, "{name}");
+    }
+    assert_eq!(script_reasons("no line"), Vec::<Text>::new());
+}
+
+/// `corrupted` is `lines` with the first `old` of the one line that holds `at` replaced by `new`. The
+/// line holds its names in brackets ahead of its identity.
+fn corrupted(lines: &[Text], at: &str, old: &str, new: &str) -> Vec<Text> {
+    let holds = |line: &Text, part: &str| line.to_str().is_some_and(|line| line.contains(part));
+    let places = lines.iter().filter(|line| holds(line, at)).count();
+    assert_eq!(places, 1, "one line holds {at}");
+    let changed = |line: &Text| {
+        let line = line.to_str().expect("a line of scalar values");
+        assert!(line.contains("]; identity "), "{line}");
+        assert!(line.contains(old), "{line}");
+        Text::from(line.replacen(old, new, 1))
+    };
+    let each = lines.iter().map(|line| match holds(line, at) {
+        true => changed(line),
+        false => line.clone(),
+    });
+    each.collect()
+}
+
+/// Two recorded faults on a run line that holds its names. The recording's run lines hold no name, and
+/// [`head_form`] gives none to a line that counts more than nine situations reached or that stands
+/// behind other text, so in the recorded cases of those two faults the line lacks its brackets as
+/// well. These controls start from the passing run in the head's form and make the one change. A count
+/// of reached situations of ten digits puts the line outside the run line's form, where nine digits
+/// leave a run line that miscounts. The text `x ` ahead of a whole run line leaves no scenario line,
+/// so the judge counts neither a run nor a line outside the form.
+#[test]
+fn a_ten_digit_count_and_a_run_line_behind_other_text_are_refused_with_their_names_in_place() {
+    let row = &*ROW;
+    let (swept, own) = passing_cases();
+    let (at, counted) = (" stall root 3 ", "; situations 3 of 3 [");
+    let short = "the count line names 1872 legal and 80 hostile runs, the lines 1871 and 80";
+    let unnamed = "the situations line counts 3440 of attach-deferred, 3437 runs reach it";
+
+    let ten = corrupted(&swept, at, counted, "; situations 1234567890 of 3 [");
+    let outside = "1 scenario lines are outside the run line's form";
+    assert_eq!(
+        judged_cases(row, &ten, &own),
+        Ok([outside, short, unnamed].map(Text::from).to_vec())
+    );
+    assert_eq!(
+        judged_cases(row, &ten, &own),
+        expected("a run line with a situations count of ten digits")
+    );
+    let nine = corrupted(&swept, at, counted, "; situations 123456789 of 3 [");
+    assert_eq!(
+        judged_cases(row, &nine, &own),
+        Ok([
+            "stall root 3 counts 123456789 situations reached and names 3",
+            "stall root 3 reached 123456789 of 3 situations",
+        ]
+        .map(Text::from)
+        .to_vec())
+    );
+
+    let behind = corrupted(&swept, at, "fleet: scenario ", "x fleet: scenario ");
+    assert_eq!(
+        judged_cases(row, &behind, &own),
+        Ok([short, unnamed].map(Text::from).to_vec())
+    );
+    assert_eq!(
+        judged_cases(row, &behind, &own),
+        expected("a run line behind other text")
+    );
 }

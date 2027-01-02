@@ -60,7 +60,8 @@
 //!   prove the stop of a
 //!   function its environment was allowed asks nothing and returns, and
 //!   so does one held where a start whose caller claimed its network
-//!   function attached no port and that claim's stop was not shown. A
+//!   function attached no port and that claim's stop, or the function's
+//!   reset behind it, was not shown. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -74,6 +75,11 @@
 //!   [`ignore_write_signals`] sets ignored the three signals a write to a
 //!   descriptor can be answered with, whose default actions end or stop the
 //!   process with its custody held.
+//! - [`StopRequest`] is the guard of a process's stop signals for a program
+//!   that holds a hosted client: while it lives, SIGTERM, and each of SIGINT
+//!   and SIGHUP that its install did not find ignored, sets a record that
+//!   the program's loop reads, where the signal's default action would end
+//!   the process with no stop of its client.
 //! - The native libraries' log lines go to one destination from ahead of
 //!   the environment's first native call on, for the life of the process:
 //!   one stream that SPDK and DPDK both log to, in front of a [`Handoff`]
@@ -142,6 +148,9 @@
 //!   functions, which writes a function only where the start is shown to
 //!   control it and reads it where not, and for a start whose caller
 //!   claimed its network function through the claim's own stop of that
+//!   function, behind which it resets the function through the port of
+//!   the start's environment that holds it and reads the reset back, or
+//!   is held there, as it is where no port of that environment holds the
 //!   function; the environment's finish reaches
 //!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
@@ -149,8 +158,9 @@
 //!   exit, frees those queues. It is no verified clear of bus mastering,
 //!   and an orderly exit promises neither a reset nor a stop of the
 //!   device's writes. What ends
-//!   an ENA function's writes is a reset: its own, which a port's stop and
-//!   the release's stop of the allowed functions make, or the kernel's at
+//!   an ENA function's writes is a reset: its own, which a port's stop,
+//!   the release's stop of the allowed functions and, under a claim, the
+//!   release's reset behind the claim's stop make, or the kernel's at
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
 //!   backing before VFIO's close disables bus mastering, an orderly exit
@@ -162,9 +172,12 @@
 //!   function ahead of its bring-up and has the function's bus mastering
 //!   shown off with no request of its own pending, once where its bring-up
 //!   returns. Where its
-//!   registration or its port's attach refuses, the bring-up's release
-//!   asks that at its port's stop stage, ahead of everything it gives
-//!   back, and is held there where it is not shown. At every other end the
+//!   registration or its port's attach refuses, and where a refused page
+//!   hold left its environment live and not ready, the bring-up's release
+//!   asks that at its port's stop stage, and the function's reset read
+//!   back behind it, ahead of everything it gives
+//!   back, and is held there where either is not shown, as where no port
+//!   of its environment holds the function. At every other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage
@@ -253,6 +266,9 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+mod named;
+#[cfg(test)]
+mod named_tests;
 #[cfg(test)]
 mod owner_ports_tests;
 mod pci;
@@ -278,6 +294,7 @@ pub(crate) mod wire_fuzz_tests;
 #[cfg(test)]
 mod wire_tests;
 
+pub use crate::net::serving::StopRequest;
 pub use bringup::several::{DriveStage, LentDrive, SeveralEnded, Stays, bring_up_several};
 pub use bringup::{
     CallerStage, Cause, Dataplane, DataplaneConfig, Ended, Held, MarkKeeper, OwnerPorts, PortOf,
@@ -331,6 +348,7 @@ pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+pub use named::{DeviceNumber, LIST as HELD_PAGES, Outside, Reading};
 #[cfg(test)]
 pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
