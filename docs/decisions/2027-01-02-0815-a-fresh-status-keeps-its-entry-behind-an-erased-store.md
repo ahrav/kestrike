@@ -66,9 +66,14 @@ that word".
   the record's tenure (`Zone::owner_entry` in `plan.rs` of that directory)
   until the agent takes the new child's first status, for those three status
   periods at most. From it the loop reads that the owner serves, a hold of
-  the owner's and a retirement request from the entry's flip flag. The
-  retirement request is the one reading found that can start an act, on the
-  new cycle's volume. This is the limit of the sentence on a fresh status.
+  the owner's and a retirement request from the entry's flip flag. Of the
+  loop's readings found, the retirement request is the one that can start an
+  act, on the new cycle's volume. The rollout gate joins an owner's entry to
+  a record by the same tenure and volume (`owner_entry` in
+  `crates/kestrike/src/failover/rollout/grade.rs`) and admits an action on
+  the shard, a transfer to its standby among them, where that entry reads in
+  service (`usable` in `gate.rs` of that directory). This is the limit of the
+  sentence on a fresh status.
   The operator's text of a lab `reset` in `RB-activation.md` orders the wait
   that covers it: no start of the new cycle on that volume until three status
   periods have passed since the last status of the erased cycle's child, or
