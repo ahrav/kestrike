@@ -4049,6 +4049,8 @@ impl<'m> PutCore<'m> {
                         }
                         _ => None,
                     });
+                #[cfg(test)]
+                PROGRESS_VISITS.with(|total| total.set(total.get() + 1));
                 if first_holds == Some(true) {
                     // `room_waiting` names the longest wait also while the hold passes its upload over.
                     if let Some((_, began)) = claim {
@@ -4057,8 +4059,6 @@ impl<'m> PutCore<'m> {
                     self.room_again = true;
                     continue;
                 }
-                #[cfg(test)]
-                PROGRESS_VISITS.with(|total| total.set(total.get() + 1));
                 let Some((units, began)) = claim else {
                     continue;
                 };

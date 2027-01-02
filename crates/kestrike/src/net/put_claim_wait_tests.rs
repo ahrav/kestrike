@@ -1554,8 +1554,11 @@ fn the_line_on_waiting_uploads_names_the_longest_wait_while_the_first_waiter_hol
 {
     for since_us in [[10_500, 10_800], [10_800, 10_500]] {
         behind_a_hold_as_a_slot_comes_back(since_us, |scene| {
-            let lines = [(); 3].map(|()| {
+            let mut visits = [0; 3];
+            let lines = [0, 1, 2].map(|poll| {
+                take_progress_visits();
                 scene.polls(1);
+                visits[poll] = take_progress_visits();
                 line(scene)
             });
             assert_eq!(
@@ -1569,6 +1572,10 @@ fn the_line_on_waiting_uploads_names_the_longest_wait_while_the_first_waiter_hol
                 (answers(scene, 0), answers(scene, 1)),
                 (vec![], vec![]),
                 "{since_us:?}: the hold stands, so no upload takes the slot"
+            );
+            assert_eq!(
+                visits, [3; 3],
+                "{since_us:?}: each poll reads the first waiter and each of the two that it passes over once"
             );
         });
     }
