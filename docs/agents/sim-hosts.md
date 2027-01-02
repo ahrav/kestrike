@@ -238,8 +238,11 @@ built is published as any other. So take the steps below once a merge that
 touched either path has reached `verified`, and where a head is refused for
 either. `BUILT` stands for the commit that step 3 wrote down. Look at the
 end of each command. Ahead of the switch in step 5 the first one that fails
-ends the procedure, and the unit's old drop-in stays as it is. Step 6 says
-what to do where one fails behind it.
+ends the procedure, and the unit's old drop-in stays as it is. Where step 4
+has changed the default compiler by then, put the recorded one back as `sim`
+before this try ends, with `rustup default none` where there was none: the next
+try would take the changed one for the one that last ran. Step 6 says
+what to do where one fails behind the switch.
 
 1. Stop the unit, as root: `systemctl stop sim-host-publish.service`.
 2. As `sim` in the second checkout of step 3, fetch the branch and take its
@@ -288,8 +291,9 @@ what to do where one fails behind it.
 5. Where the patches differ, or the install's commit is not known, build the
    install again as `sim`, from a checkout that holds the head's commit and
    nothing else. `NATIVE` is a new **absolute** path for each try; put it as
-   one quoted word in both commands. `PREFIX` is a new absolute name, and the
-   first line looks that nothing stands there:
+   one quoted word in both commands. `PREFIX` is a new absolute name of letters,
+   digits, `/`, `.`, `_` and `-` alone, and the first line looks that nothing
+   stands there:
 
    ```sh
    [ ! -e PREFIX ] && [ ! -L PREFIX ] &&
@@ -311,13 +315,18 @@ what to do where one fails behind it.
    the start or that read fails, this renewal goes back. A prefix that is not
    the expected one is a failed read. Then stop the unit and wait until it is
    inactive, and put back what this renewal changed: the saved drop-in, and
-   the default compiler of before. Reload, start it again and read: it has to
-   name the `PREFIX` of before. **The renewal has then ended:** the commit and
-   the `PREFIX` that were written down stay, with the failed try beside them.
-   Where any of this fails, leave the unit stopped and report it.
+   the default compiler of before. That one is the default of `sim`, so set it
+   as `sim`, and to none where there was none: root has a default of its own.
+   Reload, start it again and read: it has to name the `PREFIX` of before.
+   **The renewal has then ended:** the commit and the `PREFIX` that were
+   written down stay, with the failed try beside them. If any part of the way
+   back fails, stop the unit again, wait until it is inactive and report the
+   failure. If inactivity cannot be confirmed, report that too.
 
    Only where the unit runs with an install of step 5, write its commit and
-   its `PREFIX` down in place of the old ones, as not yet verified. A unit
+   its `PREFIX` down in place of the old ones, as not yet verified. Where the
+   two cannot be recorded together, go back in the same way: the host's record
+   would name the old install while the new one runs. A unit
    that starts over a head that is stored already gives `current` in
    `publisher.json`. That shows that the unit runs, and nothing of the new
    install or compiler. The proof is the first archive of a later head: its
