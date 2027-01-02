@@ -960,8 +960,8 @@ pub(crate) const ACKED: &str = "ACKED";
 ///
 /// # Errors
 ///
-/// The variable of the word with the form the record states, or with the record that does not stand, is
-/// of another run, cycle, start or state, or does not read.
+/// The word's variable with the reason: the form that the record states, or a record that does not stand,
+/// is of another run, cycle, start or state, or does not read.
 pub(super) fn formed_as(
     dir: &Path,
     base: &Base,
@@ -974,7 +974,7 @@ pub(super) fn formed_as(
     let stated = hold::standing(dir);
     let Some(state) = behind else {
         // A fill with no such word reads the record for that one form alone: a record that does not
-        // read states none to it, and the fill stands as it stood.
+        // read states none to it, and this rule refuses no such fill.
         let writer = stated
             .ok()
             .flatten()
@@ -2290,7 +2290,7 @@ impl Reads {
 /// invalidated, is a read of the cycle's first invariant, and no state of the open record takes it from the
 /// judgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
-/// The gated check of a state behind a publication reads through the same tap ([`super::check::Heard`]).
+/// The gated check reads the cell's connection through the same tap ([`super::check::Heard`]).
 pub(super) struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,

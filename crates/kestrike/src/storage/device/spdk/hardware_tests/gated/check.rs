@@ -579,8 +579,9 @@ impl Promise {
 /// A key is an acknowledged put where its last row in the ledger, among the rows of the tenure ahead of
 /// the cut, is a fill: the sender writes a row only behind the owner's acknowledgment, and a later row of
 /// an invalidation takes the key out. That tenure is the one the writes record states, and its rows stand
-/// under the session of its open record. The cell's check reads each key once and refills each filled key
-/// that missed, under the judged start's session, and counts those keys in its report as `missed_fills`.
+/// under the session of its open record. The cell's check reads each key once, refills each filled key
+/// that missed where its rules admit a refill, under the judged start's session, and counts the filled
+/// keys that missed in its report as `missed_fills`.
 /// So the ledger may hold rows of those two sessions alone, and of the judged start's exactly the refills
 /// that this invocation's tap saw acknowledged: a row of another session, and a row of the judged
 /// session that this invocation did not write, as an earlier check's refill is, mean that this check's

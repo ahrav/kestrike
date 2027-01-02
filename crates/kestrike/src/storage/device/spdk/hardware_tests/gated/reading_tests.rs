@@ -12211,7 +12211,7 @@ fn read_again(setup: &Setup, medium: &[u8]) {
 /// that start is the last one: given the word `publication` it is refused behind a record of another
 /// form, and given none it is refused behind a record that a state armed behind a publication; a fill
 /// under a state's word alone is the crash reader's to refuse, and a point's fill is held to the armed
-/// record, as before. Behind the second start's reading, a later start's words and an owner's arm the
+/// record by its rule. Behind the second start's reading, a later start's words and an owner's arm the
 /// later tenure only in the form of the record, and the refusal of another names both forms and says
 /// that both starts take the same words. The check gives a pass only under the words of the record's
 /// form: under a state's words it reads `check:reading` over a record of either waiting form, under the
