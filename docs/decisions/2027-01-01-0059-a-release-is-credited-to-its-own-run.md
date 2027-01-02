@@ -120,13 +120,20 @@ What a user of the lane reads differently:
   list of its members.
 - A refusal by an earlier check of a receipt's files keeps its
   sentence: among the checks the reads make of one receipt's files a
-  defect of the three is reported last, after the role's end. Only that
+  defect of the three is reported last, after the role's end. NOT KEPT:
+  by the decision of 2027-01-02 in
+  `2027-01-02-0640-the-judge-holds-every-recorded-event-to-the-log.md`
+  the defects of the entry's events that the order judge reads stand
+  behind the three. Only that
   order of report is kept. What
   a judgment checks behind the files of its receipts comes behind the
   three: a release whose exit event reads its host's clock ahead of its
   start event and whose directory holds no word of its run, which that
   later check refused, now reads the refusal of the file.
-- A case that is no release is judged as before.
+- A case that is no release is judged as before. NOT KEPT: the decision
+  of 2027-01-02 in
+  `2027-01-02-0640-the-judge-holds-every-recorded-event-to-the-log.md`
+  holds the events of such a case to the log as well.
 
 Not chosen: a word in the receipt, which a writer of the receipt sets; a
 word derived from the run directory's identity, which a copy of the
@@ -134,7 +141,9 @@ directory to another host loses; a check of the word for every case:
 a case that is no release turns no missing file into credit, and the
 check would refuse every receipt of an earlier lane; and holding every
 event the order judge reads to the log, which a landed case forbids for
-a case that releases nothing.
+a case that releases nothing. NOT KEPT: the decision of 2027-01-02 in
+`2027-01-02-0640-the-judge-holds-every-recorded-event-to-the-log.md`
+chooses it, and the landed case now requires the refusal.
 
 Limits: a writer who changes the log and the word in the receipt's
 directory consistently with the receipt can pass, and so can a
@@ -143,6 +152,9 @@ events. The launch judgment and every other caller of the pass that
 reads no file of a run take the entry's word for a release. An event
 planted in another case's entry of the same role can still meet a chain
 that the log's events do not; the reads hold the release's own entry.
+NOT KEPT: by the decision of 2027-01-02 in
+`2027-01-02-0640-the-judge-holds-every-recorded-event-to-the-log.md`
+the reads hold every entry's events to their own case's name and run.
 The role's `end` event is held to the run by its `last_exit`, an
 ordinal, and not by the word. No hardware case ran: the cases drive the
 lane's own writer over a stand-in test executable.

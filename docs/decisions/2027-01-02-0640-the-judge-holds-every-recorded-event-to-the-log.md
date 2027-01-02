@@ -31,7 +31,9 @@ its case declares:
 
 This replaces four statements of the entry of 2027-01-01 that opens "The
 hardware lane's judge credits a release only to the run whose word its
-directory holds". That entry keeps its words.
+directory holds". That entry keeps its words, and behind each of the four
+statements it now holds one sentence that opens NOT KEPT and names this
+file.
 
 - "A case that is no release is judged as before." Such a case is now
   held to the log as the list above states.
