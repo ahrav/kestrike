@@ -418,7 +418,7 @@ fn a_record_that_ends_apart_has_no_device_ranges_until_its_slot_names_the_page()
     let unit = |at: usize| at as u64..(at + UNIT) as u64;
     let own = unit(at(&storage, &member));
     let recorded = || {
-        let evidence = || crate::net::with_extent(&storage, &key(1), Vec::new()).extent;
+        let evidence = || super::lenses::with_extent(&storage, &key(1), Vec::new()).extent;
         catch_unwind(AssertUnwindSafe(evidence)).ok()
     };
     assert_eq!(

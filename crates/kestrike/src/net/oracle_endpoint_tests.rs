@@ -110,12 +110,9 @@ fn stopped_owner_beside_a_healthy_one(
         &[(key(1), 0, &held_object), (key(2), 0, &served_object)],
         a_ends,
     );
-    assert_eq!(
-        fills_written(&owner_a, &control_a).len(),
-        2,
-        "both preloads wrote through the device"
-    );
-    let mut preloaded = fills_written(&owner_a, &control_a)
+    let fills = fills_written(&owner_a, &control_a);
+    assert_eq!(fills.len(), 2, "both preloads wrote through the device");
+    let mut preloaded = fills
         .into_iter()
         .zip([key(1), key(2)])
         .map(|(commands, key)| with_extent(&a_storage, &key, commands));
@@ -131,9 +128,15 @@ fn stopped_owner_beside_a_healthy_one(
         b_ends,
     );
     // The recorded read of SERVED goes to the owner that `client_b` is routed to, so its row takes that owner's preload.
+    // Where that is B, no recorded read names A's copy, and a history of its own judges that A wrote it.
+    let a_copy = preloaded.next();
     let served_written = if routed {
-        preloaded.next()
+        a_copy
     } else {
+        let mut unread = Recorder::new(1);
+        unread.published_written(SERVED, A, 0, &served_object, ID, a_copy);
+        let verdict = check(&unread.finish());
+        assert!(matches!(verdict, Verdict::Pass(_)), "A's copy: {verdict:?}");
         Some(last_written(&owner_b, &control_b, &key(2)))
     };
     rec.published_written(SERVED, A, 0, &served_object, ID, served_written);

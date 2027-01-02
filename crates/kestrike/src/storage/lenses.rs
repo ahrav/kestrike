@@ -23,6 +23,7 @@ use super::tables::SlotIndex;
 use super::word;
 use super::word::SlotState;
 use crate::index::{Identity, ShardIndex};
+use crate::oracle::{CommandEvidence, Written};
 
 /// One occupied index pair: its shard and the slot identity it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,4 +260,20 @@ impl<P: Platform> Storage<P> {
         });
         Some(std::iter::once(own).chain(page).collect())
     }
+}
+
+/// `commands`, the writes of `key`'s bound object, beside the extent that `storage`'s slot table names for its record.
+///
+/// # Panics
+///
+/// When [`Storage::record_extent`] names none.
+pub(crate) fn with_extent<P: Platform>(
+    storage: &Storage<P>,
+    key: &[u8; 32],
+    commands: Vec<CommandEvidence>,
+) -> Written {
+    let extent = storage
+        .record_extent(key)
+        .expect("the slot table names every range of the key's one resident record");
+    Written { commands, extent }
 }

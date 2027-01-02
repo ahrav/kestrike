@@ -127,6 +127,21 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
                 rule!("a publication before every write of its attempt delivered success"),
             ));
         }
+        let untiled = || {
+            fail(
+                Obligation::History,
+                publication.op,
+                rule!("a publication whose write commands do not tile its record"),
+            )
+        };
+        // A command that names no range wrote no part of a stated extent, and the overlap test adds start and length.
+        let ranged = completions().all(|done| {
+            let mut commands = done.commands.iter().flatten();
+            done.extent.is_none() || commands.all(|command| command.range().is_some())
+        });
+        if !ranged {
+            return Err(untiled());
+        }
         // A length sum over overlapping ranges counts the same bytes twice.
         let overlapping = completions().any(|done| {
             let commands = done.commands.as_deref().unwrap_or_default();
@@ -151,11 +166,7 @@ fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {
             (done.extent.as_ref()).is_none_or(|extent| tile(commands, extent))
         });
         if !tiled {
-            return Err(fail(
-                Obligation::History,
-                publication.op,
-                rule!("a publication whose write commands do not tile its record"),
-            ));
+            return Err(untiled());
         }
     }
     for row in rows.iter().filter(|row| closed_before(rows, row, log)) {

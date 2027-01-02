@@ -28,6 +28,7 @@ use crate::oracle::{ClockSample, ReportKind, ReportState, ResourceKind};
 use crate::sim::round::Actor;
 use crate::storage::Storage;
 use crate::storage::lenses::Binding;
+pub(super) use crate::storage::lenses::with_extent;
 use crate::storage::owner_fixture::{TestPlatform, last_sample};
 
 use super::geometry::FragmentGeometry;
@@ -651,22 +652,6 @@ pub(super) fn last_written(
         .pop()
         .expect("a live fill's write evidence");
     with_extent(owner.storage(), key, commands)
-}
-
-/// `commands`, the writes of `key`'s bound object, beside the extent that `storage`'s slot table names for its record.
-///
-/// # Panics
-///
-/// When [`Storage::record_extent`] names none.
-pub(crate) fn with_extent(
-    storage: &Storage<TestPlatform>,
-    key: &[u8; 32],
-    commands: Vec<CommandEvidence>,
-) -> Written {
-    let extent = storage
-        .record_extent(key)
-        .expect("the slot table names every range of the key's one resident record");
-    Written { commands, extent }
 }
 
 /// Reconciles the device's capture with the recorded rows.

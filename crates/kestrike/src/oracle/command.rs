@@ -35,29 +35,32 @@ impl CommandEvidence {
     pub(crate) const fn succeeded(&self) -> bool {
         matches!(self.delivered, Some(true))
     }
+
+    /// The device bytes the command wrote, or `None` for a length of zero, which writes no byte, and for an end past the
+    /// last address, which names no range.
+    pub(super) fn range(&self) -> Option<Range<u64>> {
+        let end = self.start.checked_add(u64::from(self.len))?;
+        (self.len > 0).then_some(self.start..end)
+    }
 }
 
 /// What a device wrote for one publication, as the recorder of a real run states it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Written {
     /// The write commands the device accepted for the attempt.
     pub(crate) commands: Vec<CommandEvidence>,
     /// The device byte ranges the object's record takes, each in whole units: its own extent and, for a record that
-    /// ends on a shared tail page, that page's unit, which another command writes. The slot table names them once the
-    /// object is bound; a range drawn from `commands` would agree with whatever the owner wrote.
+    /// ends on a shared tail page, that page's unit. In the recorded fixture of such a record the page has a command of
+    /// its own; no recorder hands over a joined write that carries two records and their page. The slot table names the
+    /// ranges once the object is bound; a range drawn from `commands` would agree with whatever the owner wrote.
     pub(crate) extent: Vec<Range<u64>>,
 }
 
 /// Whether `commands`, sorted by their start, tile `extent`: they begin where the record begins, each begins where the
 /// one before it ends, and they end where the record's last unit ends, in each range of a record that takes two. A
-/// command of length zero writes no byte and one whose end passes the last address names no range, so commands with
-/// either among them tile nothing.
+/// command that names no range tiles nothing.
 pub(super) fn tile(commands: &[CommandEvidence], extent: &[Range<u64>]) -> bool {
-    let range = |command: &CommandEvidence| {
-        let end = command.start.checked_add(u64::from(command.len))?;
-        (command.len > 0).then_some(command.start..end)
-    };
-    let ranges: Option<Vec<_>> = commands.iter().map(range).collect();
+    let ranges: Option<Vec<_>> = commands.iter().map(CommandEvidence::range).collect();
     ranges.is_some_and(|ranges| joined(ranges) == joined(extent.to_vec()))
 }
 

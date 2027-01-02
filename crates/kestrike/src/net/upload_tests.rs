@@ -4636,7 +4636,7 @@ fn random_turns_keep_slot_custody_with_the_model() {
 mod shared_oracle {
     use crate::oracle::{
         ActionKind, BoundaryEvent, CommandEvidence, Custodian, Incarnation, KeyId, Label,
-        Obligation, Outcome, PutOutcome, Recorder, Serial, Written, census, check,
+        Obligation, Outcome, PutOutcome, Recorder, Serial, Verdict, Written, census, check,
     };
 
     use std::cell::RefCell;
@@ -5006,7 +5006,8 @@ mod shared_oracle {
     /// A record holds its header ahead of the object and ends on a whole unit, so its commands can add up to the
     /// object's length and still leave a unit of the record unwritten. Each arm changes the commands alike in the
     /// capture and in the row, as an owner that submitted those commands would leave both. The right commands in another
-    /// order than their places pass, and one command more on another place is refused like the holes.
+    /// order than their places pass. One command more on another place is refused like the holes, and so is a last
+    /// command that runs a unit past the record.
     #[test]
     fn a_publication_whose_commands_leave_a_unit_of_its_record_unwritten_fails_history() {
         const UNIT: u32 = crate::storage::IO_UNIT as u32;
@@ -5030,6 +5031,7 @@ mod shared_oracle {
             let first = commands.iter_mut().min_by_key(|command| command.start);
             first.expect("a command").start -= u64::from(UNIT);
         };
+        let past: Change = |commands, _| last(commands).len += UNIT;
         let one_more: Change = |commands, ordinal| {
             let start = last(commands).start + FAR;
             commands.push(CommandEvidence {
@@ -5040,104 +5042,112 @@ mod shared_oracle {
                 delivered: Some(true),
             });
         };
-        let arms: [(&str, Change); 5] = [
+        let arms: [(&str, Change); 6] = [
             ("short", short),
             ("astray", astray),
             ("in another order", reordered),
             ("the first moved a unit", first_moved),
             ("one more elsewhere", one_more),
+            ("a unit past the record", past),
         ];
-        let mut judged = Vec::new();
-        scene(&PRINCIPALS, |mut scene| {
-            let mut rec = Recorder::new(1);
-            let mut tenures = tenures(&scene);
-            let mut attempt =
-                Attempt::begin(&mut scene, &mut rec, (6, Label(1)), LONG, &mut tenures);
-            attempt.run(&mut scene, &mut rec, 600);
-            assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
-            let capture = scene.control.capture();
-            for (arm, change) in arms {
-                let mut rows = rec.rows().to_vec();
-                let mut events = boundary(&capture);
-                let mut bindings = write_bindings(scene.owner.volume_bound());
-                let mut accepted = capture.accepted;
-                let done = rows
-                    .iter_mut()
-                    .find(|r| r.kind == ActionKind::WriteCompleted)
-                    .expect("a write completion");
-                let serial = done.serial.expect("the attempt's serial").0.get();
-                let commands = done.commands.as_mut().expect("command evidence");
-                assert_eq!(commands.len(), 3, "premise: a first, an inner and a last");
-                assert!(
-                    last(commands).len > UNIT,
-                    "premise: the last command is longer"
-                );
-                change(commands, accepted);
-                let sum: u64 = commands.iter().map(|c| u64::from(c.len)).sum();
-                assert!(sum >= LONG, "premise: {arm}: {sum} bytes of commands");
-                for command in commands.iter() {
-                    let taken = events.iter_mut().find_map(|event| match event {
-                        BoundaryEvent::Submitted {
-                            ordinal,
-                            start,
-                            len,
-                            ..
-                        } if *ordinal == command.ordinal => Some((start, len)),
-                        _ => None,
-                    });
-                    if let Some((start, len)) = taken {
-                        (*start, *len) = (command.start, command.len);
-                        continue;
-                    }
-                    let CommandEvidence {
-                        token, start, len, ..
-                    } = *command;
-                    events.push(BoundaryEvent::Submitted {
-                        token,
-                        write: true,
-                        start,
-                        len,
-                        ordinal: accepted,
-                    });
-                    events.push(BoundaryEvent::Delivered {
-                        token,
-                        success: true,
-                    });
-                    bindings.push((token, serial));
-                    accepted += 1;
-                }
-                assert_eq!(
-                    census(&events, (false, accepted), &bindings, &rows),
-                    Ok(()),
-                    "premise: {arm}: the row names what the device took"
-                );
-                let verdict = check(&Recorder::rebuilt(rows));
-                let passes = verdict.satisfies(&[Obligation::History]);
-                judged.push((arm, passes, verdict.violated()));
-            }
-        });
         let refused = Some((
             Obligation::History,
             "a publication whose write commands do not tile its record",
         ));
-        assert_eq!(
-            judged,
-            [
-                ("short", false, refused),
-                ("astray", false, refused),
-                ("in another order", true, None),
-                ("the first moved a unit", false, refused),
-                ("one more elsewhere", false, refused),
-            ]
-        );
+        let expected = [
+            ("short", false, refused),
+            ("astray", false, refused),
+            ("in another order", true, None),
+            ("the first moved a unit", false, refused),
+            ("one more elsewhere", false, refused),
+            ("a unit past the record", false, refused),
+        ];
+        for (len, count) in [(LEN, 2), (LONG, 3)] {
+            let mut judged = Vec::new();
+            scene(&PRINCIPALS, |mut scene| {
+                let mut rec = Recorder::new(1);
+                let mut tenures = tenures(&scene);
+                let mut attempt =
+                    Attempt::begin(&mut scene, &mut rec, (6, Label(1)), len, &mut tenures);
+                attempt.run(&mut scene, &mut rec, 600);
+                assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
+                let capture = scene.control.capture();
+                for (arm, change) in arms {
+                    let mut rows = rec.rows().to_vec();
+                    let mut events = boundary(&capture);
+                    let mut bindings = write_bindings(scene.owner.volume_bound());
+                    let mut accepted = capture.accepted;
+                    let done = rows
+                        .iter_mut()
+                        .find(|r| r.kind == ActionKind::WriteCompleted)
+                        .expect("a write completion");
+                    let serial = done.serial.expect("the attempt's serial").0.get();
+                    let commands = done.commands.as_mut().expect("command evidence");
+                    assert_eq!(commands.len(), count, "premise: {len} bytes");
+                    assert!(
+                        last(commands).len > UNIT,
+                        "premise: the last command is longer"
+                    );
+                    let recorded = commands.clone();
+                    change(commands, accepted);
+                    let turned = commands.iter().filter(|c| !recorded.contains(c)).count();
+                    assert!(
+                        turned == 1 || arm == "in another order",
+                        "premise: {arm}: {turned} commands differ"
+                    );
+                    let sum: u64 = commands.iter().map(|c| u64::from(c.len)).sum();
+                    assert!(sum >= len, "premise: {arm}: {sum} bytes of commands");
+                    for command in commands.iter() {
+                        let taken = events.iter_mut().find_map(|event| match event {
+                            BoundaryEvent::Submitted {
+                                ordinal,
+                                start,
+                                len,
+                                ..
+                            } if *ordinal == command.ordinal => Some((start, len)),
+                            _ => None,
+                        });
+                        if let Some((start, len)) = taken {
+                            (*start, *len) = (command.start, command.len);
+                            continue;
+                        }
+                        let CommandEvidence {
+                            token, start, len, ..
+                        } = *command;
+                        events.push(BoundaryEvent::Submitted {
+                            token,
+                            write: true,
+                            start,
+                            len,
+                            ordinal: accepted,
+                        });
+                        events.push(BoundaryEvent::Delivered {
+                            token,
+                            success: true,
+                        });
+                        bindings.push((token, serial));
+                        accepted += 1;
+                    }
+                    assert_eq!(
+                        census(&events, (false, accepted), &bindings, &rows),
+                        Ok(()),
+                        "premise: {arm}: the row names what the device took"
+                    );
+                    let verdict = check(&Recorder::rebuilt(rows));
+                    let passes = verdict.satisfies(&[Obligation::History]);
+                    judged.push((arm, passes, verdict.violated()));
+                }
+            });
+            assert_eq!(judged, expected, "{len} bytes in {count} commands");
+        }
     }
 
-    /// A record that ends on a shared tail page takes two ranges: its own whole units, and the page's unit, which a
-    /// command of its own writes. The row states both, whatever the commands wrote, so the oracle passes the publication
-    /// and refuses it where either command went wrong. The last arm takes the extent off the row by hand; such a row is
-    /// held to the length sum and the overlap test, which pass the same hole. An [`Attempt`] finds a binding by the
-    /// record in the slot's own extent and so records no publication here; the rows take the volume's evidence, as a
-    /// preloaded object's do.
+    /// A record that ends on a shared tail page takes two ranges: its own whole units, and the page's unit, which has a
+    /// command of its own in this fixture. The row states both, whatever the commands wrote, so the oracle passes the
+    /// publication and refuses it where either command went wrong. The last three arms take the extent off the row by
+    /// hand; such a row is held to the length sum and the overlap test, which pass the same hole. For this upload an
+    /// [`Attempt`] writes no completion and no publication, since it finds a binding by the record in the slot's own
+    /// extent; the rows take the volume's evidence, as a preloaded object's do.
     #[test]
     fn a_publication_that_shares_a_tail_page_states_the_page_beside_its_own_extent() {
         const UNIT: u64 = crate::storage::IO_UNIT as u64;
@@ -5145,15 +5155,24 @@ mod shared_oracle {
         type Change = fn(&mut [CommandEvidence], usize, usize);
         let astray: Change = |commands, _, page| commands[page].start += 1 << 40;
         let short: Change = |commands, own, _| commands[own].len -= UNIT as u32;
-        let untiled = Some((
-            Obligation::History,
-            "a publication whose write commands do not tile its record",
-        ));
-        let arms: [(&str, Change, bool, _); 4] = [
+        let cut: Change = |commands, _, _| commands.iter_mut().for_each(|c| c.len = UNIT as u32);
+        let twice: Change = |commands, own, page| commands[page].start = commands[own].start;
+        let refused = |rule| Some((Obligation::History, rule));
+        let untiled = refused("a publication whose write commands do not tile its record");
+        let too_few = refused("a publication before every write of its attempt delivered success");
+        let overlapping = refused("a publication whose write commands overlap on the device");
+        let arms: [(&str, Change, bool, _); 6] = [
             ("as recorded", |_, _, _| {}, true, None),
             ("the page astray", astray, true, untiled),
             ("the last own unit unwritten", short, true, untiled),
             ("that unit, no extent stated", short, false, None),
+            ("a unit a command, no extent stated", cut, false, too_few),
+            (
+                "one range twice, no extent stated",
+                twice,
+                false,
+                overlapping,
+            ),
         ];
         let mut judged = Vec::new();
         scene_over(storage_sharing_tails(8), OWNER, &PRINCIPALS, |mut scene| {
@@ -5162,7 +5181,10 @@ mod shared_oracle {
                 Attempt::begin(&mut scene, &mut rec, (6, Label(1)), WHOLE, &mut tenures);
             attempt.run(&mut scene, &mut rec, 600);
             assert_eq!(attempt.outcome, Some(UploadOutcome::Published));
-            let commands = last_written(&scene.owner, &scene.control, &key(6)).commands;
+            let Written {
+                commands,
+                extent: recorded,
+            } = last_written(&scene.owner, &scene.control, &key(6));
             let mut reader = scene.storage.register().unwrap();
             let found = reader.lookup(&key(6), 4, &mut WorkBudget::new(1 << 16));
             let slot = found.expect("the published object").id().slot_index();
@@ -5175,6 +5197,10 @@ mod shared_oracle {
                 range(facts[slot].device_unit, facts[slot].len_units),
                 range(geometry.metadata_units() + unit, 1),
             ];
+            assert_eq!(
+                recorded, extent,
+                "the volume's last fill states both ranges"
+            );
             let [own, page] = &extent;
             let ending = |range: &std::ops::Range<u64>| {
                 let ends = |c: &CommandEvidence| c.start + u64::from(c.len) == range.end;
@@ -5192,6 +5218,7 @@ mod shared_oracle {
                 let written = with_extent(scene.storage, &key(6), commands);
                 let mut rec = Recorder::new(1);
                 rec.published_written(KeyId(6), Label(1), 0, &attempt.object, ID, Some(written));
+                let unread = rec.rows().len();
                 rec.lookup(KeyId(6), Outcome::Hit, Some(Label(1)));
                 let mut rows = rec.rows().to_vec();
                 let done = rows
@@ -5206,56 +5233,86 @@ mod shared_oracle {
                 if !stated {
                     done.extent = None;
                 }
-                let verdict = check(&Recorder::rebuilt(rows));
-                let passes = verdict.satisfies(&[Obligation::History]);
-                judged.push((verdict.violated(), passes));
+                let published = check(&Recorder::rebuilt(rows[..unread].to_vec()));
+                let read = check(&Recorder::rebuilt(rows));
+                let passes = read.satisfies(&[Obligation::History]);
+                judged.push((published.violated(), read.violated(), passes));
             }
         });
-        for ((judged, passes), (arm, _, _, expected)) in judged.into_iter().zip(arms) {
-            assert_eq!(judged, expected, "{arm}");
+        for ((published, read, passes), (arm, _, _, expected)) in judged.into_iter().zip(arms) {
+            assert_eq!(published, expected, "{arm}, ahead of a hit");
+            assert_eq!(read, expected, "{arm}");
             assert_eq!(passes, expected.is_none(), "{arm}");
         }
     }
 
+    /// The verdict on a publication of 4,000 bytes, and a hit behind it, whose row names successful commands over `ranges`
+    /// and states `extent`.
+    fn hand_written(
+        ranges: &[(u64, u32)],
+        extent: impl IntoIterator<Item = std::ops::Range<u64>>,
+    ) -> Verdict {
+        let object = Recorder::content(KeyId(6), Label(1), 0, 4000);
+        let command = |(ordinal, &(start, len))| CommandEvidence {
+            token: ordinal,
+            start,
+            len,
+            ordinal,
+            delivered: Some(true),
+        };
+        let commands = (0..).zip(ranges).map(command).collect();
+        let extent = extent.into_iter().collect();
+        let written = Written { commands, extent };
+        let mut rec = Recorder::new(1);
+        rec.published_written(KeyId(6), Label(1), 0, &object, ID, Some(written));
+        rec.lookup(KeyId(6), Outcome::Hit, Some(Label(1)));
+        check(&rec.finish())
+    }
+
     /// A command of length zero writes no byte, and one whose end passes the last address names no range. The first beside
-    /// commands that tile the record and the second in their place each make the tiling rule refuse the publication. No
-    /// device takes either command, so the row is built by hand.
+    /// commands that tile the record, and the second alone or beside another, each make the tiling rule refuse the
+    /// publication. No device takes either command, so the row is built by hand.
     #[test]
     fn a_command_that_writes_nothing_or_ends_past_the_last_address_tiles_no_record() {
         const AT: u64 = 8192;
         const TOP: u64 = u64::MAX - 4095;
-        let object = Recorder::content(KeyId(6), Label(1), 0, 4000);
-        let judged = |ranges: &[(u64, u32)], extent: std::ops::Range<u64>| {
-            let command = |(ordinal, &(start, len))| CommandEvidence {
-                token: ordinal,
-                start,
-                len,
-                ordinal,
-                delivered: Some(true),
-            };
-            let written = Written {
-                commands: (0..).zip(ranges).map(command).collect(),
-                extent: vec![extent],
-            };
-            let mut rec = Recorder::new(1);
-            rec.published_written(KeyId(6), Label(1), 0, &object, ID, Some(written));
-            rec.lookup(KeyId(6), Outcome::Hit, Some(Label(1)));
-            check(&rec.finish())
-        };
         let [first, second] = [(AT, 4096), (AT + 4096, 4096)];
-        let extent = AT..AT + 8192;
-        let verdict = judged(&[first, second], extent.clone());
+        let extent = Some(AT..AT + 8192);
+        let verdict = hand_written(&[first, second], extent.clone());
         assert!(verdict.satisfies(&[Obligation::History]), "{verdict:?}");
         let untiled = Some((
             Obligation::History,
             "a publication whose write commands do not tile its record",
         ));
         for empty in [AT, AT + 4096, AT + 8192] {
-            let verdict = judged(&[(empty, 0), first, second], extent.clone());
+            let verdict = hand_written(&[(empty, 0), first, second], extent.clone());
             assert_eq!(verdict.violated(), untiled, "no byte at {empty}");
         }
-        let past = judged(&[(TOP, 4096)], TOP..u64::MAX);
+        let past = hand_written(&[(TOP, 4096)], Some(TOP..u64::MAX));
         assert_eq!(past.violated(), untiled, "past the last address");
+        let beside = hand_written(&[(TOP, 4096), first], [AT..AT + 4096, TOP..u64::MAX]);
+        assert_eq!(beside.violated(), untiled, "past it, beside another");
+    }
+
+    /// Over a record of two ranges, commands can begin and end where it does and carry its length with no overlap, and
+    /// still leave a unit of the first range unwritten for one between the two.
+    #[test]
+    fn commands_with_the_ends_and_the_length_of_two_ranges_and_a_gap_tile_no_record() {
+        const UNIT: u64 = 4096;
+        let range = |from: u64, to: u64| from * UNIT..to * UNIT;
+        let command = |from: u64, to: u64| (from * UNIT, ((to - from) * UNIT) as u32);
+        let extent = [range(2, 8), range(10, 11)];
+        let whole = [command(2, 5), command(5, 8), command(10, 11)];
+        let verdict = hand_written(&whole, extent.clone());
+        assert!(verdict.satisfies(&[Obligation::History]), "{verdict:?}");
+        let gap = [command(2, 5), command(6, 9), command(10, 11)];
+        assert_eq!(
+            hand_written(&gap, extent).violated(),
+            Some((
+                Obligation::History,
+                "a publication whose write commands do not tile its record"
+            ))
+        );
     }
 
     #[test]

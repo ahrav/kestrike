@@ -2726,7 +2726,7 @@ impl Churn {
                     crate::net::fills_written_in(self.dev.volume.bound_tokens(), &self.dev.control)
                         .pop()
                         .expect("the small fill's write evidence");
-                let written = crate::net::with_extent(self.storage, &key, written);
+                let written = super::lenses::with_extent(self.storage, &key, written);
                 rec.published_written(K, A, SMALL.0 as u32, &bytes, identity, Some(written));
                 let lease = super::lookup_tests::lookup(&mut self.reader, &key, 4).unwrap();
                 let read = rec.lookup(K, Outcome::Hit, Some(A));

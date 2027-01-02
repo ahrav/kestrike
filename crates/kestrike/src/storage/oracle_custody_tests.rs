@@ -165,7 +165,7 @@ impl Watch {
         let written = crate::net::fills_written_in(device.volume.bound_tokens(), &device.control)
             .pop()
             .expect("the fill's write evidence");
-        let written = crate::net::with_extent(storage, object, written);
+        let written = super::lenses::with_extent(storage, object, written);
         self.rec.published_written(
             key,
             label,
