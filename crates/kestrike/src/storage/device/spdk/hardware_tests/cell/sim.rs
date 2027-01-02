@@ -1,7 +1,8 @@
 //! Every driver from [`Sim`] attaches to the same medium.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
@@ -86,11 +87,34 @@ pub(crate) type Turn<'a> = Box<
     dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut super::binding::Records) + 'a,
 >;
 
+/// The media that [`Sim::new`] made on one thread. The thread's end frees the bytes of each that still stands: a device
+/// that [`CellRig::contain`] forgot holds its medium for the rest of the process, and a [`Media`] is no value of
+/// another thread, so behind the end of its own nothing reads or writes it.
+#[derive(Default)]
+struct Made(Vec<Weak<RefCell<Vec<u8>>>>);
+
+impl Made {
+    fn medium(bytes: u64) -> Media {
+        thread_local!(static MADE: RefCell<Made> = RefCell::default());
+        let media = media(bytes);
+        MADE.with_borrow_mut(|made| made.0.push(Rc::downgrade(&media)));
+        media
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for media in self.0.iter().filter_map(Weak::upgrade) {
+            drop(media.take());
+        }
+    }
+}
+
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
         let devices = super::owner_tests::Scratch::new();
         Self {
-            media: media(bytes + IO_UNIT as u64),
+            media: Made::medium(bytes + IO_UNIT as u64),
             arena,
             control: None,
             bytes,
