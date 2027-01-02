@@ -393,7 +393,7 @@ fn no_length(size: i64) -> io::Error {
 /// While a watch lives, a read whose place finds no room for the path's spelling is
 /// [`Refusal::unfit`] in the place of its bytes and notes nothing: the request the allocator
 /// refused is the first that a sentence naming the file would make, and a watch's record holds
-/// each read that gave bytes.
+/// each read below its directory that gave bytes.
 fn read_open_with(
     file: File,
     path: &Path,

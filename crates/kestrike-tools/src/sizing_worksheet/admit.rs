@@ -119,7 +119,9 @@ impl<'a> Context<'a> {
 /// table, and the entries of earlier reads stay. A fault's sentence names the input whose member failed,
 /// which for a fault inside an `at` input is that `at` input. The [`Refusal::unfit`] of
 /// [`identity_values`] keeps its empty sentence: `admit` returns it unchanged where the decode of a
-/// measured value's cell key fails a reservation.
+/// measured value's cell key fails a reservation. A fault of a reservation the allocator refused, of
+/// an evidence file's bytes or of the limbs of the exceedance count, names the input where that name
+/// finds room and returns as it came where it finds none, [`Refusal::unfit`] among them.
 pub fn admit(
     name: &Text,
     entry: &Value,

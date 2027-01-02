@@ -530,9 +530,8 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
 
 /// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where a write or the
 /// flush fails. The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing
-/// of the allocator. [`Refusal::line_to`] writes every other line: by one `write_all` where the
-/// line's bytes find room, and in pieces, with no further request of the allocator, where they find
-/// none. A stream that takes every byte takes the same bytes either way.
+/// of the allocator. [`Refusal::line_to`] writes every other line: by one `write_all` where it
+/// formats the line into a buffer, and to the stream in pieces where that buffer is refused.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
     let wrote = if refusal.is_unfit() {
         written(err, "measurement-frame: refused: \n")
