@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
+use super::super::super::cell::tools::hex;
 use super::super::handoff::{Handoff, look};
 use super::super::issue::{close, fence, recorded};
 use super::super::pace::Pace;
@@ -21,7 +23,7 @@ use super::super::reading::{Trial, Word};
 use super::super::record::{Handed, Record};
 use super::super::reserve::Steps;
 use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take};
-use super::super::stamp::{BLOCK, Form, Stamp};
+use super::super::stamp::{BLOCK, Form, Stamp, UNIT};
 use super::fencing::{change_between_two_scans, fenced};
 use super::{MS, PLAN, Rig, Stepped, beside, identity, record_in, remove_made, status};
 use crate::bind::HeldDirectory;
@@ -944,6 +946,19 @@ fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since(
         &closing["scans"]["failure"],
     );
     assert_eq!(taken, (&json!(0), &json!("counted"), &json!(null)));
+    // The closing scan took one row, of no slot, over the region as the device holds it: nobody changed the
+    // region behind the window's last image, so the row's digest is the digest of the device's own bytes.
+    let rows = closing["scans"]["rows"].as_array();
+    let [row] = rows.map_or(&[][..], Vec::as_slice) else {
+        panic!("one closing row of trial 0: {closing}");
+    };
+    let region = rig.pace.devices[0].device(UNIT as usize, 4 * UNIT as usize);
+    let unchanged = hex(&Sha256::digest(&region));
+    assert_eq!(
+        (&row[0], &row[3]),
+        (&json!(null), &json!(unchanged)),
+        "the closing row holds no slot and the digest of the region: {row}"
+    );
     let unsynced = |line: &Value| line.get("unsynced").is_some();
     assert!(!lines.iter().any(unsynced), "{lines:?}");
     let made = vec![
