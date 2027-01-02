@@ -247,7 +247,7 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/hosted.rs",
-   "sha256": "45000316509d57e1d48c2ece715d919165b83b6914d86700a7632b7bc8d428ac"
+   "sha256": "779d2b81fecbfb4a22d4f1355ec9c397baaddbabbd24cd5181fee7f8a949dd31"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs",
@@ -268,10 +268,6 @@
   {
    "path": "crates/kestrike/benches/end_to_end/settings.rs",
    "sha256": "a7c37f4cb284b1d59aab7c4da1347a73f6206e18499c20077eb1568901ad91c4"
-  },
-  {
-   "path": "crates/kestrike/benches/end_to_end/spans.rs",
-   "sha256": "b68b65399e122afaf636ed4cbeb611caf6e3049f1d81404c0ffff41270de4e43"
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
