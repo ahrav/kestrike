@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::super::handle::{Counters, Handle, Recoveries, Shell};
+use super::super::lock::SIMULATED_US;
 use super::super::runtime::{PLANT, Plant, spawn};
 use super::port_counts::{
     Recovery, SIX, clock, over_endpoints, over_mock_port, over_watched_mock_port, seven, six,
@@ -947,5 +948,120 @@ fn a_turn_that_refused_a_get_alone_hands_its_report_the_three_counts_of_puts_and
             (3, Some(1), Some(none), Some(quiet), Some(0))
         ],
         "the turn read behind, the gets refused for no session and the three counts of puts and invalidates"
+    );
+}
+
+/// A report of seven under each of the three counts of refused puts and invalidates, which no turn of a driver gave, written into `shell` beside counters that hold nothing else; returns the sevens. A case writes it to tell a turn that kept the three it found from one that wrote the driver's own.
+fn sevens_written(shell: &Shell) -> (PutRefusals, InvalidateRefusals, u64) {
+    let sevens = (
+        PutRefusals {
+            no_session: 7,
+            request_pressure: 7,
+            unrouted: 7,
+        },
+        InvalidateRefusals {
+            no_session: 7,
+            request_pressure: 7,
+            unrouted: 7,
+            request_numbers_spent: 7,
+        },
+        7,
+    );
+    let written = crate::net::driver::Counters {
+        fetch: FetchReport::default(),
+        refusals: AdmissionRefusals::default(),
+        entries_in_use: 0,
+        late_results: 0,
+        failed_polls: 0,
+        last_failure: None,
+        strangers: 0,
+        received: 0,
+        stale: 0,
+        put_refusals: sevens.0,
+        invalidate_refusals: sevens.1,
+        put_source_waits: sevens.2,
+    };
+    shell.report(written, Some(sevens), None, 0);
+    sevens
+}
+
+/// Runs `run` with the runtime's timer scripted at [`READ_US`] on this thread, and ends the script behind it. Every reading of the runtime's clock then answers that instant, a caller's, a drain's and a turn's alike, so a body that `run` turns on this thread turns at one instant and no pause of the thread brings a request to its deadline ahead of its offer. `run` may move the script on.
+fn at_one_instant<R>(run: impl FnOnce() -> R) -> R {
+    SIMULATED_US.set(Some(READ_US));
+    let ran = run();
+    SIMULATED_US.set(None);
+    ran
+}
+
+/// A TURN UNDER A FALSE WORD LEAVES THE THREE AS THEY STOOD, IN ITS REPORT AND IN THE DRIVER, over the mock port with no owner, at one scripted instant. A put is submitted behind the first turn. The second turn offers it to an engine with no session and counts it under a true word: the snapshot behind that turn and the driver's own whole snapshot, [`Driver::counters`](crate::net::driver::Driver::counters), each hold the put once for no session. The case then writes a report of its own that holds seven under each of the three. The third turn counts nothing and reads a false word: it hands its report the driver's common counters and none of the three, so the snapshot behind it holds the sevens, as they stood in the report. The driver's whole snapshot behind that turn holds what the driver counted: the put once, no invalidate and no wait.
+///
+/// The case rejects a `Driver::counters` that is the common read alone, whose three read zero behind each turn, and a polling turn that hands its report the three under a false word, whose snapshot behind the third turn holds the driver's counts in the sevens' place.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_turn_under_a_false_word_leaves_the_three_counts_in_its_report_and_in_the_driver_s_snapshot() {
+    let shell: OnceCell<Arc<Shell>> = OnceCell::new();
+    let mut sevens = None;
+    let mut read = Vec::new();
+    at_one_instant(|| {
+        over_endpoints(
+            false,
+            SIX,
+            |_| {},
+            mock::watch(),
+            |_, built| {
+                let _ = shell.set(Arc::clone(built));
+            },
+            |_| {},
+            |_, handle, turn| {
+                let shell = shell.get().expect("the fixture handed the shell");
+                if turn == 1 {
+                    let mut lent = handle.lend().expect("an entry is free");
+                    assert!(lent.write(&[0xB7; 300]), "the object fits the caps");
+                    let deadline_us = handle.now_us() + 60_000_000;
+                    let submitted = lent.put(KEY, 1, 5, 295, 60_000, 0, deadline_us);
+                    // The ticket is let go: the case reads no terminal.
+                    let _ = submitted.expect("the table takes the put");
+                    return true;
+                }
+                let counters = handle.counters();
+                let driver = shell.driver_counters();
+                let driver = driver.expect("a turn of the serving loop finished");
+                read.push((
+                    turn,
+                    (
+                        counters.put_refusals,
+                        counters.invalidate_refusals,
+                        counters.put_source_waits,
+                    ),
+                    (
+                        driver.put_refusals,
+                        driver.invalidate_refusals,
+                        driver.put_source_waits,
+                    ),
+                ));
+                if turn == 2 {
+                    sevens = Some(sevens_written(shell));
+                }
+                turn < 3
+            },
+        )
+    });
+    let sevens = sevens.expect("the step behind the second turn ran");
+    let (quiet, none) = (InvalidateRefusals::default(), PutRefusals::default());
+    let once = PutRefusals {
+        no_session: 1,
+        ..none
+    };
+    let counted = (once, quiet, 0);
+    assert_eq!(
+        read,
+        [
+            (2, (Some(once), Some(quiet), Some(0)), counted),
+            (3, (Some(sevens.0), Some(sevens.1), Some(sevens.2)), counted)
+        ],
+        "the turn read behind, the three counts in the hosted snapshot and the three in the driver's whole snapshot"
     );
 }

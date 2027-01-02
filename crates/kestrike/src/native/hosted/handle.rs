@@ -87,6 +87,9 @@ struct Turns {
     /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
     #[cfg(test)]
     peer: Option<driver::PeerRow>,
+    /// The driver's own whole snapshot, [`Driver::counters`](driver::Driver::counters), as the last finished turn of the serving loop left it.
+    #[cfg(test)]
+    driver_counters: Option<driver::Counters>,
     /// The reports the table refused over every finished turn: zero for a polling side that answers each start once under the start's key, the admission ahead of the terminal and the retirement behind it.
     refused_reports: u64,
     /// The finished turns, one for each report: written in the report's own section and by nothing else, so neither a stop nor a session's loss or return sets it back.
@@ -183,9 +186,9 @@ impl Shell {
         }
     }
 
-    /// Records a polling turn's report: the driver's counters as the turn left them, of which it takes every member but the three of [`TurnedDown`]; `turned_down`, those three where the driver's word of its refusals read true behind the turn, which a get that an engine refused sets as well, and `None` where it read false; `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    /// Records a polling turn's report: the driver's common counters as the turn left them, [`Driver::common`](driver::Driver::common), of which it takes every member but the three of [`TurnedDown`], which that read holds as zero; `turned_down`, those three where the driver's word of its refusals read true behind the turn, which a get that an engine refused sets as well, and `None` where it read false; `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     ///
-    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. The three counts of `turned_down` stand by the same rule: given, they replace the three the report holds, under the same take of the lock; a report with none keeps the three it holds, which the driver's word says are the turn's, and a first report with none holds each as zero, which a driver that has counted nothing holds. So each read finds what one finished turn left. The same take of the lock adds the turn to the count, so a snapshot holds the counters and the count of one report. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. The three counts of `turned_down` stand by the same rule: given, they replace the three the report holds, under the same take of the lock; a report with none keeps the three it holds, which the driver's word says are the turn's, and a first report with none holds each as zero, which a driver that has counted nothing holds. ONE DRIVER REPORTS INTO A SHELL: a start makes its shell and its body builds the one driver that reports into it, so the three that a report keeps are that driver's; a second driver's report under a false word would keep the first one's. So each read finds what one finished turn left. The same take of the lock adds the turn to the count, so a snapshot holds the counters and the count of one report. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
     ///
     /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. With the rows' trait object among its parameters the compiler left this function out of line at the turn's call, so the attribute forces it.
     #[inline(always)]
@@ -361,6 +364,20 @@ impl Shell {
     pub(crate) fn peer(&self) -> Option<driver::PeerRow> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.peer
+    }
+
+    /// Notes the driver's own whole snapshot as a polling turn left it.
+    #[cfg(test)]
+    pub(crate) fn counted(&self, counters: driver::Counters) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.driver_counters = Some(counters);
+    }
+
+    /// The driver's own whole snapshot as the last finished turn of the serving loop left it, or `None` while no turn of that loop has finished. The report takes none of its members from it: a case holds the two against each other.
+    #[cfg(test)]
+    pub(crate) fn driver_counters(&self) -> Option<driver::Counters> {
+        let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.driver_counters
     }
 
     /// Notes what the polling side's body left behind its return.

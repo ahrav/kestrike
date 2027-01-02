@@ -1045,8 +1045,19 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.router.peer(endpoint).record
     }
 
-    /// An owned snapshot of the counters: the engines' fetch counters summed over every endpoint's client, the driver's counts of the gets, the puts and the invalidates an engine refused at admission and of the puts' waits for a source slot, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
+    /// An owned snapshot of the counters: the engines' fetch counters summed over every endpoint's client, the driver's counts of the gets, the puts and the invalidates an engine refused at admission and of the puts' waits for a source slot, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns. It is [`common`](Self::common) with the three members that [`turned_down`](Self::turned_down) gives.
     pub fn counters(&self) -> Counters {
+        let (put_refusals, invalidate_refusals, put_source_waits) = self.turned_down();
+        Counters {
+            put_refusals,
+            invalidate_refusals,
+            put_source_waits,
+            ..self.common()
+        }
+    }
+
+    /// THE COMMON COUNTS ARE READ IN ONE PLACE: every member of [`counters`](Self::counters) but `put_refusals`, `invalidate_refusals` and `put_source_waits`, read from the driver's own members, its clients and its hub, with nothing of the place that holds those three. The three read zero here, whatever the driver has counted: the value is no snapshot of them. [`counters`](Self::counters) is this read with the three from their place, so the list of the common members stands here and nowhere else. A caller that keeps a copy of the three, as the hosted runtime's polling turn does, takes its turn's counters here, and reads the three through [`turned_down`](Self::turned_down) only behind a true [`refusals_changed`](Self::refusals_changed).
+    pub fn common(&self) -> Counters {
         let clients = self.clients.iter();
         Counters {
             fetch: (clients.map(Client::fetch_report))
@@ -1060,9 +1071,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             strangers: self.hub.borrow().strangers(),
             received: self.hub.borrow().received(),
             stale: self.clients.iter().map(Client::stale).sum(),
-            put_refusals: self.turned_down.puts,
-            invalidate_refusals: self.turned_down.invalidates,
-            put_source_waits: self.turned_down.source_waits,
+            put_refusals: PutRefusals::default(),
+            invalidate_refusals: InvalidateRefusals::default(),
+            put_source_waits: 0,
         }
     }
 
@@ -1081,7 +1092,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         std::mem::take(&mut self.turned_down.changed)
     }
 
-    /// The three members of [`counters`](Self::counters) that a put or an invalidate an engine turned down moves: `put_refusals`, `invalidate_refusals` and `put_source_waits`, in that order. A caller that holds a copy of them reads them here behind a true [`refusals_changed`](Self::refusals_changed), and reads nothing of them behind a false one.
+    /// The three members of [`counters`](Self::counters) that a put or an invalidate an engine turned down moves: `put_refusals`, `invalidate_refusals` and `put_source_waits`, in that order, read from their place. It is the one read of the three: [`counters`](Self::counters) takes them here. A caller that holds a copy of them reads them here behind a true [`refusals_changed`](Self::refusals_changed), and reads nothing of them behind a false one.
     pub fn turned_down(&self) -> (PutRefusals, InvalidateRefusals, u64) {
         let counted = &self.turned_down;
         (counted.puts, counted.invalidates, counted.source_waits)
