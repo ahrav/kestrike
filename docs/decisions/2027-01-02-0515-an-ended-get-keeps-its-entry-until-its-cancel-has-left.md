@@ -6,6 +6,10 @@ as above the get's caps, queues a CANCEL (`FetchCore::finish` in
 `crates/kestrike/src/net/fetch.rs`), and the engine retires it only
 where no CANCEL is due (`FetchCore::close`). The completion table counts
 the get's entry in use until the polling thread reports that retirement.
+An ended put is held by the same rule of the table for another cause:
+the engine retires its upload only once its outcome is known and the
+device has returned every source slot of the put that it still read
+(`UploadCore::close` in `crates/kestrike/src/net/upload.rs`).
 No product line changes with this entry.
 
 What changes is what the texts say. The field `entries_in_use` and the
@@ -31,7 +35,12 @@ now state:
 Two sentences of the guides were false for such an entry: each said that
 an entry which stays in use behind a service's own drain is held by a
 ticket, a loan or a completion that the service let go. Each stays whole
-and reads NOT KEPT beside it, with the case that shows it.
+and reads NOT KEPT beside it for both states: for the get with the case
+that shows it, and for the put with the request driver's case
+`net::driver_tests::a_put_reuses_no_source_slot_ahead_of_its_late_return_and_retires_at_the_release`
+and the one step that stands by reading, from the driver's entry to the
+table's. No timer of the runtime bounds the device's return of a source
+slot.
 
 The case
 `native::hosted::runtime_tests::held_entries::a_get_its_wait_a_cancel_or_its_deadline_ended_keeps_its_entry_until_the_transport_takes_its_cancel`
