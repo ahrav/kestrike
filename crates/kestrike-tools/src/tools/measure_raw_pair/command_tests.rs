@@ -2154,10 +2154,8 @@ mod on_files {
     /// part, as [`paged`] writes them, is turned down at that row with the same sentence, with no purpose
     /// stated, standard output unwritten and no record made. [`paged`] lays fifteen lines ahead of that row,
     /// the three lines of each reading of the parts `open` and `read-1` and of the open reading of the part
-    /// `read`, so the row is line 3,275 of that file. That file differs from the fixture pair's volume in
-    /// the order of the part's rows alone.
-    /// The fixture pair, whose volume starts the rows of that part in batches of four, gives the seven lines
-    /// and the record. The usage states the rule.
+    /// `read`, so the row is line 3,275 of that file. The fixture pair, whose volume starts the rows of that
+    /// part in batches of four, gives the seven lines and the record. The usage states the rule.
     #[test]
     fn lines_ends_at_a_volume_s_rate_part_whose_rows_run_one_behind_another() {
         let (scratch, paths) = planted("raw-pair-batch");
