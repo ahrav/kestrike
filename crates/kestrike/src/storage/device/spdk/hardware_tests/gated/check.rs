@@ -162,12 +162,7 @@ impl Witness {
     ///
     /// The refusal of `base`, of the listing of the starts, of [`takeover::judges`] and of [`crashless`].
     fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
-        let judged = base.and_then(|base| {
-            let start = last_start(&base.state);
-            let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
-            takeover::judges(&base, start, None)?;
-            crashless(&base.state)
-        });
+        let judged = base.and_then(|base| unarmed_cycle(&base).map(drop));
         judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
     }
 
@@ -203,6 +198,67 @@ impl Witness {
         let noted = self.noted.borrow().clone().and_then(Result::ok);
         held.launch.is_some() && kept.is_some() && noted == kept
     }
+}
+
+/// `unarmed_cycle` holds the cycle in the directory of `base` to no form of a takeover, up to its last start
+/// ([`takeover::judges`]), and to no record of a crash exercise ([`crashless`]), and returns that last start.
+/// The check's witness reads the cycle it judges by it ([`Witness::unarmed`]), and so does a line of a hold
+/// ahead of the cycle's cut ([`super::point::credited`]): the line stands over no cycle that this check
+/// would refuse.
+///
+/// # Errors
+///
+/// The refusal of the listing of the starts, of [`takeover::judges`] and of [`crashless`].
+pub(super) fn unarmed_cycle(base: &Base) -> Result<u64, String> {
+    let start = last_start(&base.state);
+    let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
+    takeover::judges(base, start, None)?;
+    crashless(&base.state)?;
+    Ok(start)
+}
+
+/// `replayed` replays the writes record of `dir` for the start `by` as the check admits it under `instant`,
+/// the state its words name: the record replays under `cap` ([`reading::record`]), its header states
+/// `instant`, no point armed it, and its writer left its start record and its tenure record as the cycle's
+/// next start demands them ([`written`]). The check judges a report by that replay alone ([`read`]), and a
+/// line of a hold stands ahead of the cycle's cut only over a record that it admits
+/// ([`super::point::credited`]).
+///
+/// # Errors
+///
+/// As [`reading::record`] and [`written`]; and the reason for a record of another state than `instant` and
+/// for one that a point armed.
+pub(super) fn replayed(
+    dir: &Path,
+    by: &Start,
+    instant: Instant,
+    cap: u64,
+) -> Result<reading::Replay, String> {
+    let replay = reading::record(dir, by, cap)?;
+    let stated = replay.header.instant;
+    if stated != instant {
+        return Err(format!(
+            "{} states the state {}, and the words name {}",
+            super::hold::WRITES,
+            stated.name(),
+            instant.name()
+        ));
+    }
+    if replay.pointed {
+        return Err(format!(
+            "{} was armed by a point, which the crash's check judges",
+            super::hold::WRITES
+        ));
+    }
+    let base = Base {
+        run: by.run.clone(),
+        cycle: by.cycle,
+        ..super::authority::based(dir.to_path_buf())
+    };
+    // The refusal of the writer's records ends with the text of the words: its first line states the rule.
+    let writer = Armed::Later(instant, replay.header.ordinal);
+    written(writer, &base).map_err(|why| why.lines().next().unwrap_or_default().to_owned())?;
+    Ok(replay)
 }
 
 /// `check_by` runs the cell's check `cell` with a buffer as its writer and prints the gated result to `out`.
@@ -455,22 +511,13 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let Ok(Some(report)) = reading::standing(&dir) else {
         return Read::Missing;
     };
-    let base = Base {
-        run: by.run.clone(),
-        cycle: by.cycle,
-        ..super::authority::based(dir.clone())
-    };
     // The digest the report must state is the one the hold read ahead of the cell's check, which the tie has
     // just found standing still.
     let launch = &held.launch;
     // The reading that made the report held each line of the record to the bytes of its exercise; the check
     // holds the report to the record by its digest, and so takes the record's lines as that reading did.
-    let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
-        let writer = Armed::Later(instant, replay.header.ordinal);
-        replay.header.instant == instant
-            && !replay.pointed
-            && written(writer, &base).is_ok()
-            && report.writes.as_ref() == Some(&replay.sha256)
+    let replayed = replayed(&dir, by, instant, u64::MAX).ok().filter(|replay| {
+        report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
             && report.started == *launch
     });
