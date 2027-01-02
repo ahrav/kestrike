@@ -1184,6 +1184,14 @@ impl Pool {
         }
     }
 
+    /// Whether [`extent_payload`](Self::extent_payload) of a held object's last extent `locator` under the slot's
+    /// stored record tail returns a length, for a reader that must not panic under the gate.
+    #[cfg(test)]
+    pub(super) fn names_payload(&self, locator: ExtentLocator, last_tail: u16) -> bool {
+        let units = locator.len_units();
+        units > 0 && self.record_payload(units, last_tail).is_some()
+    }
+
     #[inline(always)]
     pub(super) fn tail_work(&self) -> usize {
         match self.image.tables.shares_tails() {

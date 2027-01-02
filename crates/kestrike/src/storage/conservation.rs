@@ -105,8 +105,9 @@ pub(crate) enum Fault {
     },
     /// The raw ledger's free term differs from the free units' bytes.
     RawFree,
-    /// The raw ledger's reserved, resident or retired term differs from the payload bytes of the filling, the
-    /// resident or the retired slots, or its waste term from every other byte of the units outside the free runs.
+    /// The raw ledger's reserved, resident or retired term differs from the bytes charged to the filling, the
+    /// resident or the retired slots, or its waste term from every other byte of the units outside the free runs, or
+    /// a held slot's length names no payload to charge.
     RawHeld,
     DuplicateBinding {
         slot: u32,
@@ -141,9 +142,9 @@ pub(crate) struct Holdings {
     pub(super) free_runs: Vec<(u64, u64)>,
     pub(super) slots: SlotPartition,
     pub(super) raw: RawPartition,
-    /// The payload bytes of the `Filling`, the `Resident` and the `Retired`
-    /// slots.
-    pub(super) payload: [usize; 3],
+    /// The bytes charged to the `Filling`, the `Resident` and the `Retired`
+    /// slots, or `None` once a held slot's length named no payload.
+    pub(super) charged: Option<[usize; 3]>,
     pub(super) kept_units: u64,
     /// Each counted tail unit's holds less the slots that name it.
     pub(super) tail_holds: BTreeMap<u64, i64>,
@@ -162,7 +163,7 @@ impl Default for Holdings {
             free_runs: Vec::new(),
             slots: SlotPartition::default(),
             raw: RawPartition::default(),
-            payload: [0; 3],
+            charged: Some([0; 3]),
             kept_units: 0,
             tail_holds: BTreeMap::new(),
             bound: Vec::new(),
@@ -250,7 +251,7 @@ impl<P: Platform> Storage<P> {
         out.free_slots.clear();
         out.free_runs.clear();
         out.tail_holds.clear();
-        out.payload = [0; 3];
+        out.charged = Some([0; 3]);
         let Some(pool) = self.live_pool() else {
             out.unreadable = Some(NOT_LIVE);
             return;
@@ -312,15 +313,10 @@ impl<P: Platform> Storage<P> {
 }
 
 /// Copies every slot's word into `out`, and the extents of each held slot,
-/// in slot order, and adds the slot's payload bytes to its state's sum,
+/// in slot order, and adds the slot's charged bytes to its state's sum,
 /// stopping at the first locator or sequence block it cannot read and
-/// returning why. Of a slot whose word is malformed it copies the word
-/// alone.
-///
-/// # Panics
-///
-/// If a held record's length names no payload, as [`Pool::held_charge`]
-/// does.
+/// returning why. A length that names no payload leaves no sums and stops
+/// nothing. Of a slot whose word is malformed it copies the word alone.
 fn copy_slots(
     pool: &Pool,
     tables: &mut Tables<'_>,
@@ -338,8 +334,12 @@ fn copy_slots(
             SlotState::Resident => 1,
             SlotState::Retired => 2,
         };
-        match Held::decode(record.locator()).ok_or(LOCATOR)? {
-            Held::Direct(locator) => out.extents.push(extent(locator, slot)),
+        // The extent that the slot's record tail ends, which a sequence held in part lacks.
+        let last = match Held::decode(record.locator()).ok_or(LOCATOR)? {
+            Held::Direct(locator) => {
+                out.extents.push(extent(locator, slot));
+                Some(locator)
+            }
             Held::Sequence { block, count } => {
                 let owner = AllocationId::new(SlotIndex(slot), word::incarnation(held));
                 let arena = tables.blocks();
@@ -349,9 +349,17 @@ fn copy_slots(
                         .iter()
                         .map(|&bits| extent(ExtentLocator::from_bits(bits), slot)),
                 );
+                let last = prefix.get(count as usize - 1);
+                last.map(|&bits| ExtentLocator::from_bits(bits))
             }
-        }
-        out.payload[phase] += pool.held_charge(tables, slot).0;
+        };
+        // `held_charge` panics for a length that names no payload, which under this hold would poison the gate.
+        let named = last.is_none_or(|last| pool.names_payload(last, tables.tail(slot)));
+        let charge = named.then(|| pool.held_charge(tables, slot).0);
+        out.charged = out.charged.zip(charge).map(|(mut sums, bytes)| {
+            sums[phase] += bytes;
+            sums
+        });
     }
     Ok(())
 }
@@ -461,7 +469,7 @@ impl Holdings {
             metadata: _,
         } = self.raw;
         let held = (self.payload_units - free_units) * IO_UNIT as u64;
-        if [reserved, resident, retired] != self.payload
+        if self.charged != Some([reserved, resident, retired])
             || (reserved + resident + retired + waste) as u64 != held
         {
             return Err(Fault::RawHeld);

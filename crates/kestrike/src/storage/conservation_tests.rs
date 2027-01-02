@@ -77,7 +77,7 @@ fn clean() -> (Holdings, Vec<Binding>) {
     holdings.raw.free = 9 * super::IO_UNIT;
     // Slot 2 fills 9000 bytes, slots 0 and 5 hold 5000 and 700, and slot 1
     // retired 100; the seven held units' other bytes are waste.
-    holdings.payload = [9000, 5700, 100];
+    holdings.charged = Some([9000, 5700, 100]);
     holdings.raw.reserved = 9000;
     holdings.raw.resident = 5700;
     holdings.raw.retired = 100;
@@ -499,6 +499,44 @@ fn payload_bytes_in_the_wrong_ledger_phase_fail_a_live_storage() {
         Err(Fault::RawHeld),
         "retired bytes stand in the ledger and no slot is retired"
     );
+}
+
+/// A held slot whose recorded length names no payload fails by name, for a direct object and for a sequence, and
+/// leaves the pool gate usable: the restored slot passes behind each. A length of no unit leaves the slot's units
+/// unexplained, which the free runs report ahead of every sum. A record tail that no payload length gives leaves
+/// the units right and no sum of the slot's phase.
+#[test]
+fn a_held_length_that_names_no_payload_fails_by_name_and_leaves_the_gate_usable() {
+    let judge_each = |storage: &Storage<TestPlatform>| {
+        assert_eq!(rule(storage), Ok(()));
+        let slot = bound_slot(storage);
+        let record = &storage.live_pool().unwrap().records()[slot];
+        let named = record.locator();
+        record.set_locator(ExtentLocator::new(named.start_unit(), 0).unwrap());
+        assert_eq!(rule(storage), Err(Fault::FreeRuns), "no unit");
+        record.set_locator(named);
+        assert_eq!(rule(storage), Ok(()), "the units restored");
+        // A record of no payload byte is 112 bytes long and one of a single byte 117.
+        let end = |tail| {
+            edit_tables(storage, |tables| {
+                std::mem::replace(&mut tables.tails[slot], tail)
+            })
+        };
+        let tail = end(114);
+        assert_eq!(rule(storage), Err(Fault::RawHeld), "no payload");
+        end(tail);
+        assert_eq!(rule(storage), Ok(()), "the tail restored");
+    };
+    let direct = storage(8);
+    let buffers = arena(8);
+    let mut device = Device::new(&direct, &buffers);
+    publish(&direct, &mut device, &key(1), 0, &[1; 3000]);
+    judge_each(&direct);
+    let sequence = sequence_storage();
+    let buffers = arena(8);
+    let mut device = Device::new(&sequence, &buffers);
+    publish_sequence(&sequence, &mut device, &key(1), 3, 0, None);
+    judge_each(&sequence);
 }
 
 /// The reserved bits, and a state encoding past `Quarantined`, in the bound
