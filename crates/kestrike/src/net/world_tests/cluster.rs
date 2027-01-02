@@ -3947,7 +3947,11 @@ impl Cluster<'_> {
                     self.refuse_ended();
                     return REFUSED;
                 };
-                let outcome = self.upload(owner, key, self.shape.sizes[0], true, now);
+                // The probe's upload records the owner its operations are
+                // sent to, as a generated upload does: the probed owner
+                // under the contract's key function.
+                let sent = self.destination(key);
+                let outcome = self.upload(sent, key, self.shape.sizes[0], true, now);
                 (ActionKind::PutInvoke, outcome, Probe::Uploading(version))
             }
             Probe::Decided(version) => {

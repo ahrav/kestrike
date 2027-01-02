@@ -444,65 +444,58 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// upload was sent to against the contract's owner stands first where a
 /// publication is collected and where a complete read is judged, and the
 /// endpoint a terminal names against that owner second, and the checker
-/// keeps which of them raised a run's first failure. At a wrong-owner
-/// control's first violating root the endpoint's comparison raises it, at
-/// the collection of a publication: the upload of a healthy phase's probe
-/// records the probed owner, which is the contract's, and the drivers
-/// send it to the next owner. Among the control's later roots the case
-/// takes the first whose violation the recorded owner raises, which is a
-/// generated upload's publication, collected ahead of the first probe; a
-/// checker that held a publication to its terminal's endpoint alone would
-/// find no such root. The case holds nothing of the turn at which a
-/// violation fell. Other cases hold the second comparison apart: a
+/// keeps which of them raised a run's first failure. For a wrong-owner
+/// control it is the recorded owner, at its first violating root and at
+/// each later root whose run ends in a violation: every upload of key 0,
+/// a generated one and a healthy phase's probe's alike, records the owner
+/// the drivers send it to, which the contract does not name. A checker
+/// that held a publication to its terminal's endpoint alone, or a probe
+/// whose upload recorded the probed owner, would raise the violation on
+/// the endpoint. The case holds nothing of the turn at which a violation
+/// fell. Other cases hold the second comparison apart: a
 /// publication and an acknowledged invalidate fail the rule by the
 /// endpoint their terminal names, and
 /// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
 /// holds the rule for a read whose upload names the contract's owner.
 #[test]
 fn wrong_owner_and_stale_read_controls_fail_their_checks() {
-    use super::{Comparison, Judgment};
     const ROUTING: &str = "a key was served from an owner its routing contract does not name";
-    for (name, rule, roots, routing) in [
-        ("cluster-wrong-owner", ROUTING, 1..=8, true),
-        ("cluster-swarm-wrong-owner", ROUTING, 1..=24, true),
+    let recorded = Some(super::Comparison::Recorded);
+    for (name, rule, roots, compared) in [
+        ("cluster-wrong-owner", ROUTING, 1..=8, recorded),
+        ("cluster-swarm-wrong-owner", ROUTING, 1..=24, recorded),
         (
             "cluster-stale-read",
             "a GET returned a version older than one collected or removed before it",
             1..=8,
-            false,
+            None,
         ),
     ] {
         // The violation each root's run ends in, in the roots' order, with
-        // the comparison of the routing rule that raised it and its
-        // judgment.
+        // the comparison of the routing rule that raised it.
         let mut violations = roots.into_iter().filter_map(|root| {
             let shape = super::shape_at(name, root).expect("a cluster control");
             assert_ne!(shape.plant, Plant::None);
             let ran = run_root(shape, root);
+            let raised = ran.raised.map(|(comparison, _)| comparison);
             ran.failure
                 .filter(|failure| matches!(failure, super::Failure::Violation(..)))
-                .map(|failure| (failure, ran.raised))
+                .map(|failure| (failure, raised))
         });
-        let violation =
-            || super::Failure::Violation(crate::oracle::Obligation::History, cataloged(rule));
-        let on_the_endpoint = Some((Comparison::Endpoint, Judgment::Publication));
+        let violation = || {
+            let rule = cataloged(rule);
+            let history = crate::oracle::Obligation::History;
+            (super::Failure::Violation(history, rule), compared)
+        };
         assert_eq!(
             violations.next(),
-            Some((violation(), on_the_endpoint.filter(|_| routing))),
-            "{name}: the first violation among its roots"
+            Some(violation()),
+            "{name}: the first violation among its roots, and the comparison of the routing rule that raised it"
         );
-        if routing {
-            let recorded = |(_, raised): &(_, Option<(Comparison, Judgment)>)| {
-                matches!(raised, Some((Comparison::Recorded, _)))
-            };
-            assert_eq!(
-                violations.find(recorded),
-                Some((
-                    violation(),
-                    Some((Comparison::Recorded, Judgment::Publication))
-                )),
-                "{name}: the first later root whose violation the upload's recorded owner raises"
-            );
+        if compared.is_some() {
+            for later in violations {
+                assert_eq!(later, violation(), "{name}: a later root's violation");
+            }
         }
     }
 }
@@ -4960,6 +4953,11 @@ fn a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint()
                 ),
                 "the read owner 1 served is judged by its deciding endpoint"
             );
+            assert_eq!(
+                checker.raised.get(),
+                Some((super::Comparison::Endpoint, super::Judgment::Read)),
+                "the endpoint's comparison raised it, behind a recorded owner that is the contract's"
+            );
             judged = true;
         },
     );
@@ -5332,7 +5330,11 @@ fn an_invalidate_the_next_owner_acknowledged_fails_the_routing_rule_at_its_ackno
 /// the terminal handed out is `Published` under endpoint 1, and the
 /// publication raises no floor, earns no count and leaves the upload
 /// unread as published. A checker that judged the publication under the
-/// partition that tracks it would count it and raise the floor to 3.
+/// partition that tracks it would count it and raise the floor to 3. The
+/// upload records the contract's owner, so the rule's first comparison
+/// passes and the endpoint's raises the failure, by its name. No
+/// generated run of a wrong-owner control holds that history: there every
+/// upload of key 0 records the owner the drivers send it to.
 #[test]
 fn a_publication_the_next_owner_decided_fails_the_routing_rule_at_its_collection() {
     use crate::net::driver::Outcome as Ended;
@@ -5382,10 +5384,61 @@ fn a_publication_the_next_owner_decided_fails_the_routing_rule_at_its_collection
                 (off_its_route(), 0, floor, false),
                 "the publication owner 1 decided is judged by its deciding endpoint"
             );
+            assert_eq!(
+                checker.raised.get(),
+                Some((super::Comparison::Endpoint, super::Judgment::Publication)),
+                "the endpoint's comparison raised it, behind a recorded owner that is the contract's"
+            );
             judged = true;
         },
     );
     assert!(judged);
+}
+
+/// A collected publication is held to the contract's owner by two
+/// comparisons in one order: the owner its upload records first, the
+/// endpoint its terminal names second. The contract gives key 0 to owner
+/// 0. A publication whose upload records owner 0 under a terminal that
+/// names endpoint 1 fails the routing rule by the endpoint's comparison,
+/// by its name, and its twin that holds both fails nothing. One whose
+/// upload records owner 1 fails it by the recorded owner's, under
+/// endpoint 0 and under endpoint 1 alike. The first row is the history in
+/// which the recorded owner is right and the endpoint is wrong. No
+/// generated run of a wrong-owner control holds it, since every upload
+/// there records the owner the drivers send it to, so a checker that lost
+/// the second comparison would still fail both controls on the first:
+/// this row and the collections of the cases beside it are what refuse
+/// such a checker.
+#[test]
+fn a_publication_is_held_to_its_recorded_owner_and_then_to_its_terminals_endpoint() {
+    use super::{Comparison, Judgment};
+    // The owner the upload records, the endpoint its terminal names, and
+    // the comparison that refuses the publication.
+    for (recorded, endpoint, refused) in [
+        (0, 1, Some(Comparison::Endpoint)),
+        (0, 0, None),
+        (1, 0, Some(Comparison::Recorded)),
+        (1, 1, Some(Comparison::Recorded)),
+    ] {
+        let checker = {
+            let mut checker = fresh();
+            checker.invoked(0, recorded, 2000);
+            checker
+        };
+        let routed = checker.published_on_route(0, 0, Some(endpoint));
+        assert_eq!(
+            (routed, checker.first.get(), checker.raised.get()),
+            match refused {
+                Some(comparison) => (
+                    false,
+                    off_its_route(),
+                    Some((comparison, Judgment::Publication))
+                ),
+                None => (true, None, None),
+            },
+            "an upload that records owner {recorded}, published under endpoint {endpoint}"
+        );
+    }
 }
 
 /// A publication and an acknowledgment count only under a terminal that
