@@ -160,7 +160,8 @@ pub use ingest::{Artifact, Reading, ingest};
 pub use intake::{Lookups, intake_judgment};
 pub use items::{Item, Items, Kind};
 pub use lane::{
-    Arch, LaneRoot, ScopeViews, WITNESS_SCOPES, attributes_hold, cfg_holds, no_scope, unweighed,
+    Arch, LaneRoot, ScopeViews, WITNESS_BYTES, WITNESS_SCOPES, attributes_hold, cfg_holds,
+    no_scope, unweighed,
 };
 #[cfg(target_os = "linux")]
 pub use lane_evidence::lane_evidence;

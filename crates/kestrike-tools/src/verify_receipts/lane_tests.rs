@@ -2883,3 +2883,75 @@ fn a_strong_entry_an_inherited_key_and_an_underscore_table_are_read_as_cargo_rea
         );
     }
 }
+
+/// The witness search holds the bytes of the module paths it enqueues and of the code of
+/// the scope views it keeps to a budget, [`WITNESS_BYTES`] for a listing. Nine module
+/// files of seven and a half mebibytes each, none with a test, pass that budget: the
+/// search reads eight of them within it and ends with the search's fault at the ninth,
+/// where a count of scopes alone reads all nine and answers that no witness stands.
+///
+/// [`WITNESS_BYTES`]: super::lane::WITNESS_BYTES
+#[test]
+fn the_witness_search_holds_its_paths_and_views_to_a_byte_budget() {
+    let scratch = Scratch::new("lane-witness-bytes");
+    std::fs::create_dir(scratch.0.join("heavy")).unwrap();
+    let padding = "/".repeat(15 << 19);
+    let file = format!("fn helper() {{}}\n{padding}\n");
+    let names: Vec<String> = (0..9).map(|at| format!("heavy/m{at}.rs")).collect();
+    let files: Vec<(&str, &[u8])> = names
+        .iter()
+        .map(|name| (name.as_str(), file.as_bytes()))
+        .collect();
+    written(&scratch, &files);
+    let declared: String = (0..9).map(|at| format!("    mod m{at};\n")).collect();
+    let text = format!("mod heavy {{\n{declared}}}\n");
+    let source = scratch.0.join("lib.rs");
+    let root = LaneRoot::new(&text, &scratch.0, &source);
+    let found = root.lane_witness("heavy", Arch::X86_64);
+    let over = format!(
+        "the search below the module heavy holds more than {} bytes of module paths and scope \
+         views",
+        64 << 20
+    );
+    assert_eq!(
+        found.as_ref().map_err(told),
+        Err(("Crash", over.as_str())),
+        "nine files of {} bytes",
+        file.len()
+    );
+
+    // A search whose paths and views fit its budget to the byte gives its witness, and one
+    // byte less is the search's fault: the module's path and view, the paths of its two
+    // modules, and the views of both, the second of which holds the test.
+    let arch = Arch::X86_64;
+    let small =
+        "mod m {\n    mod one {}\n    mod two {\n        #[test]\n        fn last() {}\n    }\n}\n";
+    let root = LaneRoot::new(small, &scratch.0, &source);
+    let view = |names: &[&str]| root.scope_views(names, arch).unwrap().unwrap().code().len();
+    let paths = "m".len() + "m::one".len() + "m::two".len();
+    let charged = paths + view(&["m"]) + view(&["m", "one"]) + view(&["m", "two"]);
+    let found = root.witness_bounded("m", arch, 8, charged);
+    assert_eq!(found, Ok(Some("m::two::last".to_owned())));
+    let fault = root.witness_bounded("m", arch, 8, charged - 1).unwrap_err();
+    let over = format!(
+        "the search below the module m holds more than {} bytes of module paths and scope views",
+        charged - 1
+    );
+    assert_eq!(told(&fault), ("Crash", over.as_str()));
+
+    // A witness that stands in a scope inside the budget is given, though the module
+    // beside it is never read: the budget holds the first scope and the one path it adds.
+    let first = "mod w {\n    #[test]\n    fn first() {}\n    mod rest {\n        fn helper() {}\n    }\n}\n";
+    let root = LaneRoot::new(first, &scratch.0, &source);
+    let view = root
+        .scope_views(&["w"], arch)
+        .unwrap()
+        .unwrap()
+        .code()
+        .len();
+    let inside = "w".len() + view + "w::rest".len();
+    let found = root.witness_bounded("w", arch, 8, inside);
+    assert_eq!(found, Ok(Some("w::first".to_owned())));
+    // The root and the module are read, and the module beside the test is not.
+    assert_eq!(root.lookups(), 2);
+}

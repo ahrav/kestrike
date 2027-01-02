@@ -507,6 +507,11 @@ impl ScopeViews {
 /// more paths than that.
 pub const WITNESS_SCOPES: usize = 1 << 16;
 
+/// [`LaneRoot::lane_witness`] holds at most `WITNESS_BYTES` bytes in one search: the bytes
+/// of each module path it enqueues and of the code of each scope view it keeps, which is
+/// eight times the bound of one root's text.
+pub const WITNESS_BYTES: usize = 64 << 20;
+
 type Read = Result<Option<Rc<ScopeViews>>, Fault>;
 
 /// One build a placed read of the admission asks: the test build on a host of `arch` that the
@@ -935,7 +940,11 @@ impl<'a> LaneRoot<'a> {
     /// also returns a fault
     /// where a scope declares the module that would be path number [`WITNESS_SCOPES`] + 1 of
     /// the search, counting `module` first: a path is charged where it is enqueued, ahead of
-    /// any test of the scope that declares it. The search
+    /// any test of the scope that declares it. It returns a fault as well where the bytes
+    /// of the paths it has enqueued and of the code of the scope views it has kept pass
+    /// [`WITNESS_BYTES`]: a path is charged ahead of its push and a view where the search
+    /// takes it, ahead of every path and candidate of its scope, so a witness that stands
+    /// in a scope inside the budget is given. The search
     /// propagates a [`no_scope`] fault when `lane_compiles` returns it for a candidate.
     pub fn lane_witness(&self, module: &str, arch: Arch) -> Result<Option<String>, Fault> {
         self.witness_within(module, arch, WITNESS_SCOPES)
@@ -954,6 +963,18 @@ impl<'a> LaneRoot<'a> {
         arch: Arch,
         scopes: usize,
     ) -> Result<Option<String>, Fault> {
+        self.witness_bounded(module, arch, scopes, WITNESS_BYTES)
+    }
+
+    /// [`LaneRoot::lane_witness`] with `scopes` as its bound on the paths it enqueues and
+    /// `bytes` as its budget for those paths and the scope views it keeps.
+    pub(super) fn witness_bounded(
+        &self,
+        module: &str,
+        arch: Arch,
+        scopes: usize,
+        bytes: usize,
+    ) -> Result<Option<String>, Fault> {
         let over = || {
             Fault::new(
                 "Crash",
@@ -963,6 +984,20 @@ impl<'a> LaneRoot<'a> {
         if scopes == 0 {
             return Err(over());
         }
+        // The bytes the search holds: each path it has enqueued and each view it has kept.
+        let mut held = 0_usize;
+        let mut charge = |more: usize| {
+            held = held.saturating_add(more);
+            if held <= bytes {
+                return Ok(());
+            }
+            let words = format!(
+                "the search below the module {module} holds more than {bytes} bytes of module \
+                 paths and scope views"
+            );
+            Err(Fault::new("Crash", words))
+        };
+        charge(module.len())?;
         let mut pending = vec![module.to_owned()];
         let mut next = 0;
         while let Some(path) = pending.get(next).cloned() {
@@ -975,6 +1010,8 @@ impl<'a> LaneRoot<'a> {
             let Some(scope) = scope else {
                 continue;
             };
+            // The view is charged where the search takes it, ahead of what its scope adds.
+            charge(scope.code.len())?;
             for (kind, name, found) in scope.items.listed_index() {
                 let test = format!("{path}::{name}");
                 if kind == Kind::Mod {
@@ -988,6 +1025,7 @@ impl<'a> LaneRoot<'a> {
                     if pending.len() >= scopes {
                         return Err(over());
                     }
+                    charge(test.len())?;
                     pending.push(test);
                     continue;
                 }
