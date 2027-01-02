@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-owner-s-line-on-its-controller-stands-in-its-supervisor-s-record",
+  "kind": "contract-change",
+  "changed": "A record of its own, an-owner-s-line-on-its-controller-stands-in-its-supervisor-s-record, for the rule GIVEN-BACK-SAID of the lab owner program's stage on the side that the supervisor's record keeps: a line that a child prints on its standard output of the controller its stage attached stands in the record whole, as one `line` line of that child's start ahead of that start's `end` line, whether a signal ends the child behind the line or the child exits, and a child that a signal ends ahead of the line leaves none. No record held the line before, since the owner program printed none: the record of a child's end was the only word on its controller.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "an-owner-s-line-on-its-controller-stands-in-its-supervisor-s-record",
+    "reason": "A run of the lab asks that each child that held the volume's controller shows by its own line that it gave it back, and the owner program printed no such line: the supervisor's record held the child's end alone, which a child that detached and one that did not leave alike. The owner program's stage now says one line on standard output behind the detach that returned well, and a line of its own behind a detach that did not return well, behind a stop that stayed unproven and at an end that gives the handle up with no proof of its stop. The record's invariant states what a reader of the supervisor's record may take from the line and from its absence, and its limits name the lab cases of the owner program that hold where the line is said, which no obligation record lists."
+  }
+}

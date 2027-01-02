@@ -128,7 +128,8 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// that holds a comma is a list of steps, run in their order: `t` traps `SIGTERM` with an exit of 0,
 /// `f=<name>` writes the frame the case laid out under that name to the status pipe in one write, `b`
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
-/// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
+/// signal ends the child, `g` prints the owner program's line of a controller given back for the child's
+/// incarnation, `s` ends the child by `SIGKILL`, and `k` starts a process that keeps the status pipe's write end, and neither of
 /// the child's output streams, for 90 s and writes its process ID to the file `keeper`. A list whose child
 /// the case stops opens with `t`, so the stop finds the trap.
 const STUB: &str = r#"
@@ -168,6 +169,7 @@ case $act in
         w=*) await "${step#w=}" ;;
         x=*) exit "${step#x=}" ;;
         i) idle ;;
+        g) echo "kestrike-owner: run: the controller is given back: volume=vol-0a incarnation=$n unix_us=1798889000000001" ;;
         k) sh -c 'echo $$ > "$1"; exec sleep 90' keeper "$dir/keeper" > /dev/null 2>&1 & ;;
         s) kill -KILL $$ ;;
       esac
@@ -3245,6 +3247,92 @@ fn a_kept_line_is_read_while_its_child_still_runs_and_is_not_returned_behind_a_l
             });
             assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
             assert_eq!(said, "");
+        },
+    );
+}
+
+/// The judge of a child's line on its controller in the record's lines as a case states them
+/// ([`Stage::told`]): one `line` of the start `nth` holds the owner program's line of a controller given
+/// back whole, for `incarnation`, ahead of that start's `end` line.
+fn controller_line_stands(told: &[String], nth: usize, incarnation: u64) -> Result<(), String> {
+    let line = format!(
+        "line {nth} text=kestrike-owner: run: the controller is given back: volume=vol-0a \
+         incarnation={incarnation} unix_us=1798889000000001"
+    );
+    let end = format!("end {nth} ");
+    let at = told.iter().position(|told| *told == line);
+    let ended = told.iter().position(|told| told.starts_with(&end));
+    match at.zip(ended) {
+        Some((at, ended)) if at < ended => Ok(()),
+        _ => Err(format!(
+            "the record holds no line on the controller of start {nth} ahead of its end: {told:#?}"
+        )),
+    }
+}
+
+/// A child's line on the controller it gave back stands in the supervisor's record whether a signal ends the
+/// child behind it or the child exits (GIVEN-BACK-SAID of the owner program's stage, which says the line on
+/// its standard output; KEPT-LINES-OF-THE-NEWEST-START). The first child prints the line and is ended by
+/// `SIGKILL`, the second prints it and serves until the stop: the record holds each child's line whole, as
+/// one `line` line of its start ahead of that start's `end` line, the first end reads the signal and the
+/// second the stop, and the reading that `status` prints returns the second child's line among the kept
+/// lines of the newest start while that child runs. A shell that dropped the lines of a child that a signal
+/// ended would leave the first start with none.
+#[test]
+fn a_child_s_line_on_its_controller_stands_in_the_record_behind_a_signal_s_end_and_behind_an_exit()
+{
+    exact_child::run(
+        "bind::supervise::tests::a_child_s_line_on_its_controller_stands_in_the_record_behind_a_signal_s_end_and_behind_an_exit",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-given-back");
+            let acts = ["b,g,s", "t,b,g,i"];
+            let (ended, said) = supervised(&stage, &acts, |stage| {
+                let second = until("the second start", || stage.starts().get(1).cloned());
+                let tail = format!(
+                    " incarnation={} unix_us=1798889000000001",
+                    second.incarnation
+                );
+                stage.recorded("line ", &tail);
+                let reading = newest(&stage.state).unwrap();
+                assert_eq!(reading.lines.len(), 1, "{reading:?}");
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+            let (told, starts) = (stage.told(), stage.starts());
+            assert_eq!(starts.len(), 2);
+            for (nth, began) in (1..).zip(&starts) {
+                let stands = controller_line_stands(&told, nth, began.incarnation);
+                assert_eq!(stands, Ok(()), "start {nth}");
+            }
+            let ends = ["end 1 signal=9 label=none", "end 2 exit=0 label=stopped"];
+            for end in ends {
+                assert!(told.iter().any(|told| told == end), "{end}: {told:#?}");
+            }
+        },
+    );
+}
+
+/// The control of the judge above: a child that a signal ends ahead of its line leaves no such line, and its
+/// `end` line reads the signal, so a record with no line on the controller shows nothing of the controller.
+#[test]
+fn control_a_child_that_a_signal_ends_ahead_of_its_line_fails_the_controller_s_line_stands() {
+    exact_child::run(
+        "bind::supervise::tests::control_a_child_that_a_signal_ends_ahead_of_its_line_fails_the_controller_s_line_stands",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-not-given-back");
+            let acts = ["b,s", "t,b,i"];
+            let (ended, _) = supervised(&stage, &acts, |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let (told, first) = (stage.told(), stage.starts()[0].incarnation);
+            let end = "end 1 signal=9 label=none";
+            assert!(told.iter().any(|told| told == end), "{told:#?}");
+            let absent = controller_line_stands(&told, 1, first).expect_err("no line of the start");
+            let opens = "the record holds no line on the controller of start 1 ahead of its end: ";
+            assert!(absent.starts_with(opens), "{absent}");
         },
     );
 }

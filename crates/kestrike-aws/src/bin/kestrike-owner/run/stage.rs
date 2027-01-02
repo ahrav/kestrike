@@ -23,18 +23,129 @@
 //! unproven, is returned to the release as the stage's refusal, which ends the release there with the port
 //! running or stopped as it stands, every pool allocated and the arena mapped, and `run` then keeps the
 //! process. The release detaches the stopped controller against the proof of the registration's undo.
+//!
+//! GIVEN-BACK-SAID: a run whose stage attached the controller says one line of what became of it, on
+//! standard output, through a handoff of that line's own (`Lines::given`), as one of the run's own lines,
+//! so that a supervisor's record keeps it as a `line`. Each line ends with the volume of the mapped device
+//! entry, the incarnation the run was started as and the wall clock's reading when the line was made, in
+//! microseconds since 1970, `unread` for a clock that reads earlier:
+//!
+//! 1. `the controller is given back`, in the arm of [`Stage::detach`] in which the controller's detach
+//!    returned well, behind that return and never ahead of it;
+//! 2. `the controller is not given back, its detach did not return well`, in that function's other arm;
+//! 3. `the controller is not given back, its stop stayed unproven`, in the arm of [`Stage::halt`] in which
+//!    the stop returned no proof, for the incarnation's own stop and for the release's;
+//! 4. `the controller is not given back, the run ends with its handle given up and no proof of its stop`,
+//!    where an end that leaves its device forgets the stage (`Stage::left`) and where a hold ends the
+//!    process (`Unproven::hold_as` of `hold`, which writes the line to standard output itself).
+//!
+//! A run says one of the four at the most ([`Given`]), and a run whose stage's attach returned no handle
+//! says none: a start that ended ahead of its stage, and one whose attach was refused. A process that is
+//! kept over its custody ends nothing and says none of them: its line under
+//! the custody tag stands. A run of several owners of one drive has no stage and says none.
+//!
+//! Line 1 is the run's one word that a device was given back. The run's last line says that the process
+//! holds no device, beside the cause that an end carries for it, only behind a release that ran whole
+//! (`closed_behind` of `start`); behind a release that is held and over a device that is left it names the
+//! cause alone, so no word of it stands against line 2, 3 or 4.
+//!
+//! The line changes no end. The stage offers it once and reads no answer, its handoff's tally is read by
+//! no rule, and no step of a stop or of the release waits for it. So a stream that takes no line, and a
+//! process that a signal ends between the detach's return and the line's write, leave the release, its
+//! order and the run's status as they are with no such line, and a record with no such line does not show
+//! that the controller was kept.
 
 use std::cell::Cell;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kestrike::bind::{Host, Mappings, OwnerLock};
 use kestrike::host::lab::{LabHanded, LabPending, LabStopped, lab_withheld_attach};
-use kestrike::native::{ArenaRegistration, CallerStage, DeviceStopped, Unregistered, marked_eni};
+use kestrike::native::{
+    ArenaRegistration, CallerStage, DeviceStopped, Handoff, Unregistered, marked_eni,
+};
 use kestrike::storage::device::BoundClaim;
 use kestrike::storage::{BufferArena, LinuxPlatform, ReservationLimits, SpdkConfig};
 
+use super::lines::offered;
+
 /// How long a stop of the controller keeps polling for its proof.
 const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What became of the controller a stage attached, as one of the four lines of GIVEN-BACK-SAID names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// Its detach returned well.
+    Back,
+    /// Its detach did not return well.
+    Detach,
+    /// Its stop stayed unproven.
+    Stop,
+    /// The run ends with its handle given up and no proof of its stop.
+    Left,
+}
+
+/// No handle of the stage's attach stands.
+const NONE: u8 = 0;
+/// The attach returned its handle, and the run has said no line of the controller.
+const HELD: u8 = 1;
+/// The run has said its one line of the controller.
+const SAID: u8 = 2;
+
+/// A run's word on the controller its stage attached (GIVEN-BACK-SAID): the volume and the incarnation each
+/// line names, and whether the stage attached and the run has said its line. The stage and the run's hold
+/// share one, so the run says one line whichever of them comes to it first.
+pub(crate) struct Given {
+    volume: String,
+    incarnation: u64,
+    state: AtomicU8,
+}
+
+impl Given {
+    /// The word of the run that was started as `incarnation`, over the volume `volume`, with no controller
+    /// attached.
+    pub(crate) fn new(volume: &str, incarnation: u64) -> Self {
+        Self {
+            volume: volume.to_owned(),
+            incarnation,
+            state: AtomicU8::new(NONE),
+        }
+    }
+
+    /// Marks that the stage's attach returned its handle.
+    pub(crate) fn attached(&self) {
+        self.state.store(HELD, Ordering::Release);
+    }
+
+    /// The line that says the controller went `way`, made at the wall clock's reading `unix_us`, where the
+    /// stage attached and the run has said no line yet, and `None` otherwise: one call of a run returns a
+    /// line at the most.
+    pub(crate) fn says(&self, way: Way, unix_us: Option<u128>) -> Option<String> {
+        let turn = (self.state).compare_exchange(HELD, SAID, Ordering::AcqRel, Ordering::Acquire);
+        turn.ok()?;
+        let what = match way {
+            Way::Back => "the controller is given back",
+            Way::Detach => "the controller is not given back, its detach did not return well",
+            Way::Stop => "the controller is not given back, its stop stayed unproven",
+            Way::Left => {
+                "the controller is not given back, the run ends with its handle given up and no proof of \
+                 its stop"
+            }
+        };
+        let at = unix_us.map_or_else(|| "unread".to_owned(), |at| at.to_string());
+        Some(format!(
+            "{what}: volume={} incarnation={} unix_us={at}",
+            self.volume, self.incarnation
+        ))
+    }
+}
+
+/// The wall clock's reading in microseconds since 1970, and `None` for a clock that reads earlier.
+pub(crate) fn wall_us() -> Option<u128> {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.ok().map(|since| since.as_micros())
+}
 
 /// The owner role's stage: what the withheld attach is called with, and the controller's one place from its
 /// attach to its detach.
@@ -51,6 +162,8 @@ pub(crate) struct Stage<'l> {
     pending: Cell<Option<LabPending<'l>>>,
     /// The controller behind its proven stop, until the release detaches it.
     stopped: Cell<Option<LabStopped<'l>>>,
+    /// The run's word on the controller, and the handoff that takes its line (GIVEN-BACK-SAID).
+    told: (Arc<Given>, &'l Handoff),
 }
 
 impl<'l> Stage<'l> {
@@ -60,6 +173,7 @@ impl<'l> Stage<'l> {
         inventory: &'l Mappings,
         spdk: SpdkConfig,
         limits: ReservationLimits,
+        told: (Arc<Given>, &'l Handoff),
     ) -> Self {
         Self {
             host,
@@ -70,7 +184,24 @@ impl<'l> Stage<'l> {
             claim: None,
             pending: Cell::new(None),
             stopped: Cell::new(None),
+            told,
         }
+    }
+
+    /// Offers the line that says the controller went `way` to the line's handoff, where the run has a line
+    /// to say ([`Given::says`]). The handoff's answer is not read: a line it refuses changes nothing.
+    fn tell(&self, way: Way) {
+        let (given, out) = &self.told;
+        if let Some(line) = given.says(way, wall_us()) {
+            let _ = offered(out, line);
+        }
+    }
+
+    /// Says that the run ends with the stage's handle given up and no proof of its stop, where the stage
+    /// attached and the run has said no line of the controller: for the end that leaves its device and
+    /// forgets the stage.
+    pub(crate) fn left(&self) {
+        self.tell(Way::Left);
     }
 
     /// The handle of the withheld attach, for the connect that installs its authority or for the stop of a
@@ -100,6 +231,7 @@ impl<'l> Stage<'l> {
                 Ok(())
             }
             Err(unproven) => {
+                self.tell(Way::Stop);
                 let cause = unproven.cause.to_string();
                 std::mem::forget(unproven);
                 Err(cause)
@@ -146,6 +278,7 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         );
         let pending = attached.map_err(|error| format!("the withheld attach: {error:?}"))?;
         self.pending.set(Some(pending));
+        self.told.0.attached();
         Ok(())
     }
 
@@ -174,9 +307,16 @@ impl<'l> CallerStage<LinuxPlatform> for Stage<'l> {
         let Some(stopped) = self.stopped.get_mut().take() else {
             return Ok(());
         };
-        stopped.detach(undone).map_err(|kept| {
-            *self.stopped.get_mut() = Some(kept);
-            "the stopped controller stayed attached".to_owned()
-        })
+        match stopped.detach(undone) {
+            Ok(()) => {
+                self.tell(Way::Back);
+                Ok(())
+            }
+            Err(kept) => {
+                *self.stopped.get_mut() = Some(kept);
+                self.tell(Way::Detach);
+                Err("the stopped controller stayed attached".to_owned())
+            }
+        }
     }
 }

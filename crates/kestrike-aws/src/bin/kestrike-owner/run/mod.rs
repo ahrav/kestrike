@@ -79,6 +79,13 @@
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
+//! - A run whose stage attached the volume's controller says one line of what became of it on standard
+//!   output, through a handoff of that line's own, with the volume, its incarnation and the wall clock's
+//!   reading: that the controller is given back, behind the detach that returned well, or that it is not,
+//!   behind a detach that did not return well, a stop that stayed unproven or an end that gives the handle
+//!   up with no proof (GIVEN-BACK-SAID of `stage`). A run that attached none says none, and so does a run
+//!   of several owners of one drive. The line changes no end, and its absence shows nothing: a stream that
+//!   takes no line and a signal between the detach and the line leave none.
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status. That is the

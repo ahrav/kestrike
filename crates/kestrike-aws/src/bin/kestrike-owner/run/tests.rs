@@ -85,12 +85,13 @@ use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
-    tell_passes,
+    tell_passes, written,
 };
 use super::relayed::relayed;
+use super::stage::{Given, Way, wall_us};
 use super::start::{
-    Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, qualified, settled, unguarded,
+    Built, Seated, Start, Words, cleaned, closed, closed_behind, finished, first_records, guarded,
+    held_under, left, mapped, on, over, permits_format, qualified, settled, unguarded,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -1580,6 +1581,9 @@ fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_mak
  {
     // The steps behind the store's client in the same source: the read ahead of the claim, and the lay.
     a_start_reads_its_own_entry_behind_the_marks_admission_and_ahead_of_the_lay_and_of_its_stage();
+    // The lines on the controller that the stage of this start attaches, each behind what it says.
+    each_line_on_the_controller_stands_behind_what_it_says_by_its_source();
+    a_run_says_one_line_of_the_controller_its_stage_attached_and_the_line_changes_no_end();
     let start = tokens(include_str!("start.rs"));
     let at = |run: &str| {
         let run = tokens(run);
@@ -3002,7 +3006,7 @@ pub(super) fn patient(
     out: impl Write + Send + 'static,
     err: impl Write + Send + 'static,
 ) -> io::Result<Lines> {
-    let mut lines = Lines::over(out, err, 1)?;
+    let mut lines = Lines::over(out, err, io::sink(), 1)?;
     lines.drain = WAIT;
     Ok(lines)
 }
@@ -4130,6 +4134,47 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             _ => panic!("{what}: no end that leaves its files"),
         }
     }
+    // The last line of an end that carries the cause of an ended own entry says that the process holds no
+    // device only behind a release that ran whole. Behind a release held at the caller's detach, and over a
+    // device left in reach, it names the cause alone, so no word of it contradicts the run's line on its
+    // controller.
+    let cause = "its own attachment entry on the volume's record reads ended or gone";
+    let own_ended = || Outcome::Ended {
+        exit: Exit::Stopped,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: None,
+        own: Some(Unattached::Ended),
+    };
+    let (_, whole) = closed(own_ended());
+    let holds = format!("ended stopped: Stopped; the process holds no device: {cause}");
+    assert_eq!(whole, holds);
+    let (_, unreleased) = closed_behind(own_ended(), false);
+    assert_eq!(unreleased, format!("ended stopped: Stopped; {cause}"));
+    let kept = || Cause::Caller("the stopped controller stayed attached".to_owned());
+    let detach = ended(
+        Ok(own_ended()),
+        ReleaseStage::CallerDetach,
+        kept(),
+        &[CallerStop, PortStop, Undo],
+    );
+    let names = format!("ended stopped: Stopped; {cause}; its release is held at CallerDetach ");
+    match left(true, || detach.expect("an end")) {
+        Custody::Released(((_, line), true)) => {
+            assert!(line.starts_with(&names), "{line}");
+            assert!(!line.contains("holds no device"), "{line}");
+        }
+        _ => panic!("a release held at the detach behind its proven stops"),
+    }
+    let stop = ended(Ok(own_ended()), CallerStop, words(), &[]);
+    match left(true, || stop.expect("an end")) {
+        Custody::Left(((_, line), true)) => {
+            assert!(line.starts_with(&format!("ended stopped: Stopped; {cause}; ")));
+            assert!(!line.contains("holds no device"), "{line}");
+        }
+        _ => panic!("a device left behind an unproven stop"),
+    }
     let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {
         let supervisor = Parked(Unproven::of(files, &lines.err));
@@ -4168,12 +4213,24 @@ fn leaving() {
         .as_fd()
         .try_clone_to_owned()
         .expect("standard error");
-    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err)), 1).expect("the handoffs");
+    let lines = Lines::over(io::sink(), Slow(std::fs::File::from(err)), io::sink(), 1)
+        .expect("the handoffs");
     let stop = LabStop::install().expect("the stop guard");
     let up = |lock: &mut OwnerLock| -> Custody<()> {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
+        // GIVEN-BACK-SAID: the row `given` ends over a controller its stage attached, the row `unattached`
+        // over a stage that attached none, and every other row names no word on a controller.
+        let given = Arc::new(Given::new("vol-0a", 7));
         let unproven = Unproven::of(true, &lines.err);
+        let unproven = match row.as_str() {
+            "given" => {
+                given.attached();
+                unproven.naming(&given)
+            }
+            "unattached" => unproven.naming(&given),
+            _ => unproven,
+        };
         if row == "unread" {
             let (unread, full) = io::pipe().expect("a pipe");
             filled(&full);
@@ -4214,6 +4271,10 @@ fn leaving() {
 }
 
 /// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
+/// A run that ends so over a controller its stage attached, and that has said no line of it, says on
+/// standard output that the controller is not given back, once, with its volume, its incarnation and the
+/// wall clock's reading; one whose stage attached none, and one that names no word on a controller, say no
+/// such line, and each ends with the same status (GIVEN-BACK-SAID of `stage`).
 #[test]
 fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host() {
     if child::is_child(LEFT_CASE) {
@@ -4223,6 +4284,8 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
     let rows = [
         ("late", Some(card), None),
         ("card", Some(card), Some(BOOT)),
+        ("given", Some(card), Some(BOOT)),
+        ("unattached", Some(card), Some(BOOT)),
         ("twice", Some(card), Some(BOOT)),
         (
             "controller",
@@ -4240,10 +4303,27 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         ];
         let started = ExactChild::spawn_through(alone, LEFT_CASE, &env).expect("the child");
         let outcome = started.finish(Instant::now() + Duration::from_secs(60));
-        let child::Outcome::Failed { status, stderr, .. } = &outcome else {
+        let child::Outcome::Failed {
+            status,
+            stdout,
+            stderr,
+        } = &outcome
+        else {
             panic!("{row}: {outcome:?}");
         };
         assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        let left = "kestrike-owner: run: the controller is not given back, the run ends with its handle \
+                    given up and no proof of its stop: volume=vol-0a incarnation=7 unix_us=";
+        let told = |line: &&String| line.contains("the controller is");
+        let told: Vec<&String> = stdout.iter().filter(told).collect();
+        match (row, &told[..]) {
+            ("given", [line]) => {
+                let at = line.split_once(left).map(|(_, at)| at.parse::<u128>());
+                assert!(matches!(at, Some(Ok(_))), "{row}: {line}");
+            }
+            ("given", _) => panic!("{row}: one line on the controller: {stdout:#?}"),
+            _ => assert!(told.is_empty(), "{row}: {stdout:#?}"),
+        }
         if let Some(why) = why {
             let last = [
                 "kestrike-owner: run: the library's line".to_owned(),
@@ -4288,7 +4368,8 @@ fn handled() {
     let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
     let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
-    let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), 1).expect("the handoffs");
+    let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), io::sink(), 1)
+        .expect("the handoffs");
     let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
@@ -5167,11 +5248,132 @@ fn a_start_reads_its_own_entry_behind_the_marks_admission_and_ahead_of_the_lay_a
         "plan.inputs(shard, holder, (storage, Some(mapped)))",
         "unattached::ahead(&mut client, shard, &holder)",
         "waiting.wait(&mut client, said, std::thread::sleep)",
-        "Stage::new(host, lock, &mappings, plan.spdk(), limits)",
+        "Stage::new(host, lock, &mappings, plan.spdk(), limits, told)",
         "held_under(&mut view, boot, listed, pool, up)",
     ];
     let places: Vec<usize> = order.iter().map(|run| at(run)).collect();
     assert!(places.is_sorted(), "{places:?}");
+}
+
+/// The place of each line on the controller, by the sources (GIVEN-BACK-SAID of `stage`). In the stage the
+/// mark of a controller that is attached stands behind the attach that returned its handle; the line of a
+/// controller given back stands in the arm of the detach that returned well, behind that return, and the
+/// line of a detach that did not return well in the other arm; the line of a stop that stayed unproven
+/// stands in that arm of the stop. In the start the line of a handle that is given up stands ahead of the
+/// forgetting of the stage, for an end that leaves alone, and in the hold ahead of the process's end. Each
+/// stands once. A stage that said a controller given back ahead of its detach, or for a detach that did not
+/// return well, fails an order here.
+fn each_line_on_the_controller_stands_behind_what_it_says_by_its_source() {
+    let ordered = |source: &str, order: &[&str]| {
+        let code = tokens(source);
+        let at = |run: &&str| {
+            let run = tokens(run);
+            assert_eq!(stands(&code, &run.join(" ")), 1, "{run:?} stands once");
+            let found = code.windows(run.len()).position(|held| *held == run);
+            found.expect("the run stands in the source")
+        };
+        let places: Vec<usize> = order.iter().map(at).collect();
+        assert!(places.is_sorted(), "{order:?}: {places:?}");
+    };
+    let stage = [
+        "handed.stop(PATIENCE)",
+        "Err(unproven) => { self.tell(Way::Stop);",
+        "let pending = attached.map_err(|error| format!(\"the withheld attach: {error:?}\"))?;",
+        "self.pending.set(Some(pending)); self.told.0.attached();",
+        "match stopped.detach(undone)",
+        "Ok(()) => { self.tell(Way::Back); Ok(()) }",
+        "Err(kept) => { *self.stopped.get_mut() = Some(kept); self.tell(Way::Detach);",
+    ];
+    ordered(include_str!("stage.rs"), &stage);
+    let start = [
+        "if !matches!(custody, Custody::Released(_))",
+        "if matches!(custody, Custody::Left(_)) { stage.left(); }",
+        "std::mem::forget(stage);",
+    ];
+    ordered(include_str!("start.rs"), &start);
+    let hold = [
+        "lines.within(DRAIN);",
+        "given.says(Way::Left, wall_us())",
+        "leave(end.status())",
+    ];
+    ordered(include_str!("hold.rs"), &hold);
+}
+
+/// A sink that refuses each write, as a stream that takes no line.
+struct Refuses;
+
+impl Write for Refuses {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from_raw_os_error(libc::EPIPE))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// GIVEN-BACK-SAID by its parts. A run's word says nothing until its stage attached; then it says the line of
+/// the way it is asked for, with the volume, the incarnation and the clock's reading it was given, `unread`
+/// for no reading, and nothing behind that line whichever way is asked, so a run says one line of its
+/// controller. The wall clock reads microseconds since 1970. The line's handoff writes a line it takes
+/// whole, as one of the run's own lines, and a line that its sink refuses leaves the tallies of standard
+/// output and of standard error whole, so the end those tallies name stays. A word that said a line for a
+/// stage that attached none, two lines in one run, or a line whose refusal changed the run's end fails here.
+fn a_run_says_one_line_of_the_controller_its_stage_attached_and_the_line_changes_no_end() {
+    let at = Some(1_798_889_000_000_001);
+    let named = "volume=vol-0a incarnation=7 unix_us=1798889000000001";
+    let ways = [
+        (Way::Back, "the controller is given back"),
+        (
+            Way::Detach,
+            "the controller is not given back, its detach did not return well",
+        ),
+        (
+            Way::Stop,
+            "the controller is not given back, its stop stayed unproven",
+        ),
+        (
+            Way::Left,
+            "the controller is not given back, the run ends with its handle given up and no proof of its \
+             stop",
+        ),
+    ];
+    for (way, what) in ways {
+        let given = Given::new("vol-0a", 7);
+        assert_eq!(given.says(way, at), None, "{way:?}: no handle, no line");
+        given.attached();
+        let line = format!("{what}: {named}");
+        assert_eq!(given.says(way, at), Some(line), "{way:?}");
+        for (again, _) in ways {
+            assert_eq!(given.says(again, at), None, "{way:?}: one line a run");
+        }
+    }
+    let unread = Given::new("vol-0a", 7);
+    unread.attached();
+    let line = "the controller is given back: volume=vol-0a incarnation=7 unix_us=unread";
+    assert_eq!(unread.says(Way::Back, None).as_deref(), Some(line));
+    // Between September 2020 and the year 2100 in microseconds: a reading in another unit lies outside.
+    let now = wall_us().expect("a wall clock behind 1970");
+    let micros = 1_600_000_000_000_000..4_102_444_800_000_000_u128;
+    assert!(micros.contains(&now), "{now}: microseconds since 1970");
+
+    let taken = Kept::default();
+    let mut lines = Lines::over(io::sink(), io::sink(), taken.clone(), 1).expect("the handoffs");
+    lines.drain = WAIT;
+    assert!(offered(&lines.given, "the controller is given back"));
+    let tallies = lines.finish();
+    assert_eq!(
+        taken.text(),
+        "kestrike-owner: run: the controller is given back\n"
+    );
+    assert_eq!(written(End::Stopped, tallies), End::Stopped);
+
+    let mut lines = Lines::over(io::sink(), io::sink(), Refuses, 1).expect("the handoffs");
+    lines.drain = WAIT;
+    let _ = offered(&lines.given, "the controller is given back");
+    let tallies = lines.finish();
+    assert!(tallies.0.whole() && tallies.1.whole(), "{tallies:?}");
+    assert_eq!(written(End::Stopped, tallies), End::Stopped);
 }
 
 /// The marks' admission ahead of the store, on a host listed as one that may run without an IOMMU. It lays

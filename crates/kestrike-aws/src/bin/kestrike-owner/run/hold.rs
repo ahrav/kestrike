@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::Arc;
 use std::sync::mpsc;
 
 use kestrike::bind::supervise::CUSTODY;
@@ -8,6 +9,7 @@ use kestrike::native::{
 
 use super::exits::End;
 use super::lines::{DRAIN, kept_panic};
+use super::stage::{Given, Way, wall_us};
 
 /// Whether a start that ended `ended` left a device that may still write memory: its bring-up reached the
 /// environment's stage, whose probe turns a function's bus mastering on, and its release shows no proven
@@ -39,18 +41,29 @@ pub(crate) fn in_reach<R, E>(ended: &Ended<R, E>) -> bool {
     !ahead && !proven
 }
 
-/// What a run does behind a stop that is not proven.
+/// What a run does behind a stop that is not proven. A run that ends there names the word on the controller
+/// its stage attached, where it has a stage ([`Unproven::naming`]).
 #[derive(Clone)]
 pub(crate) enum Unproven {
     Parks,
-    Ends(Drained),
+    Ends(Drained, Option<Arc<Given>>),
 }
 
 impl Unproven {
     pub(crate) fn of(files: bool, err: &Handoff) -> Self {
         match files {
-            true => Self::Ends(err.drained()),
+            true => Self::Ends(err.drained(), None),
             false => Self::Parks,
+        }
+    }
+
+    /// The same rule for a run whose stage shares `given` with it: where the run ends behind a stop that is
+    /// not proven, it says that the controller is not given back, where the stage attached one and the run
+    /// has said no line of it (GIVEN-BACK-SAID of `stage`). A run that parks ends nothing and names none.
+    pub(crate) fn naming(self, given: &Arc<Given>) -> Self {
+        match self {
+            Self::Ends(lines, _) => Self::Ends(lines, Some(Arc::clone(given))),
+            Self::Parks => Self::Parks,
         }
     }
 
@@ -62,7 +75,7 @@ impl Unproven {
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
-        let Self::Ends(lines) = self else {
+        let Self::Ends(lines, given) = self else {
             let line = format!("{head}; {KEPT}");
             let _ = writeln!(std::io::stderr().lock(), "{line}");
             let _ = std::io::stdout()
@@ -73,10 +86,18 @@ impl Unproven {
             }
         };
         lines.within(DRAIN);
+        // GIVEN-BACK-SAID: the line is made ahead of the helper thread and written by it behind the run's
+        // last line, inside the one wait that line has, so it delays the process's end by nothing more.
+        let left = given.as_ref();
+        let left = left.and_then(|given| given.says(Way::Left, wall_us()));
         let (writing, written) = mpsc::channel::<()>();
         let line = std::thread::Builder::new().spawn(move || {
             let _writing = writing;
             let _ = writeln!(std::io::stderr().lock(), "{head}; {LEFT}");
+            if let Some(left) = left {
+                let left = format!("kestrike-owner: run: {left}\n");
+                let _ = std::io::stdout().lock().write_all(left.as_bytes());
+            }
         });
         if line.is_ok() {
             let _ = written.recv_timeout(DRAIN);
@@ -98,6 +119,6 @@ impl Supervisor for Parked {
     }
 
     fn leaves(&self) -> bool {
-        matches!(self.0, Unproven::Ends(_))
+        matches!(self.0, Unproven::Ends(..))
     }
 }

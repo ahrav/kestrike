@@ -1,6 +1,8 @@
-//! The two line handoffs of a run: the one in front of standard output, which takes the incarnation's open
-//! line, and the one in front of standard error, which takes its recovery line, its clock line, the line of
-//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines.
+//! The line handoffs of a run: the one in front of standard output, which takes the incarnation's open
+//! line, the one in front of standard error, which takes its recovery line, its clock line, the line of
+//! its connect's wait, the lines of each reset log its port's driver writes and the run's own last lines,
+//! and a third in front of a descriptor of standard output of its own, which takes the run's one line on
+//! the controller its stage attached (GIVEN-BACK-SAID of `stage`).
 //!
 //! The incarnation function writes on the owner's thread and returns nothing of a writer's answer, so each
 //! descriptor stands behind a handoff that takes a line whole or refuses it without a wait, and the run reads
@@ -9,6 +11,10 @@
 //! their own ([`written`]), by its status. The three signals a
 //! write to a descriptor can be answered with are ignored for the process ahead of every lab word, by the
 //! binary's entry, so a refused write fails as a write on every thread.
+//!
+//! The controller's handoff counts for no end: no rule reads its tally, so a line that it refuses or that
+//! its descriptor does not take changes no status and adds no line, and its end waits for what standard
+//! output's own end left of that stream's bound and no longer ([`Lines::finish`]).
 //!
 //! A panic writes nothing either. The incarnation function contains a panic of the owner's thread and goes
 //! on to its teardown and its caller's stop, and the process's panic hook runs on that thread first: the
@@ -21,7 +27,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
@@ -38,20 +44,24 @@ const LINE_BYTES: usize = 4096;
 /// How long a run's end waits for the two drain threads to write what they hold.
 pub(crate) const DRAIN: Duration = Duration::from_secs(2);
 
-/// The two handoffs of one run.
+/// The handoffs of one run.
 pub(crate) struct Lines {
     /// The standard-output handoff takes the open lines and the checkpoint lines.
     pub(crate) out: Handoff,
     /// In front of standard error: the recovery line, the clock line, the line of the connect's wait, the
     /// port's reset logs and the run's own lines.
     pub(crate) err: Handoff,
-    /// How long the run's end waits for each of the two drain threads to write what it holds: [`DRAIN`] of
-    /// every run of the process's own.
+    /// In front of a descriptor of standard output of its own: the run's one line on the controller its
+    /// stage attached. No rule reads its tally.
+    pub(crate) given: Handoff,
+    /// How long the run's end waits for the drain threads of each of the two streams to write what they
+    /// hold: [`DRAIN`] of every run of the process's own.
     pub(crate) drain: Duration,
 }
 
 impl Lines {
-    /// The handoffs over `out` and `err`, each with a drain thread of its own.
+    /// The handoffs over `out` and `err`, and the controller's over `given`, each with a drain thread of its
+    /// own.
     ///
     /// # Errors
     ///
@@ -59,18 +69,21 @@ impl Lines {
     pub(crate) fn over(
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
+        given: impl Write + Send + 'static,
         writers: usize,
     ) -> io::Result<Self> {
         let lines = LINES.saturating_mul(writers);
         Ok(Self {
             out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
             err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
+            given: Handoff::over(given, "owner-given-line", 1, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
 
     /// The handoffs over duplicates of the process's standard output and standard error, which the drain
     /// threads own: no line a handoff takes is written under a lock of the process's standard streams. The
+    /// controller's handoff has a duplicate of standard output of its own. The
     /// lines of a run that ends ahead of its handoffs, the usage text, the cause of a kept process and the
     /// text of a panic that passed every boundary of the run go to the process's standard error itself,
     /// each under that stream's lock for its own write.
@@ -81,7 +94,8 @@ impl Lines {
     pub(crate) fn standard(writers: usize) -> io::Result<Self> {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         let err = io::stderr().as_fd().try_clone_to_owned()?;
-        Self::over(File::from(out), File::from(err), writers)
+        let given = io::stdout().as_fd().try_clone_to_owned()?;
+        Self::over(File::from(out), File::from(err), File::from(given), writers)
     }
 
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
@@ -90,14 +104,24 @@ impl Lines {
         said(&self.err, line);
     }
 
-    /// Ends both handoffs, standard output's first, each behind a wait of at most `drain` for its drain
+    /// Ends the handoffs, standard output's first, each behind a wait of at most `drain` for its drain
     /// thread, and returns the tallies of standard output and of standard error. Standard output's tally is
-    /// its last, read behind its drain's end or its bound. Where it is not whole, or standard error's handoff
+    /// its last, read behind its drain's end or its bound. The controller's handoff ends behind it, with a
+    /// wait of what standard output's end left of `drain`, and its tally is read by nobody: the two
+    /// handoffs of standard output end inside the one bound that stream had. Where standard output's tally
+    /// is not whole, or standard error's handoff
     /// has refused or failed a line so far, one line that says so is offered to standard error's handoff ahead
     /// of that handoff's end: it names standard output's last tally, then standard error's as it stood.
     pub(crate) fn finish(self) -> (Tally, Tally) {
-        let Self { out, err, drain } = self;
+        let Self {
+            out,
+            err,
+            given,
+            drain,
+        } = self;
+        let began = Instant::now();
         let out = out.finish(drain);
+        let _ = given.finish(drain.saturating_sub(began.elapsed()));
         let so_far = err.tally();
         if !out.whole() || so_far.refused + so_far.failed > 0 {
             let unwritten = format!(

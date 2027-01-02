@@ -130,7 +130,7 @@ use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, offered, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
-use super::stage::Stage;
+use super::stage::{Given, Stage};
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
 
 const HOLDER_BYTES: u64 = 2 << 20;
@@ -469,7 +469,7 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
             End::Failed,
             format!("the dataplane did not start: {refused:?}"),
         ),
-        Ok(outcome) => closed(outcome),
+        Ok(outcome) => closed_behind(outcome, !held && !reach),
     };
     line.push_str(&release);
     let reached = "a device is left in reach of memory";
@@ -1149,7 +1149,10 @@ impl Start<'_> {
         let up = |lock: &mut &OwnerLock, files: Option<Arc<HeldStart>>| {
             let lock: &OwnerLock = lock;
             let short = |line: String| Custody::Released(((End::Failed, line), false));
-            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
+            // GIVEN-BACK-SAID: the stage and the run's hold share the run's word on the controller.
+            let given = Arc::new(Given::new(&nvme.volume, words.incarnation.get()));
+            let told = (Arc::clone(&given), &lines.given);
+            let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits, told);
             let mut budget = EngineBudget::new(plan.allowance());
             let ahead = NodePages::read(host);
             let page = u64::try_from(dataplane.arena.hugepage.bytes()).unwrap_or(u64::MAX);
@@ -1161,7 +1164,7 @@ impl Start<'_> {
             }
             let starved = OnceCell::new();
             let ran = Cell::new(false);
-            let unproven = Unproven::of(files.is_some(), &lines.err);
+            let unproven = Unproven::of(files.is_some(), &lines.err).naming(&given);
             let custody = left(files.is_some(), || {
                 keys.with_view(|keys| {
                     let parts = Parts {
@@ -1217,7 +1220,11 @@ impl Start<'_> {
             });
             if !matches!(custody, Custody::Released(_)) {
                 // What the stage holds stays with the kept process: a bound claim's device lock, and a
-                // controller no stop was proven for.
+                // controller no stop was proven for. An end that leaves says so of a controller that no
+                // line of the run has named; a process that is kept ends nothing.
+                if matches!(custody, Custody::Left(_)) {
+                    stage.left();
+                }
                 std::mem::forget(stage);
             }
             let released = matches!(custody, Custody::Released(_));
@@ -1265,10 +1272,22 @@ pub(crate) fn cleaned<T>(end: End, ran: bool, cleared: &io::Result<T>) -> End {
     }
 }
 
+/// The end and the last line of an incarnation that ended `outcome`, for an end with no held release and no
+/// device left in reach ([`closed_behind`]).
+pub(crate) fn closed(outcome: Outcome) -> (End, String) {
+    closed_behind(outcome, true)
+}
+
 /// The end and the last line of an incarnation that ended `outcome`. A host the records name standby, and a
 /// host in no role the incarnation function runs, end with the status of a waiting role: this build runs no
 /// standby's wait. The end of a store cycle takes the place of the exit's own status.
-pub(crate) fn closed(outcome: Outcome) -> (End, String) {
+///
+/// `released` says whether the run's release ran whole with no device left in reach. Beside the cause that
+/// an end carries for it, the line says that the process holds no device only there: the cause of an end
+/// shows nothing of the release. Behind a release that is held, and where a device is left, the line names
+/// the cause alone, and the run's line on its controller says what became of it (GIVEN-BACK-SAID of
+/// `stage`).
+pub(crate) fn closed_behind(outcome: Outcome, released: bool) -> (End, String) {
     match outcome {
         Outcome::Waits(role) => {
             let line = format!("the records name this host in no role ({role:?}); no recovery ran");
@@ -1304,7 +1323,10 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
                 line.push_str(&format!("; a device command passed its deadline: {late}"));
             }
             if let Some(own) = own {
-                line.push_str(&format!("; the process holds no device: {own}"));
+                match released {
+                    true => line.push_str(&format!("; the process holds no device: {own}")),
+                    false => line.push_str(&format!("; {own}")),
+                }
             }
             let ended = match cycle {
                 Cycle::Whole => return (End::of(&exit, left.as_ref()), line),

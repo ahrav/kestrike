@@ -92,7 +92,7 @@ fn held() {
     assert_eq!(unsafe { libc::atexit(handler) }, 0);
     let err = io::stderr().as_fd().try_clone_to_owned();
     let err = std::fs::File::from(err.expect("standard error"));
-    let lines = Lines::over(io::sink(), err, 3).expect("the handoffs");
+    let lines = Lines::over(io::sink(), err, io::sink(), 3).expect("the handoffs");
     let unproven = Unproven::of(true, &lines.err);
     let unshown = |reset| Finished::Unproven {
         reset,
