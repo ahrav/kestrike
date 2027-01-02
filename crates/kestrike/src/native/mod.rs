@@ -218,6 +218,8 @@ mod burst;
 #[cfg(test)]
 mod burst_poison_tests;
 #[cfg(test)]
+mod burst_refused_tests;
+#[cfg(test)]
 mod burst_tests;
 #[cfg(test)]
 mod bus_master_clear_tests;
