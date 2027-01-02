@@ -241,13 +241,33 @@ fn a_declared_name_that_the_situations_line_lacks_or_counts_at_zero_is_refused()
     );
 }
 
-/// The sample's run line names a situation once, as a run reaches it, behind the count of the places
-/// its scenario's list holds, so a name that the list holds twice leaves the lane's sample run
-/// uncredited: the judge holds a run line to as many names as it counts reached. The situations line
-/// agrees with the run lines, which name `retirement-requested` once for each run of `foreign`.
+/// No scenario of the checkout's row names one situation twice, in its group of `judged` or in its
+/// entry of `hostile`, so the count of the runs that require a situation is the count of the places
+/// in which the run lines name it. A changed table that names one twice does not pass the
+/// selector's check: the sample's run line names a situation once, as a run reaches it, behind the
+/// count of the places its scenario's list holds, so a name that the list holds twice leaves the
+/// lane's sample run uncredited: the judge holds a run line to as many names as it counts reached.
+/// The situations line agrees with the run lines, which name `retirement-requested` once for each
+/// run of `foreign`.
 #[test]
 fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
     let (mut row, _) = fleet_sample();
+    let mut lists = Vec::new();
+    if let Some(Value::Array(groups)) = super::at(&row, &["judged"]) {
+        lists.extend(groups.iter().map(|group| super::at(group, &["situations"])));
+    }
+    if let Some(Value::Object(hostile)) = super::at(&row, &["hostile"]) {
+        lists.extend(
+            hostile
+                .iter()
+                .map(|(_, entry)| super::at(entry, &["situations"])),
+        );
+    }
+    assert_eq!(lists.len(), 63 + 5);
+    for names in lists.into_iter().map(super::text_list) {
+        let distinct: std::collections::BTreeSet<&Text> = names.iter().collect();
+        assert_eq!(distinct.len(), names.len(), "{names:?}");
+    }
     let Value::Object(object) = &mut row else {
         panic!("the row is an object");
     };
@@ -264,6 +284,65 @@ fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
         .map(|root| format!("foreign root {root} counts 2 situations reached and names 1"))
         .collect();
     assert_eq!(reasons(&row, &lines), each);
+}
+
+/// The counts of the `fleet-scenarios` row, from the row's own tables and its sample run: 125
+/// entries, 120 of them legal and 5 hostile; 2,000 members, one for each entry on each of the roots
+/// 1 to 16, so 1,920 of legal entries and 80 of hostile ones; 114 situations that the entries
+/// require, each on the situations line; and 126 digest rows of a process, one for each entry and
+/// one for the drawn cycles. The record `fleet-scenarios-end-in-their-required-outcomes` names this
+/// case beside each count that its earlier words give otherwise.
+#[test]
+fn the_row_holds_125_entries_2000_member_lines_114_situations_and_126_digest_rows() {
+    let (row, lines) = fleet_sample();
+    let listed = |holder: &Value, key: &str| super::text_list(super::at(holder, &[key]));
+    let (mut legal, mut hostile, mut situations) = (Vec::new(), Vec::new(), Vec::new());
+    if let Some(Value::Array(groups)) = super::at(&row, &["judged"]) {
+        for group in groups {
+            legal.extend(listed(group, "scenarios"));
+            situations.extend(listed(group, "situations"));
+        }
+    }
+    if let Some(Value::Object(entries)) = super::at(&row, &["hostile"]) {
+        for (name, entry) in entries.iter() {
+            hostile.push(name.clone());
+            situations.extend(listed(entry, "situations"));
+        }
+    }
+    assert_eq!((legal.len(), hostile.len()), (120, 5));
+    let members = listed(&row, "members");
+    assert_eq!(members.len(), 2000);
+    let members_of = |names: &[Text]| -> usize {
+        let named = |member: &&Text| names.contains(&super::scenario_name(member));
+        members.iter().filter(named).count()
+    };
+    assert_eq!((members_of(&legal), members_of(&hostile)), (1920, 80));
+    for name in legal.iter().chain(&hostile) {
+        let roots: Vec<Text> = (1..=16)
+            .map(|root| Text::from(format!("{name} root {root}")))
+            .collect();
+        let own: Vec<Text> = members
+            .iter()
+            .filter(|member| super::scenario_name(member) == *name)
+            .cloned()
+            .collect();
+        assert_eq!(own, roots, "{name}");
+    }
+    let distinct: std::collections::BTreeSet<Text> = situations.into_iter().collect();
+    assert_eq!(distinct.len(), 114);
+    let starts = |start: &str| {
+        let start = Text::from(start);
+        lines.iter().filter(|line| line.starts_with(&start)).count()
+    };
+    assert_eq!(starts("fleet: scenario "), 2000);
+    assert_eq!(
+        starts("fleet: scenarios: 1920 legal runs passed and 80 hostile runs "),
+        1
+    );
+    assert_eq!(situation_items(&lines).len(), 114);
+    assert_eq!(starts(UNLABELLED), 126);
+    assert_eq!(starts("fleet: process 1 scenario-digest "), 126);
+    assert_eq!(starts("fleet: 126 scenario digests of root 1 "), 1);
 }
 
 /// The situations the checkout's row names for the legal scenario `name`.
@@ -2012,8 +2091,8 @@ fn scenarios_lane() -> (Value, Vec<Text>, Vec<Text>) {
     (Value::Object(lane), swept, own)
 }
 
-/// A digest row counts in the form the worker writes it in and compares it by: from its first code
-/// point to its last, with its process label and its root as the worker prints a number, in decimal
+/// A digest row counts in the form the worker writes it in: from its first code point to its last
+/// in the text the judge is given, with its process label and its root as the worker prints a number, in decimal
 /// digits with no leading zero, and with each process's rows in the order of the row's members, the
 /// drawn cycles last. Each run below differs from the row's sample run by one fault in the rows of
 /// one fresh process, and the judge refuses it: a blank behind a row, a blank ahead of one, the root
@@ -2080,8 +2159,8 @@ fn first_row_on_the_start_line(swept: &[Text], own: &[Text], ahead: &str, behind
     ))
 }
 
-/// A digest row that a case prints on its start line, behind `... `, holds the worker's form from
-/// the row's own first code point in the run to the line's end. The run whose digest case prints its
+/// A digest row that a case prints on its start line, behind `... `, holds the row's form from
+/// the row's own first code point in the text of the run to the line's end. The run whose digest case prints its
 /// first row there and the others on lines of their own is credited; the same run with one blank
 /// behind that first row, and the one with one blank ahead of it, is refused as a run with such a
 /// blank on a row's own line is: the row stands outside the form and the lane's process holds no row
