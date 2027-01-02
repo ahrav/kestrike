@@ -655,7 +655,7 @@ fn a_path_the_kernel_declines_to_follow_keeps_each_step_s_refusal() {
     decline();
     let refused = linked_start(&config).map(drop);
     let bound = &client.bound;
-    // The kernel's lookup of the directory as spelled fails ahead of any lock entry: a refusal of the directory.
+    // The lookup of the directory as spelled, which the case's stand-in turns down in the kernel's place, fails ahead of any lock entry: a refusal of the directory.
     let sentence = format!("the lock of {bound:?}: {unfollowed}");
     assert_eq!(refused, Err((MappingsKind::Directory, sentence)));
     assert!(!bound.join("bind.lock").exists(), "no lock was tried");
