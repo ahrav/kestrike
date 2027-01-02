@@ -97,15 +97,18 @@ Limits. The time of an idle turn is taken ahead of the report's two
 members and behind them, in the cases' build of the library under the
 release profile, over the simulated link: measured, record held by the
 campaign, and this entry states no figure of it. Nothing was run on a
-host with a device. The seam's two reads of the counters reach the
-handle through the two functions of
-`crates/kestrike/benches/end_to_end/spans.rs`, which a case of the
-library compiles from the program's directory and holds to the
-handle's opening and closing calls; no case holds the two lines of
-`hosted.rs` that name those two functions. At the largest count
-the runtime's counter stands still, so two turns there are one turn to
-the span: a span that ends at that count is read as one that stands
-open, and a turn counted behind its end is folded into it. An opening
+host with a device. No case runs the two lines of `hosted.rs` that map
+the seam's two reads onto the handle's opening and closing calls, so no
+case tells a `closing()` that maps onto the plain call. The program's
+cases reach no handle whose turns a case makes, and one file of the two
+calls compiled into both the program and the library's cases is
+refused by two checks of the tree: the test selector refuses a library
+source that loads a file from outside `crates/kestrike/src`, and
+`end-to-end-inputs check` refuses a library source among the program's
+inputs. At the largest count the runtime's counter stands still, so two
+turns there are one turn to the span: a span that ends at that count is
+read as one that stands open, and a turn counted behind its end is
+folded into it. An opening
 snapshot at that count opens a span whose first turn is that count, so
 the empty span there reads as one that holds a turn, and its longest
 turn reads 0 where it is absent at every count below. The span is the
