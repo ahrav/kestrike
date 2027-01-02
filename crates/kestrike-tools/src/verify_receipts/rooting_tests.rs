@@ -1805,8 +1805,7 @@ fn a_library_whose_tests_are_off_roots_its_target_for_a_lib_command_alone() {
 /// the key of a library whose tests are off as under a key no library bears, and a plain
 /// package beside a written `bin` member has no binary at `src/main.rs`. The member written
 /// `true`, an edition of 2018 or later and a member of the other kind keep the discovery
-/// on. An `edition` that the workspace gives, that is no string or that names no edition
-/// of the reader's list is read as the 2015 edition.
+/// on. An `edition` that the workspace gives is read as the 2015 edition.
 #[test]
 fn the_2015_edition_infers_no_file_of_a_kind_beside_a_written_member_of_that_kind() {
     let bare = "[package]\nname = \"far\"\n";
@@ -1843,8 +1842,6 @@ fn the_2015_edition_infers_no_file_of_a_kind_beside_a_written_member_of_that_kin
             ("", "", table),
             ("", "edition = \"2015\"\n", table),
             ("", "edition.workspace = true\n", table),
-            ("", "edition = 2021\n", table),
-            ("", "edition = \"2027\"\n", table),
             (empty.as_str(), "", ""),
         ];
         for (head, package, tables) in off {
@@ -2216,4 +2213,48 @@ fn a_package_with_an_empty_name_is_a_fault_ahead_of_every_target_fact() {
     assert_eq!(faulted(&found).map(|(class, _)| class), Ok("ValueError"));
     let found = rooting(&scratch.0, "near", "near", Kind::Every);
     assert_eq!(found, Ok(Rooting::First));
+}
+
+/// An `edition` that Cargo takes for no package is a fault of the manifest, with no table
+/// written as with one: a text outside the editions of the reader's list, and a value that
+/// is neither a text nor the table that inherits the workspace's. An edition of the list,
+/// an absent one and an inherited one are read.
+#[test]
+fn an_edition_that_cargo_takes_for_no_package_is_a_fault_of_the_manifest() {
+    let bare = "[package]\nname = \"far\"\n";
+    let unknown = "crates/far/Cargo.toml: package.edition names no edition the reader takes";
+    let untyped = "crates/far/Cargo.toml: package.edition is neither a string nor inherited \
+                   from the workspace";
+    let refused = [
+        ("edition = \"2027\"\n", unknown),
+        ("edition = \"\"\n", unknown),
+        ("edition = \"2021 \"\n", unknown),
+        ("edition = 2021\n", untyped),
+        ("edition = true\n", untyped),
+        ("edition = [\"2021\"]\n", untyped),
+        ("edition = { workspace = false }\n", untyped),
+        ("edition = { version = \"2021\" }\n", untyped),
+    ];
+    let table = "\n[[test]]\nname = \"other\"\npath = \"tests/other.rs\"\n";
+    for (edition, words) in refused {
+        for tables in ["", table] {
+            let manifest = format!("{bare}{edition}{tables}");
+            let found = rooted(&manifest, &["tests/probe.rs", "tests/other.rs"]);
+            let told = faulted(&found).map(|(class, reason)| (class, reason.contains(words)));
+            assert_eq!(told, Ok(("ValueError", true)), "{manifest:?}");
+        }
+    }
+    let read = [
+        "",
+        "edition = \"2015\"\n",
+        "edition = \"2018\"\n",
+        "edition = \"2021\"\n",
+        "edition = \"2024\"\n",
+        "edition.workspace = true\n",
+        "edition = { workspace = true }\n",
+    ];
+    for edition in read {
+        let manifest = format!("{bare}{edition}");
+        assert_eq!(rooted(&manifest, FLAT), Ok(Rooting::Tests), "{manifest:?}");
+    }
 }

@@ -196,17 +196,41 @@ fn tested(table: &DeTable<'_>) -> Option<bool> {
 /// The editions later than 2015 that Cargo 1.99.0 accepts as `package.edition`.
 const LATER_EDITIONS: [&str; 3] = ["2018", "2021", "2024"];
 
+/// `later` returns whether `package.edition` is a string of [`LATER_EDITIONS`]. An `edition`
+/// that is absent or `"2015"` is the 2015 edition, and so is read one that the workspace
+/// gives, `edition.workspace = true`, whose value stands in another manifest: a file the
+/// build may leave out then roots no target.
+///
+/// # Errors
+///
+/// The sentence for an `edition` that Cargo takes for no package: a string of no edition
+/// of this reader's list, and a value that is neither a string nor the table that
+/// inherits the workspace's.
+fn later(package: &DeTable<'_>) -> Result<bool, String> {
+    match member(package, "edition") {
+        None => Ok(false),
+        Some(DeValue::String(edition)) if &**edition == "2015" => Ok(false),
+        Some(DeValue::String(edition)) if LATER_EDITIONS.contains(&&**edition) => Ok(true),
+        Some(DeValue::String(_)) => {
+            Err("package.edition names no edition the reader takes".to_owned())
+        }
+        Some(DeValue::Table(inherited))
+            if matches!(member(inherited, "workspace"), Some(DeValue::Boolean(true))) =>
+        {
+            Ok(false)
+        }
+        Some(_) => {
+            Err("package.edition is neither a string nor inherited from the workspace".to_owned())
+        }
+    }
+}
+
 /// `inferring` returns Cargo's discovery of the targets of `kind`, `test` or `bin`, for a
 /// manifest whose `[package]` omits the member that governs it: on where the manifest
-/// writes no `kind` member, or where `package.edition` is a string of [`LATER_EDITIONS`].
-/// Under the 2015 edition a written `[[kind]]` table, as an empty `kind` array, turns that
-/// discovery off. An `edition` that is absent, inherited from the workspace or any other
-/// value is read as 2015, so a file the build may leave out roots no target.
-fn inferring(tables: &DeTable<'_>, package: &DeTable<'_>, kind: &str) -> bool {
-    let later = match member(package, "edition") {
-        Some(DeValue::String(edition)) => LATER_EDITIONS.contains(&&**edition),
-        _ => false,
-    };
+/// writes no `kind` member, or where `later` says that the package's edition is one of
+/// [`LATER_EDITIONS`]. Under the 2015 edition a written `[[kind]]` table, as an empty
+/// `kind` array, turns that discovery off.
+fn inferring(tables: &DeTable<'_>, later: bool, kind: &str) -> bool {
     later || member(tables, kind).is_none()
 }
 
@@ -371,9 +395,10 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     if named.is_empty() {
         return Err("the [package] table holds an empty name, which names no package".to_owned());
     }
-    let automatic = discovery(package, "autotests", inferring(tables, package, "test"))?;
+    let later = later(package)?;
+    let automatic = discovery(package, "autotests", inferring(tables, later, "test"))?;
     let discovered = discovery(package, "autolib", true)?;
-    let autobins = discovery(package, "autobins", inferring(tables, package, "bin"))?;
+    let autobins = discovery(package, "autobins", inferring(tables, later, "bin"))?;
     let library = match member(tables, "lib") {
         None => discovered.then_some(Library {
             name: None,
@@ -1142,10 +1167,10 @@ fn candidates(
 /// a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
 /// table with no `name` or with an empty one, or holds a
-/// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
+/// `package.name`, `package.edition`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
 /// target's `name`, the `harness` of `[lib]` or of a `[[bin]]` table or the `test` of `[lib]`
 /// with the wrong TOML
-/// type; a `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
+/// type, or a `package.edition` that names no edition of the reader's list; a `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
 /// tables' reader, where the `harness` of a `[[test]]` table is no boolean; and a
 /// `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
