@@ -2,7 +2,6 @@
 //! action and returns the effect the run loop performs. An action that
 //! cannot act flashes its reason instead.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -298,9 +297,10 @@ impl App {
     }
 
     pub(super) fn yank_text(&self) -> Result<(&'static str, String), &'static str> {
-        let yank = self.yank_target()?;
-        let d = self.derived().ok_or("no snapshot yet")?;
-        yank.unaltered(&d.altered)?;
+        let (yank, altered) = self.yank_target()?;
+        if altered {
+            return Err(yank.altered());
+        }
         let (what, text) = match yank {
             Yank::Job(id) => ("the job id", id.to_owned()),
             Yank::Profile(name) => ("the profile name", name.to_owned()),
@@ -323,27 +323,36 @@ impl App {
         Ok((what, text))
     }
 
-    fn yank_target(&self) -> Result<Yank<'_>, &'static str> {
+    /// What `y` copies, and whether the screen shows it in another form than
+    /// the one that was fetched.
+    fn yank_target(&self) -> Result<(Yank<'_>, bool), &'static str> {
         let d = self.derived().ok_or("no snapshot yet")?;
-        let row = self.selected();
+        let (row, altered) = (self.selected(), &d.altered);
         match self.tab {
             Tab::Overview => Err("selects nothing on Overview"),
-            Tab::Jobs => self
-                .job(row)
-                .map(|(job, _)| Yank::Job(&job.id))
-                .ok_or("no job is selected"),
-            Tab::Profiles => d
-                .matrix
-                .rows
-                .get(row)
-                .map(|matrix_row| Yank::Profile(&matrix_row.profile))
-                .ok_or("no profile is selected"),
+            Tab::Jobs => {
+                let index = *self.listed.get(row).ok_or("no job is selected")?;
+                let id = &d.snapshot.jobs[index].id;
+                Ok((Yank::Job(id), altered.jobs.contains(&index)))
+            }
+            Tab::Profiles => {
+                let name = &d
+                    .matrix
+                    .rows
+                    .get(row)
+                    .ok_or("no profile is selected")?
+                    .profile;
+                Ok((Yank::Profile(name), altered.profiles.contains(name)))
+            }
             Tab::Signals => {
                 let signal = d.signals.get(row).ok_or("no signal is selected")?;
                 if signal.subjects.is_empty() {
                     return Err("the selected signal names no subject");
                 }
-                Ok(Yank::Subjects(&signal.subjects))
+                Ok((
+                    Yank::Subjects(&signal.subjects),
+                    altered.signals.contains(&row),
+                ))
             }
             Tab::Findings => {
                 let (group, summary) = self
@@ -351,12 +360,12 @@ impl App {
                     .get(row)
                     .zip(d.group_summaries.get(row))
                     .ok_or("no failure group is selected")?;
-                let id = summary
+                let (index, id) = summary
                     .target
-                    .and_then(|index| group.findings.get(index))
+                    .and_then(|index| Some((index, group.findings.get(index)?)))
                     .ok_or("the selected group has no finding")?;
                 let state = &d.snapshot.state;
-                Ok(Yank::Replay { state, id })
+                Ok((Yank::Replay { state, id }, altered.command(row, index)))
             }
         }
     }
@@ -370,23 +379,15 @@ enum Yank<'a> {
 }
 
 impl Yank<'_> {
-    /// A value sanitizing changed is an error: the clipboard only receives
-    /// strings equal to the fetched value.
-    fn unaltered(&self, altered: &BTreeSet<String>) -> Result<(), &'static str> {
-        let changed = |text: &str| altered.contains(text);
-        let (hit, reason) = match self {
-            Yank::Job(id) => (changed(id), "the job id holds a control character"),
-            Yank::Profile(name) => (changed(name), "the profile name holds a control character"),
-            Yank::Subjects(subjects) => (
-                subjects.iter().any(|subject| changed(subject)),
-                "a subject holds a control character",
-            ),
-            Yank::Replay { state, id } => (
-                changed(id) || changed(state),
-                "the finding id or state path holds a control character",
-            ),
-        };
-        if hit { Err(reason) } else { Ok(()) }
+    /// Why `y` copies nothing where the screen shows it in another form: the
+    /// clipboard only receives strings equal to the fetched value.
+    fn altered(&self) -> &'static str {
+        match self {
+            Yank::Job(_) => "the job id holds a control character",
+            Yank::Profile(_) => "the profile name holds a control character",
+            Yank::Subjects(_) => "a subject holds a control character",
+            Yank::Replay { .. } => "the finding id or state path holds a control character",
+        }
     }
 }
 

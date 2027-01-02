@@ -1691,6 +1691,28 @@ fn a_newline_in_a_finding_id_leaves_out_the_commands() {
     assert!(!shown.contains("campaign dispose"), "{shown}");
 }
 
+/// The state path is clean, and the reason of a job's unavailable history reads
+/// like it once its tab is expanded. Rejects a pane that leaves the commands out
+/// for the text of another.
+#[test]
+fn a_state_path_that_another_text_reads_like_keeps_its_commands() {
+    let mut extra = findings();
+    extra["state"] = json!("/a      b");
+    let mut row = job(0, "get", "violation");
+    row["attempts_held"] = json!({"held": "/a\tb"});
+    let mut app = app(vec![row], extra);
+    app.tab = Tab::Findings;
+    let shown = screen(&app, 200, 55);
+    assert!(
+        shown.contains("campaign triage --state '/a      b' "),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("campaign dispose --state '/a      b' "),
+        "{shown}"
+    );
+}
+
 #[test]
 fn a_group_targets_its_first_unresolved_finding() {
     let mut extra = findings();

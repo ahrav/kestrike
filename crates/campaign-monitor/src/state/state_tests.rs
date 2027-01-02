@@ -1950,6 +1950,59 @@ fn y_refuses_a_job_id_profile_or_subject_whose_display_form_differs_from_its_val
     );
 }
 
+/// The reason of a job's unavailable history holds a tab, and its display text
+/// is the text that one operand of `y` has: the state path, a finding, a job or
+/// a profile. The operand itself is clean, or holds that tab as well. Rejects a
+/// refusal that goes by the text alone, whoever it was cleaned for, and a copy
+/// of an operand that was changed for the screen.
+#[test]
+fn y_asks_its_own_operand_whether_the_screen_changed_it() {
+    let (dirty, clean) = ("/a\tb", "/a      b");
+    for (tab, operand) in [
+        (Tab::Findings, "state"),
+        (Tab::Findings, "finding"),
+        (Tab::Signals, "finding"),
+        (Tab::Jobs, "job"),
+        (Tab::Profiles, "profile"),
+    ] {
+        for value in [clean, dirty] {
+            let text =
+                |name: &str, other: &str| (if name == operand { value } else { other }).to_owned();
+            let mut job = settled(1, &text("profile", "p"), "violation");
+            job["id"] = json!(text("job", &id(1)));
+            let mut held = settled(2, "q", "pass");
+            held["attempts_held"] = json!({"held": dirty});
+            let mut app = Monitor::new();
+            app.feed(
+                parsed(json!({
+                    "state": text("state", "/state"), "jobs": [job, held],
+                    "failure_groups": [group("violation", "02aa", &[text("finding", "a-0001")])],
+                })),
+                Duration::ZERO,
+            );
+            app.tab = tab;
+            let row = (0..app.rows(tab)).position(|row| match tab {
+                Tab::Signals => app.signals()[row].detector == "failure-group",
+                Tab::Jobs => app.job(row).unwrap().0.profile == "p",
+                Tab::Profiles => app.derived().unwrap().matrix.rows[row].profile != "q",
+                _ => true,
+            });
+            app.select(row.unwrap());
+            let copied = press(&mut app, KeyCode::Char('y'));
+            let case = format!("{operand} {value:?} on {}: {copied:?}", tab.name());
+            if value == dirty {
+                assert_eq!(copied, Effect::None, "{case}");
+                assert!(flashed(&app).contains("control character"), "{case}");
+            } else {
+                let Effect::Yank(copied) = copied else {
+                    panic!("{case}: {}", flashed(&app));
+                };
+                assert!(copied.contains(clean), "{case}");
+            }
+        }
+    }
+}
+
 #[test]
 fn y_refuses_subjects_past_the_copy_bound() {
     let mut app = Monitor::new();

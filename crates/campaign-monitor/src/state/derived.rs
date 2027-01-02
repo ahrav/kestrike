@@ -8,7 +8,7 @@ use super::from_jobs::{FromJobs, ProfileSummary};
 use super::ids::IdIndex;
 use super::naming::{job_of, naming, signal_jobs};
 use super::populations::Populations;
-use super::sanitize::{sanitize, unclean_jobs};
+use super::sanitize::{Altered, sanitize, unclean_jobs};
 use crate::history::{History, Sample};
 use crate::model::{Matrix, Totals};
 use crate::outcome::Outcome;
@@ -44,8 +44,8 @@ pub(crate) struct GroupSummary {
 ///
 /// Every string in `snapshot` and `signals` is display text: it passed
 /// [`crate::tui::text::sanitize`], so it holds no control character.
-/// `altered` holds the display form of each string that sanitizing changed,
-/// so a view can tell that such a string is not the value a command needs.
+/// `altered` names the operands of a copy or a command that sanitizing
+/// changed, so a view can tell that such a one is not the value a command needs.
 pub struct Derived {
     pub(crate) snapshot: Snapshot,
     pub(crate) outcomes: Vec<Outcome>,
@@ -72,7 +72,7 @@ pub struct Derived {
     pub(crate) attempts: Vec<u64>,
     /// Why recording this snapshot's history sample failed.
     pub(crate) history_error: Option<String>,
-    pub(crate) altered: BTreeSet<String>,
+    pub(crate) altered: Altered,
 }
 
 impl Derived {
@@ -282,7 +282,7 @@ impl Derived {
             texts,
             attempts,
             history_error,
-            altered: BTreeSet::new(),
+            altered: Altered::default(),
         }
     }
 

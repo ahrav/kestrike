@@ -135,9 +135,9 @@ pub(super) fn findings(
 /// fits; then the evidence line, then the identity line, then the finding
 /// list take the remaining rows in that order, so the list shrinks first
 /// when space is short. It starts with the target, so that the result of the
-/// target's replay stays longest. A state path or finding id whose display
-/// text differs from its value, because it held a control character, cannot
-/// be pasted as shown, so its commands are left out.
+/// target's replay stays longest. Where the display text of the state path or
+/// of the finding differs from its value, because that held a control
+/// character, it cannot be pasted as shown, so the commands are left out.
 pub(super) fn group_detail(
     group: &FailureGroup,
     target: Option<usize>,
@@ -147,14 +147,15 @@ pub(super) fn group_detail(
     width: usize,
     t: &Theme,
 ) -> Vec<Line<'static>> {
-    let altered = app.derived().map(|d| &d.altered);
-    let altered = |text: &str| altered.is_some_and(|set| set.contains(text));
+    let altered = target
+        .zip(app.derived())
+        .is_some_and(|(finding, d)| d.altered.command(app.selected(), finding));
     let target = target.and_then(|index| group.findings.get(index)).cloned();
     let mut commands: Option<[Line<'static>; 3]> = None;
     let mut evidence = None;
     let mut notice = None;
     match &target {
-        Some(id) if altered(id) || altered(state) => {
+        Some(id) if altered => {
             notice = Some(
                 Line::from(format!(
                     "▸ {id}: the id or state path holds a control character; take the commands from `check --json`"

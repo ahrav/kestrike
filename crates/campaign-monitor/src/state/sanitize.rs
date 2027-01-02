@@ -1,10 +1,10 @@
 //! Display text for one snapshot: every string the views can show is made
-//! display text once, and each string that changed is recorded, so a view
-//! can tell that its display form is not the value a command needs. Job
-//! rows are first scanned read-only on up to [`parallel::THREADS`] threads;
-//! the jobs the scan finds holding a control character are rewritten with
-//! `text::sanitize`. `job_texts` is the one list of a job's display strings
-//! that both the scan and the rewrite visit.
+//! display text once, and each operand of a command or a copy that changed is
+//! recorded by its place, so a view can tell that its display form is not the
+//! value a command needs. Job rows are first scanned read-only on up to
+//! [`parallel::THREADS`] threads; the jobs the scan finds holding a control
+//! character are rewritten with `text::sanitize`. `job_texts` is the one list
+//! of a job's display strings that both the scan and the rewrite visit.
 
 use std::collections::BTreeSet;
 
@@ -33,7 +33,7 @@ macro_rules! job_texts {
             attempts_held,
             ..
         } = $job;
-        let mut visit = $visit;
+        let visit = &mut $visit;
         for text in [id, profile, campaign, build, variant] {
             visit(text);
         }
@@ -124,64 +124,88 @@ pub(super) fn unclean_jobs(jobs: &[Job]) -> Vec<usize> {
     unclean
 }
 
+/// The operands of a copy and of a shown command that differ from the value
+/// fetched, because sanitizing changed that very text. Each is named by its
+/// place, since another text can read like a clean one once it is sanitized.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Altered {
+    /// Whether the state path is one.
+    pub(crate) state: bool,
+    /// The indices in `snapshot.jobs` of the jobs whose id is one.
+    pub(crate) jobs: BTreeSet<usize>,
+    /// The display form of each profile name that is one. Names that read
+    /// alike share their rows on Profiles, so a row has no name of its own.
+    pub(crate) profiles: BTreeSet<String>,
+    /// The indices of the signals of which a subject is one.
+    pub(crate) signals: BTreeSet<usize>,
+    /// The findings of the failure groups that are one, each by the index of
+    /// its group and its index in the group's `findings`.
+    pub(crate) findings: BTreeSet<(usize, usize)>,
+}
+
+impl Altered {
+    /// Whether a command for the finding at `finding` of the group at `group`
+    /// takes an altered operand.
+    pub(crate) fn command(&self, group: usize, finding: usize) -> bool {
+        self.state || self.findings.contains(&(group, finding))
+    }
+}
+
 /// Sanitizes every string the views can show in `snapshot` and `signals`
-/// and returns the display forms that differ from the text as fetched.
+/// and returns the operands that it changed.
 /// `unclean` holds the [`unclean_jobs`] of `snapshot.jobs`; every other
 /// job's strings already are display text.
 pub(super) fn sanitize(
     snapshot: &mut Snapshot,
     signals: &mut [Signal],
     unclean: &[usize],
-) -> BTreeSet<String> {
-    let mut altered = BTreeSet::new();
+) -> Altered {
+    let mut altered = Altered::default();
     for &index in unclean {
-        job_texts!(&mut snapshot.jobs[index], |text: &mut String| note(
-            text,
-            &mut altered
-        ));
+        let job = &mut snapshot.jobs[index];
+        if clean(&mut job.id) {
+            altered.jobs.insert(index);
+        }
+        if clean(&mut job.profile) {
+            altered.profiles.insert(job.profile.clone());
+        }
+        job_texts!(job, |text: &mut String| clean(text));
     }
     sanitize_snapshot(snapshot, &mut altered);
-    for signal in signals {
-        for text in [&mut signal.title, &mut signal.detail]
-            .into_iter()
-            .chain(&mut signal.subjects)
-        {
-            note(text, &mut altered);
+    for (index, signal) in signals.iter_mut().enumerate() {
+        clean(&mut signal.title);
+        clean(&mut signal.detail);
+        for subject in &mut signal.subjects {
+            if clean(subject) {
+                altered.signals.insert(index);
+            }
         }
     }
     altered
 }
 
-/// Sanitizes `text` in place, adding its display form to `altered` when
-/// sanitizing changed it.
-fn note(text: &mut String, altered: &mut BTreeSet<String>) {
-    if clean(text) {
-        altered.insert(text.clone());
-    }
-}
-
-fn note_all<'a>(texts: impl IntoIterator<Item = &'a mut String>, altered: &mut BTreeSet<String>) {
+fn clean_all<'a>(texts: impl IntoIterator<Item = &'a mut String>) {
     for text in texts {
-        note(text, altered);
+        clean(text);
     }
 }
 
 /// Every string the views can show from `snapshot` outside its job rows,
-/// made display text.
-fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut BTreeSet<String>) {
-    note(&mut snapshot.state, altered);
+/// made display text, with the operands among them noted in `altered`.
+fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut Altered) {
+    altered.state = clean(&mut snapshot.state);
     if let Some(held) = snapshot.config.as_mut().and_then(|row| row.held.as_mut()) {
-        note(held, altered);
+        clean(held);
     }
     let variants = std::mem::take(&mut snapshot.variants);
     snapshot.variants = variants
         .into_iter()
         .map(|(mut name, counts)| {
-            note(&mut name, altered);
+            clean(&mut name);
             let counts = counts
                 .into_iter()
                 .map(|(mut key, value)| {
-                    note(&mut key, altered);
+                    clean(&mut key);
                     (key, value)
                 })
                 .collect();
@@ -189,48 +213,54 @@ fn sanitize_snapshot(snapshot: &mut Snapshot, altered: &mut BTreeSet<String>) {
         })
         .collect();
     for row in &mut snapshot.findings {
-        note(&mut row.id, altered);
-        note_all(row.held.as_mut(), altered);
+        clean(&mut row.id);
+        clean_all(row.held.as_mut());
         for value in row
             .verified
             .iter_mut()
             .chain(row.triage.iter_mut())
             .chain(row.dispositions.iter_mut())
         {
-            sanitize_value(value, altered);
+            sanitize_value(value);
         }
     }
-    note_all(&mut snapshot.release_blockers, altered);
+    clean_all(&mut snapshot.release_blockers);
     if let Some(lock) = &mut snapshot.lock {
-        note_all(lock.unknown.as_mut(), altered);
+        clean_all(lock.unknown.as_mut());
         for holder in lock.holders.iter_mut().flatten() {
-            note(&mut holder.mode, altered);
-            note_all(holder.command.as_mut(), altered);
+            clean(&mut holder.mode);
+            clean_all(holder.command.as_mut());
         }
     }
-    for group in &mut snapshot.failure_groups {
-        note(&mut group.kind, altered);
-        note_all(group.identity.as_mut(), altered);
-        note_all(group.cause.as_mut(), altered);
-        note_all(group.place.as_mut(), altered);
-        note_all(group.build.as_mut(), altered);
-        note_all(group.reason.as_mut(), altered);
-        note_all(&mut group.findings, altered);
-        note_all(&mut group.profiles, altered);
+    for (row, group) in snapshot.failure_groups.iter_mut().enumerate() {
+        clean(&mut group.kind);
+        clean_all(group.identity.as_mut());
+        clean_all(group.cause.as_mut());
+        clean_all(group.place.as_mut());
+        clean_all(group.build.as_mut());
+        clean_all(group.reason.as_mut());
+        for (index, id) in group.findings.iter_mut().enumerate() {
+            if clean(id) {
+                altered.findings.insert((row, index));
+            }
+        }
+        clean_all(&mut group.profiles);
     }
 }
 
-fn sanitize_value(value: &mut Value, altered: &mut BTreeSet<String>) {
+fn sanitize_value(value: &mut Value) {
     match value {
-        Value::String(text) => note(text, altered),
+        Value::String(text) => {
+            clean(text);
+        }
         Value::Array(items) => {
             for item in items {
-                sanitize_value(item, altered);
+                sanitize_value(item);
             }
         }
         Value::Object(fields) => {
             for item in fields.values_mut() {
-                sanitize_value(item, altered);
+                sanitize_value(item);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) => {}
@@ -262,7 +292,8 @@ mod tests {
 
     /// Every display string of a job, one at a time, makes the scan flag
     /// that job and only it, and sanitizing the flagged job leaves each of
-    /// its strings clean, with the rewritten form recorded as altered.
+    /// its strings clean, in the rewritten form. The id and the profile name
+    /// are operands of `y`, and no other string of a job is noted as one.
     #[test]
     fn the_scan_flags_a_control_character_in_every_display_string_of_a_job() {
         let paths: [&[&str]; 25] = [
@@ -310,11 +341,16 @@ mod tests {
             let mut snapshot = crate::state::tests::parsed(json!({ "jobs": [] }));
             snapshot.jobs = jobs;
             let altered = sanitize(&mut snapshot, &mut [], &[1]);
-            assert_eq!(
-                altered.into_iter().collect::<Vec<_>>(),
-                ["x       y\\u{1b}"],
-                "{path:?}"
-            );
+            let mut wanted = Altered::default();
+            if path == ["id"] {
+                wanted.jobs.insert(1);
+            }
+            if path == ["profile"] {
+                wanted.profiles.insert("x       y\\u{1b}".to_owned());
+            }
+            assert_eq!(altered, wanted, "{path:?}");
+            let shown = format!("{:?}", snapshot.jobs[1]);
+            assert!(shown.contains(r"x       y\\u{1b}"), "{path:?}: {shown}");
             assert!(unclean_jobs(&snapshot.jobs).is_empty(), "{path:?}");
         }
     }
@@ -330,11 +366,7 @@ mod tests {
             group[field] = json!("x\ty\u{1b}");
             let mut snapshot = crate::state::tests::parsed(json!({ "failure_groups": [group] }));
             let altered = sanitize(&mut snapshot, &mut [], &[]);
-            assert_eq!(
-                altered.into_iter().collect::<Vec<_>>(),
-                ["x       y\\u{1b}"],
-                "{field}"
-            );
+            assert_eq!(altered, Altered::default(), "{field}");
             let shown = &snapshot.failure_groups[0];
             let texts = [
                 shown.place.as_deref(),
