@@ -1520,7 +1520,11 @@ in an infrastructure terminal, that ran another profile, or whose `code`,
 its coverage and no pass. The script names each root that ended in a
 violation on standard error, after the tallies and again as its last
 lines, and still writes the register: state that root in the pull request
-and [classify it](#classify-every-result) before you call it a bug.
+and [classify it](#classify-every-result) before you call it a bug. No run
+number of a sweep is a root of this run, since a sweep draws each seed from
+its job's identity, so run the root again as its line says: `campaign sim
+run` with the run's archive, on a copy of the profile's manifest under the
+scratch directory whose `root` is that number.
 The script prints each profile's passing
 roots, then, through `compare`, each row whose state or count the new run
 changes, and writes the register. `compare`

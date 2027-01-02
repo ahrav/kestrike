@@ -1556,6 +1556,37 @@ fn a_complete_root_that_does_not_count_is_merged_and_a_violation_is_named() {
     }
 }
 
+/// The line of a violating root holds what runs that root again: the run's own archive, the
+/// manifest that the run froze for the profile, and the root that a copy of it takes. The line is
+/// the script's last, and both paths stand behind the run.
+#[test]
+fn a_violation_is_named_with_what_runs_its_root_again() {
+    let host = Host::new("run-again");
+    let output = host
+        .measure("violation", None)
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    let (archive, scratch) = (host.root.join("state/archive"), host.root.join("scratch"));
+    let manifest = scratch.join("manifests/upload.manifest");
+    let line = format!(
+        "measure.sh: upload root 7 ended in a violation ({}); run it again with `campaign sim run \
+         --archive {} --manifest COPY`, where COPY is a copy of {} whose `root` is 7",
+        scratch.join("out/upload-6.out").display(),
+        archive.display(),
+        manifest.display()
+    );
+    assert_eq!(stderr.lines().last(), Some(line.as_str()), "{stderr}");
+    assert!(archive.join("worker").is_file(), "{}", archive.display());
+    let read = |path: &Path| std::fs::read_to_string(path).expect("a manifest");
+    assert_eq!(
+        read(&manifest),
+        read(&host.root.join("state/default/manifests/upload.manifest")),
+        "the manifest that the profile's sweep froze"
+    );
+}
+
 #[test]
 fn a_host_of_another_architecture_is_refused_before_any_directory() {
     let host = Host::new("architecture");

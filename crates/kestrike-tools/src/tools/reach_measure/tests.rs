@@ -33,7 +33,9 @@ fn lines(text: &str) -> Vec<Result<String, Stop>> {
 /// and the tool's word ends alike and leaves the same bytes, but for one member of the record:
 /// the tool names the count of `cluster-extent`, an operand the program did not take. Each
 /// record the tool leaves holds that member first among its counts, with `EXTENT` as the row's
-/// operand, and the replay takes it out ahead of the comparison.
+/// operand, and the replay takes it out ahead of the comparison. The row "batches: a profile with
+/// no pass and a violation" holds the tool's own lines of `violations.txt`, which name what runs
+/// each root again, in the place of the program's.
 #[test]
 fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     replay(include_str!("recorded.json"), |row| {

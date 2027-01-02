@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::json::{self, Object, Value};
-use crate::paths::pure_os;
+use crate::paths::{parent_os, pure_os};
 use crate::python::{equal, int_text, repr_3_9, str_3_9};
 use crate::text::Text;
 use crate::tools::genmc_record::listing::listed;
@@ -113,7 +113,9 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 
 /// `batches` judges the batches of the run under the directory `scratch` and writes `run.json`,
 /// `merge.list` and `violations.txt` there; it returns one line for each profile with the count
-/// of its roots that pass. The operands are the scratch directory, the profiles and the
+/// of its roots that pass. A line of `violations.txt` names a root that ended in a violation, its
+/// output and what runs the root again: the run's archive and the manifest that the profile's
+/// batches were given. The operands are the scratch directory, the profiles and the
 /// recovery profiles, each a list split at white space, the counts of the recovery profiles, of
 /// the long profile and of the extent profile, the commit, the build's flags, the last root,
 /// the batch width and the archive's build record.
@@ -143,6 +145,9 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
     ] = operands;
     let scratch_text = Text::from_os(OsStr::from_bytes(&pure_os(scratch.as_bytes())));
     let scratch_text = utf8(&scratch_text)?;
+    let archive = utf8(&Text::from_os(OsStr::from_bytes(&parent_os(
+        build.as_bytes(),
+    ))))?;
     let scratch = top.join(scratch);
     let (profiles, recovery) = (
         Text::from_os(profiles).split(),
@@ -274,8 +279,9 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                 }
                 if terminal.starts_with("complete violation") {
                     violations.push_str(&format!(
-                        "measure.sh: {name} root {root} ended in a violation ({out}); triage it \
-                         through the supervisor's sweep\n"
+                        "measure.sh: {name} root {root} ended in a violation ({out}); run it again \
+                         with `campaign sim run --archive {archive} --manifest COPY`, where COPY is a \
+                         copy of {scratch_text}/manifests/{name}.manifest whose `root` is {root}\n"
                     ));
                 }
             }
