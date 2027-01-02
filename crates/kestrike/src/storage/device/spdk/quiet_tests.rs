@@ -1,6 +1,6 @@
 //! The proof's cases, over the tree's double of a function and a scripted double of the registers.
 //!
-//! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names.
+//! The function is the file-backed function of the PCI cases: a `config` file whose command register the cases read behind the proof. The registers are a script on a scripted clock: the proof's `pause` advances the clock, the status answers by the clock, and every call the proof makes is written to one order log. The device file's open does to the function what the kernel does at that open, by the case's script: it leaves the command register the case names and, where the case names a rewrite, a `config` whose capability list reads otherwise than step 2 read it.
 //!
 //! Each refusal case asserts the step and the words of the refusal, that the mark stands with its bytes, each write of the controller's configuration, and the function's command register behind the proof. The proof writes nothing to the function's configuration space, so behind a case that register reads what the scripted open and the case's own script left of it. On a host what it reads behind a refusal is the kernel's, by its acts at the device file's open and at each close, which the doubles script at an open that returns and nowhere else. The mark is a file the case's `lift` removes by its bytes, as the caller's removal does. The passing cases hold the order log to the module's table and the certificate to its read-backs.
 //!
@@ -12,7 +12,8 @@ use std::io;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::{Certificate, Config, Controller, Refusal, Registers, Shown, Step, admitted};
+use super::{Certificate, Config, Controller, OnHost, Refusal, Registers, Shown, Step, admitted};
+use crate::bind::SysfsKernel;
 use crate::native::pci_tests::{Dir, set_pending};
 use crate::native::{Command, DeviceFile, Unopened};
 
@@ -39,6 +40,12 @@ const _: () = {
     impl<T: ?Sized> AmbiguousIfClone<()> for T {}
     impl<T: Clone> AmbiguousIfClone<u8> for T {}
     let _ = <Certificate as AmbiguousIfClone<_>>::item;
+};
+
+/// The host's own controller reads its function's `config` through [`Shown`], held at build time: the function item below exists only for a controller whose `Config` is `Shown`, and it is named for the controller of a host. A host's controller that gave a bare [`Command`] would read the shape by the rule of the network function's proof, with no bound on the capability's place, and would walk the list again for Transactions Pending; the cases here, which bind `Shown` in their own double, would pass over it.
+const _: () = {
+    fn read_through_shown<C: Controller<Config = Shown>>() {}
+    let _ = read_through_shown::<OnHost<'static, SysfsKernel>>;
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +87,8 @@ pub(crate) struct Scene {
     unconfigured: bool,
     /// Rewrites the bytes of the function's `config` ahead of the proof, and lengthens them where a case reads past their end, for a capability list the fixture does not write.
     relisted: Option<fn(&mut Vec<u8>)>,
+    /// Rewrites the bytes of the function's `config` at the device file's open, behind step 2's read of them: a list that reads otherwise from the open on, at which the kernel may attempt a reset of the function.
+    relisted_at_open: Option<fn(&mut Vec<u8>)>,
     /// What the device file's open answers, where it does not return.
     pub(crate) unopened: Option<Answer>,
     /// The command register the open of the device file leaves.
@@ -114,6 +123,7 @@ impl Scene {
             flr: false,
             unconfigured: false,
             relisted: None,
+            relisted_at_open: None,
             unopened: None,
             behind_open: OPENED,
             pending: false,
@@ -138,6 +148,14 @@ fn function(scene: &Scene) -> Rc<Dir> {
         set_pending(dir.path(), true);
     }
     Rc::new(dir)
+}
+
+/// Rewrites the bytes of the `config` of the function in `dir` by `relisted`, in the file's place: a descriptor that holds the file open reads the new bytes.
+fn relist(dir: &Dir, relisted: fn(&mut Vec<u8>)) {
+    let config = dir.path().join("config");
+    let mut bytes = fs::read(&config).unwrap();
+    relisted(&mut bytes);
+    fs::write(&config, bytes).unwrap();
 }
 
 /// What the doubles saw of one proof.
@@ -198,7 +216,7 @@ impl Controller for Double {
         let command = Command::file_backed(self.dir.path())?;
         command.pause_with(|| ());
         Ok(Opened {
-            command: Shown(command),
+            command: Shown::over(command),
             seen: Rc::clone(&self.seen),
             close_fails: self.scene.close_fails == Some(Closing::Config),
             reads: Cell::new(0),
@@ -206,13 +224,16 @@ impl Controller for Double {
         })
     }
 
-    /// The open leaves the command register the scene names, as the kernel's acts at that open leave one of their own. A refused open is scripted to leave the function as it stood; on a host the kernel can act on the function ahead of a refusal at a later request of the open, and it acts again at each close.
+    /// The open leaves the command register the scene names, as the kernel's acts at that open leave one of their own, and rewrites `config` where the scene names a rewrite. A refused open is scripted to leave the function as it stood; on a host the kernel can act on the function ahead of a refusal at a later request of the open, and it acts again at each close.
     fn registers(&self) -> Result<Scripted, Unopened> {
         self.seen.note("device file: open");
         if let Some(unopened) = self.scene.unopened {
             return Err(unopened());
         }
         self.dir.set_command(self.scene.behind_open);
+        if let Some(relisted) = self.scene.relisted_at_open {
+            relist(&self.dir, relisted);
+        }
         Ok(Scripted {
             scene: self.scene.clone(),
             seen: Rc::clone(&self.seen),
@@ -406,10 +427,7 @@ fn left_by(scene: Scene, prove: Proof) -> Left {
         fs::remove_file(dir.path().join("config")).unwrap();
     }
     if let Some(relisted) = scene.relisted {
-        let config = dir.path().join("config");
-        let mut bytes = fs::read(&config).unwrap();
-        relisted(&mut bytes);
-        fs::write(&config, bytes).unwrap();
+        relist(&dir, relisted);
     }
     let seen = Rc::new(Seen::default());
     let lift_fails = scene.lift_fails;
@@ -652,15 +670,20 @@ fn a_function_with_function_level_reset_is_refused_at_its_shape() {
     assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
-/// The check of a function that shows no PCI Express capability, one whose capability list does not read to its end among them: the proof is refused at the function's shape, with the device file unopened and the function's command register as `relisted` wrote it.
-fn refuses_at_an_unread_shape(relisted: fn(&mut Vec<u8>), command: u16) {
+/// The check of a shape that step 2 refuses: the proof is refused at the function's shape with the words `why`, with the device file unopened and the function's command register as `relisted` wrote it.
+fn refuses_at_the_shape(relisted: fn(&mut Vec<u8>), why: &str, command: u16) {
     let scene = Scene {
         relisted: Some(relisted),
         ..Scene::killed()
     };
-    let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
     let left = refuses_by(proved, scene, (Step::Shape, why), &[], command);
     assert_eq!(left.log, ["config: open", "config: shape"]);
+}
+
+/// [`refuses_at_the_shape`] with the words for a function that shows no PCI Express capability, one whose capability list does not read to its end among them.
+fn refuses_at_an_unread_shape(relisted: fn(&mut Vec<u8>), command: u16) {
+    let why = "the function shows no PCI Express capability: it lists none, or its capability list does not read to its end";
+    refuses_at_the_shape(relisted, why, command);
 }
 
 /// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose capabilities bit reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: once as a word of zero, and once as `0x02a0`, a word with other bits set. A walk that did not read the bit would follow that list on either word and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero; a walk that held the word against zero would follow it on the second. A list whose last entry is a second power-management capability ends without one. A walk that took any of these for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
@@ -673,16 +696,18 @@ fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config[0x50] = 0x01, LEFT);
 }
 
-/// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. A walk that took its end for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
+/// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. Its status word reads all ones, the step follows no list behind that word, and the refusal says what the word read. A walk that took the list's end for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
 #[test]
 fn a_config_that_reads_all_ones_is_refused_at_its_shape() {
-    refuses_at_an_unread_shape(|config| config.fill(0xff), u16::MAX);
+    let ones: fn(&mut Vec<u8>) = |config| config.fill(0xff);
+    refuses_at_the_shape(ones, "the status word reads all ones", u16::MAX);
 }
 
-/// Step 2: a status word that reads all ones is the value a read returns that did not reach the function, and the step follows no list behind it. The status word alone reads all ones here, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that judged the word by its list bit, which all ones sets, would follow that list, read "no function-level reset" and go on to the device file's open.
+/// Step 2: a status word that reads all ones is the value a read returns that did not reach the function, and the step follows no list behind it. The status word alone reads all ones here, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that judged the word by its list bit, which all ones sets, would follow that list, read "no function-level reset" and go on to the device file's open. The refusal says that the status word reads all ones: the function lists a capability, so the words for one that lists none would be untrue of it.
 #[test]
 fn a_status_word_that_reads_all_ones_is_refused_at_its_shape_over_a_list_that_reads_on() {
-    refuses_at_an_unread_shape(|config| config[0x06..0x08].fill(0xff), LEFT);
+    let ones: fn(&mut Vec<u8>) = |config| config[0x06..0x08].fill(0xff);
+    refuses_at_the_shape(ones, "the status word reads all ones", LEFT);
 }
 
 /// Step 2: a first pointer that reads all ones is no pointer, as in a `config` that reads all ones. The pointer alone reads all ones here, and the entry at `0xfc`, where the pointer would lead with its low two bits masked off, links on to the fixture's PCI Express capability with the function-level-reset bit clear: a walk that followed the pointer would read "no function-level reset" and go on to the device file's open, where the all-ones image still ends it on the id at `0xfc`.
@@ -695,7 +720,7 @@ fn a_first_pointer_that_reads_all_ones_is_refused_at_its_shape_over_an_entry_tha
     refuses_at_an_unread_shape(unpointed, LEFT);
 }
 
-/// Step 2: a PCI Express capability whose Device Capabilities or whose Device Status would not lie whole below `0x100`, the end of the 256 bytes a capability list spans, is refused at the shape. A capability at `0xfc` leaves its Device Capabilities no place there: the dword at `0x100` is no field of the capability. A capability at `0xf8` holds its Device Capabilities at `0xfc` to `0xff` and leaves its Device Status no place: the word at `0x102`, where step 7 would read Transactions Pending, is no field of it either. The list leads to each such capability here, and the image is lengthened with zeroes so that every read past `0x100` succeeds, with bit 28 and Transactions Pending clear: a step that bounded neither register, or Device Capabilities alone, would take the function for "no function-level reset", and the proof would go on to the device file's open and lift the mark. A capability at `0xf4` is the last whose two registers lie whole below `0x100`, its Device Status at `0xfe` to `0xff`, the last word of the fixture's 256 bytes: with bit 28 and Transactions Pending clear there the proof goes on as for any clear bit, to the mark's removal, and a bound one place tighter would refuse it.
+/// Step 2: a PCI Express capability whose Device Capabilities or whose Device Status would not lie whole below `0x100`, the end of the 256 bytes a capability list spans, is refused at the shape, in words that name the capability's place: the list of such a function reads to its end, so the words for one whose list does not would be untrue of it. A capability at `0xfc` leaves its Device Capabilities no place there: the dword at `0x100` is no field of the capability. A capability at `0xf8` holds its Device Capabilities at `0xfc` to `0xff` and leaves its Device Status no place: the word at `0x102`, where step 7 would read Transactions Pending, is no field of it either. The list leads to each such capability here, and the image is lengthened with zeroes so that every read past `0x100` succeeds, with bit 28 and Transactions Pending clear: a step that bounded neither register, or Device Capabilities alone, would take the function for "no function-level reset", and the proof would go on to the device file's open and lift the mark. A capability at `0xf4` is the last whose two registers lie whole below `0x100`, its Device Status at `0xfe` to `0xff`, the last word of the fixture's 256 bytes: with bit 28 and Transactions Pending clear there the proof goes on as for any clear bit, to the mark's removal, and a bound one place tighter would refuse it.
 #[test]
 fn a_pci_express_capability_whose_device_capabilities_or_device_status_pass_the_first_256_bytes_is_refused_at_its_shape()
  {
@@ -704,13 +729,15 @@ fn a_pci_express_capability_whose_device_capabilities_or_device_status_pass_the_
         config[0xfc..0xfe].copy_from_slice(&[0x10, 0x00]);
         config.resize(0x108, 0);
     };
-    refuses_at_an_unread_shape(displaced, LEFT);
+    let why = "the PCI Express capability at 0xfc does not hold Device Capabilities and Device Status whole below 0x100";
+    refuses_at_the_shape(displaced, why, LEFT);
     let straddling: fn(&mut Vec<u8>) = |config| {
         config[0x41] = 0xf8;
         config[0xf8..0xfa].copy_from_slice(&[0x10, 0x00]);
         config.resize(0x104, 0);
     };
-    refuses_at_an_unread_shape(straddling, LEFT);
+    let why = "the PCI Express capability at 0xf8 does not hold Device Capabilities and Device Status whole below 0x100";
+    refuses_at_the_shape(straddling, why, LEFT);
     let last: fn(&mut Vec<u8>) = |config| {
         assert_eq!(config.len(), 0x100, "the fixture's image");
         config[0x41] = 0xf4;
@@ -744,6 +771,60 @@ fn a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the
     refuses_at_an_unread_shape(unread, LEFT);
 }
 
+/// Step 2: the next pointer of the PCI Express entry itself leads into the capability's own registers. The entry at `0x50` points on to `0x54`, where its Device Capabilities begin, and to `0x58`, the dword that ends in its Device Status; bit 28 of the dword at `0x54` reads clear in both images. An entry of the list that began there would lie over the register the bit is read in, or over the word step 7 reads, so neither is shown as a field of this capability. A step that held the two registers below `0x100` and asked nothing of the list around them would take the function for "no function-level reset", and the proof would go on to the device file's open and lift the mark.
+#[test]
+fn a_next_pointer_of_the_pci_express_entry_into_its_own_registers_is_refused_at_its_shape() {
+    let into_capabilities: fn(&mut Vec<u8>) = |config| config[0x51] = 0x54;
+    let why = "another entry of the capability list begins at 0x54, inside the registers of the PCI Express capability at 0x50";
+    refuses_at_the_shape(into_capabilities, why, LEFT);
+    let into_status: fn(&mut Vec<u8>) = |config| config[0x51] = 0x58;
+    let why = "another entry of the capability list begins at 0x58, inside the registers of the PCI Express capability at 0x50";
+    refuses_at_the_shape(into_status, why, LEFT);
+}
+
+/// Step 2: an entry that the walk passed on its way begins inside the PCI Express capability's registers. The first pointer leads to an entry at `0x58`, and in a second image at `0x54`, which links back to the PCI Express capability at `0x50`: the entry's two header bytes lie in the dword that ends in Device Status, or are the low bytes of Device Capabilities, whose bit 28 reads clear either way. A step that judged the capability's place alone, and kept no entry that the walk read ahead of it, would take the function for "no function-level reset".
+#[test]
+fn an_earlier_entry_inside_the_pci_express_capability_s_registers_is_refused_at_its_shape() {
+    let in_status: fn(&mut Vec<u8>) = |config| {
+        config[0x34] = 0x58;
+        config[0x58..0x5a].copy_from_slice(&[0x01, 0x50]);
+    };
+    let why = "another entry of the capability list begins at 0x58, inside the registers of the PCI Express capability at 0x50";
+    refuses_at_the_shape(in_status, why, LEFT);
+    let in_capabilities: fn(&mut Vec<u8>) = |config| {
+        config[0x34] = 0x54;
+        config[0x54..0x56].copy_from_slice(&[0x01, 0x50]);
+    };
+    let why = "another entry of the capability list begins at 0x54, inside the registers of the PCI Express capability at 0x50";
+    refuses_at_the_shape(in_capabilities, why, LEFT);
+}
+
+/// The control of the two cases above: an entry apart from the registers is no reason to refuse. The PCI Express entry's next pointer leads backwards to the power-management entry at `0x40`, which the walk passed; in a second image it reads `0x53`, which names the entry at `0x50` itself once the walk clears its low two bits; in a third it leads on to `0x5c`, the first byte behind Device Status; and in a fourth the walk passes an entry at `0x5c` on its way. The proof goes on as for any clear bit, to the mark's removal. A step that refused every next pointer that leads backwards or to its own entry, one that judged the pointer's byte and not the place the walk would read, and a bound one dword wider than the two registers would each refuse a function whose list reads well.
+#[test]
+fn an_entry_apart_from_the_pci_express_capability_s_registers_is_no_reason_to_refuse() {
+    let backwards: fn(&mut Vec<u8>) = |config| config[0x51] = 0x40;
+    let itself: fn(&mut Vec<u8>) = |config| config[0x51] = 0x53;
+    let behind: fn(&mut Vec<u8>) = |config| config[0x51] = 0x5c;
+    let passed_behind: fn(&mut Vec<u8>) = |config| {
+        config[0x34] = 0x5c;
+        config[0x5c..0x5e].copy_from_slice(&[0x01, 0x50]);
+    };
+    for (relisted, what) in [
+        (backwards, "a next pointer back to 0x40"),
+        (itself, "a next pointer of 0x53, the entry itself"),
+        (behind, "a next pointer to 0x5c"),
+        (passed_behind, "an earlier entry at 0x5c"),
+    ] {
+        let scene = Scene {
+            relisted: Some(relisted),
+            ..Scene::killed()
+        };
+        let left = left_by(scene, proved);
+        assert_eq!(left.refused, None, "{what}");
+        assert_eq!(left.log, ORDER, "{what}");
+    }
+}
+
 /// Steps 2, 4 and 7: a read of the function's configuration space that fails is refused at the step that made it and is taken for no value. A shape that cannot be read is no shape without function-level reset, so the device file is not opened behind it, and a command register that cannot be read is no quiet one.
 #[test]
 fn a_failed_read_of_the_configuration_space_is_refused_at_its_step() {
@@ -771,6 +852,88 @@ fn a_request_that_stays_pending_behind_the_command_register_is_refused_at_the_ce
     let why = "Transactions Pending stayed set through its wait";
     let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
     assert_eq!(left.log, ORDER[..15]);
+}
+
+/// A list that reads otherwise from the device file's open on, at which the kernel may attempt a reset of the function: the power-management entry now links to an id of PCI Express at `0xf8`, and the image is lengthened with zeroes so that the word at `0x102` reads.
+fn led_to_0xf8(config: &mut Vec<u8>) {
+    config[0x41] = 0xf8;
+    config[0xf8..0xfa].copy_from_slice(&[0x10, 0x00]);
+    config.resize(0x104, 0);
+}
+
+/// Step 7 reads Transactions Pending in the capability that step 2 judged and walks no list for it. From the device file's open on the list leads to `0xf8`, over a word at `0x102` that reads clear, while Device Status of the capability at `0x50`, the one step 2 bounded, reads Transactions Pending set. A step 7 that walked the list again would read the word at `0x102`, which is a field of no capability, make a certificate and lift the mark over a request the function still has out. The proof ends at the certificate with the mark standing, behind the calls of the table's order.
+#[test]
+fn a_request_pending_in_the_judged_capability_is_refused_over_a_list_that_leads_elsewhere_behind_the_open()
+ {
+    let pending: fn(&mut Vec<u8>) = |config| {
+        led_to_0xf8(config);
+        config[0x5a] = 0x20;
+    };
+    let scene = Scene {
+        relisted_at_open: Some(pending),
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending stayed set through its wait";
+    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+    assert_eq!(left.log, ORDER[..15]);
+}
+
+/// The other side of the case above: over the same list behind the open, Device Status of the capability that step 2 judged reads Transactions Pending clear, and the proof passes, with the word at `0x102` clear and with its own bit 5 set. The refusal above is therefore the judged capability's bit and not the changed list. A step 7 that walked the list again would refuse the second image over a word that is no field of the function's capability, and one that read both words, or refused wherever the list reads otherwise behind the open, would refuse a function that has nothing pending.
+#[test]
+fn nothing_pending_in_the_judged_capability_passes_over_a_list_that_leads_elsewhere_behind_the_open()
+ {
+    let set_elsewhere: fn(&mut Vec<u8>) = |config| {
+        led_to_0xf8(config);
+        config[0x102] = 0x20;
+    };
+    for (relisted, what) in [
+        (led_to_0xf8 as fn(&mut Vec<u8>), "the word at 0x102 clear"),
+        (set_elsewhere, "bit 5 of the word at 0x102 set"),
+    ] {
+        let scene = Scene {
+            relisted_at_open: Some(relisted),
+            ..Scene::killed()
+        };
+        let left = left_by(scene, proved);
+        assert_eq!(left.refused, None, "{what}");
+        assert_eq!(
+            (left.certificate, left.mark),
+            (read_backs(), false),
+            "{what}"
+        );
+        assert_eq!(left.log, ORDER, "{what}");
+    }
+}
+
+/// Step 7 reads the id at the judged place once more ahead of its wait, since a reset can have stood between the two steps. From the device file's open on the entry at `0x50` reads the id `0x01` and links on to a PCI Express capability at `0x60` whose Device Status reads clear; the word at `0x5a` reads clear as well, and the command register reads quiet. A step 7 that read Device Status at the kept place with no read of the id would take a word of another capability for it, and one that walked the list again would read the capability at `0x60`, which step 2 never bounded: each would lift the mark. The refusal names the place and the id that stands there.
+#[test]
+fn a_judged_place_whose_id_reads_otherwise_behind_the_open_is_refused_at_the_certificate() {
+    let exchanged: fn(&mut Vec<u8>) = |config| {
+        config[0x50..0x52].copy_from_slice(&[0x01, 0x60]);
+        config[0x60..0x62].copy_from_slice(&[0x10, 0x00]);
+    };
+    let scene = Scene {
+        relisted_at_open: Some(exchanged),
+        ..Scene::killed()
+    };
+    let why = "Transactions Pending: the id at 0x50 reads 0x01, where the function's shape read a PCI Express capability";
+    let left = refuses(scene, (Step::Certificate, why), &[DISABLED]);
+    assert_eq!(left.log, ORDER[..15]);
+}
+
+/// [`Shown`] answers for Transactions Pending only in a capability that its last read of the shape judged. Asked with no shape read, over a function whose list leads to a PCI Express capability with nothing pending, it is an error and no pass; and so it is again behind a read of the shape that was refused, here over a status word that has come to read all ones. A `Shown` that fell back on a walk of its own, or kept the place of an earlier read, would read the bit at a place that the last read of the shape did not bound.
+#[test]
+fn transactions_pending_asked_with_no_capability_judged_is_an_error_and_no_pass() {
+    let dir = Dir::new(OPENED, Some(false));
+    let shown = Shown::over(Command::file_backed(dir.path()).unwrap());
+    let why = "the function's shape judged no PCI Express capability to read it in";
+    assert_eq!(shown.no_request_pending().unwrap_err().to_string(), why);
+    assert!(!shown.flr().unwrap(), "the fixture's shape");
+    shown.no_request_pending().unwrap();
+    relist(&dir, |config| config[0x06..0x08].fill(0xff));
+    let refused = shown.flr().unwrap_err().to_string();
+    assert_eq!(refused, "the status word reads all ones");
+    assert_eq!(shown.no_request_pending().unwrap_err().to_string(), why);
 }
 
 /// Step 3: a group that another holder has and a request the kernel refuses both end the proof at the device file, with no register read.

@@ -30,6 +30,7 @@
 //! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel may attempt a reset of the function, is not made on it. Step 2 takes the bit for clear only behind these reads, each of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set, the list's pointers and ids from that sample on up to the PCI Express capability, that capability at an offset that leaves its Device Capabilities and its Device Status, the word in which step 7 reads Transactions Pending, whole below `0x100`, where the bytes a capability list spans end, and Device Capabilities with bit 28 clear. A value of all ones, which a read returns that did not reach the function, is refused as a value; a read that fails is refused as its error. The reads show these values at these offsets and nothing of where the bytes came from. [`Shown`] reads the shape so, and the controller's path alone reads through it: this proof and the route's hardware case.
 //! - The proof is built for a function with no IOMMU behind it. The device file's module refuses a group in an IOMMU's domain at step 3.
 
+use std::cell::Cell;
 use std::fmt;
 use std::io;
 use std::time::Duration;
@@ -38,7 +39,7 @@ use spdk_sys as sys;
 
 use super::certify::disable_proven;
 use crate::bind::{Host, Kernel};
-use crate::native::{Command, DeviceFile, Unopened, nothing_pending, quiet_command};
+use crate::native::{Command, DeviceFile, Express, Unopened, nothing_pending, quiet_command};
 
 /// Controller Capabilities, whose low word holds the timeout field, at [`TIMEOUT_SHIFT`].
 const CAPABILITIES: u64 = 0x00;
@@ -304,15 +305,27 @@ pub(crate) struct OnHost<'a, K> {
     pub(crate) bdf: &'a str,
 }
 
-/// The function's `config` on the controller's path, which this proof and the route's hardware case read: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], which answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, and behind a PCI Express capability whose Device Capabilities and Device Status lie whole below `0x100`. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
-pub(crate) struct Shown(Command);
+/// The function's `config` on the controller's path, which this proof and the route's hardware case read: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], which answers only behind one sample of the status word that neither reads all ones nor lacks its capabilities bit, and behind a PCI Express capability whose Device Capabilities and Device Status lie whole below `0x100` with no other entry of the list inside them. It keeps the place of the capability that read judged and answers step 7 there, by [`Command::no_request_pending_in`]: the two steps read one capability, and nothing walks the list behind step 2. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
+pub(crate) struct Shown {
+    command: Command,
+    /// The capability that the last read of the shape judged: `None` until one has answered, and again behind one that was refused.
+    express: Cell<Option<Express>>,
+}
+
+impl Shown {
+    /// `command` with no shape read of it.
+    fn over(command: Command) -> Self {
+        let express = Cell::new(None);
+        Self { command, express }
+    }
+}
 
 impl<K: Kernel> Controller for OnHost<'_, K> {
     type Config = Shown;
     type Registers = DeviceFile;
 
     fn config(&self) -> io::Result<Shown> {
-        Command::open(self.host, self.bdf).map(Shown)
+        Command::open(self.host, self.bdf).map(Shown::over)
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {
@@ -322,19 +335,27 @@ impl<K: Kernel> Controller for OnHost<'_, K> {
 
 impl Config for Shown {
     fn flr(&self) -> io::Result<bool> {
-        self.0.flr_shown()
+        let shown = self.command.flr_shown();
+        self.express
+            .set(shown.as_ref().ok().map(|(express, _)| *express));
+        shown.map(|(_, flr)| flr)
     }
 
     fn command(&self) -> io::Result<u16> {
-        self.0.command()
+        self.command.command()
     }
 
+    /// The wait in the capability that [`Config::flr`] judged. Asked with none judged it is an error and makes no read: nothing here finds a capability of its own.
     fn no_request_pending(&self) -> io::Result<()> {
-        self.0.no_request_pending()
+        let Some(express) = self.express.get() else {
+            let why = "the function's shape judged no PCI Express capability to read it in";
+            return Err(io::Error::other(why));
+        };
+        self.command.no_request_pending_in(express)
     }
 
     fn close(self) -> io::Result<()> {
-        self.0.close()
+        self.command.close()
     }
 }
 
