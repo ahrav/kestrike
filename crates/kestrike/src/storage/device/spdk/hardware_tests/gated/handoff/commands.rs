@@ -111,8 +111,9 @@ pub(super) fn stored(
 pub(super) type By<'b> = (u32, &'b str, Option<Instant>);
 
 /// `asked` asks the owner of the cycle's last start for the transfer to the instance `standby` and waits for its end: the
-/// landed transfer's clean one, or that of the fault `transfer`.
-fn asked(
+/// landed transfer's clean one, or that of the fault `transfer`. An end record that stood ahead of the ask is no end of this
+/// handoff, as where an earlier launch under the same start number left it: a clean end states no launch.
+pub(super) fn asked(
     exercise: &Exercise,
     (owner, standby, transfer): By<'_>,
     (units, store, looked): Seams<'_>,
@@ -157,6 +158,7 @@ fn asked(
         ends_us: limit_us,
         transfer,
     };
+    let earlier = ended(dir, ordinal, base).map_err(unmet)?;
     let name = record_name(ASK, ordinal);
     state::publish(dir, &name, line(&ask).as_bytes())
         .map_err(|error| unmet(format!("{name}: {:?}", error.kind())))?;
@@ -171,13 +173,15 @@ fn asked(
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
         let stated = ended(dir, ordinal, base).map_err(unmet)?;
+        let stood = stated.is_some() && stated == earlier;
         let (caused, of) = stated.map_or((None, None), |(cause, launch, _)| (cause, launch));
         // The record of an end that names no launch, as an earlier build wrote it, is taken by its number alone.
         let other = of.filter(|of| launch.as_ref() != Some(of));
-        let own = match transfer {
-            None => end == Some((0, true)),
-            Some(fault) => other.is_none() && caused.as_deref() == Some(fault.cause()),
-        };
+        let own = !stood
+            && match transfer {
+                None => end == Some((0, true)),
+                Some(fault) => other.is_none() && caused.as_deref() == Some(fault.cause()),
+            };
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
                 "start {ordinal} was not seen ended behind its transfer inside the limit"
@@ -189,6 +193,7 @@ fn asked(
         // The units were listed ahead of the end record, so a record behind a gone unit is final. A clean end that a live
         // owner has still to confirm reads as status 1, and is no fault's end.
         let pending = match end {
+            _ if stood => true,
             None => true,
             Some((1, true)) => transfer.is_none(),
             Some(_) => own,
@@ -196,11 +201,13 @@ fn asked(
         if live.is_empty() || !pending {
             let status = end.map(|(status, _)| format!("status {status}"));
             let caused = caused.or(status).unwrap_or("no end record".to_owned());
-            let other =
-                other.map(|id| format!(", stated by another launch than the start's: {id}"));
+            let other = match other {
+                _ if stood => ", an end that stood ahead of the ask".to_owned(),
+                Some(id) => format!(", stated by another launch than the start's: {id}"),
+                None => String::new(),
+            };
             return Err(unmet(format!(
-                "start {ordinal} ended by another road than its transfer's: {caused}{}",
-                other.unwrap_or_default()
+                "start {ordinal} ended by another road than its transfer's: {caused}{other}"
             )));
         }
         pause(ASK_AGAIN);

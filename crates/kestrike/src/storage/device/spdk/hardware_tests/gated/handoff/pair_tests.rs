@@ -234,13 +234,22 @@ pub(super) fn repeated(
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> (i32, bool) {
     let _ = std::fs::remove_file(cycle.dir().join(record_name(ASK, 1)));
+    let name = record_name("end", 1);
+    let end = std::cell::Cell::new(state::read(cycle.dir(), &name).unwrap());
+    let _ = std::fs::remove_file(cycle.dir().join(&name));
+    let ends = || {
+        if let Some(end) = end.take() {
+            state::publish(cycle.dir(), &name, end.as_bytes()).unwrap();
+        }
+    };
     let gone = AtomicBool::new(true);
     let mut unit = Unit(unit_name(cycle.base(), 1), &gone);
     let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
     let by = (own_euid(), STANDBY, fault);
     let mut out = Vec::new();
-    let seams: Seams<'_> = (&mut unit, store, &|_| ());
+    let seams: Seams<'_> = (&mut unit, store, &|_| ends());
     let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
+    ends();
     (exit, !out.is_empty())
 }
 

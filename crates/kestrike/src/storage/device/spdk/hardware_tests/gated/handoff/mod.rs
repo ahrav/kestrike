@@ -27,6 +27,8 @@ mod limits;
 
 mod membership;
 
+mod own_end_tests;
+
 mod pair_tests;
 
 mod records;

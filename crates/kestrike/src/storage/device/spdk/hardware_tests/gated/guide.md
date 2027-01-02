@@ -4124,7 +4124,9 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   that record. The line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries, and
   the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it cannot
   take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused
-  the ask, for a second ask of one start, and where a `fill` holds the ledger.
+  the ask, where the one end record stood ahead of the ask, for a second ask of one start, and where a `fill` holds the
+  ledger. Such a record is of another end: an earlier launch under the same start number can have left it, and a clean one
+  names no launch.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that
