@@ -6900,6 +6900,95 @@ tool through the launcher or through a stand-in launcher: `supervising` of
 `crates/kestrike-tools/tests/rust_lane/tool.rs` gives a stand-in the line that starts the tool of the
 binary Cargo built for the test executable.
 
+## The tool shard-reaches
+
+| Command | What a pass shows |
+| --- | --- |
+| `bash scripts/tool.sh shard-reaches shard-reaches.jsonl` | The saved pages form one complete token chain. At least one shard record was present, and every shard key matched a record with shared reach. |
+
+Take the Region, table name and store-read profile from the zone's approved record. Set the three values
+on the indicated line. Run this with Bash and jq in a private directory with no `shard-reaches.jsonl`. Use the file
+only if the whole command exits 0. Keep it unchanged: it contains every table item, not just its reach.
+The approved reader role needs `dynamodb:PartiQLSelect` on that table, with a full-table read permitted;
+`dynamodb:Scan` alone does not grant it. The guide and reader cannot tell whether the role has that right.
+
+```bash
+(
+  set -euo pipefail -C
+  umask 077
+  region='<region>' table='<table>' profile='<store-read-profile>'
+  : "${region:?}" "${profile:?}" "${table:?}"
+  [[ $table =~ ^[A-Za-z0-9_.-]{3,255}$ ]]
+  exec > shard-reaches.jsonl
+  jq -cn --arg region "$region" --arg table "$table" '{region:$region,table:$table}'
+  input=null
+  declare -A used=()
+  while :; do
+    cursor=$(jq -cn --argjson t "$input" 'if $t == null then {} else {NextToken:$t} end')
+    reply=$(AWS_IGNORE_CONFIGURED_ENDPOINT_URLS=true AWS_PAGER='' command aws dynamodb execute-statement \
+      --profile "$profile" --region "$region" --consistent-read --no-paginate \
+      --statement "SELECT * FROM \"$table\"" --cli-input-json "$cursor" --output json)
+    printf '%s\n' "$reply" | jq -ce --argjson input "$input" '
+      if (.Items | type) == "array" then {input:$input,count:(.Items|length),reply:.}
+      else error("missing Items") end'
+    input=$(printf '%s\n' "$reply" | jq -ce '
+      if has("NextToken") then .NextToken | select(type == "string" and length > 0)
+      elif has("LastEvaluatedKey") and .LastEvaluatedKey != {} then error("no continuation token")
+      else "" end')
+    [[ $input != '""' ]] || break
+    [[ ! ${used[$input]+seen} ]]
+    used[$input]=1
+  done
+)
+```
+
+This whole-table PartiQL `SELECT` has no projection or filter. Each call asks for one strongly consistent
+service page. The next call supplies the preceding reply's `NextToken` in `--cli-input-json`; the first
+supplies none. An empty `Items` array does not end the read. A nonempty `LastEvaluatedKey` alone is not a
+token this command can supply. Such a capture shows nothing about the table's reaches. Keep every
+failed capture apart and take a new one; do not finish it by hand, resume it or join files.
+
+Unlike [the key scan and per-item read](../runbooks/failover/RB-orphan-cleanup.md), the reader opens one
+regular file, makes no requests and writes no file. It prints the Region and table from the header, then
+one row per shard key with the shard number from the value, format, reach and lowercase SHA-256 of the
+decoded `val.B` bytes. Each row names the source of its reach: `by the format` for formats 2, 3, 5
+and 6, which imply `shared`, or `stated` for the byte in formats 4 and 7 (`instance` or `attached`).
+On a refused row `?` marks an unread field. Other keys are counted by
+the part before the first `#` (the whole key if it has none); their values are not decoded.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | All shard records are shared. The last line counts all shard rows and those whose reach came from the format. |
+| 1 | Single-host reach. The last line names the first key and reach and counts the single-host rows. |
+| 2 | Usage or I/O error, including a report stdout refused. |
+| 3 | No shard record was seen, including an empty table. |
+| 4 | Cut or malformed capture. |
+| 5 | Broken page chain, including a missing or repeated page or a continuation without a usable token. |
+| 6 | Missing or invalid shard value bytes. |
+| 7 | Wrong shard magic. |
+| 8 | Unknown shard format. |
+| 9 | Length does not match the format. |
+| 10 | Noncanonical shard key, zero shard or key/value shard mismatch. |
+| 11 | Illegal reach byte for the format. |
+| 12 | Duplicate item key. |
+| 13 | Missing or invalid page items or count. |
+| 14 | The file exceeds 64 MiB or the run exceeds 100,000 items, other kinds included. |
+
+Read the exit and last line, not the presence of rows. The reader keeps checking readable items after
+a bad page, item or output write. A capture fault takes precedence over a record fault; the first
+record or duplicate-key fault takes precedence over a single-host reach. Whatever the exit, if the
+reader found a single-host reach, the last diagnostic also names its first key and reach and counts
+all such rows it read. This counts observations, including a repeated row in a refused capture.
+Unreadable data and rows beyond a limit cannot contribute. The reader checks only the fields needed for reach.
+
+Compare the printed Region and table with the zone's approved record. The file does not prove it came
+from that table or that it was not edited. The count detects a lost item if the kept count remains.
+Strongly consistent pages are not a table snapshot: a write between pages or after the last page is
+not ruled out. A shard with no record has no line.
+
+The Linux capture case exercises the command above with Bash, jq and a stand-in for `aws`; it uses no
+provider endpoint. The agreement case starts `kestrike-record` on the same fixture bytes on 64-bit Linux.
+
 ## The tool activation-records
 
 ```sh

@@ -1,6 +1,8 @@
 //! The command judges a saved table reading, not a live store. Cases start it with no other program on PATH.
 
 mod capture;
+#[cfg(target_os = "linux")]
+mod collection;
 mod process;
 mod records;
 mod vectors;
