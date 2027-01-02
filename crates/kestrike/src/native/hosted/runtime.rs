@@ -1224,6 +1224,8 @@ where
     };
     // THE LOCK OUTLIVES AN UNWIND: the lock of the mappings' directory leaves the frames an unwind drops here, ahead of the bring-up, and is given back below only behind a release that ran to its end.
     let guard = ManuallyDrop::new(rig.guard.take());
+    // The room of a refusal's box is taken here, ahead of the stages: a start that ends with its function in reach tells its refusal behind the arming of its starter's hold, where a refused allocation would end the process.
+    let room = Box::<StageRefusal>::new_uninit();
     let mut timed = Timed {
         shell,
         clock: Instant::now(),
@@ -1381,15 +1383,23 @@ where
             Some((stage, Failure::Dataplane(error)))
         }
     };
-    if let Some((stage, cause)) = failed {
-        // A CONTAINED START AND A CONTAINED STOP JOIN NOTHING: a containment told inside this start's release stands as the start's one answer, also where its supervisor returned and the release went on to here, so the refusal is told only where no notice was.
-        if !shell.lock.contained() {
-            let refused = StartError::stage(stage, cause, release.clone(), timed.times);
-            tell.send(Err(refused));
+    let lifts = release.is_ok() && !in_reach;
+    // A CONTAINED START AND A CONTAINED STOP JOIN NOTHING: a containment told inside this start's release stands as the start's one answer, also where its supervisor returned and the release went on to here, so the refusal is told only where no notice was. The refusal takes the release with it, into the room taken ahead of the stages, so the telling asks the host for no memory: the start that is told joins this thread and drops what the thread returns.
+    let release = match failed {
+        Some((stage, cause)) if !shell.lock.contained() => {
+            let refusal = StageRefusal {
+                stage,
+                cause,
+                release,
+                times: timed.times,
+            };
+            tell.send(Err(StartError::Stage(Box::write(room, refusal))));
+            Ok(ReleaseReport::default())
         }
-    }
+        _ => release,
+    };
     // THE LOCK OUTLIVES AN UNWIND: a start that ended with its network function in reach keeps the lock as a held release does, also behind a release that ran to its end. THE BOOT IS MARKED AHEAD OF THE ARENA: the mark is lifted where the lock goes back, and stands wherever the lock stays. A lift that fails can leave the mark at its name, which the boot's next start then reads.
-    if release.is_ok() && !in_reach {
+    if lifts {
         let guard = ManuallyDrop::into_inner(guard);
         if let (Some(lock), Some(laid)) = (&guard, laid)
             && let Err(refused) = lock.lift_boot_mark(laid)
