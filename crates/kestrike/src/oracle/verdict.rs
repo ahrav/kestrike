@@ -165,9 +165,15 @@ pub(crate) enum Inconclusive {
     /// target may land in that end's clock domain and bound its sample; or a
     /// retained set stands without a sample that an end can have read, and a
     /// landing that the sample admits loses an entry. `op` names the row that
-    /// fails in the one reading, or the end that rests on such a sample where
-    /// the key's rows ask for more readings than the check tries.
+    /// fails in the one reading. Some order bears the key out in one of them.
     UnplacedSample {
+        op: OpId,
+    },
+    /// An end by expiry, `op`, rests on a sample that two tenures could hold, and
+    /// its key's rows ask for such samples in more places than the retention
+    /// check reads. It read no order of the key, so this bears nothing out, and
+    /// a failure that the key's own rows prove stands ahead of it.
+    UnreadPlaces {
         op: OpId,
     },
     /// Under per-client ordinals, `op` is a row only a shared ordinal lets
@@ -201,7 +207,8 @@ impl Inconclusive {
     /// Of two reasons, a search that stopped at its bound, since nobody read what
     /// lies behind it, and otherwise the first.
     pub(super) fn foremost(first: Option<Self>, second: Option<Self>) -> Option<Self> {
-        let stopped = |of: &Self| matches!(of, Self::SearchBound { .. });
+        let stopped =
+            |of: &Self| matches!(of, Self::SearchBound { .. } | Self::UnreadPlaces { .. });
         first
             .filter(stopped)
             .or(second.filter(stopped))

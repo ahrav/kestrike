@@ -290,6 +290,22 @@ fn a_lookup_needs_a_whole_second_sample_only_for_a_hit_or_an_expiry() {
     }
 }
 
+/// An invalidation compares no deadline, so the cache reads no second for it. A clock that
+/// was unavailable keeps it from landing, and its row can say so.
+#[test]
+fn an_invalidation_that_bears_a_second_is_malformed() {
+    let mut ordinals = History::new();
+    let mut cover = complete(3, ActionKind::Invalidate, &mut ordinals);
+    for (clock, refused) in [
+        (None, None),
+        (Some(ClockSample::Unavailable), None),
+        (Some(ClockSample::Seconds(5)), Some(Field::Clock)),
+    ] {
+        cover.clock = clock;
+        assert_eq!(cover.malformed_field(), refused, "{clock:?}");
+    }
+}
+
 #[test]
 fn a_clock_unavailable_lookup_names_its_candidate_and_the_failed_sample() {
     let mut ordinals = History::new();

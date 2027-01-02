@@ -209,6 +209,17 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A uA T<0", members(1)),
         // A later activation reads the restore of the one ahead of it.
         ("A3? 0<A eA A5? T<0 rA T<0 rA", unserved(2)),
+        // B's hit shows that its attempt landed and took A out, though it got no answer.
+        ("A1 0<A B2? hB T<0", members(0)),
+        // A binding says that the unanswered invalidation left A in place. In the first two
+        // B has not expired, so its end shows that the invalidation landed, over A as well.
+        // In the third A's capture stands ahead of its one landing. So no order bears the
+        // binding out, and A is the member that the fact makes it. Where the tenure dropped
+        // the cut no membership is asked.
+        ("B1<5 A2 0<A x1-2? nxB bA T<0 m", unserved(3)),
+        ("B1<5 A2? 0<A x1-2? nxB bA T<0 m", unserved(3)),
+        ("A1? 0<A A1 1<A x1? bA T<1 m", unserved(4)),
+        ("B1<5 A2 0<A x1-2? nxB bA T<0 D0", members(0)),
     ] {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);

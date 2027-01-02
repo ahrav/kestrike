@@ -332,25 +332,36 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
     }
 }
 
-/// B is lost wherever the end read its second. With five samples to place the check does not
-/// ask each way, and says so.
+/// B is lost wherever the end read its second. With five places to read one the check reads
+/// no order of the key, and says so. It proves no failure by that, and hides none: where A was
+/// never published, the key's live rows alone fail the end of it, with five places as with one.
+/// A failure that rests on a sample is none of those. In the last history the end can have read
+/// second 10, which is open beside it, and it passes.
 #[test]
 fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
-    let history = |samples: usize| format!("B1 0<B T<0 A1<5{} nxA", " C2?~@10".repeat(samples));
-    let said = |samples| check(&stored(&rows(&steps(&history(samples))).expect("a script")));
-    let lost = said(4);
-    assert!(
-        matches!(&lost, Verdict::Violation(said) if said.rule.text() == LOST),
-        "{lost:?}"
-    );
-    let many = said(5);
-    assert!(
-        matches!(
-            many,
-            Verdict::Inconclusive(Inconclusive::UnplacedSample { .. })
+    let never_held = "a removal of a label the key never held";
+    let many = " C2?~@10".repeat(5);
+    for (history, rule) in [
+        (
+            "B1 0<B T<0 A1<5 C2?~@10 C2?~@10 C2?~@10 C2?~@10 nxA",
+            Some(LOST),
         ),
-        "{many:?}"
-    );
+        (&format!("B1 0<B T<0 A1<5{many} nxA"), None),
+        ("B1 0<B T<0 C2?~@10 nxA", Some(never_held)),
+        (&format!("B1 0<B T<0{many} nxA"), Some(never_held)),
+        (
+            "B1w 0<B (1C3?~@10 T<0 A4?<9 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA )1",
+            None,
+        ),
+    ] {
+        let said = check(&stored(&rows(&steps(history)).expect(history)));
+        let fails = match said {
+            Verdict::Violation(said) => Some(said.rule.text()),
+            Verdict::Inconclusive(Inconclusive::UnreadPlaces { .. }) => None,
+            said => panic!("{history}: {said:?}"),
+        };
+        assert_eq!(fails, rule, "{history}");
+    }
 }
 
 /// A history with the rule that it breaks and the step at which the operation that
@@ -722,7 +733,7 @@ const NAMED: &[Named] = &[
     ("A1<5 0<A T<0 nxA (1hA C3@9 rA )1", REMOVED_HIT, 5),
     // Attempts whose samples each stand in the tenure that their rows record. The same rows
     // with no tenure on record are those of `UNDECIDED`, and the last two tell what the
-    // third of those rests on: with second 10 alone the second attempt came too late, and
+    // fourth of those rests on: with second 10 alone the second attempt came too late, and
     // with second 13 beside it the first one had expired.
     (
         "(1C3?@10 T<0 A1<5 C2?@6 nxA )1 B4?<9 1<B T<1 rB",
@@ -862,11 +873,12 @@ impl Accounts {
             }
             self.bound += 1;
             let settled = |row: &Row| unanswered.iter().any(|of| of.op == row.op);
-            let said = sparing(&all, &log, entry, &settled);
+            let said = sparing(&all, &log, entry, &settled).expect("a search within its bound");
             let label = entry.label.expect("a captured entry names its label");
             let ops = unanswered.iter().map(|row| row.op).collect();
-            let due = memberships(rows, K, Some((label, ops))).unwrap_or_default();
-            self.bound_parted += usize::from(sorted(&said) != sorted_due(due));
+            let due = memberships(rows, K, Some((label, ops)));
+            let said = said.map(|said| sorted(&said));
+            self.bound_parted += usize::from(said != due.map(sorted_due));
         }
         self.told += 1;
         self.told_parted += usize::from(!tells(rows, None));
@@ -915,7 +927,7 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
             let doubt = of.ever && !of.always;
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
-                Some((_, None)) => (false, true),
+                Some((_, None)) => (true, false),
                 Some((_, Some(left))) => {
                     let held = left
                         .iter()

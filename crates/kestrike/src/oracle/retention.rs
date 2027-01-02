@@ -77,7 +77,8 @@
 //! later second rests on a sample that two tenures could hold, the key is judged once for
 //! each way to place such samples: each is read in one of the tenures that a row of the key
 //! asks it for, or in none of them. The key passes or fails where every reading does. Where
-//! they part, or where more than four places are asked for, the sample is the reason. In
+//! they part the sample is the reason. Where more than four places are asked for, no order of
+//! the key is read, and the key's live rows alone can still prove a failure. In
 //! `(1C3?~@10 T<0 A1<5 C2?~@6 nxA )1 B4?<9 1<B T<1 rB`, in the
 //! [notation](super::retention_notation), the end needs second 6 in the later tenure, and B
 //! can only land there if second 10 was read in the earlier one.
@@ -97,18 +98,20 @@
 //! restore is read as an end of its own. Where it tells of a removal ahead of that restore,
 //! as `neA` can in `A1 0<A T<0 rA eA rA neA T<0`, the removal counts twice, and the loss at
 //! the next cut is hidden. No recorder of the tree writes such an end beside a restore. And a
-//! sample that no row places, and that the clocks leave to one tenure alone, binds no
-//! capture, no restore, no use and no end that is requested behind it.
+//! sample that no row places, and that the clocks leave to one tenure alone, sets no floor for
+//! the clock of a capture, a restore or a use that is requested behind it.
 //! So `m@11 T A1<5 (1dA@9 C3?~@10 0<A )1 T<0` and
 //! `m@11 A1<20 0<A T<0 rA (1dA@9 C3?~@10 rA )1 T<0` pass, where the capture and the second
-//! restore stand at second 10 and so behind the expiry, and
+//! restore stand at second 10 or later and so behind the expiry, and
 //! `m@11 A1 0<A T<0 eA (1hA C3?~@9 rA )1` passes, where the hit at second 1 stands ahead of the
 //! restore and finds an evicted entry.
 //!
-//! A third limit fails a right history. Each such sample is asked alone whether another tenure
-//! can have held it. Where no one clock holds two of them, as second 8 and behind its answer
-//! second 6, each tenure read one. In `B1w 0<B T<0 A5w?<9 C2?~@8 C3?~@6 A4?<5 1<A T<1` either
-//! one keeps the second attempt from landing, and the check lets it land.
+//! A third limit goes both ways. Each such sample is asked alone whether another tenure can
+//! have held it. Where no one clock holds two of them, as second 8 and behind its answer
+//! second 6, each tenure read one, and the check does not see it. In
+//! `B1w 0<B T<0 A5w?<9 C2?~@8 C3?~@6 A4?<5 1<A T<1` either one keeps the second attempt from
+//! landing. The check lets it land, and so it fails the omission of A, which is live-only. With
+//! `rA` behind, it passes that restore, which should fail.
 //!
 //! # What a recorder has to keep
 //!
@@ -646,7 +649,7 @@ type Judged = Result<Result<Kept, Failure>, Inconclusive>;
 /// A sample that two tenures could hold, by its effect, as read in one tenure.
 type Choice = (OpId, Option<Tenure>);
 
-/// The choices that a key's readings are built of, at the most: 4 give 16 readings.
+/// The choices that a key's readings are built of, at the most: 4 give 16 readings or fewer.
 const MAX_CHOICES: usize = 4;
 
 /// Every set of `choices` that reads no sample in two tenures, the empty one first.
@@ -709,6 +712,13 @@ impl Joined {
         (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
 
+    /// Whether `key` asks for a sample in more places than were read, so that no order of it
+    /// was ([`Inconclusive::UnreadPlaces`]).
+    pub(super) fn leaves_unread(&self, key: KeyId) -> bool {
+        let unread = |judged: &Judged| matches!(judged, Err(Inconclusive::UnreadPlaces { .. }));
+        (self.keys.iter()).any(|(of, judged)| *of == key && unread(judged))
+    }
+
     /// What each retained set holds of its cut, for every key that stands: each captured
     /// entry that an activation names the cut of, with whether the orders of its key all
     /// keep it in the set and whether some do. An entry that none keeps is an exclusion:
@@ -760,20 +770,25 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 }
 
 /// Each claim's membership in the orders of `entry`'s key in which no effect of unknown
-/// outcome that `settled` picks covers the entry. Such an effect may still have landed for
-/// another version of the key. A search of these orders that stops at its bound gives no
-/// claim.
+/// outcome that `settled` picks covers the entry, or `None` where the key has no such order.
+/// Such an effect may still have landed for another version of the key.
+///
+/// # Errors
+///
+/// The reason of a search that stops, or of a sample that two tenures could hold where such
+/// an order stands in one reading of it and none in another.
 pub(super) fn sparing(
     rows: &[&Row],
     log: &ActivationLog,
     entry: &Row,
     settled: &dyn Fn(&Row) -> bool,
-) -> Vec<Member> {
-    let drops = drops(rows, log);
-    let keys = each_key(rows, log, &drops, entry.key(), |orders| {
+) -> Result<Option<Vec<Member>>, Inconclusive> {
+    let keys = each_key(rows, log, &drops(rows, log), entry.key(), |orders| {
         orders.sparing(entry.label, settled)
     });
-    Joined { drops, keys }.retained_set().copied().collect()
+    let judged = keys.into_iter().next().map(|(_, judged)| judged);
+    let kept = judged.transpose()?.and_then(Result::ok);
+    Ok(kept.map(|kept| kept.claims))
 }
 
 /// Judges the cut that each activation names, or the cold start where it names
@@ -853,7 +868,8 @@ fn each_key(
         })
     };
     // Whether a row can rest on an effect's sample, and whether it need not, since another
-    // tenure can hold that sample. An end by expiry can have read it where the effect began
+    // tenure can hold that sample or the effect began behind a later activation. An end by
+    // expiry can have read it where the effect began
     // ahead of the end's answer, and the order says whether it did ([`Orders::date`]). The
     // key's own rows give an end none: they are operations of the order, whose clock has
     // their seconds. A publication behind the effect does not land where its deadline had
@@ -930,7 +946,7 @@ fn each_key(
             };
             let judged = match rests {
                 Some(end) if choices.len() > MAX_CHOICES => {
-                    Err(Inconclusive::UnplacedSample { op: end.op })
+                    Err(Inconclusive::UnreadPlaces { op: end.op })
                 }
                 _ => {
                     let readings: Result<Vec<_>, _> = readings(&choices).map(&mut judge).collect();

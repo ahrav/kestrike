@@ -158,7 +158,8 @@ impl Row {
                 return Some(Field::Clock);
             }
         }
-        if self.decided_by_clock() && !matches!(self.clock, Some(ClockSample::Seconds(_))) {
+        let second = matches!(self.clock, Some(ClockSample::Seconds(_)));
+        if (self.decided_by_clock() && !second) || (self.kind == ActionKind::Invalidate && second) {
             return Some(Field::Clock);
         }
         if matches!(self.kind, ActionKind::Terminal | ActionKind::WriteSubmit)
