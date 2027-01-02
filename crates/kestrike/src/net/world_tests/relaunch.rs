@@ -29,9 +29,12 @@
 //! next volume reads the media, and the dead bundle is released before the
 //! next incarnation starts. A relaunch is a stopped boundary: the world
 //! judges the closed incarnation's bindings and raw media against the
-//! registry, then kills it. Once its audit is judged, the dead
-//! incarnation's links drop every datagram in flight and return every
-//! transmit reference they hold, and its clients and custody leave with its
+//! registry, reads its datagram accounts, then kills it. The dead
+//! incarnation's links then drop every datagram in flight, each audited for
+//! a source that changed under it, and return every transmit reference they
+//! hold. Only behind that the relaunch judges the incarnation's audit, folds
+//! it into the run's and releases the bundle, so a change that a clear finds
+//! fails the run. The dead incarnation's clients and custody leave with its
 //! bundle, so every later custody check reads only the living incarnation.
 //! The world's content registry and first-failure cell stay as they stand,
 //! and the teardown observer judges the living incarnation's media.
@@ -51,7 +54,7 @@
 //! link's records are one incarnation's: the owner's datagram accounts, the
 //! link audit and the capture cursors each read one owner's traffic. So the
 //! kept client's link does not carry its state over. Once the dead
-//! incarnation's link state is judged and cleared, [`seat`] puts the state
+//! incarnation's link state is cleared and judged, [`seat`] puts the state
 //! the next incarnation's link 0 starts with in its place, behind the end
 //! the kept client holds, and the next owner starts on a far end of that
 //! link. Every datagram in flight on the dead link is dropped, as at any
