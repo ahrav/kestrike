@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use super::binder::{BindError, Binder, OtherRecord, Released, mappings_path};
 use super::binder_tests::{
-    CONTROLLER, EARLIER_BOOT, LATER_BOOT, SECONDARY_BDF, bind_eni, exchanged, kernel_logs,
+    CONTROLLER, EARLIER_BOOT, LATER_BOOT, SECONDARY_BDF, aged, bind_eni, exchanged, kernel_logs,
     new_binder, observed,
 };
 use super::configfs_pin_tests::{
@@ -459,4 +459,51 @@ fn a_class_name_that_changes_hands_between_the_serial_and_the_address_shows_no_r
     );
     assert_eq!((kernel_logs(&binder), entries(&beside)), before);
     assert_eq!(fs::read(&record).unwrap(), bytes);
+}
+
+/// The look at another owner's older record holds the recorded controller to the serial under which the look
+/// over every controller found it, and reads the serial once more on the function at the recorded address. The
+/// record states another serial than the one that follows from its volume. The look finds the controller at the
+/// recorded address under the volume's serial, and the function states the record's serial at the second read.
+/// No controller showed the recorded serial to the look, so the release refuses over the other owner's record.
+/// No driver file is written, and both records stay.
+///
+/// A release that asks the second read alone passes over the other record and restores.
+#[test]
+fn a_controller_found_under_another_serial_than_the_recorded_one_shows_no_recorded_controller() {
+    let fixture = Fixture::new(4096);
+    let (record, bytes, serial) = on_nvme_as_another(&fixture, false);
+    let text = String::from_utf8(bytes).unwrap();
+    let field = format!("nvme.serial={}\n", serial.trim());
+    assert!(text.contains(&field), "premise: the record's serial");
+    let stated = "vol0a1b2c3d4e5f60718";
+    let crafted = text.replace(&field, &format!("nvme.serial={stated}\n"));
+    fs::write(&record, &crafted).unwrap();
+    aged(&record);
+    let shown = fixture.host.sys.join("class/nvme/nvme1/serial");
+    fs::write(&shown, &serial).unwrap();
+    let beside = fixture.root.join("beside");
+    owner_dir(&beside).unwrap();
+    let older = text
+        .replace(BOOT, EARLIER_BOOT)
+        .replace(serial.trim(), OTHER_SERIAL)
+        .replace(VOLUME, OTHER_VOLUME);
+    record_at(mappings_path(&beside), &older).unwrap();
+    let binder = new_binder(&fixture);
+    let before = (kernel_logs(&binder), entries(&beside));
+    let ahead = ahead_of("serialRead", move || {
+        fs::write(&shown, format!("{stated:<20}\n")).unwrap();
+    });
+    let released = binder.release(std::slice::from_ref(&beside));
+    drop(ahead);
+    assert!(
+        matches!(
+            &released,
+            Err(BindError::OtherOwner { bdf, state_dir, record: OtherRecord::Unheld { .. } })
+                if bdf == BDF && *state_dir == beside
+        ),
+        "a release over a device that another owner's record names: {released:?}"
+    );
+    assert_eq!((kernel_logs(&binder), entries(&beside)), before);
+    assert_eq!(fs::read_to_string(&record).unwrap(), crafted);
 }
