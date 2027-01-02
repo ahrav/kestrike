@@ -130,8 +130,7 @@ pub(super) fn fixture_pair() -> ([u8; 32], AuthenticatedAssignment) {
 /// writes the start line, `w=<name>` waits for the file of that name, `x=<code>` exits, `i` idles until a
 /// signal ends the child, and `k` starts a process that keeps the status pipe's write end, and neither of
 /// the child's output streams, for 90 s and writes one line to the file `keeper`: its process ID and the
-/// tick it started in, which its shell reads from its own `stat` entry ahead of its `exec`. A list whose
-/// child the case stops opens with `t`, so the stop finds the trap.
+/// tick it started in, which its shell reads from its own `stat` entry ahead of its `exec`.
 const STUB: &str = r#"
 dir=$1 n=$2 label=$3 act=$4 fd=$5
 held=
@@ -681,9 +680,7 @@ fn no_child_stands(stage: &Stage) -> Result<(), String> {
 /// tick it started in, which its shell read from its own `stat` entry ahead of its `exec`; both stay the
 /// same behind the `exec`, and both are read whole, to the line feed. Behind the open the start tick of the
 /// process of that ID is read ([`leader_start_tick`]), and behind that the descriptor reads the process as
-/// not ended. A process that has not ended kept its process ID from the open on, so the tick read behind the
-/// open is the opened process's own. A case that signals the keeper itself signals through the descriptor,
-/// and by no process ID.
+/// not ended. A case that signals the keeper itself signals through the descriptor, and by no process ID.
 fn held_keeper(stage: &Stage, bound: Duration) -> Result<(u32, OwnedFd), String> {
     let held = || {
         let written = stage.text("keeper");
@@ -702,9 +699,7 @@ fn held_keeper(stage: &Stage, bound: Duration) -> Result<(u32, OwnedFd), String>
 /// Each try inside that wait takes the hold of [`held_keeper`] over a bound of zero, which is one try of
 /// that hold; behind its open and its tick's comparison the try reads the command line of that process ID
 /// as `sleep 90`, which the keeper shows behind its `exec`, and behind that the descriptor reads the
-/// process as not ended. That last read makes the one before it a read of the held process, since a
-/// process ID is given to no other while its process stands. Where no try held inside `bound`, the error's
-/// text is [`held_keeper`]'s, with this `bound`.
+/// process as not ended.
 fn held_real_keeper(stage: &Stage, bound: Duration) -> Result<(u32, OwnedFd), String> {
     let held = || {
         let (keeper, process) = held_keeper(stage, Duration::ZERO).ok()?;
@@ -735,8 +730,7 @@ fn kill_first(stage: &Stage) -> io::Result<OwnedFd> {
 /// Where the script's end of the channel fell with nothing handed, the thread takes that as its judgment at
 /// once, with no panic. Where the wait ran out and that end still stands, the script can still come to its
 /// open: the thread does not return to the shell, so no second child is launched, and the supervision ends
-/// there by the thread's unwinding. Where the supervision stops ahead of a second start, the shell asks for
-/// no second start's words, and the judgment is that none was asked for.
+/// there by the thread's unwinding.
 fn handed_first(
     stage: &Stage,
     first: &str,
@@ -994,17 +988,17 @@ fn control_a_shell_that_starts_ahead_of_the_wait_fails_one_child_at_a_time() {
     );
 }
 
-/// A handover that does not come inside its bound holds the second launch back for good. The first child
-/// writes its row and exits by itself, so the shell asks for the second start's words while the script
-/// stands ahead of its open: the script waits there until the supervisor's lock on the state directory is
-/// free, which is behind the supervision's end, or a second row stands. The shell's thread waits a tenth of
-/// a second for the descriptor ([`handed_first`]) and, with the script's end of the channel standing, ends
-/// the supervision there by its panic, which the case catches: `starts` holds the first child's row alone.
-/// The script's open comes behind that: an open by [`kept_threads::descriptor::of_child`] of the process ID
-/// that the first row gave it, with no signal behind it, and the case asserts that open's error. The first
-/// child was reaped, and no other child of the case stands under its process ID. A thread that stored an
-/// error at the bound and returned to the shell would launch the second child, whose row would stand
-/// second, ahead of the script's open, which could then take that child under the first one's process ID.
+/// The first child writes its row and exits by itself, so the shell asks for the second start's words while
+/// the script stands ahead of its open: the script waits there until the supervisor's lock on the state
+/// directory is free, which is behind the supervision's end, or a second row stands. The shell's thread
+/// waits a tenth of a second for the descriptor ([`handed_first`]) and, with the script's end of the
+/// channel standing, ends the supervision there by its panic, which the case catches: `starts` holds the
+/// first child's row alone. The script's open comes behind that: an open by
+/// [`kept_threads::descriptor::of_child`] of the process ID that the first row gave it, with no signal
+/// behind it, and the case asserts that open's error. The first child was reaped, and no other child of the
+/// case stands under its process ID. A thread that stored an error at the bound and returned to the shell
+/// would launch the second child, whose row would stand second, ahead of the script's open, which could
+/// then take that child under the first one's process ID.
 #[test]
 fn a_handover_that_does_not_come_inside_its_bound_holds_the_second_launch_back() {
     exact_child::run(
@@ -1053,7 +1047,7 @@ fn a_handover_that_does_not_come_inside_its_bound_holds_the_second_launch_back()
 /// no child of the case's process. [`kill_first`] returns the open's error, that no wait finds the process,
 /// whose text ends with the kernel's answer that the caller has no such child, and the keeper still runs a
 /// tenth of a second later. The case reads that through a descriptor of the
-/// keeper that it opened ahead of its row, and ends the keeper through the same descriptor. An open that
+/// keeper that it opened ahead of its row, and signals the keeper through the same descriptor. An open that
 /// took whatever process holds the row's number would end the keeper.
 #[test]
 fn the_kill_history_s_open_turns_down_a_row_that_names_no_child_of_the_case() {
@@ -1073,7 +1067,7 @@ fn the_kill_history_s_open_turns_down_a_row_that_names_no_child_of_the_case() {
                 std::thread::sleep(Duration::from_millis(100));
                 let ready = [(Some(kept.as_raw_fd()), libc::POLLIN)];
                 let gone = descriptor::poll(ready, Duration::ZERO);
-                // The case ends its keeper whatever it read: the asserts stand behind the supervision.
+                // The case signals its keeper whatever it read: the asserts stand behind the supervision.
                 let ended = descriptor::signal(&kept, libc::SIGKILL);
                 *read.lock().unwrap() = Some((keeper, wrote, rows, refused, gone, ended));
             });
@@ -1093,7 +1087,6 @@ fn the_kill_history_s_open_turns_down_a_row_that_names_no_child_of_the_case() {
             let refused = refused.expect_err("the open of a process that is no child of the case");
             let unwaited = format!("no wait finds process {keeper}");
             assert!(refused.to_string().contains(&unwaited), "{refused}");
-            // The open's error carries no number of the kernel's, and its text ends with the kernel's own.
             let no_child = io::Error::from_raw_os_error(libc::ECHILD).to_string();
             assert!(refused.to_string().ends_with(&no_child), "{refused}");
             keeper_ended.expect("the keeper's end, through the case's descriptor");
