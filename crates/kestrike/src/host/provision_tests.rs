@@ -2885,6 +2885,197 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
     );
 }
 
+/// What the form of a host that binds no volume is given: the sample mappings' instance and boot, and no zone.
+const UNBOUND: Signs<'static> = Signs { az: "", ..HOST };
+
+/// This host's record of this boot that binds no volume.
+fn binds_none(rig: &Rig) {
+    let record = Mappings {
+        nvme: None,
+        eni: Some(eni(0)),
+        ..sample(None)
+    };
+    record.write(&rig.state.path("mappings")).unwrap();
+}
+
+/// The form of a host that binds no volume (`init` with `none`): over an absent record it writes the key file
+/// and then the host key from two draws, closed to group and others, signs no assignment, and its line says
+/// both. A second run draws nothing and changes no byte, over the absent record and over this host's record
+/// of this boot that binds none, and an entry at the assignment's staging name stands through both: the form
+/// sweeps for the host key alone. Once the record names the volume, the provision signs the assignment under
+/// the key that stands and draws nothing, so the host's key stays the one the form laid; and behind it the
+/// form is turned down, over the record that binds the volume and, with the record gone, over the assignment
+/// that stands. A form that drew at each run, that signed for a volume the record does not name, or a
+/// provision that drew a second key over the form's fails here.
+#[test]
+fn the_form_of_a_host_that_binds_no_volume_lays_the_host_key_and_the_provision_signs_under_it() {
+    let rig = Rig::new();
+    fs::remove_file(rig.state.path("mappings")).unwrap();
+    let (provision, _) = rig.provision();
+    let lock = rig.lock();
+    let unsigned = super::UNSIGNED;
+    let (laid, _) = provision.keyed(&lock, UNBOUND, draws());
+    let wrote = format!("the principal key file written, the host key written; {unsigned}");
+    assert_eq!(laid, Ok(wrote));
+    let mut key = [1; 32];
+    key[16..].fill(2);
+    let state = rig.state.path("");
+    let entry = |name: &str| listed(&state).into_iter().find(|entry| entry.0 == name);
+    let host_key = entry("host.key").expect("the host key");
+    assert_eq!((host_key.1 & 0o7777, &host_key.2[..]), (0o600, &key[..]));
+    assert_eq!(entry("assignment"), None);
+    assert_eq!(
+        provision.stand(&lock),
+        [Some(true), Some(true), Some(false)]
+    );
+
+    // The assignment's staging name is not the form's: an entry there stands and ends no call of the form.
+    let staged = rig.state.path("assignment.tmp");
+    symlink(rig.files.path("nowhere"), &staged).unwrap();
+    let before = rig.entries();
+    let kept = format!("the principal key file kept, the host key kept; {unsigned}");
+    assert_eq!(provision.keyed(&lock, UNBOUND, no_draw).0, Ok(kept.clone()));
+    assert_eq!(rig.entries(), before);
+    binds_none(&rig);
+    assert_eq!(provision.keyed(&lock, UNBOUND, no_draw).0, Ok(kept));
+    assert_eq!(entry("host.key"), Some(host_key.clone()));
+
+    // The bind: the record names the volume.
+    fs::remove_file(&staged).unwrap();
+    sample(None).write(&rig.state.path("mappings")).unwrap();
+    assert_eq!(
+        provision.written(&lock, HOST, no_draw),
+        Ok([false, false, true])
+    );
+    let (under, assignment) = lock.keyed_assignment().expect("the assignment verifies");
+    assert_eq!(under, key);
+    let fields = assignment.fields();
+    assert_eq!((&*fields.instance, &*fields.volume), (INSTANCE, VOLUME));
+    assert_eq!(entry("host.key"), Some(host_key));
+
+    // The other way round: behind the provision the form is turned down and changes no byte.
+    let stand =
+        "of the three files these stand: the principal key file, the host key, the assignment";
+    let before = rig.entries();
+    let bound = format!("{}; {stand}", Unprovisioned::Bound);
+    assert_eq!(provision.keyed(&lock, UNBOUND, no_draw).0, Err(bound));
+    assert_eq!(rig.entries(), before);
+    fs::remove_file(rig.state.path("mappings")).unwrap();
+    let released = rig.entries();
+    let assigned = format!("{}; {stand}", Unprovisioned::Assigned);
+    assert_eq!(provision.keyed(&lock, UNBOUND, no_draw).0, Err(assigned));
+    assert_eq!(rig.entries(), released);
+}
+
+/// The form of a host that binds no volume shows its ground ahead of its first write: each row ends with its
+/// refusal and leaves both directories byte for byte, under an entropy that would give a key. A record that
+/// binds a volume; this host's record of a later boot and another host's, each binding none; a record that
+/// group can write; a text that is no record; a link at the record's name; a state directory that group can
+/// enter; an entry at the assignment's name, a link among them; a host key a byte short and one that group
+/// can read; a link at the host key's staging name; entropy that fails; a configuration of several owners;
+/// and an owner's directory below a drive's
+/// record. A form that read a failed read as an absent record, that kept a key no start reads, or that laid a
+/// second key below a drive's fails its row.
+#[test]
+fn the_form_of_a_host_that_binds_no_volume_is_refused_ahead_of_its_first_write_without_its_ground()
+{
+    type Entropy = fn(&mut [u8; 16]) -> Result<(), EntropyError>;
+    let turned = |plant: fn(&Rig), signs: Signs<'static>, entropy: Entropy, told: &str| {
+        let rig = Rig::new();
+        fs::remove_file(rig.state.path("mappings")).unwrap();
+        let (provision, _) = rig.provision();
+        plant(&rig);
+        let lock = rig.lock();
+        let before = rig.entries();
+        let (line, _) = provision.keyed(&lock, signs, entropy);
+        assert_eq!(rig.entries(), before, "{line:?}");
+        let line = line.expect_err(told);
+        assert!(line.starts_with(told), "{line}");
+    };
+    let whole = |ended: Unprovisioned, stand: &str| format!("{ended}; {stand}");
+    let nothing = "none of the three files stands";
+    // An entropy that gives its bytes: a form that went past its ground would write a key in the row.
+    let drawn: Entropy = |bytes| {
+        bytes.fill(7);
+        Ok(())
+    };
+    let sampled = |rig: &Rig| sample(None).write(&rig.state.path("mappings")).unwrap();
+    let bound = whole(Unprovisioned::Bound, nothing);
+    turned(sampled, UNBOUND, drawn, &bound);
+    let later = Signs {
+        boot: "6f2a9a1c-0000-4000-8000-000000000002",
+        ..UNBOUND
+    };
+    let boot = whole(Unprovisioned::Boot, nothing);
+    turned(binds_none, later, drawn, &boot);
+    let other = Signs {
+        instance: "i-0fffffffffffffff0",
+        ..UNBOUND
+    };
+    let instance = whole(Unprovisioned::Instance, nothing);
+    turned(binds_none, other, drawn, &instance);
+    let writable = |rig: &Rig| {
+        binds_none(rig);
+        rig.mode("mappings", 0o620);
+    };
+    turned(writable, UNBOUND, drawn, "the mappings do not read (");
+    let text = |rig: &Rig| drop(rig.state.file("mappings", b"no record\n", 0o600));
+    let version = whole(Unprovisioned::Record("Version".to_owned()), nothing);
+    turned(text, UNBOUND, drawn, &version);
+    let link = |rig: &Rig| symlink(rig.files.path("nowhere"), rig.state.path("mappings")).unwrap();
+    turned(link, UNBOUND, drawn, "the mappings do not read (Io(");
+    let grouped = |rig: &Rig| {
+        let group = fs::Permissions::from_mode(0o750);
+        fs::set_permissions(rig.state.path(""), group).unwrap();
+    };
+    let directory = Unprovisioned::Directory(AdmissionError::StateDirectory);
+    turned(grouped, UNBOUND, drawn, &whole(directory, nothing));
+    let stands = "of the three files these stand: the assignment";
+    let assigned = whole(Unprovisioned::Assigned, stands);
+    let signed = |rig: &Rig| drop(rig.state.file("assignment", &[0; 658], 0o600));
+    turned(signed, UNBOUND, drawn, &assigned);
+    let dangling =
+        |rig: &Rig| symlink(rig.files.path("nowhere"), rig.state.path("assignment")).unwrap();
+    turned(dangling, UNBOUND, drawn, &assigned);
+    let keyed = whole(
+        Unprovisioned::HostKey,
+        "of the three files these stand: the host key",
+    );
+    let short = |rig: &Rig| drop(rig.state.file("host.key", &[9; 31], 0o600));
+    turned(short, UNBOUND, drawn, &keyed);
+    let open = |rig: &Rig| drop(rig.state.file("host.key", &[9; 32], 0o640));
+    turned(open, UNBOUND, drawn, &keyed);
+    // A link at the host key's staging name is an entry the sweep keeps, as for the provision that signs.
+    let staged =
+        |rig: &Rig| symlink(rig.files.path("nowhere"), rig.state.path("host.key.tmp")).unwrap();
+    let kept = whole(Unprovisioned::Staged(File::HostKey), nothing);
+    turned(staged, UNBOUND, drawn, &kept);
+    let unavailable = Unprovisioned::Entropy(EntropyError::Unavailable { code: 5 });
+    let none = |_: &Rig| {};
+    let failing: Entropy = |_| Err(EntropyError::Unavailable { code: 5 });
+    turned(none, UNBOUND, failing, &whole(unavailable, nothing));
+
+    // Several owners, and an owner's directory below a drive's record.
+    let shared = Rig::shared(2);
+    let (provision, _) = shared.provision();
+    let lock = shared.lock();
+    let before = shared.all();
+    let (ranges, _) = provision.keyed(&lock, UNBOUND, drawn);
+    assert_eq!(ranges, Err(whole(Unprovisioned::Ranges, nothing)));
+    assert_eq!(shared.all(), before);
+    drop(lock);
+    let below = shared.owner(0, "");
+    let state = below.to_str().unwrap();
+    let keys = shared.files.path("principals.1");
+    let (path, config) = shared.configured("range.conf", &keys, &[("state", state)]);
+    let provision = Provision::admitted(&path, &config, &Host::system()).expect("the places");
+    let lock = OwnerLock::acquire(&below).expect("the owner's lock");
+    let before = shared.all();
+    let (ended, _) = provision.keyed(&lock, UNBOUND, drawn);
+    assert_eq!(ended, Err(whole(Unprovisioned::Below, nothing)));
+    assert_eq!(shared.all(), before);
+}
+
 /// The drive that the owners' cases divide, and the names of its two ranges.
 const DRIVE: &str = "vol-0123456789abcd";
 const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];

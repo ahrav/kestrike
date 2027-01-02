@@ -28,7 +28,10 @@
 //! - [`lab_provision`]: the admission of a configuration's places and of its key file, ahead of the owner lock,
 //!   and the value it returns for the two commands that run behind it under the lock. Its `write` is the
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
-//!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it empties the store's
+//!   itself, each only where absent. Its `write_unbound` is `init` with `none`, for a host that binds no
+//!   volume: the principal key file and the host key, each only where absent, and no assignment, over a
+//!   state directory whose record is absent or binds none and that holds no assignment. Its `reset` is the
+//!   reset of a cycle's start: it empties the store's
 //!   records, its watermark and the volume's local records, empties in place the supervisor's record and the
 //!   open file where they stand, keeps the host's identity and seeds nothing. A
 //!   restart and a takeover run none, and it leaves the volume's bytes as they are and reads none of them:

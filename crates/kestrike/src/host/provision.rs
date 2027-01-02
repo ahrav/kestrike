@@ -159,6 +159,18 @@
 //!   ([`range_entry`]) and shard k + 1. One that stands for another instance, drive, count of owners or owner is
 //!   refused with what it names and what the run signs for.
 //! - ONE-HOST-KEY: each owner's directory holds the root's host key, and another key that stands there is refused.
+//! - KEY-AHEAD: `init` with `none` is the provision of a host that binds no volume, as a standby is ahead of
+//!   its attach. [`Provision::keyed`] writes the principal key file and then the host key, each only where
+//!   absent and each as the invariants above hold a write, and signs no assignment, so the volume of an
+//!   assignment stays the mappings' word. Ahead of its first write and under the owner lock it holds the
+//!   record of the state directory to be absent, by its read and by a look at its name, or to be this host's
+//!   from this boot with no volume bound; the state directory to be no owner's below a drive's record; and
+//!   the assignment's name to link nothing. A record that binds a volume, one that does not read or is of
+//!   another instance or boot, and an assignment that stands, whatever it names, each end it with nothing
+//!   written: a host with an assignment holds a volume or held one. A host key that stands is kept and never
+//!   drawn again, here and in the provision that signs once the mappings name a volume, so that provision
+//!   signs under the key this one laid. A configuration that names several owners is refused. A host key
+//!   with no assignment starts no owner: each start reads the assignment beside it and ends there.
 //!
 //! The keys the provision writes are lab constants, [`lab_key`] of each principal: a key file the provision
 //! wrote holds no secret, and a cell may carry it to a client. A key file that stood and was kept is its
@@ -194,13 +206,14 @@ use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, DEVICE_LOCKS, DISPLACED_SUFFIX, Family,
     HOST_KEY_NAME, HeldDirectory, Host, KeptStaging, LOCK_NAME, MAPPINGS_NAME, Mappings,
     MappingsError, NvmeBinding, OwnerBudgets, OwnerLock, REFUSAL_PREFIX, STAGING_SUFFIX, Taken,
-    Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, identity_reach,
+    Trusted, UNCONFIRMED_PREFIX, Unlent, check_record_name, drive_above, identity_reach,
     private_canonical_outside_proc, sweep,
 };
 use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError, Content, verify};
 use crate::failover::identity::{Generation, Incarnation, Split};
+use crate::failover::records::Reach;
 use crate::net::KEY_LEN;
 use crate::soak::store::{STORE_DIR, emptied_with};
 
@@ -760,6 +773,21 @@ enum Unprovisioned {
     Entropy(EntropyError),
     /// The signer refused the assignment's fields.
     Assignment(AssignmentError),
+    /// `init` with `none`: the configuration names several owners, and the form lays the host key of a host
+    /// whose one owner binds no volume.
+    Ranges,
+    /// `init` with `none`: the mappings do not read, with the read's error. A record that does not read, a
+    /// link at its name among them, is not absent.
+    Record(String),
+    /// `init` with `none`: the mappings bind a volume.
+    Bound,
+    /// `init` with `none`: the state directory is an owner's below a drive's record, which binds a volume.
+    Below,
+    /// `init` with `none`: the state directory's own path or the record above it does not read, with the
+    /// error.
+    Above(String),
+    /// `init` with `none`: an entry stands at the assignment's name, so the host holds a volume or held one.
+    Assigned,
     /// ONLY-WHEN-ABSENT: an entry took this file's name between the look that found it absent and the
     /// publication. The entry stands as it stood, the write unlinked its staging file where the staging name
     /// still linked it, and nothing is
@@ -827,6 +855,26 @@ impl fmt::Display for Unprovisioned {
             ),
             Self::Entropy(refusal) => write!(f, "the host key's entropy failed: {refusal:?}"),
             Self::Assignment(refusal) => write!(f, "the assignment is not signed: {refusal:?}"),
+            Self::Ranges => f.write_str(
+                "the configuration names several owners, and init with none lays the host key of a host whose one owner binds no volume",
+            ),
+            Self::Record(error) => write!(
+                f,
+                "the mappings do not read ({error}), and a record that does not read is not absent"
+            ),
+            Self::Bound => f.write_str(
+                "the mappings bind a volume, and init with none is for a host that binds none: this host gets its assignment by init without none",
+            ),
+            Self::Below => f.write_str(
+                "the state directory is an owner's below a drive's record, which binds a volume, and init with none is for a host that binds none",
+            ),
+            Self::Above(error) => write!(
+                f,
+                "the state directory or the record above it did not read: {error}"
+            ),
+            Self::Assigned => f.write_str(
+                "an assignment stands, so this host holds a volume or held one, and init with none signs none and replaces none; it is kept as it stands and nothing is written",
+            ),
             Self::Taken(file) => write!(
                 f,
                 "{file} is not written: a file took its name during the run and is kept as it stands; nothing replaced it and nothing is written behind it"
@@ -979,12 +1027,16 @@ enum Role<'e> {
 struct Prepared {
     /// Whether each of [`FILES`] is to be written.
     absent: [bool; 3],
-    /// The entry whose volume the assignment names.
-    entry: NvmeBinding,
+    /// The entry whose volume the assignment names, and none for a host that binds no volume, for which no
+    /// assignment is signed.
+    entry: Option<NvmeBinding>,
     key: [u8; KEY_LEN],
-    /// The bytes of the assignment to write, and none for one that stands.
+    /// The bytes of the assignment to write, and none for one that stands or that is not signed.
     signed: Vec<u8>,
 }
+
+/// The end of the line of an `init` with `none`, behind its two files.
+const UNSIGNED: &str = "no assignment is signed: this host binds no volume, and init without none signs one once its mappings name the volume";
 
 /// The report of the staging sweeps of each state directory, by its path.
 type Swept = Vec<(PathBuf, Vec<KeptStaging>)>;
@@ -1353,6 +1405,90 @@ impl Provision {
             Err(MappingsError::Boot) => return Err(Unprovisioned::Boot),
             Err(_) => return Err(Unprovisioned::Instance),
         }
+        self.readied(lock, signs, role, Some((entry, reach)), owner, removed)
+    }
+
+    /// The ground of `init` with `none` in the record of the directory that `lock` holds, for the host that
+    /// shows the instance and the boot of `signs`: the record is absent, or it is this host's from this boot
+    /// and binds no volume, and the state directory is no owner's below a drive's record, which binds the
+    /// volume its host holds. Absent is what the word `zone-word` with `none` reads as absent: the read and a
+    /// look at the record's name through the lock's directory both find nothing. The record is read under the
+    /// rule [`prepared`](Self::prepared) reads it under.
+    ///
+    /// # Errors
+    ///
+    /// `Record` for a record that does not read, a link at its name among them; `Boot` and `Instance`;
+    /// `Bound` for a record that binds a volume; `Above` for a state directory whose path does not resolve
+    /// and for a record above it that does not read; `Below`.
+    fn unbound(&self, lock: &OwnerLock, signs: Signs<'_>) -> Result<(), Unprovisioned> {
+        match lock.mappings() {
+            Ok(mappings) => {
+                match mappings.check_current(signs.instance, signs.boot) {
+                    Ok(()) => {}
+                    Err(MappingsError::Boot) => return Err(Unprovisioned::Boot),
+                    Err(_) => return Err(Unprovisioned::Instance),
+                }
+                if mappings.nvme.is_some() {
+                    return Err(Unprovisioned::Bound);
+                }
+            }
+            Err(MappingsError::Io(read))
+                if read.kind() == io::ErrorKind::NotFound
+                    && linked(lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME)))
+                        == Some(false) => {}
+            Err(unread) => return Err(Unprovisioned::Record(format!("{unread:?}"))),
+        }
+        let own = std::fs::canonicalize(&self.root);
+        let own = own.map_err(|error| Unprovisioned::Above(error.to_string()))?;
+        match drive_above(&own) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(Unprovisioned::Below),
+            Err(error) => Err(Unprovisioned::Above(format!("{error:?}"))),
+        }
+    }
+
+    /// [`prepared`](Self::prepared) for `init` with `none`, the form of a host that binds no volume: the checks
+    /// of the root's state directory ahead of its first write, with the host key that stands or a drawn one,
+    /// and no assignment. The zone of `signs` is not read: nothing is signed.
+    ///
+    /// # Errors
+    ///
+    /// In order: `Lock`; `Ranges`; `Directory`; the errors of [`unbound`](Self::unbound); `Look`; `Assigned`;
+    /// then those of [`prepared`](Self::prepared) for the key file and the host key.
+    fn prepared_unbound(
+        &self,
+        lock: &OwnerLock,
+        signs: Signs<'_>,
+        entropy: &mut dyn FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+        removed: &mut Vec<KeptStaging>,
+    ) -> Result<Prepared, Unprovisioned> {
+        self.locked(lock)?;
+        if !self.owners.is_empty() {
+            return Err(Unprovisioned::Ranges);
+        }
+        let owner = lock
+            .check_authority_directory()
+            .map_err(Unprovisioned::Directory)?;
+        self.unbound(lock, signs)?;
+        self.readied(lock, signs, Role::Root(entropy), None, owner, removed)
+    }
+
+    /// The checks of [`prepared`](Self::prepared) behind the record's: the looks at the three files, the
+    /// staging names, the files that stand and every byte that the writes need. `bound` is the entry whose
+    /// volume the assignment names, with the reach a start's admission judges it under, and `None` for a host
+    /// that binds no volume: an assignment that stands there is refused (`Assigned`), none is signed, and the
+    /// assignment's staging name is left as it stands. `owner` is the state directory's owner.
+    fn readied(
+        &self,
+        lock: &OwnerLock,
+        signs: Signs<'_>,
+        role: Role<'_>,
+        bound: Option<(NvmeBinding, Reach)>,
+        owner: u32,
+        removed: &mut Vec<KeptStaging>,
+    ) -> Result<Prepared, Unprovisioned> {
+        let instance = signs.instance;
+        let root = matches!(role, Role::Root(_));
         let directory = lock.directory();
         let host_key = OsStr::new(HOST_KEY_NAME);
         let absent = |file| {
@@ -1364,6 +1500,9 @@ impl Provision {
             absent(FILES[1])?,
             absent(FILES[2])?,
         ];
+        if bound.is_none() && !unassigned {
+            return Err(Unprovisioned::Assigned);
+        }
         if host_key_absent && !unassigned {
             return Err(Unprovisioned::Orphaned);
         }
@@ -1417,7 +1556,7 @@ impl Provision {
             ),
         ];
         for (absent, file, family) in leftovers {
-            if !absent {
+            if !absent || (file == File::Assignment && bound.is_none()) {
                 continue;
             }
             let (swept, kept) = KeptStaging::parted(sweep(directory, &[family]));
@@ -1435,7 +1574,8 @@ impl Provision {
             loaded.map(drop).map_err(Unprovisioned::KeptKeys)?;
         }
         let mut key = [0; KEY_LEN];
-        if !unassigned {
+        if let (false, Some((entry, reach))) = (unassigned, &bound) {
+            let reach = *reach;
             let (standing, verified) = lock
                 .keyed_assignment()
                 .map_err(Unprovisioned::KeptAssignment)?;
@@ -1488,14 +1628,16 @@ impl Provision {
                 u32::from(owner) + 1
             }
         };
-        let signed = match unassigned {
-            true => lab_assignment(signs, entry.volume.clone(), shard).sign(&key),
-            false => Ok(Vec::new()),
+        let signed = match (&bound, unassigned) {
+            (Some((entry, _)), true) => {
+                lab_assignment(signs, entry.volume.clone(), shard).sign(&key)
+            }
+            _ => Ok(Vec::new()),
         }
         .map_err(Unprovisioned::Assignment)?;
         Ok(Prepared {
             absent: [keys_absent, host_key_absent, unassigned],
-            entry,
+            entry: bound.map(|(entry, _)| entry),
             key,
             signed,
         })
@@ -1510,34 +1652,82 @@ impl Provision {
     /// that an entry took behind the look, or `Unwritten`, `Unconfirmed`, `Unsynced` for a kept file, or
     /// `Unread`.
     fn published(&self, lock: &OwnerLock, made: &Prepared) -> Result<[bool; 3], Unprovisioned> {
-        let keys = settled(
+        let keys = self.published_keys(lock, made)?;
+        let [host_key, assignment] = self.published_in(lock, made)?;
+        Ok([keys, host_key, assignment])
+    }
+
+    /// [`published`](Self::published) for the principal key file.
+    fn published_keys(&self, lock: &OwnerLock, made: &Prepared) -> Result<bool, Unprovisioned> {
+        settled(
             File::Keys,
             made.absent[0],
             || Mappings::create_bytes_in(&self.above, &self.name, &self.text),
             || Mappings::sync_in(&self.above),
             || self.look(lock, File::Keys),
-        )?;
-        let [host_key, assignment] = self.published_in(lock, made)?;
-        Ok([keys, host_key, assignment])
+        )
+    }
+
+    /// [`published`](Self::published) for `file` of the directory that `lock` holds, whose name there is
+    /// `name`: `bytes` where the file is `absent`.
+    fn published_file(
+        &self,
+        lock: &OwnerLock,
+        (file, absent): (File, bool),
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<bool, Unprovisioned> {
+        let directory = lock.directory();
+        settled(
+            file,
+            absent,
+            || Mappings::create_bytes_in(directory, OsStr::new(name), bytes),
+            || Mappings::sync_in(directory),
+            || self.look(lock, file),
+        )
     }
 
     /// [`published`](Self::published) for the host key and the assignment of the directory that `lock` holds.
     fn published_in(&self, lock: &OwnerLock, made: &Prepared) -> Result<[bool; 2], Unprovisioned> {
-        let directory = lock.directory();
-        let written = |file, absent, name: &str, bytes: &[u8]| {
-            settled(
-                file,
-                absent,
-                || Mappings::create_bytes_in(directory, OsStr::new(name), bytes),
-                || Mappings::sync_in(directory),
-                || self.look(lock, file),
-            )
-        };
         let [_, host_key_absent, unassigned] = made.absent;
+        let host_key = (File::HostKey, host_key_absent);
+        let assignment = (File::Assignment, unassigned);
         Ok([
-            written(File::HostKey, host_key_absent, HOST_KEY_NAME, &made.key)?,
-            written(File::Assignment, unassigned, ASSIGNMENT_NAME, &made.signed)?,
+            self.published_file(lock, host_key, HOST_KEY_NAME, &made.key)?,
+            self.published_file(lock, assignment, ASSIGNMENT_NAME, &made.signed)?,
         ])
+    }
+
+    /// `init` with `none` under `lock`, the owner lock of the configuration's state directory, for a host that
+    /// binds no volume: behind the checks of [`prepared_unbound`](Self::prepared_unbound) it writes, each only
+    /// where absent, the principal key file and then the host key, from `entropy` as [`each`](Self::each)
+    /// draws it, and signs no assignment (ONLY-WHEN-ABSENT, ONE-WRITER, KEPT-LOADS for the two files). A host
+    /// key that stands is kept and never drawn again, so a later provision signs the assignment under the key
+    /// this one laid. Returns the line for the caller's operator and the sweep's report.
+    ///
+    /// # Errors
+    ///
+    /// Why the provision ended short, with which files stand behind it.
+    fn keyed(
+        &self,
+        lock: &OwnerLock,
+        signs: Signs<'_>,
+        mut entropy: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
+    ) -> (Result<String, String>, Swept) {
+        let mut swept = vec![(self.root.clone(), Vec::new())];
+        let made = self.prepared_unbound(lock, signs, &mut entropy, &mut swept[0].1);
+        let wrote = made.and_then(|made| {
+            let host_key = (File::HostKey, made.absent[1]);
+            Ok([
+                self.published_keys(lock, &made)?,
+                self.published_file(lock, host_key, HOST_KEY_NAME, &made.key)?,
+            ])
+        });
+        let ended = match wrote {
+            Ok(wrote) => Ok(format!("{}; {UNSIGNED}", written(&FILES[..2], &wrote))),
+            Err(ended) => line(Err(ended), || self.stand(lock)),
+        };
+        (ended, swept)
     }
 
     /// The provision under `lock`, the owner lock of the configuration's state directory, with `entropy` as the
@@ -1587,7 +1777,7 @@ impl Provision {
         let count = u8::try_from(self.owners.len()).unwrap_or(u8::MAX);
         let mut prepared = Vec::with_capacity(self.owners.len());
         for (owner, state) in (0..).zip(&self.owners) {
-            let entry = range_entry(Some(&made.entry), count, owner);
+            let entry = range_entry(made.entry.as_ref(), count, owner);
             let entry = entry.map_err(|refused| short(&refused))?;
             let named = format!("owner {owner} of {} in {}", entry.volume, state.display());
             let refused = |why: &dyn fmt::Display| short(&format_args!("{named}: {why}"));
@@ -1766,6 +1956,40 @@ impl LabProvision {
     ) -> (Result<String, String>, Swept) {
         let signs = Signs { instance, boot, az };
         self.0.each(lock, signs, crate::entropy::os_entropy)
+    }
+
+    /// `init` with `none`, for a host that binds no volume: writes, each only where absent, the principal key
+    /// file and the host key from the system's entropy, under `lock`, the owner lock of the configuration's
+    /// state directory, and signs no assignment. A host key that stands is kept and never drawn again, so the
+    /// assignment that a later [`write`](Self::write) signs, once the mappings name a volume, verifies under the
+    /// key this call laid, and the report key the zone's directory lists for the host stays the host's own.
+    /// Returns the line for the caller's operator, which names the two files, each as written or kept, and
+    /// says that no assignment is signed, and what the staging sweep reports.
+    ///
+    /// It writes only where, under the lock, the record of the state directory is absent, by its read and by
+    /// a look at its name, or is of `instance` and `boot`, read as [`write`](Self::write) has them, and binds
+    /// no volume; where the state directory is no owner's below a drive's record; and where nothing stands at
+    /// the assignment's name. A record that binds a volume, one that does not read, one of another instance or
+    /// boot and an assignment that stands, whatever it names, end the call with nothing written: a host with
+    /// an assignment holds a volume or held one. A configuration that names several owners ends it as well.
+    /// A host key with no assignment starts no owner and serves nothing: a start reads the assignment beside it.
+    ///
+    /// # Errors
+    ///
+    /// Why the call ended short, as the text its caller prints to its operator, with which of the three files
+    /// stand behind it.
+    pub fn write_unbound(
+        self,
+        lock: &OwnerLock,
+        (instance, boot): (&str, &str),
+    ) -> (Result<String, String>, Swept) {
+        // No zone: the form signs nothing, and the zone is read only for an assignment.
+        let signs = Signs {
+            instance,
+            boot,
+            az: "",
+        };
+        self.0.keyed(lock, signs, crate::entropy::os_entropy)
     }
 
     /// A lab cycle's reset under `lock`, the owner lock of the state directory whose places were admitted:

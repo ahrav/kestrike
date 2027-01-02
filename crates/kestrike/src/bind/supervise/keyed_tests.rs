@@ -391,6 +391,45 @@ fn a_refused_read_is_said_in_one_line_and_the_child_is_supervised_as_any_other()
     );
 }
 
+/// A host key with no assignment gives a supervision no agent. Over a state directory as a lab host's `init`
+/// with `none` leaves it, the host key with no record and no assignment, the read refuses as the
+/// assignment's class and leaves the entry and the owner lock as they stood, and a supervision says
+/// `agent none: assignment` once, supervises its child as any other and writes no report file. That is the
+/// end a supervision has today behind an absent assignment, and the case holds the directory of a host key
+/// alone to it: a read that took the key without its assignment for a host's whole identity, and a shell
+/// that sealed a report under it, fail here.
+#[test]
+fn a_host_key_with_no_record_and_no_assignment_gives_a_supervision_no_agent_and_no_report() {
+    exact_child::run(
+        "bind::supervise::keyed_tests::a_host_key_with_no_record_and_no_assignment_gives_a_supervision_no_agent_and_no_report",
+        CHILD_DEADLINE,
+        || {
+            let alone = |tag: &str| {
+                let stage = Stage::keyed(tag);
+                for name in ["assignment", "mappings"] {
+                    fs::remove_file(stage.state.join(name)).unwrap();
+                }
+                assert_eq!(entries(&stage.state), ["host.key"]);
+                stage
+            };
+            let stage = alone("read-key-alone");
+            assert_eq!(keyed(&stage), Err(Refused::Assignment));
+            assert_eq!(entries(&stage.state), ["host.key"]);
+            assert_eq!(free_behind_the_read(&stage.state), Ok(()));
+
+            let stage = alone("said-key-alone");
+            let acts = ["exit-1", "serve"];
+            let (ended, said) = supervised_with(&stage, &acts, &|_| (), |stage| {
+                until("the second start", || stage.starts().get(1).cloned());
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "kestrike-owner: supervise: agent none: assignment\n");
+            assert_eq!(stage.starts().len(), 2);
+            assert_eq!(no_report_stands(&stage), Ok(()));
+        },
+    );
+}
+
 /// The control of the judge above: a shell that builds its agent ahead of the verification, from a key and
 /// an assignment the state directory's files did not give it, says no refusal, seals at its first turn and
 /// writes the report file, behind each of the five faults.
