@@ -180,6 +180,9 @@ module siblings {
   }
   /// The next process connects. The disable in the connect ends each write that can still land and every
   /// tenure: both ranges are down, and the process has accepted nothing.
+  /// Where a start's proof under a mark of the running boot has made the first disable behind the kill, the connect
+  /// makes none. The step stays the connect, and the writes are taken to be over by it from the proof's disable. That
+  /// either one ends those writes is the premise STOPPED-ENDS-LANDING, an assumption.
   action connect = all {counted, st.proc == "ended", st.restarts < RESTARTS,
     st' = {...st, proc: "running", ctrl: "up", restarts: st.restarts + 1,
       ranges: RANGES.mapBy(r =>

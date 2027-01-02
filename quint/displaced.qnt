@@ -37,6 +37,9 @@
 /// - "restart", on the same host: DISABLE, the controller's disable in the connect, ends every write of that host.
 ///   END_SELF, the preempt of the own key, stands beside it as a switch alone. A measured shared volume broke it.
 ///   The connect of a start on another road ends the older writes of its own host as well.
+///   Where a start's proof under a mark of the running boot has made the first disable behind the kill, the connect
+///   makes none, and the proof's disable is taken to have ended them by that connect. That either one ends those writes
+///   is the assumption STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`.
 /// - "takeover", on the other host: DETACH, the holder's detach with its two settled listings, ends every write of the
 ///   displaced host. END_FOREIGN, the preempt of the holder's key, ends them as well.
 /// - "attached", on the other host while the displaced one stays attached, as behind a planned transfer or where a

@@ -4494,7 +4494,11 @@ For a start of production, `END` is a premise about the whole start sequence
 and not about its preempt: at the fencing boundary every attempt of an
 earlier tenure has ended, by the step of that start's road. At a same-host
 restart behind a killed process the step is the disable of the controller in
-the connect, ahead of the preempt. Behind an orderly end it is the ended
+the connect, ahead of the preempt. Where a start's proof under a mark of the
+running boot has made the first disable behind the kill, the connect makes
+none, and the step is the proof's disable. That those writes are over by the
+connect that follows, whichever of the two disables it is, is the assumption
+STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. Behind an orderly end it is the ended
 owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
 planned transfer it is the outgoing owner's wait for the posted success of
@@ -5418,7 +5422,10 @@ obligations the model hands to U1 through U13 are tracked in the provider-contra
 END-self was measured false on `io2` with one host attached, so no contract
 for it can hold there. A same-host restart takes `END` from the disable in
 its connect behind a killed process, and from the ended owner's drain behind
-an orderly end.
+an orderly end. Where a start's proof under a mark of the running boot has made
+the first disable behind the kill, the connect finds the controller disabled and
+makes none. `END` at that connect then rests on the proof's disable, by the same
+assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`.
 
 ## Suffix model
 
@@ -15554,7 +15561,11 @@ and the device lock. It can issue one command and send one naming read.
   The former process uses its own stop proof during cleanup. At a same-device
   restart I3 rests on `STOPPED-ENDS-LANDING` in
   [the storage assumptions](../docs/storage-assumptions.md): the disable in the
-  connect ends the landing window of the killed process's commands. The lock alone
+  connect ends the landing window of the killed process's commands. Where a
+  start's proof under a mark of the running boot has made the first disable
+  behind the kill, the connect finds the controller disabled and makes none.
+  That the writes are over by that connect then rests on the proof's disable, by
+  the same assumption. The lock alone
   establishes process custody. The measuring build can take a second route
   under the lock: `quiet::admitted` certifies that the controller is quiet.
 - The reopener gets an acknowledged exact-version bump before it crosses the
@@ -15593,7 +15604,10 @@ unacknowledged bump.
 The search uses one pending old command, one crash, one delayed old reply and
 one unknown bump outcome, with a 30-step cap. The shared clock covers ticks
 0 through 4 and a three-tick half-open window. Kernel lock exclusion, the
-landing cutoff at the disable in the connect, the cutoff established by a valid stop or
+landing cutoff at the disable in the connect (where a start's proof under a mark of
+the running boot has made the first disable behind the kill, the connect makes none,
+and the cutoff at that connect is taken from the proof's disable), the cutoff
+established by a valid stop or
 quiet proof, and linearizable store results are inputs. The verdict covers the
 order of the abstract restart on one controller with no other shard writer.
 Hardware behavior and correspondence to Rust stay outside the verdict.
@@ -16058,7 +16072,10 @@ undrained for the rest of the process.
   never gives up, and a kill alone ends it.
 - `kill` ends the process at any step, with its writes still able to land.
   `connect` starts the next process: its disable ends each write and every
-  tenure, both ranges are down, and the process has accepted nothing.
+  tenure, both ranges are down, and the process has accepted nothing. Where a
+  start's proof under a mark of the running boot has made the first disable
+  behind the kill, the connect makes none. The step stays the connect, and the
+  writes are taken to be over by it from the proof's disable.
 
 The model rests on two premises about the drive, which no case of the lane
 checks:
@@ -16069,6 +16086,9 @@ checks:
 - STOPPED-ENDS-LANDING of
   [the storage assumptions](../docs/storage-assumptions.md): a proven
   disable and the disable in a connect end each write that can still land.
+  Where a start's proof under a mark of the running boot has made the first
+  disable behind the kill, the connect makes none, and the premise takes the
+  writes to be over by that connect from the proof's disable.
   The model holds it as the emptying of both tables.
 
 Abstractions:
@@ -16725,7 +16745,7 @@ the two.
 | `evict`, `invalidate`, `flush`, `giveBack` | An object leaves the index and its removal joins the journal. An INVALIDATE also bars its version in the store. The place comes back behind the durable removal, the last read and the terminal, and in this attach never behind a bad end or a deadline. |
 | `fill`, `start`, `publish` | A fill of either key takes a free place, can wait for a slot, and replaces an older object of its key. |
 | `lose` | A close, a loss of the authority or a loss of the grant, one of them in a tenure. |
-| `stop`, `open` | A reset of the controller or a kill of the process ends the tenure at any step. The next start opens warm, over what the checkpoint and the journal name, or cold, over nothing. Its connect ends every write that is still open. |
+| `stop`, `open` | A reset of the controller or a kill of the process ends the tenure at any step. The next start opens warm, over what the checkpoint and the journal name, or cold, over nothing. Its connect ends every write that is still open. Where a start's proof under a mark of the running boot has made the first disable behind the kill, the connect makes none. The step stays the connect, and the writes are taken to be over by it from the proof's disable. |
 
 ### From when a new hit waits
 
@@ -17022,7 +17042,7 @@ does, the code writes a record in one command alone.
 | `evict`, `invalidate` | `evict_step` of `crates/kestrike/src/storage/evict.rs`, `Storage::invalidate` of `crates/kestrike/src/storage/remove.rs` | The mapping ends and the removal joins the journal. |
 | `flush`, `giveBack` | `reusable` of `crates/kestrike/src/storage/recovery/durable.rs`, `Walk::visit` of `crates/kestrike/src/storage/release.rs` | A place comes back behind the removal's durable block and once no right is counted on its slot. |
 | the held place | `FailedWrites::record` and `write_ended` of `crates/kestrike/src/storage/lease.rs` | The mark of a failed write is set ahead of the release of its right, so the return holds the units and gives them to nobody in this attach. |
-| `open` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs`, `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs` | The connect disables the controller ahead of the first read of the medium. A warm load installs what the checkpoint and the journal name and reads no payload. |
+| `open` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs`, `Volume::stage_warm` of `crates/kestrike/src/storage/volume/warm.rs` | The connect disables the controller ahead of the first read of the medium. Where a start's proof under a mark of the running boot (`quiet_boot` of `crates/kestrike/src/storage/device/spdk/marked_start.rs`) has made the first disable behind a kill, the connect finds the controller disabled and makes none. A warm load installs what the checkpoint and the journal name and reads no payload. |
 
 ### What the rewrite model leaves out
 
@@ -17673,14 +17693,15 @@ Each road to a start has an end of its own, and each end is a switch:
 
 | Road | What ends the writes that can still land | What stands behind it |
 |---|---|---|
-| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills of an owner that were run, one host was attached to the volume. A restart beside a second attached host is not measured. |
+| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. Where a start's proof under a mark of the running boot has made the first disable behind the kill, the connect makes none, and the proof's disable is taken to have ended them by that connect. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills that were run, of a small writer and no owner of this repository, one host was attached to the volume. A restart beside a second attached host is not measured. No run reads a landing behind the proof's disable. |
 | A takeover on the other host (`"takeover"`) | `DETACH`, the holder's detach with its two settled listings. `END_FOREIGN` stands beside it. | An assumption, FENCE-EXCLUSION of `docs/storage-assumptions.md`. A write that a forced detach ends with an error can stand whole on the volume, so that error is no end. |
 | A start on the other host while the displaced one stays attached (`"attached"`): a planned transfer, or a withdrawn tenure that restarts under another host's holder | `END_FOREIGN` alone, the preempt of the holder's key. | An assumption. No change was seen behind another host's preempt in 270 trials with writes open, on `io2`, and no trial ran on a volume with credit. |
 
 A wait for the posted end of every open write can take the place of
 `END_FOREIGN` in a planned transfer. The model names that step and leaves it
 out. On each road the start's own connect ends the older writes of the starting
-host, under `DISABLE` as well.
+host, under `DISABLE` as well, which stands there for the same disable as on the
+first road.
 
 `END_SELF`, the preempt of the own key at a restart, is a switch alone: on a
 shared volume with one attached host, writes ended with a success behind that
@@ -17900,7 +17921,7 @@ model with the item that carries it, or says that none does.
 | `clears` | `fall_back` of `crates/kestrike/src/host/fallback.rs` and `dropped` of `crates/kestrike/src/failover/flip.rs` |
 | `raises`, `opens`, `takesRecords` | `open_suffix` of `crates/kestrike/src/storage/checkpoint.rs`, and `SuffixLog::require`, under which an unopened log refuses each change |
 | `answer` | The header and checksum comparison of a read: `check_header` of `crates/kestrike/src/storage/record/header.rs` and the chunk table's comparison in `crates/kestrike/src/storage/volume/tick.rs` |
-| `DISABLE` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs` |
+| `DISABLE` | `connect_locked` of `crates/kestrike/src/storage/device/spdk/disk.rs`, and `quiet_boot` of `crates/kestrike/src/storage/device/spdk/marked_start.rs` where a start's proof under a mark of the running boot makes the first disable behind a kill |
 | `DETACH`, `END_FOREIGN` | The takeover fence's marks and the takeover's preempt (`crates/kestrike/src/failover/takeover.rs`), and the lineage arm's preempt (`crates/kestrike/src/failover/restart.rs`) |
 | A second use of a block or a slot on a shared volume | `Duties::begin` of `crates/kestrike/src/host/duties.rs`, which builds each tenure's set with `PossiblyNamed::drained(true)` |
 
@@ -18272,7 +18293,11 @@ The model rests on these premises: an exact-version store; NEW-EXCLUSION, a host
 that does not hold submits nothing; FENCE-EXCLUSION with a settle time longer
 than every serving window, so that the mark closes the host's windows and ends
 its open writes; and the end of a host's own open writes at the disable in its
-restart's connect.
+restart's connect. Where a start's proof under a mark of the running boot has made
+the first disable behind the kill, the connect finds the controller disabled and
+makes none. That the writes are over by that connect then rests on the proof's
+disable, by the same assumption (STOPPED-ENDS-LANDING of
+`docs/storage-assumptions.md`).
 
 `ENDS` is the switch on END-foreign for each range's queue pair: the ranges
 whose open writes a preempt ends. The design's searches set it to the empty set,
@@ -18283,7 +18308,7 @@ so none of its roads rests on that premise:
 | Takeover, flip behind the mark | The settle time | The detach | No |
 | Planned transfer | Its withdrawal ahead of the exit | Its completion ahead of the exit | No |
 | Flip that the host asks for | Its withdrawal ahead of the exit | Nothing, and it lands on the former volume alone | No |
-| Restart of the host's process | The end of the process | The disable in the connect | No |
+| Restart of the host's process | The end of the process | The disable in the connect, or, where a start's proof under a mark of the running boot made the first disable behind the kill and the connect makes none, the proof's | No |
 | Restart of one range in place | The end of the thread | Its completion ahead of the next Report | No |
 | A late attach ahead of the preempt | Nothing | The preempt | Yes |
 

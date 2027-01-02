@@ -1239,7 +1239,11 @@ steps behind that write are `OldFormat`, its next root, and `OldSave`, a
 save on its own device under its own generation. Both stand for commands
 the old tenure issued that land late, and they end at the attach of its
 device, by the disable in the connect, or with a superseded
-enrollment's second root. `PredecessorEnded` is the
+enrollment's second root. Where a start's proof under a mark of the running
+boot has made the first disable behind the kill, the connect makes none, and
+the commands are taken to be over by that attach from the proof's disable, by
+the assumption STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`.
+`PredecessorEnded` is the
 provider's statement behind a successor write, that the predecessor's
 processes have ended. The model reads it as a premise on serving, a constant
 that `Device.cfg` sets true: an old tenure serves nothing, which disables `OldServe`,

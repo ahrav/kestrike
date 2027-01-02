@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-two-model-comments-name-the-first-disable-behind-a-kill",
+  "kind": "contract-change",
+  "changed": "Comments of quint/displaced.qnt and quint/siblings.qnt. Each model has one step for the end of a killed process's open writes, and its comment put that end at the disable in the connect. That sentence stands. Behind it the comment now says that where a start's proof under a mark of the running boot has made the first disable behind the kill, the connect makes none, and the writes are taken to be over by that connect from the proof's disable, and that either end is the assumption STOPPED-ENDS-LANDING of docs/storage-assumptions.md. Each file is the same text once its comment lines are out. The traces of the two replays hold the new digest of their model and no other change.",
+  "property_action": {
+    "action": "none",
+    "reason": "No transition, invariant or property of a model changes, so no contract of a model moves."
+  }
+}
