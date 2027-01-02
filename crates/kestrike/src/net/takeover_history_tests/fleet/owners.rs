@@ -1564,7 +1564,7 @@ impl<S: Store> Store for Decoding<S> {
                 Key::Volume(_) => names::<VolumeRecord>(key, item),
                 Key::Shard(_) => names::<ShardRecord>(key, item),
                 Key::Page(..) => names::<CoveragePage>(key, item),
-                Key::Standbys(_) | Key::Replacement(_) => false,
+                Key::Standbys(_) | Key::Replacement(_) | Key::Report(_) => false,
             };
             if !named {
                 self.failed.borrow_mut().push(*key);

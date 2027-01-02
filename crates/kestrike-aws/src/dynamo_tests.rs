@@ -17,7 +17,7 @@ use kestrike::failover::records::{
 use kestrike::failover::standbys::Zone;
 use kestrike::net::EntropyError;
 use kestrike::net::ownership::{Shard, ShardGeneration};
-use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault, classify};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault, classify, text};
 use kestrike::storage::store::{
     Client as StoreClient, ITEM_LIMIT, Item, Key, Outcome, RecordClass, Refusal, Regression, Store,
     StoreError, Tallied, Unavailable, Version, Watermark, WatermarkLog, Write,
@@ -662,6 +662,35 @@ fn get_reads_strongly_and_returns_the_stored_item_or_none() {
     );
 }
 
+/// The read of a host's report record, which the store's report source sends through `get_all`, asks for a
+/// strongly consistent read of the item under the host's key: the source reads the record at its last commit
+/// and the table adds no lag of its own behind it.
+#[test]
+fn a_host_s_report_record_is_read_strongly_under_its_pk() {
+    let fake = FakeTable::new();
+    fake.seed("report#7", 2, b"sealed", [9; 16]);
+    let mut table = opened(&fake);
+    let keys = [7, 8].map(|host| text(&Key::Report(Host::new(host).unwrap())));
+    let record = Item {
+        version: Version::new(2).unwrap(),
+        value: b"sealed".to_vec(),
+    };
+    assert_eq!(table.get_all(&keys), [Ok(Some(record)), Ok(None)]);
+    let reads: Vec<Value> = fake
+        .requests()
+        .into_iter()
+        .filter(|(action, _)| action == "GetItem")
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(
+        reads,
+        [
+            json!({ "TableName": NAME, "Key": { "pk": { "S": "report#7" } }, "ConsistentRead": true }),
+            json!({ "TableName": NAME, "Key": { "pk": { "S": "report#8" } }, "ConsistentRead": true }),
+        ]
+    );
+}
+
 #[test]
 fn each_record_kind_is_stored_and_read_under_its_pk() {
     let fake = FakeTable::new();
@@ -675,6 +704,7 @@ fn each_record_kind_is_stored_and_read_under_its_pk() {
         (Key::Page(shard(), 3), "page#7#3"),
         (Key::Standbys(Zone(2)), "standbys#2"),
         (Key::Replacement(shard()), "replacement#7"),
+        (Key::Report(Host::new(7).unwrap()), "report#7"),
     ];
     for (key, pk) in &kinds {
         let value = pk.as_bytes().to_vec();

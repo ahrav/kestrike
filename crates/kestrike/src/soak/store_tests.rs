@@ -9790,6 +9790,8 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
         Key::Page(shard, u16::MAX),
         Key::Standbys(crate::failover::standbys::Zone(3)),
         Key::Replacement(shard),
+        Key::Report(Host::new(7).unwrap()),
+        Key::Report(Host::new(u64::MAX).unwrap()),
     ];
     for key in keys {
         assert_eq!(
@@ -9799,7 +9801,10 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
             name_of(&key)
         );
     }
-    let refused: [&[u8]; 10] = [
+    let refused: [&[u8]; 13] = [
+        b"report-0",
+        b"report-07",
+        b"report-18446744073709551616",
         b"shard-0",
         b"shard-07",
         b"shard-+7",

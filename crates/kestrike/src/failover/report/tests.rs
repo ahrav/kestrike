@@ -465,6 +465,40 @@ fn key_of(_: Host) -> Option<ReportKey> {
     Some(ReportKey::derive(&KEY))
 }
 
+/// `stated` reads the writer and the sequence out of a sealed report's header with no key, whatever the tag
+/// holds, and reads none out of bytes that hold no report header: fewer bytes than a header, another magic, a
+/// zero host or a zero boot.
+#[test]
+fn a_sealed_report_s_header_states_its_writer_and_its_sequence_with_no_key() {
+    let (state, entries) = owner_serving();
+    let sealed = sealed(41, &state, &entries);
+    let writer = WriterId {
+        host: host(WRITER_HOST),
+        boot: BOOT,
+    };
+    assert_eq!(stated(&sealed), Some((writer, 41)));
+    let mut forged = sealed.clone();
+    *forged.last_mut().unwrap() ^= 1;
+    assert_eq!(stated(&forged), Some((writer, 41)));
+    assert_eq!(stated(&sealed[..HEADER_LEN]), Some((writer, 41)));
+    assert_eq!(stated(&sealed[..HEADER_LEN - 1]), None);
+    assert_eq!(stated(&[]), None);
+    let changed = |at: core::ops::Range<usize>, to: u8| {
+        let mut bytes = sealed.clone();
+        bytes[at].fill(to);
+        stated(&bytes)
+    };
+    assert_eq!(changed(0..1, b'X'), None, "another magic");
+    assert_eq!(changed(6..14, 0), None, "a zero host");
+    assert_eq!(changed(14..30, 0), None, "a zero boot");
+    let later = WriterId {
+        host: host(WRITER_HOST),
+        boot: [7; 16],
+    };
+    assert_eq!(changed(14..30, 7), Some((later, 41)), "another boot");
+    assert_eq!(changed(30..38, 0xFF), Some((writer, u64::MAX)));
+}
+
 /// The boots `reader` keeps for `host`, in their slots.
 fn boots(reader: &Reader, host: Host) -> &[KeptBoot] {
     reader.seen.get(&host).map_or(&[], Vec::as_slice)

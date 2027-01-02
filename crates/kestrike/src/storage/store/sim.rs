@@ -1324,7 +1324,7 @@ impl<S: Store> Store for AsReconciler<S> {
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         match key {
             Key::Page(_, 0) if PAGE_ZERO_GRANTED.get() => self.0.write(key, write),
-            Key::Page(..) => Outcome::NotCommitted(Refusal::Denied),
+            Key::Page(..) | Key::Report(_) => Outcome::NotCommitted(Refusal::Denied),
             Key::Shard(_) | Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => {
                 self.0.write(key, write)
             }
@@ -1351,14 +1351,17 @@ impl<S: Store> Store for AsProvisioner<S> {
 
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match key {
-            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => Err(Unavailable),
+            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) | Key::Report(_) => {
+                Err(Unavailable)
+            }
             Key::Shard(_) | Key::Page(..) => self.0.read(key),
         }
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
         match (key, write) {
-            (Key::Volume(_), Write::Exact { .. }) | (Key::Standbys(_) | Key::Replacement(_), _) => {
+            (Key::Volume(_), Write::Exact { .. })
+            | (Key::Standbys(_) | Key::Replacement(_) | Key::Report(_), _) => {
                 Outcome::NotCommitted(Refusal::Denied)
             }
             (Key::Volume(_), Write::Create(_)) | (Key::Shard(_) | Key::Page(..), _) => {

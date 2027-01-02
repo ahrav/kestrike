@@ -13,6 +13,7 @@ fn rendered(request: &Request) -> String {
         Key::Page(_, page) => format!("page {page}"),
         Key::Standbys(_) => "standbys".to_owned(),
         Key::Replacement(_) => "replacement".to_owned(),
+        Key::Report(_) => "report".to_owned(),
     };
     match request {
         Request::Read(at) => format!("read {}", key(at)),

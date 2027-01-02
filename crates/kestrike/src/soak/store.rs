@@ -213,6 +213,11 @@ fn names_key(key: &Key, value: &[u8]) -> bool {
         Key::Volume(_) => named::<VolumeRecord>(key, value),
         Key::Standbys(_) => named::<crate::failover::standbys::Census>(key, value),
         Key::Replacement(_) => named::<crate::failover::loss::Receipt>(key, value),
+        // The store opens no seal (REPORT-OPAQUE of `storage::store::contract`): it holds the header's host
+        // to the key's and reads no byte behind the header.
+        Key::Report(host) => {
+            crate::failover::report::stated(value).is_some_and(|(writer, _)| writer.host == *host)
+        }
     }
 }
 
@@ -223,6 +228,7 @@ fn name_of(key: &Key) -> String {
         Key::Page(shard, page) => format!("page-{}-{page}", shard.get()),
         Key::Standbys(zone) => format!("standbys-{}", zone.0),
         Key::Replacement(shard) => format!("replacement-{}", shard.get()),
+        Key::Report(host) => format!("report-{}", host.get()),
     }
 }
 
@@ -238,6 +244,9 @@ fn key_of(name: &[u8]) -> Option<Key> {
     }
     if let Some(digits) = rest("replacement-") {
         return shard(digits).map(Key::Replacement);
+    }
+    if let Some(digits) = rest("report-") {
+        return Host::new(canonical_number(digits)?).map(Key::Report);
     }
     if let Some(digits) = rest("standbys-") {
         return canonical_number(digits)

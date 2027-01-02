@@ -188,6 +188,9 @@ axis! {
         Census,
         /// [`Key::Replacement`], the replacement receipt.
         Receipt,
+        /// [`Key::Report`], a host's sealed report, which no typed call of the client names (REPORT-OPAQUE of
+        /// [`super::contract`]).
+        Report,
     ]
 }
 
@@ -205,6 +208,7 @@ impl RecordClass {
             Key::Page(..) => Self::Page,
             Key::Standbys(_) => Self::Census,
             Key::Replacement(_) => Self::Receipt,
+            Key::Report(_) => Self::Report,
         }
     }
 }

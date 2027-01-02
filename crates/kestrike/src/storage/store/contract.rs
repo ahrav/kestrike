@@ -13,11 +13,15 @@
 //!   connection setup.
 //! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
 //!   its rate limit. The write may have committed.
+//! - REPORT-OPAQUE: a record under [`Key::Report`] holds one host's newest sealed report, byte for byte as the
+//!   host's agent sealed it. The store holds no report key and opens no seal: a class stores and returns the
+//!   bytes, no record codec of the client reads them, and the watermark keeps no entry for them. The reader that
+//!   holds the host's report key judges them (`failover::report::Reader`).
 
 use core::num::NonZeroU64;
 
 use crate::failover::loss::RECEIPT_CAUSE_LEN;
-use crate::failover::records::{Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
+use crate::failover::records::{Host, Namespace, SINGLE_REACH_LEN, VOLUME_MAX, VolumeId};
 use crate::failover::standbys::{CENSUS_MAX, Zone};
 use crate::net::ownership::Shard;
 
@@ -32,6 +36,8 @@ pub enum Key {
     Standbys(Zone),
     /// The replacement receipt of the shard.
     Replacement(Shard),
+    /// The newest sealed report of the host, byte for byte as its agent sealed it (REPORT-OPAQUE).
+    Report(Host),
 }
 
 /// A record version. The first commit of a record writes version 1 and every later commit raises it.

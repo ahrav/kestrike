@@ -545,7 +545,7 @@ impl Tick {
             Key::Volume(of) => (2, volume(of)),
             Key::Replacement(shard) => (3, Some(shard.get())),
             Key::Page(shard, 0) => (4, Some(shard.get())),
-            Key::Standbys(_) | Key::Page(..) => return Some((0, 0)),
+            Key::Standbys(_) | Key::Page(..) | Key::Report(_) => return Some((0, 0)),
         };
         let census = class == 0;
         if !census && shard.is_none_or(|shard| !self.shards.contains(&shard)) {

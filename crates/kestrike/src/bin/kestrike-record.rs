@@ -59,6 +59,12 @@ enum Refused {
     Names(Key),
 }
 
+/// The invariant of each match that names `Key::Report`: [`key`] parses no `report#` text, so no report key
+/// reaches one. A host report is sealed and the inspector holds no report key, so it decodes none and its
+/// declared format set holds no report family.
+const NO_REPORT: &str =
+    "the inspector parses no key of a host report, which it holds no report key to open";
+
 /// Each `KINDS` entry pairs a record magic with its diagnostic name and key syntax.
 const KINDS: [(&[u8; 4], &str, &str); 5] = [
     (b"SHRD", "a shard record", "shard#<shard>"),
@@ -75,6 +81,7 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
         Key::Page(..) => 2,
         Key::Standbys(_) => 3,
         Key::Replacement(_) => 4,
+        Key::Report(_) => unreachable!("{NO_REPORT}"),
     }]
 }
 
@@ -192,8 +199,9 @@ fn slip(key: &Key, value: &[u8], error: CodecError) -> Option<[String; 2]> {
     }
 }
 
-/// `key` accepts exactly the spellings [`text`] writes. It returns `None` for signed or zero-padded numbers, a zero
-/// shard, or a volume name outside the canonical grammar.
+/// `key` accepts exactly the spellings [`text`] writes of a record that a codec of [`KINDS`] decodes. It returns
+/// `None` for signed or zero-padded numbers, a zero shard, or a volume name outside the canonical grammar, and for
+/// the key of a host report ([`NO_REPORT`]).
 fn key(pk: &str) -> Option<Key> {
     let (kind, rest) = pk.split_once('#')?;
     let shard = |digits: &str| digits.parse().ok().and_then(Shard::new);
@@ -601,6 +609,7 @@ fn decoded(key: &Key, value: &[u8]) -> Result<String, Refused> {
             named(key, Key::Replacement(receipt.request.shard))?;
             receipt_lines(&mut out, &receipt);
         }
+        Key::Report(_) => unreachable!("{NO_REPORT}"),
     }
     Ok(out)
 }
@@ -739,6 +748,7 @@ mod tests {
                 Key::Page(..) => Family::CoveragePage,
                 Key::Standbys(_) => Family::Census,
                 Key::Replacement(_) => Family::Receipt,
+                Key::Report(_) => unreachable!("{NO_REPORT}"),
             })
             .map(|family| Format::Family(family, Access::Reads))
             .collect();
@@ -785,6 +795,7 @@ mod tests {
             "standbys#65536",
             "standbys#-1",
             "replacement#07",
+            "report#7",
             "census#3",
             "7",
             "",

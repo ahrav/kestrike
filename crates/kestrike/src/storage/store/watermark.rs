@@ -176,13 +176,13 @@ enum Entry {
 }
 
 impl Entry {
-    /// The entry of `key`, or `None` for a volume record, a standby census or a replacement receipt, which have
-    /// none.
+    /// The entry of `key`, or `None` for a volume record, a standby census, a replacement receipt or a host
+    /// report, which have none.
     fn of(key: Key) -> Option<Self> {
         match key {
             Key::Shard(shard) => Some(Self::Shard(shard)),
             Key::Page(shard, page) => Some(Self::Page(shard, page)),
-            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) => None,
+            Key::Volume(_) | Key::Standbys(_) | Key::Replacement(_) | Key::Report(_) => None,
         }
     }
 

@@ -39,7 +39,8 @@ pub enum Fault {
     Unsent,
 }
 
-/// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec. An item holds
+/// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec, and the prefix
+/// `report#` holds a sealed host report, which no record codec reads (REPORT-OPAQUE of [`super::contract`]). An item holds
 /// `pk`, `ver`, `val` (the record's encoded bytes) and `wid` (a 16-byte write ID per write request). An implementation
 /// writes [`Write::Create`] at `ver = 1` only when `pk` is absent, and [`Write::Exact`] at `ver = expect + 1` only when
 /// the item's `ver` is `expect`. An implementation sends at most one request per `get` or `write`.
@@ -253,5 +254,6 @@ pub fn text(key: &Key) -> String {
         Key::Page(shard, page) => format!("page#{}#{page}", shard.get()),
         Key::Standbys(zone) => format!("standbys#{}", zone.0),
         Key::Replacement(shard) => format!("replacement#{}", shard.get()),
+        Key::Report(host) => format!("report#{}", host.get()),
     }
 }

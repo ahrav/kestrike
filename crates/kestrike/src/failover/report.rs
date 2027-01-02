@@ -3712,6 +3712,18 @@ pub(crate) fn authenticated<'a>(
     Ok(body)
 }
 
+/// The writer and the sequence that the header of `bytes` states, read with no key: `None` for bytes shorter than a
+/// header, under another magic, or with a zero host or a zero boot. Nothing here is authenticated, since the tag
+/// covers the header and only [`Reader::accept`] verifies it: the two values are what a sealed report says of
+/// itself. A transport orders one writer's seals by them and decides nothing of a host on them.
+pub fn stated(bytes: &[u8]) -> Option<(WriterId, u64)> {
+    if bytes.len() < HEADER_LEN || &bytes[..4] != MAGIC {
+        return None;
+    }
+    let writer = take_writer(&mut Bytes(&bytes[6..])).ok()?;
+    Some((writer, u64_at(bytes, WRITER_END)))
+}
+
 /// Records an authenticated record of `writer` with `sequence` and `sealed_at_us` in `seen`, the boots a reader keeps
 /// per host (WRITER-SEQUENCE); `seen` changes only when the record is admitted. It returns
 /// [`BootAdmission::Kept`] when `seen` already kept the record's boot and [`BootAdmission::New`] otherwise, each
