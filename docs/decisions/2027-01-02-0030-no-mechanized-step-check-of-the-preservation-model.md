@@ -12,14 +12,18 @@ Two searches from the initial state bound a claim by the states that
 they reach within the model's constants: `preserve-safety` under the free
 scheduler at `BOUND = 9`, and `preserve-safety-damage`, which adds `corrupt`
 to that scheduler, at `BOUND = 8`. Evidence from the runs that a record
-names is limited to the one schedule of each run at its length. A claim that
-rests on the fallback search or on the coverage join states that case's root
-and its bound. No claim takes the bound of the two searches for another case.
+names is limited to the one schedule of each run at its length. A directed run
+is credited with the predicates that its case registers and with no others, a
+witness with reaching its target, and a mutant with its named violation. A
+claim that rests on the fallback search or on the coverage join states that
+case's root and its bound. No claim takes the bound of the two searches for
+another case.
 
 Reason: a search of finite depth says nothing of a state that it does not
 reach, so a claim without its bound reads as one over every state.
 
-What stays open: whether a step from a state outside those bounds keeps
-`Preserved` is not checked. The Apalache probe that `quint/README.md`
-reports returned no verdict before it was stopped, and the per-action
-argument of `quint/README.md` is prose.
+What stays open: the check remains an open obligation, with the native
+`quint verify --inductive-invariant` form still to run. Whether a step from a
+state outside those bounds keeps `Preserved` is not checked. The Apalache probe
+that `quint/README.md` reports returned no verdict before it was stopped, and
+the per-action argument of `quint/README.md` is prose.

@@ -4705,17 +4705,21 @@ possibly named and consistent with the pending Publishes, and a tenure floor
 at the highest issued tenure; the version step is RESTORE's instance change,
 so a Publish issued to the rolled-back instance applies as a lost version race.
 
-No mechanized check that each step keeps `Preserved` stands, and none is
-claimed: a hand-encoded Apalache 0.62.1 probe built an arbitrary typed initial
-state over write ids 0 to 6, LSNs 0 to 3 and tenures 0 to 3, assumed
-`Preserved`, took one model step and checked `Preserved`; it returned no
-verdict before it was stopped, and is no registered case. Two searches
+A mechanized inductiveness check is an open obligation. No mechanized check
+that each step keeps `Preserved` stands, and none is claimed: a hand-encoded
+Apalache 0.62.1 probe built an arbitrary typed initial state over write ids 0
+to 6, LSNs 0 to 3 and tenures 0 to 3, assumed `Preserved`, took one model
+step and checked `Preserved`; it returned no verdict before it was
+stopped. It is not a registered case, and the native
+`quint verify --inductive-invariant` form remains to run. Two searches
 check `Preserved` from the initial state within the model's constants:
 `preserve-safety` under the free scheduler at `BOUND = 9`, and
 `preserve-safety-damage`, which adds `corrupt` to that scheduler, at
-`BOUND = 8`. A claim that cites `Preserved` or `Retained` states the bound of
-the cases that its record names, and a case with a root, a recipe or a
-scheduler of its own has its own bound and not that of the two searches.
+`BOUND = 8`. A directed run is credited with the predicates that its case
+registers and with no others, a witness with reaching its target, and a mutant
+with its named violation. A claim that cites `Preserved` or `Retained` states
+the bound of the cases that its record names, and a case with a root, a recipe
+or a scheduler of its own has its own bound and not that of the two searches.
 
 ### Cases and bounds
 
@@ -4943,7 +4947,8 @@ case, so these witnesses carry no trace-replay credit: a change to a model
 run or to its Rust scenario can leave both suites passing. Registered trace
 replay of these cases against the Rust steps, bound as the session and
 detection replays bind theirs, is not a per-case requirement of the readiness
-gate `trace-replay`, which is lifted for the committed traces. Of the
+gate `trace-replay`: that gate was lifted for the committed traces, not for
+every model case. Of the
 cases that the table below lists, the [preservation replay](#replay-against-the-takeover-histories)
 takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
@@ -4951,9 +4956,8 @@ their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
 of the table is a hand-written history's alone. No registered trace takes
 `faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin or either
-mutant of the table to its last state, and trace correspondence for those cases
-remains open. Their absence is not a remaining condition of the trace-replay
-gate: that gate was lifted for the committed traces, not for every model case. The
+mutant of the table to its last state, and for those it remains open;
+the takeover record lists it among the activation blockers. The
 [replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
 takes the table's two suffix runs, `tombLost` and `wrapRefused`, to their last
 state; the refused append that ends `wrapRefused` reaches no call of the code
@@ -5191,7 +5195,7 @@ These preservation runs have no witness:
 | `invisibleAttempt`, `bothCopiesHit` | Each rests on attempts the in-tenure barrier ended, END-self, which the run checks mid-run after payload or slot reuse behind that barrier, and ends on a recovery; the code holds no such barrier, and END-self was measured false on `io2` with one host attached. |
 | `takeoverBeforePreempt`, `chainABCevict` | Each ends on an attempt that a successor's start ended, `END` at its fence, after reuse of the deposed tenure's unit. |
 | `replaceRefused` | The model refuses a refill while its key's evicted entry has a pending tombstone, and the code has no such refusal (not kept, by `refillNeitherLanded`; the change that gives the code that refusal carries it). `quint/suffix.qnt` is the model that admits the schedule, and its traces `refillTombLanded` and `refillNeitherLanded` take it through [the restarts of a chain](#replay-through-the-restarts-of-a-chain). |
-| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights may return once both the durable prefix and the certain end, the larger of the adopted record's cut and the certified end of the tenure's own first suffix in that record, pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The saturation tests check slot and log limits at the library seams. |
+| `logFull`, `payloadFull`, `exhaustedTakeover` | Three rules differ. In this fixture, a fill published under an open suffix appends a record that the load can replay, where the model's fill leaves no journal entry; the fixture's nonturning log writes at most as many blocks as the region holds, 22 where the model has 2; and while admission is open a slot with zero rights that waits on a record may return once the durable prefix and the store-acknowledged end pass the last block of the newest removal recorded when it retired, at or after its own removal's block, where the model keeps its unit quarantined from tombstone completion until a barrier or recovery. The code returns the slot earlier in one case: where the record that the store acknowledged names a cut past that block, the cut ends the wait in the place of the store-acknowledged end; the checkpoint that the record names leaves the removed entry out, and a load replays no block below the cut. The saturation tests check slot and log limits at the library seams. |
 | `releaseReuse`, `journalWrap`, `damageRepairedByCapture` | Each reuses a unit that an in-tenure barrier freed, and the code holds no such barrier. |
 | `damageRepairedByFill` | Tried: the allocator placed the refill on another free unit, and no seam directs it to the damaged one. |
 | `storeRollback`, `rollbackPastReuse` | Need the store restoration gate. Each restores the store's record, and no store restoration stands in the code. |
@@ -5200,8 +5204,10 @@ These suffix runs and mutant have no witness in a takeover history. A
 registered trace takes each run of the table to its last state, `logFull` in the
 [replay against the suffix log](#replay-against-the-suffix-log-and-its-store-steps)
 and the others in the
-[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain);
-the mutant has none:
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain).
+That says that the run's row is taken and not that its last act is compared: the
+replay through the restarts makes no append call at a fill, an eviction or a
+replacement and compares the stored record alone there. The mutant has no trace:
 
 | Runs | Reason |
 |---|---|
@@ -5837,14 +5843,20 @@ suffix model holds the removed entry's payload unit until the block containing
 the last part of its own removal record completes. The same tenure can then
 reuse it. The product also permits reuse within the tenure, under a
 different rule (`reusable` of
-`crates/kestrike/src/storage/recovery/durable.rs`): while admission is open,
-service may free the units of a retired slot once no right is left on it and,
-where it waits on a removal record, once the last block of the newest removal
-recorded when it retired lies below both the durable prefix and the certain
-end, the larger of the adopted record's cut and the certified end of the
-tenure's own first suffix in that record; a slot that waits on no record returns
-by its last right alone. Of a shared tail page, returning the slot releases its
-hold alone. The page unit is not reusable until its writer and all member holds
+`crates/kestrike/src/storage/recovery/durable.rs`): while admission is open, a
+retired slot with no right on it that waits on a record comes back once the last
+block of the newest removal recorded at its retirement lies below both the
+durable prefix and the certified end that the store acknowledged; one that waits
+on no record needs neither end. Service may then free the slot's units. The code
+returns the slot earlier in one case: where the record that the store
+acknowledged names a cut past that block, the cut ends the wait, also where the
+certified end of the tenure's own first suffix in that record does not pass the
+block or the record names no such suffix (`certain_end` of
+`crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
+of the cache: the checkpoint that the record names leaves the removed entry out,
+and a load replays no block below the cut, so the removed key misses and a later
+entry on the place is read as itself. Of a shared tail page, returning the slot
+releases its hold alone. The page unit is not reusable until its writer and all member holds
 have gone; a warm-load omission mark waits for acknowledgment of the replacement
 Publish or a Confirm that proves it committed. A page write ending in
 `Failure::Device` or `Failure::Short` leaves its unit taken. No owner writes a
@@ -5860,9 +5872,12 @@ assumption that nothing in the repository establishes.
 [attempt.qnt](attempt.qnt)
 ([Stale attempt at a reused unit](#stale-attempt-at-a-reused-unit)) puts the
 write right and the read's two checks in the barrier's place. Where the
-premise fails, a late landing can cost the later entry its hit, and the record
+premise fails, a late landing can cost the later entry its hit, and that is not
+the whole loss: the consequences of
+[the decision on a payload unit's second use](../docs/decisions/2027-01-02-0030-payload-unit-used-again-with-no-barrier.md)
+name the rest. The record
 `stale-attempt-on-a-reused-extent-serves-no-byte` bounds the fault at the hit
-in two simulated cases: once a stale header write has landed on a reused
+in two simulated cases alone: once a stale header write has landed on a reused
 extent, the reads of the object that refilled the extent end in an identity
 refusal and serve no byte.
 Unlike the preservation model, journal blocks may
@@ -5880,8 +5895,9 @@ entries a replay computes.
 ### The ring of a tenure of single reach
 
 A tenure whose shard only its own host reaches takes a journal unit again
-inside the tenure. That tenure is this section's example: the product turns the
-ring on every reach. `turnOn` moves `ring` from `once` to `turns`. It stands in a
+inside the tenure. That tenure is this section's example: the product permits
+turning on any reach when it is enabled and the queue fits. `turnOn` moves
+`ring` from `once` to `turns`. It stands in a
 scheduler of its own, `ringStep`; the free scheduler `step` and every recorded
 recipe leave `ring` at `once`. In those nonturning schedules the tenure writes
 each journal unit at most once. That is a limit of the schedules, not of a
@@ -5891,9 +5907,8 @@ The ring's rule reads no reach. It rests on the posted completion of each of
 the tenure's own writes and holds no fence step inside the tenure. A second
 host that takes the shard over is `lose` and `load`, which `ringStep` takes
 with any blocks of the displaced owner's outstanding command late, and the
-hidden attempt and the late landing stand for every reach. The product permits
-the ring to turn on every reach when the log fits and reuse is enabled. These
-model cases establish the device premise for no kind of volume.
+hidden attempt and the late landing stand for every reach. These model cases
+establish the device premise for no kind of volume.
 
 While `ring` is `turns`, an answered publication at a cut above `start` moves
 `start`, the start of the tenure's suffix in the stored record, to the cut and

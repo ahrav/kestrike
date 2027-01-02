@@ -7,14 +7,22 @@ write the second use rests on the premise COMPLETED-LANDS-NO-LATER of
 
 Decided in the owner's place by a decision panel of three judges.
 
-While admission is open, service may free the units of a retired slot once
-no right is left on it and, where it waits on a removal record, once the
-last block of the newest removal recorded when it retired lies below both
-the durable prefix and the certain end, the larger of the adopted record's
-cut and the certified end of the tenure's own first suffix in that record;
-a slot that waits on no record returns by its last right alone (`reusable`
-of `crates/kestrike/src/storage/recovery/durable.rs`), and a later fill
-of the tenure can then write them.
+While admission is open, a retired slot with no right on it that waits on a
+record comes back once the last block of the newest removal recorded at its
+retirement lies below both the durable prefix and the certified end that the
+store acknowledged; one that waits on no record needs neither end (`reusable`
+of `crates/kestrike/src/storage/recovery/durable.rs`). Service may then free
+the slot's units, and a later fill of the tenure can write them.
+
+The code returns the slot earlier in one case: where the record that the store
+acknowledged names a cut past that block, the cut ends the wait, also where the
+certified end of the tenure's own first suffix in that record does not pass the
+block or the record names no such suffix (`certain_end` of
+`crates/kestrike/src/storage/checkpoint.rs`). What makes that safe for a reader
+of the cache: the checkpoint that the record names leaves the removed entry
+out, and a load replays no block below the cut, so the removed key misses and
+a later entry on the place is read as itself. That is what the code does, and
+this file makes no rule of it.
 
 Of a shared tail page, returning the slot releases its hold alone. The
 page unit is not reusable until its writer and all member holds have gone;
@@ -57,6 +65,19 @@ refill's bytes and cost it its hit. The hit then ends in an identity
 refusal and serves no byte, in the two simulated cases of the record
 `stale-attempt-on-a-reused-extent-serves-no-byte`, and no claim goes past
 those cases.
+
+In both of those cases an old header lands, and they are not the whole loss. A
+late landing can leave the later entry's header and turn payload bytes alone:
+
+- A chunk whose checksum differs from the one that the header holds for it ends
+  the read behind the part that was verified, and that part is served.
+- Bytes that differ and have the same checksum as the header expects would be
+  served: the read compares checksums and not bytes.
+- A second read of the same damage can lead maintenance to take the entry out.
+
+These are limits of the implementation and of its evidence where an external
+premise fails, and no permission: an acknowledged write and the right bytes
+stay promised.
 
 What stays open: the premise, for each kind of device; and, on `nvme` and on
 `hdd`, the second use of a place that returns although its write, or a part
