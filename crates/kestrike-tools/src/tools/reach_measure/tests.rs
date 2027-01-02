@@ -3,9 +3,10 @@ use std::path::Path;
 
 use super::batches::firsts;
 use super::{USAGE, answer};
+use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
-use crate::tools::json_field::replay_support::{Row, replay, with_row};
+use crate::tools::json_field::replay_support::{Row, left, replay, with_row};
 
 /// The count that `verification/reach/measure.sh` freezes `cluster-extent` under and hands to
 /// `batches`: the `same_time` limit at which the profile's text states that each of its roots
@@ -13,8 +14,28 @@ use crate::tools::json_field::replay_support::{Row, replay, with_row};
 const EXTENT: &str = "same_time=800";
 
 /// The row whose recovery profile has batches: its operand `RECOVERY` names `upload`, a profile
-/// of the row's run, beside `cluster-long`, and its operand `RESTARTS` is `restarts=7`.
+/// of the row's run, beside `cluster-long`, and its operand `RESTARTS` is `restarts=7`. The
+/// manifest of `upload` that the row recorded states no `restarts`.
 const SHARED: &str = "batches: a recovery profile and the long profile share a name";
+
+/// The row [`SHARED`] with its count stated: the line that the replay puts behind the recorded
+/// lines of `scratch/manifests/upload.manifest` ahead of the tool's word.
+const SHARED_STATED: &str = "restarts = 7\n";
+
+/// The three files that `batches` writes under its scratch directory.
+const WRITTEN: [&str; 3] = ["run.json", "merge.list", "violations.txt"];
+
+/// Fails where the directory `scratch` holds an entry under one of the names of [`WRITTEN`]. The
+/// look follows no link ([`left`]), so a link that names nothing counts as an entry.
+fn none_written(scratch: &Path, leg: &str) {
+    for file in WRITTEN {
+        assert_eq!(
+            left(&scratch.join(file)),
+            None,
+            "{leg}: the word left {file}"
+        );
+    }
+}
 
 /// The words of a recorded row, with `extent` as the sixth operand of `batches`: a recorded
 /// row holds the ten operands of its program.
@@ -34,21 +55,17 @@ fn lines(text: &str) -> Vec<Result<String, Stop>> {
 }
 
 /// Takes the count of `cluster-extent` out of the record that the tool left at `record` for the
-/// row `name`, and does nothing where the file system answers that no entry stands at the path.
+/// row `name`, and does nothing where the directory holds no entry at the path ([`left`]).
 ///
 /// # Panics
 ///
-/// `without_extent` panics at every other answer of the read, a record that is no text among
-/// them, so a record that a refused word left behind is not passed over as absent, and where the
-/// record holds the member another number of times than once.
+/// `without_extent` panics as [`left`] does, at an entry that is no text of a file, so a record
+/// that a refused word left behind is not passed over as absent, and where the record holds the
+/// member another number of times than once.
 fn without_extent(record: &Path, name: &str) {
-    let left = match std::fs::read(record) {
-        Ok(left) => left,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
-        Err(error) => panic!("{name}: the record is unread: {error}"),
+    let Some(left) = left(record) else {
+        return;
     };
-    let left = String::from_utf8(left)
-        .unwrap_or_else(|error| panic!("{name}: the record is no text: {error}"));
     let counts = "\"counts\": {";
     let held = format!("{counts}\"cluster-extent\": \"{EXTENT}\", ");
     assert_eq!(left.matches(&held).count(), 1, "{name}: {left}");
@@ -60,17 +77,20 @@ fn without_extent(record: &Path, name: &str) {
 /// and the tool's word ends alike and leaves the same bytes, but for one member of the record:
 /// the tool names the count of `cluster-extent`, an operand the program did not take. Each
 /// record the tool leaves holds that member first among its counts, with `EXTENT` as the row's
-/// operand, and the replay takes it out ahead of the comparison. The program read no count from
-/// a manifest, and the tool holds the count of a profile that ran to that profile's manifest: in
-/// the one row whose recovery profile has batches ([`SHARED`]) the replay states the row's count
-/// in that manifest ahead of the tool's word.
+/// operand, and the replay takes it out ahead of the comparison.
+///
+/// NOT KEPT: on the row [`SHARED`] as it was recorded, whose program ended with 0 and left three
+/// files, the tool ends with 2 and leaves none
+/// ([`the_recorded_row_of_a_recovery_sweep_without_its_count_ends_with_2_and_no_file`]).
 #[test]
 fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     replay(include_str!("recorded.json"), |row| {
+        // The replay compares this one row's program with the tool under another input than the
+        // recorded one: the row's files with its count stated in the manifest.
         if row.name == SHARED {
             let manifest = row.dir.join("scratch/manifests/upload.manifest");
             let mut stated = std::fs::read_to_string(&manifest).expect("the row's manifest");
-            stated.push_str("restarts = 7\n");
+            stated.push_str(SHARED_STATED);
             std::fs::write(&manifest, stated).expect("the manifest is written");
         }
         let ended = answer(&words(row, EXTENT), row.dir, || {
@@ -81,9 +101,61 @@ fn each_recorded_step_ends_as_the_program_did_and_leaves_its_files() {
     });
 }
 
-/// The replay passes over a record only where the file system answers that none stands. A record
-/// that is no text and an entry that is no file each fail it, so a word that was refused and left
-/// a record behind is not compared as one that left none.
+/// The row [`SHARED`] as it was recorded: the program that `batches` replaced ended with 0 and
+/// left the run's three files, and the tool ends with 2 and one line and leaves no entry under
+/// the three names. The row's operands state `restarts=7` for `upload`, whose manifest states no
+/// `restarts`.
+#[test]
+fn the_recorded_row_of_a_recovery_sweep_without_its_count_ends_with_2_and_no_file() {
+    with_row(include_str!("recorded.json"), SHARED, |row| {
+        assert_eq!(
+            row.row.get("code"),
+            Some(&Value::Integer(0u64.into())),
+            "premise: the row's program ended with 0"
+        );
+        let Some(Value::Object(written)) = row.row.get("written") else {
+            panic!("premise: the row's program left files");
+        };
+        for file in WRITTEN {
+            let left = written.get(&format!("scratch/{file}"));
+            assert!(
+                matches!(left, Some(Value::String(_))),
+                "premise: the row's program left {file}"
+            );
+        }
+        let ended = answer(&words(row, EXTENT), row.dir, || {
+            lines(&row.text("stdin").unwrap_or_default())
+        });
+        let line = "measure.sh: the manifest of the sweep upload states no restarts where the run states \
+                    restarts=7 (scratch/manifests/upload.manifest)";
+        assert_eq!(ended, Err(Stop::exit(2, line)));
+        none_written(&row.dir.join("scratch"), SHARED);
+    });
+}
+
+/// The kinds of entry that are no text of a file.
+const NO_TEXT: [&str; 3] = [
+    "bytes that are no UTF-8",
+    "a link that names nothing",
+    "a directory",
+];
+
+/// Makes an entry of `kind`, one of [`NO_TEXT`], at `path`.
+fn no_text(path: &Path, kind: &str) {
+    match kind {
+        "bytes that are no UTF-8" => {
+            std::fs::write(path, [0xff, 0xfe]).expect("premise: a file that is no UTF-8");
+        }
+        "a link that names nothing" => std::os::unix::fs::symlink("names-nothing", path)
+            .expect("premise: a link that names nothing"),
+        _ => std::fs::create_dir(path).expect("premise: a directory"),
+    }
+}
+
+/// The replay passes over a record only where the directory holds no entry of its name. A record
+/// that is no text, a link that names nothing and a directory at the record's path each fail
+/// it, so a word that was refused and left a record behind is not compared as one that left
+/// none.
 #[test]
 fn the_replay_fails_at_a_record_that_is_no_text_and_passes_over_an_absent_one() {
     let scratch = Scratch::new("reach-record");
@@ -93,28 +165,79 @@ fn the_replay_fails_at_a_record_that_is_no_text_and_passes_over_an_absent_one() 
     assert_eq!(
         left.count(),
         0,
-        "the read of an absent record left an entry"
+        "the look at an absent record left an entry"
     );
-    std::fs::write(&record, [0xff, 0xfe]).expect("premise: a record that is no UTF-8");
-    let passed = std::panic::catch_unwind(|| without_extent(&record, "no text"));
-    assert!(passed.is_err(), "a record that is no text passed as absent");
-    std::fs::remove_file(&record).expect("premise: the record is removed");
-    std::fs::create_dir(&record).expect("premise: a directory at the record's path");
-    let passed = std::panic::catch_unwind(|| without_extent(&record, "a directory"));
-    assert!(
-        passed.is_err(),
-        "a directory at the record's path passed as absent"
-    );
+    for kind in NO_TEXT {
+        let scratch = Scratch::new("reach-record");
+        let record = scratch.0.join("run.json");
+        no_text(&record, kind);
+        let passed = std::panic::catch_unwind(|| without_extent(&record, kind));
+        assert!(
+            passed.is_err(),
+            "{kind} at the record's path passed as absent"
+        );
+    }
+}
+
+/// A recorded document of one row whose program was refused and left none of the three files.
+const REFUSED: &str = r#"{"rows": [{"name": "a refused word", "dirs": ["scratch"], "code": 2,
+    "stdout": "", "stderr": "refused\n", "written": {"scratch/run.json": null,
+    "scratch/merge.list": null, "scratch/violations.txt": null}}]}"#;
+
+/// The shared comparison of a replay takes a file as not left only where the directory holds no
+/// entry of its name. A form that ends as the recorded program did and leaves nothing passes.
+/// One that leaves, under any of the three names, bytes that are no UTF-8, a link that names
+/// nothing or a directory fails at that entry.
+#[test]
+fn a_replay_fails_where_a_refused_form_left_an_entry_that_is_no_text() {
+    let refused = || -> Result<String, Stop> { Err(Stop::exit(2, "refused")) };
+    replay(REFUSED, |_| refused());
+    for file in WRITTEN {
+        for kind in NO_TEXT {
+            let failed = std::panic::catch_unwind(|| {
+                replay(REFUSED, |row| {
+                    no_text(&row.dir.join("scratch").join(file), kind);
+                    refused()
+                });
+            });
+            let Err(panic) = failed else {
+                panic!("{kind} at {file} passed as a file that was not left");
+            };
+            let message = panic.downcast_ref::<String>().expect("a panic with a text");
+            assert!(
+                message.contains("an entry stands and is no text"),
+                "{kind} at {file}: {message}"
+            );
+        }
+    }
 }
 
 /// The long profile's counts as `verification/reach/measure.sh` hands them to `batches`.
 const LONG: &str = "turns=100000000,records=10000000,bytes=480000000";
 
+/// The count lines of the three manifests of [`counted`] where each states its sweep's counts as
+/// the script's operands state them, beside one count at the supervisor's default.
+const STATED: [&str; 3] = [
+    "restarts = 20\nsame_time = 400\n",
+    "turns = 100000000\nrecords = 10000000\nbytes = 480000000\n",
+    "same_time = 800\nturns = 20000\n",
+];
+
+/// The lines that a root of each sweep of [`counted`] prints for its counts, beside
+/// the lines that every root prints, where those counts are the script's: the worker prints
+/// `turns` and `same_time`, and of the script's counts `cluster-long` names the first and
+/// `cluster-extent` the second.
+const DECLARED: [&str; 3] = [
+    "",
+    "declared_turns: 100000000\n",
+    "declared_same_time: 800\n",
+];
+
 /// A run of three counted sweeps, the recovery profile `recover`, `cluster-long` and
 /// `cluster-extent`, each with one batch of one root that passes, and the words of `batches`
 /// over it with the script's counts. `counts` holds the count lines of each sweep's manifest,
-/// in that order.
-fn counted(counts: [&str; 3]) -> (Scratch, Vec<OsString>) {
+/// in that order, and `declared` the lines that each sweep's root prints for its counts.
+fn counted(counts: [&str; 3], declared: [&str; 3]) -> (Scratch, Vec<OsString>) {
     let scratch = Scratch::new("reach-counted");
     let file = |path: &str, text: &str| {
         let path = scratch.0.join(path);
@@ -127,16 +250,14 @@ fn counted(counts: [&str; 3]) -> (Scratch, Vec<OsString>) {
         "{\"record\": {\"provenance\": {\"revision\": \"c0\", \"dirty\": false, \"untracked\": 0, \
          \"environment\": {\"RUSTFLAGS\": \"-C f\"}}}}",
     );
-    for (profile, counts) in ["recover", "cluster-long", "cluster-extent"]
-        .iter()
-        .zip(counts)
-    {
+    let sweeps = ["recover", "cluster-long", "cluster-extent"];
+    for ((profile, counts), declared) in sweeps.iter().zip(counts).zip(declared) {
         file(&format!("scratch/prof/{profile}-1-9.profraw"), "profile");
         file(
             &format!("scratch/out/{profile}-1.out"),
             &format!(
                 "sweep: ready\nroot: 1\ncode: 0\nterminal: complete pass fired=03 required=03\n\
-                 counts: true\nprofile: {profile}\nend: 1\n"
+                 counts: true\nprofile: {profile}\n{declared}end: 1\n"
             ),
         );
         file(
@@ -161,21 +282,24 @@ fn counted(counts: [&str; 3]) -> (Scratch, Vec<OsString>) {
     (scratch, words.iter().map(OsString::from).collect())
 }
 
-/// `batches` holds each count that the record states for a profile of the run to the manifest
-/// that the profile's batches were given. Where each manifest states its sweep's counts the word
-/// writes the record with them. A manifest that states another value for one key of its sweep,
-/// or none, ends the word with 2 and one line that names the sweep, the key, both values and the
-/// manifest, and the word leaves none of its three files: the recovery sweep at the supervisor's
-/// default, the long sweep with one of its three keys at the default, and the extent sweep at
-/// the default and without the key.
+/// The record's counts of the run of [`counted`], as the script's operands state them.
+fn stated_counts() -> String {
+    format!(
+        "\"counts\": {{\"cluster-extent\": \"{EXTENT}\", \"cluster-long\": \"{LONG}\", \
+         \"recover\": \"restarts=20\"}}"
+    )
+}
+
+/// `batches` compares each count that the record states for a name among the run's profiles with
+/// that name's manifest in the scratch directory. Where each manifest states its sweep's counts
+/// the word writes the record with them. A manifest that states another value for one key of its
+/// sweep, or none, ends the word with 2 and one line that names the sweep, the key, both values
+/// and the manifest, and the word leaves none of its three files: the recovery sweep at the
+/// supervisor's default, the long sweep with each of its three keys at the default by itself,
+/// and the extent sweep at the default and without the key.
 #[test]
-fn a_sweep_that_ran_under_another_count_than_the_run_states_ends_the_word_with_no_record() {
-    const STATED: [&str; 3] = [
-        "restarts = 20\nsame_time = 400\n",
-        "turns = 100000000\nrecords = 10000000\nbytes = 480000000\n",
-        "same_time = 800\nturns = 20000\n",
-    ];
-    let (scratch, words) = counted(STATED);
+fn a_manifest_that_states_another_count_than_the_run_states_ends_the_word_with_no_record() {
+    let (scratch, words) = counted(STATED, DECLARED);
     let tally = answer(&words, &scratch.0, Vec::new);
     assert_eq!(
         tally.as_deref(),
@@ -185,49 +309,146 @@ fn a_sweep_that_ran_under_another_count_than_the_run_states_ends_the_word_with_n
         )
     );
     let record = std::fs::read_to_string(scratch.0.join("scratch/run.json")).expect("the record");
-    let counts = format!(
-        "\"counts\": {{\"cluster-extent\": \"{EXTENT}\", \"cluster-long\": \"{LONG}\", \
-         \"recover\": \"restarts=20\"}}"
-    );
-    assert!(record.contains(&counts), "{record}");
+    assert!(record.contains(&stated_counts()), "{record}");
     let legs = [
         (
             0,
             "restarts = 1\n",
-            "the sweep recover ran under restarts = 1 where the run states restarts=20 \
+            "the manifest of the sweep recover states restarts = 1 where the run states restarts=20 \
              (scratch/manifests/recover.manifest)",
         ),
         (
             1,
+            "turns = 20000\nrecords = 10000000\nbytes = 480000000\n",
+            "the manifest of the sweep cluster-long states turns = 20000 where the run states \
+             turns=100000000 (scratch/manifests/cluster-long.manifest)",
+        ),
+        (
+            1,
             "turns = 100000000\nrecords = 1000000\nbytes = 480000000\n",
-            "the sweep cluster-long ran under records = 1000000 where the run states \
+            "the manifest of the sweep cluster-long states records = 1000000 where the run states \
              records=10000000 (scratch/manifests/cluster-long.manifest)",
+        ),
+        (
+            1,
+            "turns = 100000000\nrecords = 10000000\nbytes = 48000000\n",
+            "the manifest of the sweep cluster-long states bytes = 48000000 where the run states \
+             bytes=480000000 (scratch/manifests/cluster-long.manifest)",
         ),
         (
             2,
             "same_time = 400\n",
-            "the sweep cluster-extent ran under same_time = 400 where the run states \
+            "the manifest of the sweep cluster-extent states same_time = 400 where the run states \
              same_time=800 (scratch/manifests/cluster-extent.manifest)",
         ),
         (
             2,
             "turns = 20000\n",
-            "the sweep cluster-extent ran under no same_time where the run states \
+            "the manifest of the sweep cluster-extent states no same_time where the run states \
              same_time=800 (scratch/manifests/cluster-extent.manifest)",
         ),
     ];
     for (sweep, given, line) in legs {
         let mut counts = STATED;
         counts[sweep] = given;
-        let (scratch, words) = counted(counts);
+        let (scratch, words) = counted(counts, DECLARED);
         let ended = answer(&words, &scratch.0, Vec::new);
         let stop = Stop::exit(2, &format!("measure.sh: {line}"));
         assert_eq!(ended, Err(stop), "{given:?}");
-        for file in ["run.json", "merge.list", "violations.txt"] {
-            let left = scratch.0.join("scratch").join(file).exists();
-            assert!(!left, "{given:?}: the word left {file}");
-        }
+        none_written(&scratch.0.join("scratch"), given);
     }
+}
+
+/// `batches` compares a count that the record states and the worker prints for a root, `turns`
+/// of `cluster-long` and `same_time` of `cluster-extent`, with the line `declared_<key>` of each
+/// root of that profile's batches, which the worker writes from the manifest it ran the root
+/// under. The manifest in the scratch directory does not stand in for that line: with each
+/// manifest there stating the record's counts, a root that declares the supervisor's default,
+/// no number or no such count at all, and a root that declares the count twice, each end the
+/// word with 2 and one line that names the batch and the root, and the word leaves none of its
+/// three files.
+#[test]
+fn a_root_that_declares_another_count_than_the_run_states_ends_the_word_with_no_record() {
+    let legs = [
+        (
+            2,
+            "declared_same_time: 400\n",
+            "the batch cluster-extent 1: root 1 declares same_time = 400 where the run states \
+             same_time=800",
+        ),
+        (
+            2,
+            "declared_same_time: unavailable\n",
+            "the batch cluster-extent 1: root 1 declares same_time = unavailable where the run \
+             states same_time=800",
+        ),
+        (
+            2,
+            "",
+            "the batch cluster-extent 1: root 1 declares no same_time where the run states \
+             same_time=800",
+        ),
+        (
+            2,
+            "declared_same_time: 400\ndeclared_same_time: 800\n",
+            "the batch cluster-extent 1: root 1 prints `declared_same_time` twice",
+        ),
+        (
+            1,
+            "declared_turns: 20000\n",
+            "the batch cluster-long 1: root 1 declares turns = 20000 where the run states \
+             turns=100000000",
+        ),
+        (
+            1,
+            "",
+            "the batch cluster-long 1: root 1 declares no turns where the run states \
+             turns=100000000",
+        ),
+        (
+            1,
+            "declared_turns: 20000\ndeclared_turns: 100000000\n",
+            "the batch cluster-long 1: root 1 prints `declared_turns` twice",
+        ),
+    ];
+    for (sweep, printed, line) in legs {
+        let mut declared = DECLARED;
+        declared[sweep] = printed;
+        let (scratch, words) = counted(STATED, declared);
+        let ended = answer(&words, &scratch.0, Vec::new);
+        let stop = Stop::exit(2, &format!("measure.sh: {line}"));
+        assert_eq!(ended, Err(stop), "{printed:?}");
+        none_written(&scratch.0.join("scratch"), printed);
+    }
+}
+
+/// A name of `RECOVERY` that is also the long profile's takes the long profile's operand alone:
+/// its count in the record is `LONG`, and its manifest is compared with `LONG` and not with
+/// `RESTARTS`, which that manifest does not state.
+#[test]
+fn a_name_of_recovery_that_is_the_long_profile_takes_the_long_operand_alone() {
+    let (scratch, mut words) = counted(STATED, DECLARED);
+    words[3] = OsString::from("recover cluster-long");
+    let tally = answer(&words, &scratch.0, Vec::new);
+    assert!(tally.is_ok(), "{tally:?}");
+    let record = std::fs::read_to_string(scratch.0.join("scratch/run.json")).expect("the record");
+    assert!(record.contains(&stated_counts()), "{record}");
+}
+
+/// A counted name is compared by its place among `PROFILES`, not by its batches: with a last
+/// root of 0 no profile has a batch, and a manifest that states another count than the record's
+/// still ends the word.
+#[test]
+fn a_counted_profile_with_no_batch_is_compared_by_its_place_among_the_profiles() {
+    let mut counts = STATED;
+    counts[2] = "same_time = 400\n";
+    let (scratch, mut words) = counted(counts, DECLARED);
+    words[9] = OsString::from("0");
+    let ended = answer(&words, &scratch.0, Vec::new);
+    let line = "measure.sh: the manifest of the sweep cluster-extent states same_time = 400 where the run \
+                states same_time=800 (scratch/manifests/cluster-extent.manifest)";
+    assert_eq!(ended, Err(Stop::exit(2, line)));
+    none_written(&scratch.0.join("scratch"), "a last root of 0");
 }
 
 /// The record names the count of `cluster-extent` as the operand states it, so a change of the

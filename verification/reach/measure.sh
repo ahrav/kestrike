@@ -138,6 +138,19 @@ if [[ -e "$scratch" || -L "$scratch" || -e "$state" || -L "$state" ]]; then
   echo "measure.sh: STATE and SCRATCH must be new directories" >&2
   exit 2
 fi
+# The supervisor's build below makes `target/reach-measure` of the checkout,
+# so an operand that names that directory, or one below it, is new here and
+# stands where the build writes. The comparison takes the operand as it is
+# spelled: a name that reaches the directory through a link, a `.` or a
+# `..` is not seen.
+for name in "$state" "$scratch"; do
+  case $name/ in
+  "$checkout/target/reach-measure/"*)
+    echo "measure.sh: STATE and SCRATCH must stand outside target/reach-measure of the checkout, where the script builds the supervisor" >&2
+    exit 2
+    ;;
+  esac
+done
 commit=$(git -C "$checkout" rev-parse HEAD)
 
 reach=(cargo run --locked --release --manifest-path "$checkout/verification/reach/tool/Cargo.toml" --)
@@ -152,15 +165,22 @@ fi
 # `--locked`, ends with an error where the manifests ask for more than that
 # file holds. The archive records the lockfile it used. The supervisor that
 # the script starts, for the archive and for each freeze, is the program
-# this build leaves: its target directory and its build directory are
-# `target/reach-measure` of the checkout, which no other checkout's build
-# writes to. A target directory that the environment names can be another
-# checkout's as well, whose build would replace the program between this
-# build and a later start. The `TOOL_SECONDS`
+# that stands behind this build in `target/reach-measure` of the checkout,
+# the build's target directory and its build directory. A target directory
+# that the environment names can be another checkout's as well, whose
+# build would replace the program between this build and a later start.
+# Cargo gets the directory as a name below its working directory, the
+# checkout, so no part of the checkout's path is read as a template of the
+# build directory. Two other builds can still write to that directory. Two
+# measurements of one checkout at one time build into it, and the later
+# build replaces the program of the earlier: the same sources, since a
+# measured checkout is clean at one commit, built under that run's
+# environment. And the build of another checkout writes to it where both
+# reach one `target` through a link. The `TOOL_SECONDS`
 # bound of `campaign-executable` starts after the `campaign-supervisor`
 # build finishes. `mktemp` creates the output directory with mode 0700.
-messages=$(CARGO_TARGET_DIR="$checkout/target/reach-measure" \
-  CARGO_BUILD_BUILD_DIR="$checkout/target/reach-measure" \
+messages=$(cd "$checkout" && CARGO_TARGET_DIR=target/reach-measure \
+  CARGO_BUILD_BUILD_DIR=target/reach-measure \
   cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 
 answer=

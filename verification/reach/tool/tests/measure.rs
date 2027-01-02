@@ -7,6 +7,10 @@
 //! the batches through the tool `reach-measure` of `crates/kestrike-tools`,
 //! which the fixture's launcher starts through the launcher of this checkout,
 //! so the tests need the pinned toolchain that launcher builds with.
+//! "This checkout" is the one that compiled these cases: the script and the
+//! launcher are read at the place of the crate as the build had it. A test
+//! program that another checkout built, which Cargo can start for this one
+//! where both share a target directory, runs that checkout's script.
 //!
 //! The script starts each word of `reach-measure` as the command of the
 //! tool `lane-supervise`, which runs the start in a session of its own
@@ -48,26 +52,42 @@ esac
 const NPROC: &str = "#!/bin/sh\necho 2\n";
 
 /// A stand-in for Cargo. Its build leaves the supervisor in the target directory that its environment
-/// names, as Cargo's does, and names it there.
+/// names, as Cargo's does, and names it there by its whole path: a name that is no whole path stands
+/// below the working directory, as Cargo reads it. The build writes its working directory, its target
+/// directory and its build directory, as its environment names them, to the fixture's `built`. The path
+/// goes into the message as it stands, so a fixture root that holds a double quote, a backslash or a
+/// control character gives a message that is no JSON, and the script's case fails.
 const CARGO: &str = r#"#!/bin/sh
 if [ "$1" = build ]; then
-  mkdir -p "$CARGO_TARGET_DIR/release" &&
-    cp "$REACH_FIXTURE/bin/campaign" "$CARGO_TARGET_DIR/release/campaign" || exit 1
+  printf '%s\n' "$(pwd -P)" "${CARGO_TARGET_DIR-}" "${CARGO_BUILD_BUILD_DIR-}" > "$REACH_FIXTURE/built"
+  case ${CARGO_TARGET_DIR-} in
+  /*) target=$CARGO_TARGET_DIR ;;
+  *) target=$(pwd -P)/${CARGO_TARGET_DIR-} ;;
+  esac
+  mkdir -p "$target/release" &&
+    cp "$REACH_FIXTURE/bin/campaign" "$target/release/campaign" || exit 1
   printf '{"reason":"compiler-artifact","target":{"name":"campaign"},"executable":"%s/release/campaign"}\n' \
-    "$CARGO_TARGET_DIR"
+    "$target"
 fi
 "#;
 
-/// A stand-in for the supervisor. A freeze asks the archived worker for its listing and ends with 2 at a
-/// profile that the listing lacks, as the supervisor refuses one. Each manifest it writes states five
-/// counts, each at its default unless a `--set` of the freeze gives it another value.
+/// A stand-in for the supervisor. Each start appends the path it was started by and its subcommand to the
+/// fixture's `starts`. A freeze, the subcommand `sweep`, asks the archived worker for its listing and ends
+/// with 2 at a profile that the listing lacks, with the line that the supervisor writes for one. Each
+/// manifest it writes states five counts, each at its default unless a `--set` of the freeze gives it
+/// another value. A subcommand other than `sim` and `sweep` ends it with 2.
 const CAMPAIGN: &str = r#"#!/bin/sh
+echo "$0 $1" >> "$REACH_FIXTURE/starts"
 if [ "$1" = sim ]; then
   mkdir -p "$4/lib"
   cp "$REACH_FIXTURE/bin/worker" "$4/worker"
   printf '{"record":{"provenance":{"revision":"%s","dirty":false,"untracked":%s,"environment":{"RUSTFLAGS":"%s"}}}}' \
     "$(git -C "$REACH_FIXTURE/repo" rev-parse HEAD)" "${REACH_UNTRACKED:-0}" "$RUSTFLAGS" > "$4/build"
   exit
+fi
+if [ "$1" != sweep ]; then
+  echo "campaign: the stand-in has no subcommand $1" >&2
+  exit 2
 fi
 sets=
 while [ $# -gt 1 ]; do
@@ -82,10 +102,13 @@ while [ $# -gt 1 ]; do
   esac
   shift
 done
-listed=$(LLVM_PROFILE_FILE=/dev/null "$archive/worker" --capabilities)
+if ! listed=$(LLVM_PROFILE_FILE=/dev/null "$archive/worker" --capabilities); then
+  echo "campaign sweep: the worker's listing failed" >&2
+  exit 3
+fi
 for profile in $(echo "$profiles" | tr , ' '); do
   if ! echo "$listed" | grep -q "^profile: $profile "; then
-    echo "campaign: profile $profile has no listed held bounds" >&2
+    echo "campaign sweep: profile $profile has no listed held bounds" >&2
     exit 2
   fi
 done
@@ -107,8 +130,10 @@ done
 
 /// A stand-in for the archived worker. It lists `upload`, `cluster-long` and `cluster-extent` as live,
 /// but for the one that `REACH_UNLISTED` names, and `REACH_RECOVERY` as a recovery profile. A batch
-/// appends to the fixture's `ran` the five counts that the manifest it was handed states, each behind
-/// the batch's profile.
+/// appends one row to the fixture's `ran`: its profile, its first root and the five counts that the
+/// manifest it was handed states, in the order of their keys. Each root's block states the `turns` and
+/// the `same_time` of that manifest as `declared_turns` and `declared_same_time`, as the worker's does;
+/// root 7 states a `same_time` of 400 in the mode `limited` and `turns` of 20000 in the mode `shortened`.
 const WORKER: &str = r#"#!/bin/sh
 echo profile > "$(echo "$LLVM_PROFILE_FILE" | sed "s/%p/$$/")"
 if [ "$1" = --capabilities ]; then
@@ -127,12 +152,20 @@ mkdir "$REACH_FIXTURE/running/$$"
 ls "$REACH_FIXTURE/running" | wc -l >> "$REACH_FIXTURE/peaks"
 sleep 0.1
 profile=$(basename "$2" .manifest)
-grep -E '^(restarts|same_time|turns|records|bytes) = ' "$2" | sed "s/^/$profile /" >> "$REACH_FIXTURE/ran"
+counts=$(grep -E '^(restarts|same_time|turns|records|bytes) = ' "$2" | sort | tr '\n' ',')
+limit=$(sed -n 's/^same_time = //p' "$2")
+turns=$(sed -n 's/^turns = //p' "$2")
 block() {
-  printf 'root: %s\ncode: %s\nterminal: %s\ncounts: %s\nprofile: %s\nend: %s\n' "$1" "$2" "$3" "$4" "$5" "$1"
+  printf 'root: %s\ncode: %s\nterminal: %s\ncounts: %s\nprofile: %s\ndeclared_turns: %s\ndeclared_same_time: %s\nend: %s\n' \
+    "$1" "$2" "$3" "$4" "$5" "${7-$turns}" "${6-$limit}" "$1"
 }
 echo "sweep: ready"
+first=
 while read -r root; do
+  if [ -z "$first" ]; then
+    first=$root
+    echo "$profile $first $counts" >> "$REACH_FIXTURE/ran"
+  fi
   mode=count
   if [ "$root" = 7 ]; then mode=$REACH_MODE; fi
   case $mode in
@@ -142,6 +175,8 @@ while read -r root; do
   infrastructure) block 7 3 "infrastructure cap" false "$profile" ;;
   disagreeing) block 7 0 "complete pass fired=03 required=03" false "$profile" ;;
   elsewhere) block 7 0 "complete pass fired=03 required=03" true other ;;
+  limited) block 7 0 "complete pass fired=03 required=03" true "$profile" 400 ;;
+  shortened) block 7 0 "complete pass fired=03 required=03" true "$profile" "$limit" 20000 ;;
   twice) printf 'root: 7\ncode: 0\ncode: 1\nterminal: complete pass fired=03 required=03\ncounts: true\nprofile: %s\nend: 7\n' "$profile" ;;
   unsuccessful) block 7 1 "complete unsuccessful fired=03 required=03" false "$profile" ;;
   inconclusive) block 7 1 "complete inconclusive fired=03 required=03" false "$profile" ;;
@@ -270,6 +305,8 @@ impl Host {
     /// The script's environment names the fixture's `target` as Cargo's
     /// target directory and no build directory: a directory that the
     /// script does not choose, as one that checkouts share is.
+    /// No variable of the caller whose name opens with `REACH_` reaches the
+    /// script: the command takes each out and sets the three of its own.
     fn measure(&self, mode: &str, workers: Option<&str>) -> Command {
         let (state, scratch) = (self.root.join("state"), self.root.join("scratch"));
         self.measure_into(mode, workers, &state, &scratch)
@@ -285,6 +322,11 @@ impl Host {
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../measure.sh");
         let path = std::env::var("PATH").expect("a search path");
         let mut command = Command::new("sh");
+        for (name, _) in std::env::vars_os() {
+            if name.as_bytes().starts_with(b"REACH_") {
+                command.env_remove(name);
+            }
+        }
         command
             .args([
                 "-c",
@@ -306,12 +348,6 @@ impl Host {
             .env("TMPDIR", self.root.join("tmp"))
             .env("CARGO_TARGET_DIR", self.root.join("target"))
             .env_remove("CARGO_BUILD_BUILD_DIR")
-            .env_remove("REACH_RECOVERY")
-            .env_remove("REACH_UNLISTED")
-            .env_remove("REACH_HOST")
-            .env_remove("REACH_UNTRACKED")
-            .env_remove("REACH_ZERO")
-            .env_remove("REACH_SIGNALS")
             .env_remove("POSIXLY_CORRECT")
             .env_remove("SHELLOPTS")
             .env_remove("BASHOPTS")
@@ -1550,6 +1586,9 @@ fn a_host_that_ends_signals_only_a_process_its_fixture_started() {
 /// Root 7 of the fixture's one profile prints the block its mode names.
 /// A root whose run did not complete, ran another profile, or printed
 /// fields that disagree stops the script before the run record.
+/// NOT KEPT, the first sentence: the fixture's worker lists three live
+/// profiles, root 7 of each prints that block, and the script ends at the
+/// batch `upload 6`, as this case holds.
 #[test]
 fn a_root_that_completed_no_run_of_its_profile_stops_the_script() {
     for mode in [
@@ -1691,14 +1730,40 @@ fn the_scratch_directory_is_owner_only_and_the_listing_names_the_recovery_profil
     assert_eq!(run["roots"], "1-50");
 }
 
-/// Each counted sweep ran under the counts that the record states. A batch's worker reads its counts
-/// from the manifest that the pool hands it: the batches of the recovery profile, of `cluster-long` and
-/// of `cluster-extent` read the values that the script names for their sweeps, which the record states,
-/// and every other count of every profile is the supervisor's default. A script that hands a sweep the
-/// manifest of another root ends with 2 at the tool's comparison.
+/// The supervisor's default of each count that a manifest of the fixture states.
+const DEFAULTS: [(&str, &str); 5] = [
+    ("bytes", "48000000"),
+    ("records", "1000000"),
+    ("restarts", "1"),
+    ("same_time", "400"),
+    ("turns", "20000"),
+];
+
+/// The rows that the batches of the sweep `profile` leave in the fixture's `ran` where each of its ten
+/// batches, of first roots 1 to 46, was handed a manifest that states `set` and the default of every
+/// other count.
+fn ran_under(profile: &str, set: &[(&str, &str)]) -> Vec<String> {
+    let mut counts = String::new();
+    for (key, default) in DEFAULTS {
+        let given = set.iter().find(|(named, _)| *named == key);
+        let value = given.map_or(default, |(_, value)| value);
+        counts.push_str(&format!("{key} = {value},"));
+    }
+    (0..10)
+        .map(|batch| format!("{profile} {} {counts}", batch * 5 + 1))
+        .collect()
+}
+
+/// Each batch of each sweep was handed a manifest that states the counts that the record states for its
+/// sweep. A batch's worker
+/// reads its counts from the manifest that the pool hands it and leaves one row with its profile, its
+/// first root and those counts. The forty rows are compared with their count: each of the ten batches of
+/// the recovery profile, of `cluster-long` and of `cluster-extent` read the values that the script names
+/// for its sweep, which the record states, and every other count of every batch is the supervisor's
+/// default. A batch that was handed another manifest than its nine neighbours fails the comparison by
+/// its own row.
 #[test]
 fn each_counted_sweep_runs_under_the_counts_that_the_record_states() {
-    use std::collections::BTreeSet;
     let host = Host::new("counts");
     let output = host
         .measure("count", None)
@@ -1707,13 +1772,6 @@ fn each_counted_sweep_runs_under_the_counts_that_the_record_states() {
         .expect("the script runs");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    let defaults = [
-        ("restarts", "1"),
-        ("same_time", "400"),
-        ("turns", "20000"),
-        ("records", "1000000"),
-        ("bytes", "48000000"),
-    ];
     let sweeps: [(&str, &[(&str, &str)]); 4] = [
         ("upload", &[]),
         ("recovery-fixture", &[("restarts", "20")]),
@@ -1727,16 +1785,14 @@ fn each_counted_sweep_runs_under_the_counts_that_the_record_states() {
         ),
         ("cluster-extent", &[("same_time", "800")]),
     ];
-    let mut expected = BTreeSet::new();
-    for (profile, set) in sweeps {
-        for (key, default) in defaults {
-            let given = set.iter().find(|(named, _)| *named == key);
-            let value = given.map_or(default, |(_, value)| value);
-            expected.insert(format!("{profile} {key} = {value}"));
-        }
-    }
-    let ran = std::fs::read_to_string(host.root.join("ran")).expect("the batches' counts");
-    let ran: BTreeSet<String> = ran.lines().map(str::to_owned).collect();
+    let mut expected: Vec<String> = sweeps
+        .iter()
+        .flat_map(|(profile, set)| ran_under(profile, set))
+        .collect();
+    expected.sort();
+    let ran = std::fs::read_to_string(host.root.join("ran")).expect("the batches' rows");
+    let mut ran: Vec<&str> = ran.lines().collect();
+    ran.sort_unstable();
     assert_eq!(ran, expected);
     let run: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(host.root.join("scratch/run.json")).expect("the run record"),
@@ -1752,48 +1808,95 @@ fn each_counted_sweep_runs_under_the_counts_that_the_record_states() {
     );
 }
 
-/// The script asks for the freeze of `cluster-extent` whatever the worker lists. Where the listing holds
-/// no such profile the supervisor refuses the freeze, and the script ends with 2 at that freeze, ahead
-/// of its batches. A script that asks for the freeze only where the listing holds the profile runs to
-/// its end here.
+/// A root of `cluster-extent` or of `cluster-long` that declares another count than the record states
+/// ends the script with 2 at the tool's judgment, though the manifest in the scratch directory states the
+/// record's count. In the first leg root 7 of each profile prints the supervisor's default `same_time` as
+/// its `declared_same_time`, which is the limit of every profile but `cluster-extent`; in the second it
+/// prints the default `turns`, which is the count of every profile but `cluster-long`.
 #[test]
-fn a_worker_that_lists_no_extent_profile_ends_the_script_at_the_refused_freeze() {
-    let host = Host::new("unlisted");
-    let output = host
-        .measure("count", None)
-        .env("REACH_UNLISTED", "cluster-extent")
-        .output()
-        .expect("the script runs");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(2), "{stderr}");
-    assert!(
-        stderr.contains("campaign: profile cluster-extent has no listed held bounds"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("measure.sh: the extent freeze exited 2"),
-        "{stderr}"
-    );
-    assert!(!host.root.join("scratch/batches.list").exists());
-    assert!(!host.root.join("scratch/run.json").exists());
+fn a_root_that_declares_another_count_than_the_record_states_ends_the_script() {
+    let legs = [
+        (
+            "limited",
+            "cluster-extent",
+            "same_time = 800\n",
+            "same_time = 400 where the run states same_time=800",
+        ),
+        (
+            "shortened",
+            "cluster-long",
+            "turns = 100000000\n",
+            "turns = 20000 where the run states turns=100000000",
+        ),
+    ];
+    for (mode, profile, stated, differs) in legs {
+        let host = Host::new(mode);
+        let output = host.measure(mode, None).output().expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{mode}: {stderr}");
+        let line = format!("measure.sh: the batch {profile} 6: root 7 declares {differs}\n");
+        assert!(stderr.contains(&line), "{mode}: {stderr}");
+        let manifest = host
+            .root
+            .join(format!("scratch/manifests/{profile}.manifest"));
+        let manifest = std::fs::read_to_string(manifest).expect("premise: the sweep's manifest");
+        assert!(manifest.contains(stated), "{mode}: {manifest}");
+        assert!(!host.root.join("scratch/run.json").exists(), "{mode}");
+    }
+}
+
+/// The script asks for the freeze of `cluster-long` and of `cluster-extent` whatever the worker lists.
+/// Where the listing holds no such profile the supervisor refuses the freeze with its own line, and the
+/// script ends with 2 at that freeze, ahead of its batches: no batch worker ran. A script that asks for
+/// either freeze only where the listing holds the profile runs to its end in that leg.
+#[test]
+fn a_worker_that_lists_no_long_or_no_extent_profile_ends_the_script_at_the_refused_freeze() {
+    for (profile, root) in [("cluster-long", "long"), ("cluster-extent", "extent")] {
+        let host = Host::new("unlisted");
+        let output = host
+            .measure("count", None)
+            .env("REACH_UNLISTED", profile)
+            .output()
+            .expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{profile}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "campaign sweep: profile {profile} has no listed held bounds\n"
+            )),
+            "{profile}: {stderr}"
+        );
+        assert!(
+            stderr.contains(&format!("measure.sh: the {root} freeze exited 2\n")),
+            "{profile}: {stderr}"
+        );
+        for left in ["scratch/batches.list", "scratch/run.json", "ran", "peaks"] {
+            assert!(!host.root.join(left).exists(), "{profile}: {left}");
+        }
+    }
 }
 
 /// Shell lines that put another program at the supervisor's place in the target directory that the
 /// script's environment names, as the build of a second checkout that shares the directory does. The
-/// program exits 3 where it is started. A rename puts it in place, so a supervisor that runs from that
-/// place reads its own text to its end.
+/// program appends a line to the fixture's `other` and exits 3 where it is started. A rename puts it in
+/// place, so a supervisor that runs from that place reads its own text to its end.
 const OTHER_SUPERVISOR: &str = "mkdir -p \"$CARGO_TARGET_DIR/release\" && \
-    printf '#!/bin/sh\\nexit 3\\n' > \"$CARGO_TARGET_DIR/release/campaign.other\" && \
+    printf '#!/bin/sh\\necho started >> \"$REACH_FIXTURE/other\"\\nexit 3\\n' \
+    > \"$CARGO_TARGET_DIR/release/campaign.other\" && \
     chmod +x \"$CARGO_TARGET_DIR/release/campaign.other\" && \
     mv \"$CARGO_TARGET_DIR/release/campaign.other\" \"$CARGO_TARGET_DIR/release/campaign\"";
 
-/// The supervisor that the script starts is the one that it built, at each start: the script builds it
-/// into `target/reach-measure` of its checkout, which no other checkout's build writes to. In the first leg
-/// another program takes the supervisor's place in the environment's target directory behind the script's
-/// build and ahead of its first start, in the second behind the first freeze. In both the script runs to
-/// its tally and the other program is started by nothing. A script that builds into the environment's
-/// directory starts the other program and ends with its 3, at the archive or at the next freeze, and one
-/// that copies the program from there behind its first start fails the first leg.
+/// Each start of the supervisor names the program in `target/reach-measure` of the checkout, where the
+/// script built it. The script builds from
+/// its checkout as the working directory, with `target/reach-measure` as the target directory and as the
+/// build directory, a name below that directory; the build's record of the three is compared with them.
+/// In the first leg another program takes the supervisor's place in the environment's target directory
+/// behind the script's build and ahead of its first start, in the second behind the first freeze. In both
+/// the script runs to its tally, each of its four starts names the program in `target/reach-measure` of
+/// the checkout, and the other program is started by nothing: it left no line. A script that builds into
+/// the environment's directory starts the other program, at the archive or at the next freeze; one that
+/// copies the program from there behind its first start fails the first leg; and one that gives Cargo
+/// one of the two directories as a whole path, or not at all, fails at the build's record.
 #[test]
 fn a_program_at_the_supervisor_s_place_in_the_environment_s_target_directory_is_started_by_nothing()
 {
@@ -1826,46 +1929,121 @@ fn a_program_at_the_supervisor_s_place_in_the_environment_s_target_directory_is_
             String::from_utf8_lossy(&output.stdout).contains("upload: 50 of 50 roots pass"),
             "{leg}: {stderr}"
         );
+        let checkout = host.root.join("repo").canonicalize().expect("the checkout");
+        let built = std::fs::read_to_string(host.root.join("built")).expect("the build's record");
+        assert_eq!(
+            built,
+            format!(
+                "{}\ntarget/reach-measure\ntarget/reach-measure\n",
+                checkout.display()
+            ),
+            "{leg}"
+        );
+        let own = checkout.join("target/reach-measure/release/campaign");
+        let starts = std::fs::read_to_string(host.root.join("starts")).expect("the starts");
+        let expected: String = ["sim", "sweep", "sweep", "sweep"]
+            .iter()
+            .map(|command| format!("{} {command}\n", own.display()))
+            .collect();
+        assert_eq!(starts, expected, "{leg}");
         let other = std::fs::read_to_string(host.root.join("target/release/campaign"))
             .expect("premise: the other program stands in the environment's target directory");
-        assert_eq!(other, "#!/bin/sh\nexit 3\n", "{leg}");
+        assert!(other.ends_with("\nexit 3\n"), "{leg}: {other}");
+        assert!(
+            !host.root.join("other").exists(),
+            "{leg}: the other program was started"
+        );
     }
 }
 
-/// A variable of the caller's environment whose name opens with `REACH_` reaches no case: each such name
-/// that a stand-in of the fixture or the common command's shell line reads is one that the common command
-/// sets or removes.
+/// An operand `STATE` or `SCRATCH` that names `target/reach-measure` of the checkout, where the script
+/// builds the supervisor, or a directory below it, ends the script with 2 and one line ahead of that
+/// build: the build left no record and no directory, and the script made neither operand. The operands
+/// are names below the working directory, the checkout, which the script reads as that directory's whole
+/// name with the operand behind it.
 #[test]
-fn the_common_command_sets_or_removes_each_reach_variable_that_a_stand_in_reads() {
-    use std::collections::BTreeSet;
-    let host = Host::new("names");
-    let command = host.measure("count", None);
-    let decided: BTreeSet<String> = command
-        .get_envs()
-        .map(|(name, _)| name.to_string_lossy().into_owned())
-        .collect();
-    let line: Vec<String> = command
-        .get_args()
-        .map(|word| word.to_string_lossy().into_owned())
-        .collect();
-    let stand_ins = [RUSTC, NPROC, CARGO, CAMPAIGN, WORKER, PROFDATA, COV];
-    let mut read = BTreeSet::new();
-    for text in stand_ins.into_iter().chain(line.iter().map(String::as_str)) {
-        let mut rest = text;
-        while let Some(at) = rest.find("REACH_") {
-            let name: String = rest[at..]
-                .chars()
-                .take_while(|letter| letter.is_ascii_uppercase() || *letter == '_')
-                .collect();
-            rest = &rest[at + name.len()..];
-            read.insert(name);
+fn a_state_or_a_scratch_at_or_below_the_script_s_build_directory_is_refused_ahead_of_the_build() {
+    let legs = [
+        ("state", "target/reach-measure"),
+        ("state", "target/reach-measure/state"),
+        ("target/reach-measure", "scratch"),
+        ("target/reach-measure/deep/state", "scratch"),
+    ];
+    for (state, scratch) in legs {
+        let host = Host::new("overlap");
+        let mut command = host.measure_into("count", None, Path::new(state), Path::new(scratch));
+        let output = command.output().expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{state} {scratch}: {stderr}");
+        assert_eq!(
+            stderr,
+            "measure.sh: STATE and SCRATCH must stand outside target/reach-measure of the checkout, \
+             where the script builds the supervisor\n",
+            "{state} {scratch}"
+        );
+        for left in [
+            "built",
+            "starts",
+            "repo/target",
+            "repo/state",
+            "repo/scratch",
+        ] {
+            assert!(!host.root.join(left).exists(), "{state} {scratch}: {left}");
         }
     }
-    for premise in ["REACH_FIXTURE", "REACH_MODE", "REACH_UMASK", "REACH_ZERO"] {
-        assert!(read.contains(premise), "premise: {premise} among {read:?}");
+}
+
+/// A variable of the caller's environment whose name opens with `REACH_` reaches no stand-in, whether a
+/// stand-in reads that name today or not. The case starts itself again with four such variables in the
+/// environment, two of them names that no stand-in reads, and there a stand-in that the script starts
+/// writes each `REACH_` variable it was given: the three of the common command and the one that the
+/// case sets on it.
+#[test]
+fn a_reach_variable_of_the_caller_s_environment_reaches_no_stand_in() {
+    const ID: &str = "a_reach_variable_of_the_caller_s_environment_reaches_no_stand_in";
+    const GIVEN: [(&str, &str); 4] = [
+        ("REACH_MODE2", "hold"),
+        ("REACH_LIVE", "cluster-extent"),
+        ("REACH_UNLISTED", "cluster-long"),
+        ("REACH_RECOVERY", "recovery-given"),
+    ];
+    if GIVEN
+        .iter()
+        .any(|(name, value)| std::env::var(name).ok().as_deref() != Some(*value))
+    {
+        let output = Command::new(std::env::current_exe().expect("the test executable has a path"))
+            .args(["--exact", ID, "--nocapture", "--test-threads=1"])
+            .envs(GIVEN)
+            .stdin(Stdio::null())
+            .output()
+            .expect("premise: the test executable starts");
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
+            "{output:?}"
+        );
+        return;
     }
-    let open: Vec<&String> = read.difference(&decided).collect();
-    assert_eq!(open, [] as [&String; 0]);
+    let host = Host::new("given");
+    host.stand_in(
+        "nproc",
+        "#!/bin/sh\nenv | grep '^REACH_' | sort > \"$REACH_FIXTURE/given\"\necho 2\n",
+    );
+    let output = host
+        .measure("count", None)
+        .env("REACH_HOST", "x86_64-fixture")
+        .output()
+        .expect("the script runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    let given = std::fs::read_to_string(host.root.join("given")).expect("the stand-in's record");
+    assert_eq!(
+        given,
+        format!(
+            "REACH_FIXTURE={}\nREACH_HOST=x86_64-fixture\nREACH_MODE=count\nREACH_UMASK=022\n",
+            host.root.display()
+        )
+    );
 }
 
 /// The launcher waits in a command substitution for a child that sleeps

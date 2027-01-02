@@ -169,10 +169,33 @@ pub(crate) fn with_row<T>(recorded: &str, name: &str, run: impl FnOnce(&Row<'_>)
     })
 }
 
+/// The text of the file at `path`, and `None` where the directory holds no entry of that name.
+/// The look at the entry follows no link, so a link that names nothing is an entry.
+///
+/// # Panics
+///
+/// `left` panics where the look fails for another reason than a missing entry, and at an entry
+/// whose text does not read: a link that names nothing, a directory, bytes that are no UTF-8. A
+/// file that a refused form left behind is therefore not compared as one that it did not write.
+pub(crate) fn left(path: &Path) -> Option<String> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{}: the entry is not looked at: {error}", path.display()),
+        Ok(_) => Some(fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!(
+                "{}: an entry stands and is no text: {error}",
+                path.display()
+            )
+        })),
+    }
+}
+
 /// `replay` runs `form` on each row of `recorded` in a new directory that holds the row's files
 /// and directories, and fails where the form's exit code, its standard output, a line the
 /// program itself wrote to standard error or a file the program left differs from the row's. A
-/// row whose program ended in a traceback requires a named refusal of the form.
+/// row whose program ended in a traceback requires a named refusal of the form. A file that the
+/// program did not leave is compared with the directory's entry ([`left`]): the form left none
+/// where no entry of that name stands.
 pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, Stop>) {
     let document = json::parse(recorded).expect("the recorded document is JSON");
     let (common, rows) = rows(&document);
@@ -213,7 +236,7 @@ pub(crate) fn replay(recorded: &str, form: impl Fn(&Row<'_>) -> Result<String, S
         if let Some(Value::Object(written)) = row.get("written") {
             for (path, content) in written.iter() {
                 let path = path.to_str().expect("a recorded path");
-                let left = fs::read_to_string(scratch.0.join(path)).ok();
+                let left = left(&scratch.0.join(path));
                 let expected = match content {
                     Value::Null => None,
                     Value::String(text) => {

@@ -1,10 +1,25 @@
 //! The judgment of a measured run's batches. Every root block that an `end:` line closes must
 //! be a complete run of the batch's scheduled profile, credited or not, and a `root:` line
-//! replaces a block that is still open. A count that the run's record states for a profile of
-//! the run is held to the manifest that the profile's batches were given, and the judgment ends
-//! where the two differ; a count for a name that had no batch is the operand as stated. The
-//! run's files are written only behind the last batch, so a stopped measurement leaves none of
-//! them.
+//! replaces a block that is still open. The run's files are written only behind
+//! the last batch, so a stopped measurement leaves none of them.
+//!
+//! NOT KEPT: over a scratch directory that holds the three files of an earlier judgment and a
+//! manifest of `cluster-extent` that states `same_time = 400` under the operand
+//! `same_time=800`, the judgment ends with 2, writes nothing and removes nothing, so the three
+//! files of the earlier judgment stand behind it.
+//!
+//! Two comparisons hold the counts that the run's record states for a name among the run's
+//! profiles. Each count `key=value` is compared with the line `key = value` of the manifest that
+//! stands at `manifests/<name>.manifest` of the scratch directory when the judgment reads it,
+//! once. And each count that the worker prints for a root (`DECLARED`) is compared with the
+//! line `declared_<key>` of each root of each of the name's batches, which the worker writes
+//! from the manifest it ran the root under: of the script's counts, `turns` of `cluster-long`
+//! and `same_time` of `cluster-extent`. The judgment ends where the two sides of a comparison
+//! differ. The other counts, `restarts` of a recovery sweep and `records` and `bytes` of
+//! `cluster-long`, are compared with the file behind the batches alone, so the judgment does
+//! not see a batch that ran from another manifest with another value of one of them, or a file
+//! that was another one while the batches ran. A count for a name outside the run's profiles is
+//! the operand as stated, compared with nothing.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -109,14 +124,15 @@ fn manifest(path: &Path) -> Result<Block, Stop> {
     Ok(manifest)
 }
 
-/// Holds the counts `stated`, an operand of `key=value` settings joined by commas, to the
-/// manifest `given` that the batches of the sweep `name` were handed, which stands at `path`.
+/// Compares the counts `stated`, an operand of `key=value` settings joined by commas, with the
+/// manifest `given` of the sweep `name`, the file that stood at `path` when the judgment read it.
 ///
 /// # Errors
 ///
 /// `compared` ends with exit 2 and one line that names the sweep, the key, the manifest's value,
-/// the setting and the manifest where the manifest states another value for a key, or none. It
-/// refuses a setting without `=`.
+/// the setting and the manifest where the manifest states another value for a key, or none. A
+/// line feed in the spelling of the scratch directory stands in that line as it is. It refuses
+/// a setting without `=`.
 fn compared(name: &str, stated: &str, given: &Block, path: &str) -> Result<(), Stop> {
     for setting in stated.split(',') {
         let (key, value) = setting.split_once('=').ok_or_else(|| {
@@ -126,7 +142,46 @@ fn compared(name: &str, stated: &str, given: &Block, path: &str) -> Result<(), S
         if ran != Some(value) {
             let ran = ran.map_or_else(|| format!("no {key}"), |ran| format!("{key} = {ran}"));
             return Err(stop(&format!(
-                "the sweep {name} ran under {ran} where the run states {setting} ({path})"
+                "the manifest of the sweep {name} states {ran} where the run states {setting} \
+                 ({path})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The counts that the worker prints for each root: the line `declared_<key>` of a root's block
+/// states the count `<key>` of the manifest that the root ran under.
+const DECLARED: [&str; 3] = ["turns", "same_time", "no_progress"];
+
+/// Whether `key` opens the line of a root's block that states a count of [`DECLARED`].
+fn declares(key: &str) -> bool {
+    key.strip_prefix("declared_")
+        .is_some_and(|count| DECLARED.contains(&count))
+}
+
+/// Compares each count of `stated`, the operand of a counted sweep, that the worker prints for a
+/// root ([`DECLARED`]) with that line of `block`, a root of the batch `batch` of the sweep. A
+/// count of another key, and a setting without `=`, compare nothing here.
+///
+/// # Errors
+///
+/// `declared` ends with exit 2 and one line that names the batch, the root, the root's value and
+/// the setting where the root's block states another value for the key, or none.
+fn declared(batch: &str, block: &Block, stated: &str) -> Result<(), Stop> {
+    for setting in stated.split(',') {
+        let Some((key, value)) = setting.split_once('=') else {
+            continue;
+        };
+        if !DECLARED.contains(&key) {
+            continue;
+        }
+        let ran = block.get(&format!("declared_{key}"));
+        if ran != Some(value) {
+            let root = block.get("root").unwrap_or_default();
+            let ran = ran.map_or_else(|| format!("no {key}"), |ran| format!("{key} = {ran}"));
+            return Err(stop(&format!(
+                "the batch {batch}: root {root} declares {ran} where the run states {setting}"
             )));
         }
     }
@@ -169,7 +224,10 @@ fn profiles_of(directory: &Path, profile: &str, first: i64) -> Result<Vec<PathBu
 /// from another commit, a dirty or untracked tree or other flags, where a batch wrote another
 /// count of nonempty profiles than one, printed other roots than its own, printed a root's
 /// `code`, `terminal`, `counts` or `profile` twice, or holds a root that is no complete run of
-/// the batch's profile, and where the manifest of a profile of the run states another value, or
+/// the batch's profile, where a root of a profile that the record states a count for printed
+/// `declared_turns`, `declared_same_time` or `declared_no_progress` twice, or printed such a
+/// count with another value than the record states for that profile, or not at
+/// all, and where the manifest of a profile of the run states another value, or
 /// none, for a count that the record states for that profile. It refuses operands that are no
 /// integers, a file it cannot read or write, a build record without its provenance, a count of
 /// such a profile without `=`, a manifest line without ` = ` and a manifest without
@@ -222,10 +280,23 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
             repr_3_9(built_flags)
         )));
     }
+    let mut counts: Vec<(Text, &OsString)> = Vec::new();
+    let mut count = |profile: Text, operand| {
+        counts.retain(|(held, _)| *held != profile);
+        counts.push((profile, operand));
+    };
+    for profile in &recovery {
+        count(profile.clone(), restarts);
+    }
+    count(Text::from("cluster-long"), long);
+    count(Text::from("cluster-extent"), extent);
+    counts.sort_by(|left, right| left.0.cmp(&right.0));
     let mut passes: Vec<(Text, u64)> = Vec::new();
     let (mut merged, mut violations) = (String::new(), String::new());
     for profile in &profiles {
         let name = utf8(profile)?;
+        // The operand that the record states for the profile, where it states one.
+        let counted = counts.iter().find(|(held, _)| held == profile);
         passes.retain(|(held, _)| held != profile);
         passes.push((profile.clone(), 0));
         for first in firsts(last, width)? {
@@ -264,7 +335,10 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                 } else if key == "end" && block.is_some() {
                     blocks.push((block.take().expect("an open block"), value.to_owned()));
                 } else if let Some(open) = &mut block {
-                    let once = ["code", "terminal", "counts", "profile"].contains(&key);
+                    // A root of a counted profile prints each count it ran under once: a second
+                    // line would replace the first ahead of the comparison with the record's count.
+                    let once = ["code", "terminal", "counts", "profile"].contains(&key)
+                        || (counted.is_some() && declares(key));
                     if once && open.get(key).is_some() {
                         let root = open.get("root").unwrap_or_default();
                         return Err(stop(&format!(
@@ -316,6 +390,9 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
                         "the batch {batch}: root {root} is no complete run of {name} ({shown})"
                     )));
                 }
+                if let Some((_, operand)) = counted {
+                    declared(&batch, block, &utf8(&Text::from_os(operand))?)?;
+                }
                 if credited {
                     passes.last_mut().expect("the profile's count").1 += 1;
                 }
@@ -348,25 +425,22 @@ pub fn batches(top: &Path, operands: &[OsString; 11]) -> Result<String, Stop> {
             .map(|value| Value::String(Text::from(value)))
             .ok_or_else(|| Stop::refused(format!("the manifest states no {key}")))
     };
-    let mut counts: Vec<(Text, &OsString)> = Vec::new();
-    let mut count = |profile: Text, operand| {
-        counts.retain(|(held, _)| *held != profile);
-        counts.push((profile, operand));
-    };
-    for profile in &recovery {
-        count(profile.clone(), restarts);
-    }
-    count(Text::from("cluster-long"), long);
-    count(Text::from("cluster-extent"), extent);
-    counts.sort_by(|left, right| left.0.cmp(&right.0));
-    // A profile of the run has batches, and the pool handed each of them the profile's manifest.
-    // A count of a name outside the run has no manifest to be held to.
+    // A name among the run's profiles has a manifest in the scratch directory. Each manifest is
+    // read once: the first profile's stands read, and each other counted name stands once among
+    // the counts. A count of a name outside the run has no manifest to be compared with.
     for (profile, operand) in &counts {
         if profiles.contains(profile) {
             let name = utf8(profile)?;
             let path = format!("{scratch_text}/manifests/{name}.manifest");
             let operand = utf8(&Text::from_os(operand))?;
-            compared(&name, &operand, &manifest_of(&name)?, &path)?;
+            let read;
+            let given = if profile == first_profile {
+                &manifest
+            } else {
+                read = manifest_of(&name)?;
+                &read
+            };
+            compared(&name, &operand, given, &path)?;
         }
     }
     let mut sorted = Object::new();
