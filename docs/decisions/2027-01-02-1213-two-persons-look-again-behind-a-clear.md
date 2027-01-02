@@ -17,7 +17,17 @@ such entry wait for the directory lock. The look finds an entry of either kind t
 store returns behind the rename.
 
 What it costs: each clear takes a second search under the lock, with a time of its own.
-A store that answers too slowly for that look keeps the hold set.
+Behind a store that answers too slowly for that look the two persons set the hold again.
+They repeat that edit until it stands, or say as the first thing that the clear still
+does.
 
-What stays open: an entry that the store takes behind the look is seen by nobody at that
-clear.
+An entry that the store takes behind the look is seen by nobody at that clear, so its
+writer acts on it: whoever records that a run worked on behind its recorded end sets the
+hold at once, under the lock and behind that entry, also where the flag reads set
+already, and until an end of that run is recorded behind that work. The write over a
+flag that reads set closes the other order, in which a clear under way has read the
+store ahead of the entry.
+
+What stays open: until that writer has the lock the loop can start attaches beside that
+work, and a later set does not recall them. Where he does not see what his entry tells,
+nobody sets the hold.

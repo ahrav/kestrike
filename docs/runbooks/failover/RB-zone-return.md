@@ -573,8 +573,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
     [RB-control-plane](RB-control-plane.md), whose step 1 reads the refusal; take no repair of the directory
     file from that runbook where the file that the loop refused is this run's own edit of the hold through step
     1 of RB-zone-hold or is itself a restore of that edit that the Rollback of step 1 of RB-zone-hold orders:
-    follow that step's Deviation and Rollback for the file. Behind such a restore the rest of this route stands as
-    behind every other refusal: step 1 of that runbook has read the refusal, and the return goes on only behind a
+    follow that step's Deviation and Rollback for the file, the Rollback's stop among them. Where such a restore is
+    itself refused, this return stops there as well: that rollback stays open, and nothing more of this route
+    applies until that step's Evidence records the rollback as closed, by whom, and the `version` that the loop
+    admitted behind it. Behind that record, or where a document showed the restore admitted,
+    the return goes on only behind a
     fresh admitted tick that a later read shows, with step 2 run whole. Where the refused file is step 1's own edit,
     [RB-zone-hold](RB-zone-hold.md#step-1-set-or-clear-the-flag) restores the content from before that edit whole,
     in which `zone_hold` reads as it did before step 1 set it. Where the read that its Rollback asks ahead of a

@@ -573,18 +573,28 @@ escalate to `{escalation_owner}` with the rows.
   only where the search is completed as this Action asks, where each record that was copied is there and begins
   with every entry of its copy unchanged, and where each entry and each record that the copies lack shows no
   claim, no record of going on, no reliance on the hold and no work of an execution behind its recorded end. So
-  an entry that a ticket was closed leaves the clear standing. The look fails where one of these is shown or
+  an entry that a ticket was closed leaves the clear standing. A passed look says what the records show, and not
+  that the loop admitted the clear: that the Expected invariant reads.
+  The look fails where one of these is shown or
   stays unknown, where a record that was copied is missing, cannot be read or no longer begins with its copy,
   where the order of two entries cannot be told, or where `{evidence_store_wait}`, counted anew from the look's
-  first operation, ends with the look open. On a failed look the two persons at once, in the same holding of the
+  first operation, ends with the look open; one holding of the lock can so take that time twice, once ahead of
+  the clear and once for the look. On a failed look the two persons at once, in the same holding of the
   lock, with no further operation in `{evidence_store}` and no wait for an answer, set `zone_hold` to `true` by
   the same edit, with the `version` one above the clear's and with the `check`, the `install` and the hand-over
-  of lines that this Action asks of each edit; where `check` refuses the file they do not install it. That
+  of lines that this Action asks of each edit; where `check` refuses the file they do not install it, cure what
+  its line names and make the file and the `check` anew, in the same holding, until one is installed. Only where
+  they cannot do they release the lock with the clear in the file; this step then stays open until a later edit
+  has set the hold. Where a document that counts has read the clear itself as refused by then, they make the
+  Deviation's repair of the clear at once in the place of that set: it writes the content from before the clear,
+  in which `zone_hold` reads `true`. That
   second edit runs in the shell that holds the lock: they first record the clear's `$kept` with its digest and
   its `$new`, then run the README's reset line alone and go on at its part 2, and they keep those two files
   until a document that counts reads the set admitted. A rename shows no admission: until a document shows that
   set admitted, as the Expected invariant states, nobody relies on the hold, and a refused or unread file goes
-  by the Deviation. Behind the release they tell the escalation owner of the runbook being run what failed the
+  by the Deviation, whose repair of this set writes `zone_hold` `true` and never `false`.
+  Behind the release they tell the escalation owner of the runbook being run, as the first thing, whether the
+  file now reads `zone_hold` `true` or still the `false` of the clear, and then what failed the
   look, each `version` written or tried, the time of each rename, and whether `check` kept the set from being
   installed or, behind its rename, it reads admitted, refused, unread or not yet known. With the next write that
   the store takes they record the same in this run's Evidence, with the copies, the times of the look's first
@@ -595,7 +605,13 @@ escalate to `{escalation_owner}` with the rows.
   names, of a later `version`, and what failed the look is its reason. It stays set while no evidence names that
   reason, while a read of the look stays open, and, where a claim or work of a run shows behind its recorded
   end, until a later completion, rollback or abandonment of that run stands behind both. The look shows what the
-  store returns at its moment: an entry that the store takes later is none of it.
+  store returns at its moment: an entry that the store takes later is none of it. For such an entry its writer
+  answers: whoever records that a run worked on behind its recorded end begins this step at once, once that
+  entry stands in the store, and writes `zone_hold` `true` under its lock, also where the flag reads `true`
+  already. That is an edit of this step like each other, with its two persons and `{approver}`'s agreement, and
+  the entry is the reason that it records; where the flag read `true`, the `check` line names the `version`
+  raised by one and no other change. This duty ends only where a completion, a rollback or an abandonment of
+  that run is recorded behind that work, and a word that the work is done by now does not end it.
 - **Expected invariant:** the next document reads the new `directory_version` and `holds.operator`. After a pass
   that read the hold and wrote nothing, the document reads the `directory_version` that pass found and
   `holds.operator` as that pass read the flag.
@@ -605,7 +621,10 @@ escalate to `{escalation_owner}` with the rows.
   the unit running, since a restart stops on a file that fails a check, and
   follow the README's rule, and ahead of a restore that writes `false` make the read if this step's Rollback
   asks for it. Where the file that the loop refused is itself a restore that this step's Rollback orders, make
-  no repair of it by that rule and follow that Rollback. A run cannot complete the search for its claim's
+  no repair of it by that rule and follow that Rollback. Where it is the set that a failed look makes, its
+  repair writes no `false`: take for `$kept` the copy whose SHA-256 the document states as `directory_held`,
+  which is that of the clear's edit or that of the set's, and write its content with `zone_hold` `true`.
+  A run cannot complete the search for its claim's
   read-back, or cannot read back that claim through it: it stops as the Action states.
   The README's rule acts on `directory_read` alone and waits three tick periods where this step's timeout is
   shorter.
@@ -703,7 +722,8 @@ escalate to `{escalation_owner}` with the rows.
   unproved outcome unknown. On a refusal of an edit that is no restore record the attempted version, the tick of
   the refusal and its `check` or `succession`, whichever the document that reads `refused` holds; on a refusal
   of a restore that this step's Rollback orders record the refused restore's version, the tick of the refusal
-  and its `check` or `succession`. If the previous content was not restored, record that. For a restore, link
+  and its `check` or `succession`, and later who closed that open rollback and the `version` that the loop
+  admitted behind it. If the previous content was not restored, record that. For a restore, link
   those records to its recorded new version.
   Keep the document showing the restored version and flag, or record whether the reads exclude its admission
   or leave it unknown. Record whether the reads from the attempt through the restore rule out admission of the
@@ -714,7 +734,8 @@ escalate to `{escalation_owner}` with the rows.
   execution, the time of that read under the lock,
   and the `zone` and `version` it read, and later its end: its completion or its rollback (not a
   restore of a refused edit after which the run goes on), naming
-  the same execution. Before it
+  the same execution. Whoever records behind such an end that the run worked on sets the hold at once, as the
+  last rule of the Action states. Before it
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
   that `zone` and directory `version` that names this execution and whose time shows it was recorded at
   this read under the lock; without that read-back it leaves the hold

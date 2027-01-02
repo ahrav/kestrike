@@ -1836,7 +1836,9 @@ file and records them. No runbook step writes the first line.
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
-names of the persons who acted. Beside the time of an act, which the next
+names of the persons who acted. Whoever records that a run that set or relied on a zone's hold worked on behind
+its recorded end sets that hold at once by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag),
+as the last rule of its Action states. Beside the time of an act, which the next
 paragraph rules, three kinds of time stay apart. Beside each time, record the
 event it dates and the clock that wrote it. A client window is the span of
 client requests a criterion is judged on, on the client's clock, recorded with
