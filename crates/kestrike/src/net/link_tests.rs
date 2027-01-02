@@ -8,7 +8,7 @@ use crate::sim::choice::{ChoiceError, Chooser, Defect};
 use crate::storage::device::sim::{Event, Injection, Omission, Origin};
 use crate::storage::{CommandToken, PoolKind, RefusalReason, SubmitRefusal};
 
-use super::audit::{Audit, Class, Reason, Source, Verdict, device_outcome};
+use super::audit::{self, Audit, Class, Reason, Source, Verdict, device_outcome};
 use super::datagram::{DatagramError, Datagrams, Outgoing, Payload, PeerId, Received};
 use super::frame::{AUTHENTICATED_LEN, Direction, Kind};
 use super::link::{
@@ -1597,7 +1597,7 @@ fn a_duplicate_that_exhausts_the_source_count_is_an_injected_refusal() {
     assert_eq!(net.verdict(&[]), Verdict::Pass);
 }
 
-/// A retained source that changes while the link holds its reference fails the audit as a production defect, once, on each road off the queue: a delivery, a miss at an empty ring and a clear. Each road reads the source as it stands and returns the reference.
+/// A retained source that changes while the link holds its reference fails the audit as a production defect, once and beside no other failing record, on each road off the queue that reads what it takes: a delivery, a miss at an empty ring, a clear and a kill. Each of them reads the source as it stands and returns the reference.
 #[test]
 fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
     #[derive(Clone, Copy, PartialEq)]
@@ -1605,8 +1605,10 @@ fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
         Delivered,
         Missed,
         Cleared,
+        Killed,
     }
-    let judged = [Road::Delivered, Road::Missed, Road::Cleared].map(|road| {
+    let roads = [Road::Delivered, Road::Missed, Road::Cleared, Road::Killed];
+    let judged = roads.map(|road| {
         let arena = test_arena(1, 16384);
         // One receive buffer and no reserve: a leased buffer leaves the ring of one buffer empty.
         let pool = PacketPool::new(&arena, PoolKind::PacketReceive, 0).unwrap();
@@ -1633,6 +1635,7 @@ fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
         unsafe { held.write(b'z') };
         match road {
             Road::Cleared => net.borrow_mut().clear(1),
+            Road::Killed => net.borrow_mut().kill(1),
             Road::Delivered | Road::Missed => {
                 let count = usize::from(road == Road::Delivered);
                 assert_eq!(far.receive(&pool, &mut arrived, &mut meta), Ok(count));
@@ -1644,10 +1647,21 @@ fn a_held_source_changed_in_flight_fails_on_every_road_off_the_queue() {
             Verdict::Fail(record) => Some((record.class, record.reason)),
             Verdict::Pass | Verdict::Inconclusive(_) => None,
         };
+        let records = net.audit().records().iter().copied();
+        let failing: Vec<_> = records.filter(|record| record.class.failing()).collect();
+        let alone = audit::Record {
+            class: Class::Production,
+            reason: Reason::Altered,
+            source: Source::Link {
+                actor: 0,
+                toward: 1,
+            },
+        };
+        assert_eq!(failing, [alone], "every failing record of the road");
         (failed, net.report(1).altered)
     });
     let altered = (Some((Class::Production, Reason::Altered)), 1);
-    assert_eq!(judged, [altered; 3], "delivered, missed, cleared");
+    assert_eq!(judged, [altered; 4], "delivered, missed, cleared, killed");
 }
 
 #[test]
