@@ -101,13 +101,7 @@ to another machine gives a word there, and no zone takes it: the word
 states the instance of the machine that made it, and the zone asks for the
 instance that its directory lists for that number, under the report key it
 lists. The form takes one owner: over a configuration that names several
-owners it is turned down. The lab cases of the form and of the word over a
-host key alone run in the owner binary's lab suite, which starts every case
-of its test target, and no list of `scripts/rust-lane.sh` names them. They
-stand in modules of their own, `lab_tests::unbound` and
-`run::tests::unbound`, which the lane's rule on that list does not read. So
-the lane does not require them by name: a filter that dropped them would
-pass it until the list names them.
+owners it is turned down.
 
 Not taken: an assignment for a volume that is not there yet. It would take
 back that a volume is signed for only as the mappings' word, and its reach
