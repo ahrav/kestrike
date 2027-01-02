@@ -3181,6 +3181,22 @@ fn census(arena: &BufferArena<TestPlatform>) -> [u32; 3] {
     ]
 }
 
+/// Each buffer of the three pools of [`census`] that is not free: its pool, its index in the pool, and its
+/// obligation class with its incarnation, as the pool's records give them.
+fn held_buffers(arena: &BufferArena<TestPlatform>) -> Vec<(PoolKind, usize, (usize, u64))> {
+    let pools = [
+        PoolKind::PacketHeader,
+        PoolKind::PacketReceive,
+        PoolKind::ReadResponse,
+    ];
+    let held = pools.into_iter().flat_map(|kind| {
+        let buffers = arena.pools().snapshot(kind).into_iter().enumerate();
+        let held = buffers.filter(|(_, (class, _))| *class != 0);
+        held.map(move |(index, buffer)| (kind, index, buffer))
+    });
+    held.collect()
+}
+
 /// A registration recheck that passes and counts its calls, with the count.
 fn counted_recheck() -> (Arc<Mutex<u32>>, Box<dyn Fn() -> bool>) {
     let rechecks = Arc::new(Mutex::new(0));
@@ -3221,14 +3237,19 @@ const RECOVERY_STAGES: [RecoveryStage; 5] = [
 /// A stall at each recovery stage, the recheck's in the registration and every other in the port, holds the
 /// owner thread inside that stage's call until the watchdog expires on its own clock and asks to contain. The
 /// episode then records that stage as the expiry's and the request once, the port ran exactly the stages up to the
-/// stalled one, the link is lost and no restart error is recorded. The row's census, three counts of held buffers
-/// that do not tell which buffer came back, is exact at the stall and after the episode, and no count is lower
-/// after the episode than at the stall. A stop that stalls and ends unproven counts one held header buffer at both.
+/// stalled one, the link is lost and no restart error is recorded. Every buffer held when the stall begins stays
+/// held: the case reads each held buffer of the three pools by its index, its class and its incarnation at the
+/// stall and after the episode, and each one the stall saw stands after the episode as it stood. The row's census,
+/// three counts of held buffers, is exact at the stall and after the episode, and no count is lower
+/// after the episode than at the stall. A stop that stalls and ends unproven keeps the uncertain post's quarantined
+/// header buffer at both, the one buffer its stall sees held.
 /// On each later row the mock device's proven first stop returned the uncertain post's header buffer, so the stall
 /// finds every pool whole and so does the census after it, but for the
 /// restart: its stall runs ahead of the start's posting, and the 7 receive buffers the start then posts stay with
 /// the device. A stop that stalls and then proves itself still leaves the quarantine unreconciled; the mock
-/// device's proven stop returned the chains it held, so that row asserts its one stop in place of the census. On
+/// device's proven stop returned the chains it held, so that row asserts its one stop in place of the census, and
+/// that the header buffer its stall saw held is free after the episode and came back once through the header
+/// pool's entries. On
 /// every row `into_port` hands the port back after the expiry with its stop count unchanged, whether an expired
 /// stop left the quarantine pending or a proven stop reconciled it before a later stage expired, and a census read
 /// once the handed-back port is dropped equals the one read before the hand-back.
@@ -3256,7 +3277,7 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             let (clock, containment, seen) =
                 (clock.clone(), Arc::clone(&containment), Arc::clone(&seen));
             move || {
-                *seen.lock().unwrap() = Some(census(arena));
+                *seen.lock().unwrap() = Some((census(arena), held_buffers(arena)));
                 clock.expire(RECOVERY_DEADLINE);
                 containment.wait_requested();
             }
@@ -3276,6 +3297,14 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
         };
         let mut f = watched(arena, &clock, &containment, recheck);
         quarantine(&mut f);
+        // The header buffer of the quarantined chain, by the token the burst armed in it: its index in the header
+        // pool and its incarnation. The header pool lists each object that comes back through its entries.
+        let head = f.burst.quarantine_header().expect("a quarantined chain");
+        // SAFETY: the mock device holds the chain and writes nothing, and no other thread runs.
+        let token = unsafe { f.header.state.reference(head.cast()) };
+        let (_, index, incarnation) = token.expect("the chain's header holds its armed token");
+        let quarantined = (PoolKind::PacketHeader, index as usize, incarnation);
+        f.header.state.record_returns();
         // A stalled stop that ends unproven keeps every chain the device held.
         let unproven = stalled == RecoveryStage::Stop && !proven;
         f.burst.port_mut().proven_stops = if unproven { 0 } else { u32::MAX };
@@ -3295,6 +3324,8 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
         let stages = f.burst.port_mut().stages.clone();
         let stops = f.burst.port_mut().stops;
         let after = census(f.arena);
+        let kept = held_buffers(f.arena);
+        let returns = f.header.state.returns(head.cast());
         let counts = || (containment.count(), *rechecks.lock().unwrap());
         let (requests, rechecked) = counts();
         let handed_back = f.burst.into_port().stops;
@@ -3348,6 +3379,22 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
             left, after,
             "{case}: the hand-back takes no buffer and returns none"
         );
+        let (seen, seen_held) = seen.lock().unwrap().clone().expect("the stall ran");
+        // Which buffers the stall saw held: a stalled stop finds the header buffer of the quarantined chain with
+        // the device, and every later stall runs behind the proven first stop, which returned it.
+        let named = |&(pool, index, (_, incarnation)): &(PoolKind, usize, (usize, u64))| {
+            (pool, index, incarnation)
+        };
+        let at_stall: Vec<_> = seen_held.iter().map(named).collect();
+        let with_the_device = if stalled == RecoveryStage::Stop {
+            vec![quarantined]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            at_stall, with_the_device,
+            "{case}: the buffers the stall saw held, each by its pool, its index and its incarnation"
+        );
         if stalled == RecoveryStage::Stop {
             assert!(
                 poisoned,
@@ -3364,10 +3411,26 @@ fn a_stall_at_each_recovery_stage_expires_the_watchdog_and_holds_every_buffer() 
                     (1, 1),
                     "{case}: the port stopped once"
                 );
+                assert_eq!(
+                    (kept, returns),
+                    (Vec::new(), 1),
+                    "{case}: the one buffer the stall saw held is free behind the episode, and it came back once \
+                     through the header pool's entries, by the mock device's own stop"
+                );
                 continue;
             }
         }
-        let seen = seen.lock().unwrap().expect("the stall ran");
+        assert!(
+            seen_held.iter().all(|buffer| kept.contains(buffer)),
+            "{case}: each buffer the stall saw held stands held behind the episode, in its class and under its \
+             incarnation: {seen_held:?} at the stall and {kept:?} behind the episode"
+        );
+        assert_eq!(
+            returns,
+            usize::from(!unproven),
+            "{case}: the header buffer of the quarantined chain came back through its pool's entries once, by a \
+             proven stop ahead of the stall, and not at all where the stalled stop ends unproven"
+        );
         let held = if unproven { [1, 0, 0] } else { [0, 0, 0] };
         let posted = if stalled == RecoveryStage::Restart {
             [0, 7, 0]
@@ -3475,12 +3538,15 @@ fn a_refused_arm_stays_closed(
 /// A watchdog that cannot arm refuses the recovery before any device call: no stop, recheck or restart runs, no
 /// containment is asked for, an uncertain post's quarantined chain stays unreconciled, the episode records the
 /// refusal, and the link is lost with everything the device held still held. A later send is closed before it
-/// reaches the port and changes none of that.
+/// reaches the port and changes none of that. The reclaim's one call on the port is its service call, which found
+/// the poison. The reclaim's two halves tell that call's order against the refusal: the cleanup half makes the
+/// service call and refuses nothing, and the recovery half refuses and makes no call on the port.
 #[test]
 fn a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call() {
     let (mut f, containment, rechecks) = unarmed();
     quarantine(&mut f);
     let (before, calls) = (census(f.arena), f.burst.port_mut().calls);
+    f.burst.port_mut().made = Some(Vec::new());
     f.burst.reclaim();
     let report = f.burst.report();
     assert_eq!(
@@ -3500,9 +3566,43 @@ fn a_watchdog_that_cannot_arm_refuses_recovery_before_any_device_call() {
         calls + 1,
         "only the service call that found the poison ran"
     );
+    assert_eq!(
+        port.made.as_deref(),
+        Some(&[mock::Call::Service][..]),
+        "the reclaim's one call on the port is its service call"
+    );
     assert!(port.stages.is_empty());
     assert_eq!(*rechecks.lock().unwrap(), 0);
     assert_eq!(census(f.arena), before);
+    a_refused_arm_stays_closed(&mut f, &containment, &rechecks, true);
+
+    let (mut f, containment, rechecks) = unarmed();
+    quarantine(&mut f);
+    f.burst.port_mut().made = Some(Vec::new());
+    f.burst.tx_returns();
+    assert_eq!(
+        (
+            f.burst.port().made.as_deref(),
+            f.burst.report().episode,
+            f.burst.link()
+        ),
+        (
+            Some(&[mock::Call::Service][..]),
+            RecoveryEpisode::default(),
+            Link::Up
+        ),
+        "the cleanup half makes the service call, and no recovery is refused yet"
+    );
+    f.burst.recover_owed(|| false);
+    assert_eq!(
+        (
+            f.burst.port().made.as_deref(),
+            f.burst.report().episode.refused,
+            f.burst.link()
+        ),
+        (Some(&[mock::Call::Service][..]), true, Link::Lost),
+        "the recovery half refuses, and no call on the port stands behind the service call"
+    );
     a_refused_arm_stays_closed(&mut f, &containment, &rechecks, true);
 }
 

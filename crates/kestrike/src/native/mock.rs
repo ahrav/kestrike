@@ -568,6 +568,9 @@ pub(crate) struct MockPort {
     pub(crate) lease: Option<DeviceLease>,
     /// Receive, prepare, burst, cleanup, service, stop, reset, re-initialization and start calls.
     pub(crate) calls: u32,
+    /// Each call that `calls` counts from the moment a case sets this list, by its kind, in the order the port
+    /// received them. A port with none lists no call.
+    pub(crate) made: Option<Vec<Call>>,
     /// Runs inside each call of the named recovery stage before the call acts, as a stalled native call would hold
     /// the thread there, until it returns `true` after the call it stalled.
     pub(crate) stall: Option<(RecoveryStage, Box<dyn FnMut() -> bool>)>,
@@ -581,6 +584,20 @@ pub(crate) struct MockPort {
 }
 
 pub(crate) type Far = Box<dyn FnMut(&mut MockPort)>;
+
+/// The kind of one call on a mock port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Call {
+    Receive,
+    Prepare,
+    Burst,
+    Cleanup,
+    Service,
+    Stop,
+    Reset,
+    Reinitialize,
+    Start,
+}
 
 /// What a case scripts of a mock port's counts, and reads of it, through a clone of its own.
 #[derive(Default)]
@@ -608,6 +625,14 @@ impl MockPort {
             proven_stops: u32::MAX,
             retain_uncertain: true,
             ..Self::default()
+        }
+    }
+
+    /// Counts one call and, where a case set the list, lists its kind.
+    fn call(&mut self, kind: Call) {
+        self.calls += 1;
+        if let Some(made) = &mut self.made {
+            made.push(kind);
         }
     }
 
@@ -683,7 +708,7 @@ unsafe impl Port for MockPort {
     }
 
     fn rx_burst(&mut self, out: &mut [*mut sys::rte_mbuf]) -> usize {
-        self.calls += 1;
+        self.call(Call::Receive);
         self.meet();
         let n = out.len().min(self.arriving.len());
         for (slot, mbuf) in out.iter_mut().zip(self.arriving.drain(..n)) {
@@ -693,7 +718,7 @@ unsafe impl Port for MockPort {
     }
 
     unsafe fn tx_prepare(&mut self, packets: &mut [*mut sys::rte_mbuf]) -> Prepared {
-        self.calls += 1;
+        self.call(Call::Prepare);
         self.prepares += 1;
         self.prepared_len = packets.len();
         if let Some(probe) = &mut self.probe {
@@ -726,7 +751,7 @@ unsafe impl Port for MockPort {
     }
 
     unsafe fn tx_burst(&mut self, packets: &mut [*mut sys::rte_mbuf]) -> TxBurst {
-        self.calls += 1;
+        self.call(Call::Burst);
         self.bursts += 1;
         self.burst_len = packets.len();
         if let Some((a, b)) = self.swap_accepted.take() {
@@ -761,7 +786,7 @@ unsafe impl Port for MockPort {
     }
 
     fn tx_cleanup(&mut self, _budget: NonZeroU32) -> i32 {
-        self.calls += 1;
+        self.call(Call::Cleanup);
         self.meet();
         self.cleanups += 1;
         if !self.segment_returns.is_empty() {
@@ -801,7 +826,7 @@ unsafe impl Port for MockPort {
     }
 
     fn service(&mut self) -> Health {
-        self.calls += 1;
+        self.call(Call::Service);
         let asked = (self.counted.as_ref()).is_some_and(|counted| counted.reset.take());
         if asked
             && let Some(act) = (self.counted.as_ref()).and_then(|counted| counted.at_reset.take())
@@ -816,7 +841,7 @@ unsafe impl Port for MockPort {
     }
 
     fn stop(&mut self) -> Result<(), Unproven> {
-        self.calls += 1;
+        self.call(Call::Stop);
         self.stall_in(RecoveryStage::Stop);
         self.stops += 1;
         if self.stops > self.proven_stops {
@@ -831,19 +856,19 @@ unsafe impl Port for MockPort {
     }
 
     fn reset(&mut self) -> Result<(), i32> {
-        self.calls += 1;
+        self.call(Call::Reset);
         self.stall_in(RecoveryStage::Reset);
         self.reset_error.map_or(Ok(()), Err)
     }
 
     fn reinitialize(&mut self) -> Result<(), i32> {
-        self.calls += 1;
+        self.call(Call::Reinitialize);
         self.stall_in(RecoveryStage::Reinitialize);
         self.reinitialize_error.map_or(Ok(()), Err)
     }
 
     fn start(&mut self) -> Result<(), i32> {
-        self.calls += 1;
+        self.call(Call::Start);
         self.stall_in(RecoveryStage::Restart);
         self.restarts += 1;
         assert!(self.restart_error.is_some() || self.restart_acquire == 0);
