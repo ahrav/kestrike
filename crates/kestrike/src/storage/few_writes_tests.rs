@@ -16,7 +16,7 @@ use super::volume_fixture::{
 use super::writable_tests::{bytes, locator_of, reserve};
 use super::{
     ClientWrites, EXTENT_PAYLOAD, FULL_FROM_US, FULL_MOST_US, FULL_STEP_US, FillPublishError,
-    LookupError, ReadStatus, Storage, StorageConfig, WritableFill,
+    LookupError, ReadStatus, ReceiveError, Storage, StorageConfig, WritableFill,
 };
 use crate::index::IndexConfig;
 
@@ -165,6 +165,13 @@ impl<'s, 'a> Body<'s, 'a> {
     }
 
     fn offer(&mut self, dev: &mut Device<'s, 'a>, to: usize) {
+        let taken = self.try_offer(dev, to);
+        assert_eq!(taken, Ok(()), "body {}", self.name);
+    }
+
+    /// Offers the body's bytes up to `to` and stops at the first lent fragment that the volume refuses, which stays the
+    /// body's next one.
+    fn try_offer(&mut self, dev: &mut Device<'s, 'a>, to: usize) -> Result<(), ReceiveError> {
         while self.taken < to.min(self.payload.len()) {
             let step = match (&self.packets, self.taken) {
                 (Some(_), 0) => self.fill.lends(&dev.volume).expect("a large body lends"),
@@ -179,7 +186,7 @@ impl<'s, 'a> Body<'s, 'a> {
                 let piece = packet.source(at).expect("a range").hold().expect("a hold");
                 let checksum = Crc32c::detect().checksum(fragment);
                 let taken = (self.fill).lend(&mut dev.volume, piece, checksum, &mut ample_io());
-                assert!(taken.is_ok(), "body {}", self.name);
+                taken.map_err(|(_, refusal)| refusal)?;
                 assert!(self.fill.verified(range.start as u64, checksum));
                 packets.push(packet);
             } else {
@@ -188,6 +195,7 @@ impl<'s, 'a> Body<'s, 'a> {
             }
             self.taken = range.end;
         }
+        Ok(())
     }
 
     fn sent(&self, storage: &Storage<TestPlatform>, control: &SimControl) -> Vec<Sent> {
@@ -503,6 +511,171 @@ fn a_body_that_ends_with_parts_unsent_owes_none_of_them() {
     drop(open);
 }
 
+/// The parts that a body in eight has still to send count as open while the body goes on. Three bodies take 40,960
+/// bytes each in one owner turn, are given eight parts each and stop with none sent. A body that arrives 999
+/// microseconds of owner turns later finds their 24 parts owed and goes in four. One that arrives 1,000 microseconds
+/// later, or a second later, finds three bodies that sent nothing for that time, passes them over and goes in eight.
+/// The three then go on: each leaves in the eight parts that it was given, and all four stand whole.
+#[test]
+fn bodies_that_stopped_arriving_leave_the_next_body_its_eight_parts() {
+    for (stopped_us, form) in [(999, &FOUR[..]), (1_000, &EIGHT), (1_000_000, &EIGHT)] {
+        let row = format!("behind {stopped_us} microseconds");
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.begin_write_turn(64, 0);
+        let mut stopped: Vec<_> = (1..4)
+            .map(|name| Body::lent(&storage, &arena, name))
+            .collect();
+        for body in &mut stopped {
+            body.offer(&mut dev, 40_960);
+        }
+        turns(&mut dev, 0, stopped_us);
+        assert_eq!(
+            super::volume_fixture::writes(&dev.control),
+            0,
+            "{row}: premise: no body has sent a part"
+        );
+        let behind = Body::whole(&storage, &arena, &mut dev, 4);
+        assert_eq!(behind.spans(&storage, &dev.control), form, "{row}");
+        for body in &mut stopped {
+            body.offer(&mut dev, LEN);
+            let spans = body.spans(&storage, &dev.control);
+            assert_eq!(spans, EIGHT, "{row}: body {}", body.name);
+        }
+        settle(&mut dev.volume, &dev.control);
+        for body in stopped.iter().chain([&behind]) {
+            assert!(
+                body.stands_whole(&storage, &dev),
+                "{row}: body {}",
+                body.name
+            );
+        }
+    }
+}
+
+/// A body that was passed over counts again from the count that finds it to have sent a part. Sixteen others are the
+/// most beside which a body goes in eight, and sixteen writes stand open throughout. One body takes 40,960 bytes and
+/// stops for 1,000 microseconds of owner turns: the body that arrives then goes in eight only where the eight parts of
+/// the stopped one are passed over. The stopped body then sends its first part and owes seven, which leave the next
+/// body in four. Behind 1,000 microseconds more with no further part, a body goes in eight again.
+#[test]
+fn a_body_that_was_passed_over_counts_again_once_it_sends_a_part() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    let open = small_writes_open(&storage, &mut dev, 10..26);
+    for small in &open {
+        for (token, _) in small.sent(&storage, &dev.control) {
+            dev.control.hold(token);
+        }
+    }
+    dev.volume.begin_write_turn(64, 0);
+    let mut slow = Body::lent(&storage, &arena, 1);
+    slow.offer(&mut dev, 40_960);
+    let steps = [
+        (1_000, 0, &EIGHT[..]),
+        (1_500, 1, &FOUR),
+        (2_500, 1, &EIGHT),
+    ];
+    let mut bodies = Vec::new();
+    let mut from_us = 0;
+    for (name, (now_us, sent, form)) in (2..).zip(steps) {
+        let row = format!("at {now_us} microseconds, behind {sent} parts of the slow body");
+        turns(&mut dev, from_us, now_us);
+        from_us = now_us;
+        if sent > 0 {
+            slow.offer(&mut dev, 73_728);
+        }
+        assert_eq!(
+            slow.spans(&storage, &dev.control),
+            EIGHT[..sent],
+            "{row}: premise"
+        );
+        stepped(&mut dev);
+        let body = Body::whole(&storage, &arena, &mut dev, name);
+        assert_eq!(body.spans(&storage, &dev.control), form, "{row}");
+        stepped(&mut dev);
+        assert!(body.fill.is_ready(&dev.volume), "{row}: premise");
+        bodies.push(body);
+    }
+    for small in &open {
+        end_all(&storage, &mut dev, small);
+    }
+    slow.offer(&mut dev, LEN);
+    assert_eq!(slow.spans(&storage, &dev.control), EIGHT);
+    settle(&mut dev.volume, &dev.control);
+    for body in bodies.iter().chain([&slow]) {
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
+/// A volume keeps 32 places for the bodies that owe parts, and a stopped body keeps its place while it is passed
+/// over. Each of 32 bodies takes 40,960 bytes 1,000 microseconds of owner turns behind the one before it, is given
+/// eight parts beside no part that counts, and stops. The body behind them finds no place free, takes the place of
+/// one that stopped and goes in eight: a volume that kept every place for a stopped body would leave it in four.
+/// Each stopped body then goes on in its eight parts.
+#[test]
+fn a_body_that_finds_each_place_held_by_a_stopped_one_takes_a_place_and_goes_in_eight() {
+    let (storage, arena) = (storage_over(FAST, 2_048), arena_of(1_088));
+    let attached = attach_sized(&storage, &arena, DEPTH, 262_144, 16 << 20);
+    let (mut volume, control) = attached.expect("attaches");
+    volume.lend_ahead(true);
+    let mut dev = Device { volume, control };
+    let mut stopped = Vec::new();
+    for name in 1..=32 {
+        dev.volume.begin_write_turn(64, u64::from(name) * 1_000);
+        let mut body = Body::lent(&storage, &arena, name);
+        body.offer(&mut dev, 40_960);
+        stopped.push(body);
+    }
+    dev.volume.begin_write_turn(64, 33_000);
+    let next = Body::whole(&storage, &arena, &mut dev, 33);
+    assert_eq!(next.spans(&storage, &dev.control), EIGHT);
+    settle(&mut dev.volume, &dev.control);
+    assert!(next.stands_whole(&storage, &dev));
+    for body in &mut stopped {
+        dev.control.clear_capture();
+        body.offer(&mut dev, LEN);
+        let spans = body.spans(&storage, &dev.control);
+        assert_eq!(spans, EIGHT, "body {}", body.name);
+        settle(&mut dev.volume, &dev.control);
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
+/// The parts that a passed-over body sends later each wait for a place, as the parts of a body in four do. Of twelve
+/// places a stopped body was given eight. The body behind the wait takes eight, and its writes stand open. The
+/// stopped body goes on: four of its parts take the four free places, and its fifth is refused until a write ends.
+/// Behind the ends it leaves in the eight parts that it was given, and both bodies stand whole.
+#[test]
+fn the_late_parts_of_a_body_that_was_passed_over_each_wait_for_a_place() {
+    let (storage, arena) = (storage_of(FAST), arena());
+    let mut dev = device(&storage, &arena);
+    dev.volume.bound_open_writes(12);
+    dev.volume.begin_write_turn(64, 0);
+    let mut late = Body::lent(&storage, &arena, 1);
+    late.offer(&mut dev, 40_960);
+    turns(&mut dev, 0, 1_000);
+    let ahead = Body::whole(&storage, &arena, &mut dev, 2);
+    assert_eq!(ahead.spans(&storage, &dev.control), EIGHT, "premise");
+    for (token, _) in ahead.sent(&storage, &dev.control) {
+        dev.control.hold(token);
+    }
+    assert_eq!(dev.volume.write_room(), 4, "premise");
+    assert_eq!(
+        late.try_offer(&mut dev, LEN),
+        Err(ReceiveError::TableFull),
+        "the fifth part finds no place"
+    );
+    assert_eq!(late.spans(&storage, &dev.control), EIGHT[..4]);
+    end_all(&storage, &mut dev, &ahead);
+    late.offer(&mut dev, LEN);
+    assert_eq!(late.spans(&storage, &dev.control), EIGHT);
+    settle(&mut dev.volume, &dev.control);
+    for body in [&late, &ahead] {
+        assert!(body.stands_whole(&storage, &dev), "body {}", body.name);
+    }
+}
+
 #[test]
 fn a_body_whose_eight_parts_find_too_few_free_places_goes_in_four_at_once() {
     for (places, form) in [(12, &EIGHT[..]), (11, &FOUR[..])] {
@@ -753,7 +926,8 @@ fn a_body_goes_in_one_command_only_where_the_places_have_stood_full_for_a_time()
 }
 
 /// The parts that a body in eight has still to send count as open. Of 52 places its eight leave four or five free beside
-/// 40 or 39 open writes, where 12 or 13 read as free.
+/// 40 or 39 open writes, where 12 or 13 read as free. The owing body is given its form ahead of the volume's first owner
+/// turn, so it has no time from which a count would pass it over.
 #[test]
 fn a_body_goes_in_one_command_where_the_parts_that_another_owes_fill_the_volume() {
     for (others, form) in [(39_u8, &FOUR[..]), (40, &ONE)] {

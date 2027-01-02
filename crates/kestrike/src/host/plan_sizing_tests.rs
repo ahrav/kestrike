@@ -33,8 +33,8 @@ use crate::storage::store::{AT_ONCE, ITEM_LIMIT, Key};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{
     AttachShape, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, FULL_FROM_US, FULL_MOST_US,
-    FULL_PART, FULL_STEP_US, IO_UNIT, RATE_NEED_US, REPORT_SERVICE_US, ReservationLimits,
-    StorageCharges, delta_room,
+    FULL_PART, FULL_STEP_US, IO_UNIT, OWED_WAIT_US, RATE_NEED_US, REPORT_SERVICE_US,
+    ReservationLimits, StorageCharges, delta_room,
 };
 
 const GIB: u64 = 1 << 30;
@@ -1754,6 +1754,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
          bytes, each in a write slot of its own.",
         few.others,
         grouped(u64::from(shape.buffer_bytes / few.parts))
+    ));
+    page.states(&format!(
+        "A put that has sent nothing since a count {} microseconds or more before, by the time of the owner's turns, \
+         adds none to the count, and adds them again from the count that finds it to have sent more.",
+        grouped(OWED_WAIT_US)
     ));
     page.states(&format!(
         "Beside {} or more, or with fewer than eight slots free, the put leaves in four.",
