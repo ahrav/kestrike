@@ -8048,12 +8048,16 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
 /// A named pipe with no writer where the executable's file is read gives a build with no digest, inside three
 /// seconds: `of` reads a regular file alone, so its open of the pipe returns at once. A read that opens whatever
 /// stands at the path waits in that open for a writer that never comes, and a program's word `format-set` does
-/// not end. The read runs on a thread. Behind the wait the case opens the pipe for writing and closes it, so a
-/// read that did wait ends at the pipe's end. The pipe stands in a directory of the case's own under the
+/// not end. The read runs on a thread. Behind the wait the case opens the pipe for writing, without a wait, and
+/// closes it, so a read that did wait ends at the pipe's end. It does so again until the thread has ended:
+/// an open for writing finds only a reader that stands in its open by then, and a read that opens late would
+/// wait behind one such round. A thread that has not ended ten seconds behind the wait fails the case, which
+/// joins no thread that still runs. The pipe stands in a directory of the case's own under the
 /// checked scratch base.
 #[test]
 fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_inside_three_seconds() {
     use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "report-exe-pipe", 0o700);
     let pipe = dir.join("exe");
     crate::bind::fixture::make_fifo(&pipe);
@@ -8062,14 +8066,23 @@ fn a_named_pipe_with_no_writer_where_the_executable_is_read_gives_no_digest_insi
     let reader = std::thread::spawn(move || {
         let _ = sent.send(BuildIdentity::of(&path));
     });
-    let build = read.recv_timeout(std::time::Duration::from_secs(3));
-    let writer = std::fs::OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(&pipe);
-    drop(writer);
-    reader.join().unwrap();
+    let build = read.recv_timeout(Duration::from_secs(3));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !reader.is_finished() && Instant::now() < deadline {
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe);
+        drop(writer);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ended = reader.is_finished();
     std::fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        ended,
+        "the read of the pipe did not end inside ten seconds of rounds that open the pipe for writing"
+    );
+    reader.join().unwrap();
     assert_eq!(
         build,
         Ok(BuildIdentity {
