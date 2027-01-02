@@ -207,7 +207,7 @@ from the owner's own number is built.
 **What withholds a pass alone.** A low number, a reuse record that names
 a hit or a miss and is refused or states no `pass`, a miss behind clean
 stops alone that no record proves, a reservation beside no reuse record,
-and a record of the
+a start that served and whose open record is gone, and a record of the
 keys that an earlier check missed each leave a failure open and prove
 none. They withhold a pass, and a failure of the cell's check, whatever
 its rule, or a counted miss stands beside them with their words under
@@ -247,6 +247,16 @@ lock. Reason: judged by the first round alone, every act of the second
 session read as a later command's row, so a low number left out no act
 of it, and a cycle that lost its last fill passed.
 
+**A start that served and lost its open record.** Each rule on an
+interrupted start finds it by its open record. Three records at an
+ordinal with no open record show that a tenure ran which no rule judges:
+an owner's record, a settle record, and a reuse record that states its
+`pass` and read a key, since an owner answered it. A ledger row under a
+session that no accepted open names shows one too. The cycle is no
+result under words that name the missing record. A failure stands beside
+it. Reason: such a cycle passed by the cell's verdict alone, whether the
+lost key read as a miss or a removed one as served.
+
 **What turned, by kind of start.** From a pass to no result:
 
 - a miss above the number, read by the judged start's check or by its
@@ -260,6 +270,7 @@ of it, and a cycle that lost its last fill passed.
   state, and a reservation beside no reuse record;
 - behind clean stops alone, a recorded miss of a key that an earlier
   session filled;
+- a start that served and whose open record is gone;
 - a check of a start at which the record of an earlier check's missed keys
   stands, one that misses a filled key and cannot write that record, and
   one behind whose connection a later start stands.
@@ -404,6 +415,9 @@ do not read are a record that stands.
   its record and its refill, no refill was sent, and a hit of such a key
   gives no verdict in the place of a failure. The cycle is played again, and
   it never passes.
+- A start with no open record whose one trace is a reuse record that states
+  no `pass`, read no key or does not read is none that the rule on a missing
+  open record names. An armed record alone shows no tenure either.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
   `pass`, so this check would read each of their cycles as no result,

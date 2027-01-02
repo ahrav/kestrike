@@ -181,7 +181,7 @@
 //! - DOUBT: some evidence withholds a pass and no failure, a standing failure of any rule among them: a miss above
 //!   the low count of an interrupted start, a reuse record that names a hit or a miss and is refused or states no
 //!   `pass`, a miss in a tenure behind clean stops alone that no record proves, a reservation of `reuse` with
-//!   no record, and a record of the keys that an earlier check of the judged
+//!   no record, a tenure that no open record names, and a record of the keys that an earlier check of the judged
 //!   start missed. Where nothing fails the cycle is no result under its
 //!   words, and where anything fails the report names it under `refused`. The refusal of a record that carries
 //!   the miss of an earlier recovery, and a record that does not read, stand ahead of every standing failure but
@@ -242,7 +242,7 @@ use super::super::cell::commands::{
 use super::super::cell::device::no_iommu_allowed;
 use super::super::cell::exercise::{
     Exercise, USAGE, accepted_opens, acted, clean, end_status, in_host_time, last_start,
-    opening as opened, ordinals, record_name, reserved, resolved, unbound,
+    opening as opened, ordinals, record_name, reserved, resolved, unbound, unopened_tenure,
 };
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{BOUNDS, Book, LEDGER, Ledger, Line, refusal};
@@ -4569,8 +4569,10 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
 /// A doubt withholds a pass and no failure (DOUBT): what [`changed`] states as one, a pass of `reuse` that left
-/// a reservation beside no reuse record at a start up to the judged one, which [`cut_short`] reads, and why the
-/// standing check can pass the start no more ([`Reads::withheld`]). Beside a
+/// a reservation beside no reuse record at a start up to the judged one, which [`cut_short`] reads, why the standing
+/// check can pass the start no more ([`Reads::withheld`]), and a start that
+/// served and holds no open record, which [`unopened_tenure`] finds by its owner's record, by its settle record, by a
+/// reuse record whose pass read a key or, behind no interrupted start, by a row of its session. Beside a
 /// standing failure of any rule the verdict stays and the report names the doubt under `refused`, behind an
 /// interrupted start and behind none. Beside a verdict that holds it withholds the result as a reuse record that
 /// does not read does, behind an
@@ -4678,12 +4680,30 @@ pub(super) fn judged(
         Some(true) => proven,
         _ => 0,
     };
+    // An owner answered each key that a pass of `reuse` read. A reservation states no pass and shows no service.
+    let answered = |start: u64| {
+        let reused = Reused::read(exercise, start).ok().flatten();
+        reused.is_some_and(|reused| !reused.keys.is_empty())
+    };
+    // A tenure that no open record names is no interrupted start of the lists above. Behind an interruption the
+    // rules that place the ledger's rows name such a session themselves ([`misplaced`]).
+    let unopened = unopened_tenure(
+        dir,
+        (base, last),
+        &[
+            ("instant", &|_| true),
+            ("settle", &|_| true),
+            ("reuse", &answered),
+        ],
+        lone.then_some(ledger),
+    );
+    let unopened = unopened.unwrap_or_else(Some);
     // What withholds a verdict that holds, and no failure that the standing check read: a doubt that `changed`
-    // states, a pass that was cut, and an earlier check's refill of the judged
+    // states, a pass that was cut, a tenure that no open record names, and an earlier check's refill of the judged
     // start. Beside a standing failure of any rule each is named.
     let fails = stated == Some(false);
     let withheld = reads.withheld.clone();
-    let doubts = [doubt, cut, withheld].into_iter().flatten();
+    let doubts = [doubt, cut, unopened, withheld].into_iter().flatten();
     let doubts: Vec<String> = doubts.collect();
     let doubted = (!doubts.is_empty()).then(|| doubts.join("; "));
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.

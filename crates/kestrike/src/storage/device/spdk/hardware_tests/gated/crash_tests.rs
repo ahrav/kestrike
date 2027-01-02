@@ -8528,11 +8528,14 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
 /// A reuse record counts only at a start whose open was accepted. Start 2 fills and is killed, and start 5 opens
 /// warm behind it. The open of start 1, ahead of the first accepted start, and of start 3, between the two
 /// accepted starts, was refused, and ordinal 4 holds no open record. A well-formed reuse record at each of the
-/// three that names a key with other bytes, with the earlier start and the counts that a `reuse` at that place
-/// would write, leaves the check of start 5 with the verdict it has without the record. The first count of each
+/// three names a key with other bytes, with the earlier start and the counts that a `reuse` at that place
+/// would write. At the two refused starts it leaves the check of start 5 with the verdict it has without the
+/// record. At ordinal 4 it shows a start that served and lost its open record, so the cycle has no verdict and the
+/// words name that record; with no `pass` it states no service and changes nothing there. The first count of each
 /// is the largest one, behind each row of the ledger, so the place of the record alone decides.
 #[test]
-fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_changes_no_verdict() {
+fn a_reuse_record_at_a_refused_start_changes_no_verdict_and_at_an_ordinal_with_no_open_record_gives_no_result()
+ {
     let given = Given::default();
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
@@ -8558,19 +8561,29 @@ fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_change
     let mut rig = rebooted(&rig, &fresh);
     let (last, (whole, planted), _) = tenure(&cycle, (&mut rig, &mut doubled), (5, &given), |_| {
         let whole = check_with(exercise, None, 5);
-        let places: [(u64, Option<u64>); 3] = [(1, None), (3, Some(2)), (4, Some(2))];
-        let planted = places.map(|(ordinal, earlier)| {
+        let places = [
+            (1, None, true),
+            (3, Some(2), true),
+            (4, Some(2), true),
+            (4, Some(2), false),
+        ];
+        let planted = places.map(|(ordinal, earlier, passes): (u64, Option<u64>, bool)| {
             let record = json!({
                 "form": 1, "run": base.run, "cycle": base.cycle, "ordinal": ordinal,
                 "earlier": earlier, "read": 1, "keys": [key], "exact": 0, "other": [key], "missed": [], "pass": [u64::MAX, u64::MAX],
                 "ranges": 0, "covered": 0,
             });
             let record: Reused = serde_json::from_value(record).unwrap();
+            let record = match passes {
+                true => line(&record),
+                false => line(&record).replace(&format!(",\"pass\":[{0},{0}]", u64::MAX), ""),
+            };
+            assert_eq!(record.contains("pass"), passes, "{record}");
             let name = record_name("reuse", ordinal);
-            state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            state::publish(dir, &name, record.as_bytes()).unwrap();
             let checked = check_with(exercise, None, 5);
             std::fs::remove_file(dir.join(&name)).unwrap();
-            (ordinal, checked)
+            ((ordinal, passes), checked)
         });
         (whole, planted)
     });
@@ -8586,10 +8599,19 @@ fn a_reuse_record_at_a_refused_start_or_at_an_ordinal_with_no_open_record_change
         whole.2
     );
     for (ordinal, checked) in &planted {
+        if *ordinal == (4, true) {
+            let told = checked.2["no_result"].as_str().unwrap_or_default();
+            assert_eq!((checked.0, &checked.1), (1, &Value::Null), "{}", checked.2);
+            assert!(
+                told.contains("cell-reuse.4 stands and cell-open.4 is missing"),
+                "{told}"
+            );
+            continue;
+        }
         assert_eq!(
             verdict(checked),
             verdict(&whole),
-            "a reuse record at ordinal {ordinal}, which is no accepted start of the cycle: {}",
+            "a reuse record at {ordinal:?}, which is no accepted start of the cycle: {}",
             checked.2
         );
     }
@@ -13687,6 +13709,106 @@ fn a_key_lost_above_a_low_count_of_the_second_round_gives_no_verdict_as_in_a_fir
         told.contains(&low) && told.contains("cell-reuse.3"),
         "{told}"
     );
+}
+
+/// A start that served and whose open record is gone. Start 1 was armed at an instant of the capture pass and filled
+/// the keys 0 and 1, and took the invalidation of key 1 with no answer; its owner left a record, and start 2 opens
+/// warm behind it. No open record names start 1, so no rule on an interrupted start finds it: the cycle gives no
+/// verdict where key 1 misses, and where it is served, as by a recovery that lost the removal. In the third row
+/// its owner left no record, and the ledger's rows alone show its session. In the fourth a start that took no act
+/// lost its open record between a clean start and an honest interrupted one. A standing failure stays in each, and
+/// the report names the missing record beside it.
+#[test]
+fn a_start_that_served_and_lost_its_open_record_gives_no_verdict_and_hides_no_standing_failure() {
+    use super::pass::Stage as Held;
+    let of = |start: u64| (start, SESSION + 2 * (start - 1));
+    let judged = |recorded: bool, lost: &[u64], open: Opened| {
+        let cycle = written_cycle(&[0, 1].map(|key| (Op::Fill, key, 1, SESSION)));
+        arm(
+            cycle.dir(),
+            cycle.base(),
+            1,
+            Instant::Pass(Held::PublishSubmitted),
+        );
+        if recorded {
+            written_count(&cycle, of(1), (2, 2));
+        }
+        written_start(&cycle, of(2), open);
+        std::fs::remove_file(cycle.dir().join(record_name("open", 1))).unwrap();
+        check_written((&cycle, &cycle.exercise), of(2), lost)
+    };
+    let between = |open: Opened| {
+        let cycle = written_cycle(&[(Op::Fill, 0, 1, SESSION)]);
+        cycle.ended(1);
+        for start in [2, 3] {
+            written_start(&cycle, of(start), Opened::Warm);
+            written_count(&cycle, of(start), (0, 0));
+        }
+        written_start(&cycle, of(4), open);
+        std::fs::remove_file(cycle.dir().join(record_name("open", 2))).unwrap();
+        check_written((&cycle, &cycle.exercise), of(4), &[])
+    };
+    let one = "cell-instant.1 stands and cell-open.1 is missing";
+    let row = format!("a row under session {SESSION}, which no accepted open");
+    type Judge<'j> = &'j dyn Fn(Opened) -> (i32, Value, Value);
+    let rows: [(&str, Judge<'_>, &str); 4] = [
+        ("the key misses", &|open| judged(true, &[1], open), one),
+        ("the key is served", &|open| judged(true, &[], open), one),
+        ("no owner's record", &|open| judged(false, &[], open), &row),
+        (
+            "an earlier start",
+            &between,
+            "cell-instant.2 stands and cell-open.2 is missing",
+        ),
+    ];
+    for (what, judge, words) in rows {
+        let (exit, result, report) = judge(Opened::Warm);
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!((exit, result), (1, Value::Null), "{what}: {report}");
+        assert!(told.contains(words), "{what}: {told}");
+        let (exit, result, report) = judge(Opened::Cold);
+        let named = report["refused"].as_str().unwrap_or_default();
+        let failed = (0, &json!("check:3"));
+        assert_eq!((exit, &result["reason_code"]), failed, "{what}: {report}");
+        assert!(named.contains(words), "{what}: {named}");
+    }
+}
+
+/// What leaves a standing verdict that holds: a start that died ahead of its open and was armed, with no row and
+/// no owner's record; a start whose open was refused, beside an owner's record at its ordinal; and a cycle that
+/// holds each open record. In each, start 1 filled a key and stopped clean, and start 3 serves it.
+#[test]
+fn a_start_with_no_open_and_no_act_a_refused_open_and_a_whole_cycle_keep_a_standing_verdict_that_holds()
+ {
+    let of = |start: u64| (start, SESSION + 2 * (start - 1));
+    for form in ["died ahead of its open", "refused", "whole"] {
+        let cycle = written_cycle(&[(Op::Fill, 0, 1, SESSION)]);
+        cycle.ended(1);
+        let open = match form {
+            "refused" => Opened::Cold,
+            _ => Opened::Warm,
+        };
+        written_start(&cycle, of(2), open);
+        match form {
+            "refused" => {
+                refuse(cycle.dir(), 2);
+                written_count(&cycle, of(2), (0, 0));
+            }
+            "whole" => cycle.ended(2),
+            _ => {
+                std::fs::remove_file(cycle.dir().join(record_name("open", 2))).unwrap();
+                arm(cycle.dir(), cycle.base(), 2, Instant::PayloadWrite);
+            }
+        }
+        written_start(&cycle, of(3), Opened::Warm);
+        let (exit, result, report) = check_written((&cycle, &cycle.exercise), of(3), &[]);
+        assert_eq!(
+            (exit, result["ok"].as_bool()),
+            (0, Some(true)),
+            "{form}: {report}"
+        );
+        assert_eq!(report.get("refused"), None, "{form}: {report}");
+    }
 }
 
 /// A failure that no refill could turn stands at a second check of a start. An earlier check's record of missed keys

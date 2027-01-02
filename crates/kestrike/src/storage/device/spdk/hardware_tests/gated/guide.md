@@ -2397,8 +2397,8 @@ What a verdict of `check` rests on, beside the rules above:
 - **What withholds a pass and no failure.** Some evidence proves no failure and leaves one open: a miss above a
   low number outside the hold at a journal write, a reuse record that names a hit or a miss and is refused or
   states no `pass`, a miss behind clean
-  stops alone that no record proves, a reservation beside no reuse record,
-  and a record of keys that an earlier check missed. Where nothing fails, each of
+  stops alone that no record proves, a reservation beside no reuse record, a start that served and whose open
+  record is gone, and a record of keys that an earlier check missed. Where nothing fails, each of
   them gives the cycle no result. Where a rule of the cell fails, `check:3`, `check:4`, `check:open` or another,
   or a counted miss does, that failure stands, and the report names the evidence under `refused`. A reuse
   record that does not read, and the refusal of one that carries the miss of an earlier recovery, still stand
@@ -2534,6 +2534,16 @@ What a verdict of `check` rests on, beside the rules above:
   round. One act keeps less than that: the act of the second round that has no row in the ledger. A miss of
   its key fails where the act is a fill that the recovery owes and the first round stands whole. In every
   other form, an invalidation that may have been in flight among them, the miss gives no pass.
+- **A start that served and whose open record is gone.** Each rule on an interrupted start finds it by its open
+  record. Where a sign shows that a start served, no open record stands at its ordinal and nothing fails, `check`
+  gives no result, and its words
+  name the start or the session and the record that is missing. Three records show that it served: an owner's
+  record, a settle record, and a reuse record that states its `pass` and read a key. Behind no other interruption a
+  row of the ledger under a session that no accepted open names shows it too. A failure stands, and the report
+  names the missing record under `refused`. A start that died ahead of its open and left no row and no owner's
+  record, armed or not, and a start whose open was refused change no verdict. Nor does a start with no open record
+  whose reuse record states no `pass`, read no key or does not read. An open record that stands and does not read
+  ends `check` with exit 2.
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
   wrote the record, and its cycle is no result, unless a failure stands without it.

@@ -1671,6 +1671,15 @@ pub(crate) fn accepted_opens(
     base: &Base,
     last: u64,
 ) -> Result<Vec<(u64, u64)>, String> {
+    let opens = opens(dir, base, last)?.into_iter();
+    Ok(opens
+        .filter_map(|(ordinal, session)| Some((ordinal, session?)))
+        .collect())
+}
+
+/// `opens` lists every open record of the cycle up to start `last`, by rising ordinal: each with the session of an
+/// open that [`accepted_opens`] takes as accepted, and with none for every other. Its errors are that function's.
+fn opens(dir: &Path, base: &Base, last: u64) -> Result<Vec<(u64, Option<u64>)>, String> {
     let any_launch = Base {
         launch: None,
         ..base.clone()
@@ -1688,11 +1697,47 @@ pub(crate) fn accepted_opens(
                 record_name("open", ordinal)
             ));
         };
-        if let (Opened::Warm | Opened::Cold, Some(session)) = (open.open, open.session) {
-            opens.push((ordinal, session));
-        }
+        let accepted = matches!(open.open, Opened::Warm | Opened::Cold);
+        opens.push((ordinal, open.session.filter(|_| accepted)));
     }
     Ok(opens)
+}
+
+/// `unopened_tenure` names the first tenure of the cycle up to start `last` that no open record names, where one
+/// shows: an entry of one of `records`, each a kind that an owner or a command beside it writes behind the open with
+/// the test whether its entry at an ordinal shows a service, at an ordinal that holds no open record, or a row of
+/// `ledger` under a session that no accepted open names ([`unbound`]). No rule on an interrupted start finds such a start, since each of them begins at its open record.
+/// A start that died ahead of its open left neither, and a refused open holds its record.
+///
+/// # Errors
+///
+/// The errors of [`accepted_opens`], and the failure of the listing of a kind.
+pub(crate) fn unopened_tenure(
+    dir: &Path,
+    (base, last): (&Base, u64),
+    records: &[(&str, &dyn Fn(u64) -> bool)],
+    ledger: Option<&Ledger>,
+) -> Result<Option<String>, String> {
+    let opens = opens(dir, base, last)?;
+    for (kind, serves) in records {
+        let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
+        let found = ordinals(dir, kind).map_err(unlisted)?;
+        let lost = |start: &u64| *start <= last && opens.iter().all(|(open, _)| open != start);
+        let found = found.into_iter().filter(lost);
+        if let Some(start) = found.filter(|&start| serves(start)).min() {
+            let (stands, gone) = (record_name(kind, start), record_name("open", start));
+            return Ok(Some(format!(
+                "{stands} stands and {gone} is missing: the owner of start {start} served, and no rule of this \
+                 check reads what it owes"
+            )));
+        }
+    }
+    let accepted = opens
+        .into_iter()
+        .filter_map(|(ordinal, session)| Some((ordinal, session?)));
+    let accepted: Vec<(u64, u64)> = accepted.collect();
+    let row = ledger.and_then(|ledger| unbound(ledger, &accepted));
+    Ok(row.map(|why| format!("{why}: the record cell-open of that session's start is missing")))
 }
 
 /// `unbound` names the first ledger row that stands under a session that no start of `opens` names, where one
