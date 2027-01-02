@@ -17,13 +17,27 @@
 //! What the cases expect is written out here, as the program's operator reads it, and no case reads the
 //! program's source for it: the line, in the program's order, which is the cell's words as its table states
 //! them, then the reader of pairs, then the reader of acts; and each reader's word with its variable.
+//!
+//! This file supervises no process. Each case runs alone in a fresh process of this executable under
+//! [`kept_threads::child`], which holds that process to [`WITHIN`], signals it through the process descriptor
+//! of its creation alone and reaps it. That process starts the program through the standard library and waits
+//! for its end there, which sends no signal. No process starts where `SIGCHLD` does not keep an exited child
+//! for a wait: [`alone`] asks `waitable` of the tools crate's `tests/restart/sigchld.rs` ahead of each start.
+//!
+//! The supervisor ends the process of a case and nothing else. Where a case stalls because the program it
+//! started does not end, that program is left running: it is a child of the case's process, and nothing
+//! signals it or waits for it. The case's process says on its standard error which program it started and
+//! under which process number, and that a stall of the case can leave it running, and the failure of a
+//! stalled case holds those lines.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
-use std::io::Read;
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::mpsc;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
+
+/// The read of the `SIGCHLD` action that the tools crate's bounded runner makes ahead of its starts.
+#[path = "../../kestrike-tools/tests/restart/sigchld.rs"]
+mod sigchld;
 
 /// The line the program prints where it enters nothing.
 const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, check, \
@@ -40,72 +54,62 @@ const READERS: [(&str, &str); 2] = [
 /// usage text state it.
 const LISTED: i32 = 2;
 
-/// How long a start may run. The admission of `measure-host run` gives a measure's `--help` ten seconds and
-/// refuses one that runs past them, and the cases give each other start the same.
+/// How long the process of one case may run, each of its starts of the program included. The admission of
+/// `measure-host run` gives a measure's `--help` ten seconds and refuses one that runs past them, and a case
+/// gives the whole of its run the same.
 const WITHIN: Duration = Duration::from_secs(10);
 
-/// The end of the built program started with `words` and no variable, read within [`WITHIN`] of its start.
+/// Whether this process is the one that runs the case `id` alone, which then goes on to its starts. A process
+/// that is not starts this executable again on that case, through [`kept_threads::child::enters`], and holds
+/// the new process to one passed case within [`WITHIN`] of its spawn.
+///
+/// A process that a wait finds running behind the deadline gets `SIGKILL` through its process descriptor and
+/// is reaped, and the failure says which of the two held: `stalled` for a process that was reaped, `left
+/// unreaped behind its kill` for one that was not. Both speak of the case's process alone. A program that has
+/// not ended by then is that process's child: nothing signals it, and it runs on. The failure holds what the
+/// case's process wrote, the line of [`started`] that names the program and its process number among it.
 ///
 /// # Panics
 ///
-/// `started` panics where, at the deadline, the program has not ended or one of its two streams is still
-/// open, and where a stream or the program's end does not read. It kills the program and reaps it first, and
-/// the message names `words`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "the wait for the built program's process, which runs on the host and outside the simulation, is bounded with host time, and a thread of the host reads each of its streams"
-)]
+/// `alone` panics ahead of every start, in the starting process and in the case's own, where `SIGCHLD` is
+/// ignored or carries `SA_NOCLDWAIT`: the kernel would reap an exited child itself, and no wait would read
+/// its end. In the starting process it panics unless the case's process passes its one case within
+/// [`WITHIN`], and the message holds that process's outcome and what it wrote.
+fn alone(id: &str) -> bool {
+    if let Err(reason) = sigchld::waitable() {
+        panic!("{id} starts no process: {reason}");
+    }
+    kept_threads::child::enters(id, WITHIN)
+}
+
+/// The end of the built program started with `words` and no variable. Ahead of its wait for that end,
+/// `started` writes on this process's standard error the program's path, `words`, the process number the
+/// program runs under, and that a stall of the case can leave it running: the supervisor of [`alone`] ends this
+/// process at its deadline and not the program.
+///
+/// # Panics
+///
+/// `started` panics where the program does not start, where that line is not written, and where the
+/// program's streams or its end do not read. The message names `words` and the error. `started` sends no
+/// signal on any of these roads.
 fn started(words: &[&str]) -> Output {
-    let mut program = Command::new(env!("CARGO_BIN_EXE_kestrike-measure"));
+    let built = env!("CARGO_BIN_EXE_kestrike-measure");
+    let mut program = Command::new(built);
     program.env_clear().args(words).stdin(Stdio::null());
     program.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = program.spawn().expect("kestrike-measure starts");
-    let end = Instant::now() + WITHIN;
-    let stopped = |child: &mut Child, why: &str| -> ! {
-        let killed = child.kill().and_then(|()| child.wait());
-        panic!("kestrike-measure {words:?} {why} and was killed: {killed:?}")
-    };
-    let past = format!("ran past {WITHIN:?}");
-    let (sender, streams) = mpsc::channel();
-    let read = |at: usize, stream: Option<Box<dyn Read + Send>>| {
-        let (sender, mut stream) = (sender.clone(), stream.expect("a pipe of the program"));
-        thread::spawn(move || {
-            let mut all = Vec::new();
-            let whole = stream.read_to_end(&mut all).map(|_| all);
-            let _ = sender.send((at, whole));
-        });
-    };
-    read(0, child.stdout.take().map(|out| Box::new(out) as _));
-    read(1, child.stderr.take().map(|err| Box::new(err) as _));
-    let mut written = [Vec::new(), Vec::new()];
-    for _ in 0..written.len() {
-        let left = end.saturating_duration_since(Instant::now());
-        match streams.recv_timeout(left) {
-            Ok((at, Ok(whole))) => written[at] = whole,
-            Ok((_, Err(error))) => stopped(
-                &mut child,
-                &format!("gave a stream that does not read: {error}"),
-            ),
-            Err(_) => stopped(&mut child, &past),
-        }
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < end => thread::sleep(Duration::from_millis(5)),
-            Ok(None) => stopped(&mut child, &past),
-            Err(error) => stopped(
-                &mut child,
-                &format!("has an end that does not read: {error}"),
-            ),
-        }
-    };
-    let [stdout, stderr] = written;
-    Output {
-        status,
-        stdout,
-        stderr,
-    }
+    let running = program.spawn();
+    let running = running
+        .unwrap_or_else(|error| panic!("kestrike-measure {words:?} does not start: {error}"));
+    let number = running.id();
+    let said = writeln!(
+        std::io::stderr().lock(),
+        "{built} {words:?} runs as process {number}; a stall of this case can leave it running"
+    );
+    said.unwrap_or_else(|error| panic!("kestrike-measure {words:?} as process {number}: {error}"));
+    let ended = running.wait_with_output();
+    ended.unwrap_or_else(|error| {
+        panic!("kestrike-measure {words:?}, started as process {number}, has no end that reads: {error}")
+    })
 }
 
 /// Started with no word, and with `--help`, the built program writes nothing on standard output, the whole
@@ -115,6 +119,11 @@ fn started(words: &[&str]) -> Output {
 /// that ends its list with another status, which `measure-host run` refuses, and one that does not end.
 #[test]
 fn the_built_program_with_no_word_lists_every_word_it_enters_on_standard_error_and_exits_2() {
+    const ID: &str =
+        "the_built_program_with_no_word_lists_every_word_it_enters_on_standard_error_and_exits_2";
+    if !alone(ID) {
+        return;
+    }
     let listed = format!("{LINE}\n");
     for words in [&[][..], &["--help"]] {
         let ended = started(words);
@@ -134,6 +143,10 @@ fn the_built_program_with_no_word_lists_every_word_it_enters_on_standard_error_a
 /// line of the other. It rejects a reader that asks for a variable of another spelling than [`READERS`] states.
 #[test]
 fn the_built_program_enters_each_reader_by_that_reader_s_own_word() {
+    const ID: &str = "the_built_program_enters_each_reader_by_that_reader_s_own_word";
+    if !alone(ID) {
+        return;
+    }
     for (word, variable) in READERS {
         let ended = started(&[word]);
         let said = String::from_utf8_lossy(&ended.stderr);

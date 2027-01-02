@@ -17,6 +17,8 @@ fn read(line: &str) -> Result<super::Call, String> {
 fn a_call_reads_and_a_faulty_one_is_refused_by_its_reason() {
     let call = read(CALL).expect("a call");
     assert_eq!((call.pairs, call.burst_s, call.drives.len()), (10, 20, 1));
+    let least = read(&CALL.replace("--pairs 10", "--pairs 2")).expect("two pairs, the least");
+    assert_eq!(least.pairs, 2);
     for (from, to, reason) in [
         ("--pairs 10", "--pairs 1", "--pairs takes 2"),
         ("--pairs 10", "--pairs 10 --burst-s 4", "--burst-s takes 5"),
