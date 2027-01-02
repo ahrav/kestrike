@@ -2,19 +2,28 @@
 //! scan also covers pages that earlier pushes of the branch changed. A push publishes every commit it sends:
 //! each other sent commit that changes a page is judged for the text that the tip no longer holds.
 
+use std::ffi::OsString;
 use std::io;
 use std::os::fd::AsFd;
 
 use crate::environ::Environ;
-use crate::git::GitError;
-use crate::hook::{Failure, Line, Plan, argument, short};
+use crate::git::{self, GitError};
+use crate::hook::{Failure, Plan, argument, short};
 use crate::text::Text;
 use crate::tools::no_python::{output, started};
 use crate::tools::scan_document_figures::{NAME, Range, scan};
 
 use super::{Exit, cancel, say};
 
+const MAIN: &str = "refs/remotes/origin/main";
+
 const PAGES: &str = ":(top)docs";
+
+/// A ref line of the push: its comparison base and its tip.
+struct Line<'a> {
+    base: Option<&'a Text>,
+    tip: &'a Text,
+}
 
 /// The commits of one scan. `at` is the commit that the scan judges in the place of `tip`.
 #[derive(PartialEq, Eq)]
@@ -74,13 +83,21 @@ fn changes_pages(environ: &Environ, base: &Text, tip: &Text) -> Result<bool, Fai
     Ok(!listed.is_empty())
 }
 
+/// `main_fork` returns the merge base of `refs/remotes/origin/main` and `tip`. It returns `None` in a clone that
+/// lists no ref of that full name and where the two share no history.
+fn main_fork(environ: &Environ, tip: &Text) -> Result<Option<Text>, Failure> {
+    let listed = read(environ, &["for-each-ref", "--format=%(refname)", MAIN])?;
+    if !listed.lines().any(|name| name == MAIN) {
+        return Ok(None);
+    }
+    let fork = git::merge_base(environ, OsString::from(MAIN), argument(tip))?;
+    Ok(fork.as_deref().map(Text::from))
+}
+
 /// `passing` returns the commits below the tip of `line` that the push sends and that change a page, also one
 /// that an earlier line sends: a line's fork decides which figures are free, and two lines can have two forks.
-fn passing(plan: &Plan, line: &Line) -> Result<Vec<Text>, Failure> {
-    let (tip, base) = (
-        line.tip.to_string(),
-        line.base.as_ref().map(Text::to_string),
-    );
+fn passing(plan: &Plan, line: &Line<'_>) -> Result<Vec<Text>, Failure> {
+    let (tip, base) = (line.tip.to_string(), line.base.map(Text::to_string));
     let mut args = vec!["rev-list", "--full-history", &tip];
     if let Some(base) = &base {
         args.extend(["--not", base]);
@@ -89,15 +106,15 @@ fn passing(plan: &Plan, line: &Line) -> Result<Vec<Text>, Failure> {
     Ok(read(plan.environ(), &args)?
         .split_whitespace()
         .map(Text::from)
-        .filter(|commit| *commit != line.tip && plan.sent().contains(commit))
+        .filter(|commit| commit != line.tip && plan.sent().contains(commit))
         .collect())
 }
 
-fn scans(plan: &Plan, line: &Line) -> Result<Vec<Scanned>, Failure> {
+fn scans(plan: &Plan, line: &Line<'_>) -> Result<Vec<Scanned>, Failure> {
     let environ = plan.environ();
     let probe = || cancel::check().map_err(Failure::Cancelled);
-    let changed = match &line.base {
-        Some(base) => changes_pages(environ, base, &line.tip)?,
+    let changed = match line.base {
+        Some(base) => changes_pages(environ, base, line.tip)?,
         None => true,
     };
     probe()?;
@@ -106,8 +123,8 @@ fn scans(plan: &Plan, line: &Line) -> Result<Vec<Scanned>, Failure> {
     if !changed && passing.is_empty() {
         return Ok(Vec::new());
     }
-    let base = match &line.base {
-        Some(base) => Some(plan.main_fork(&line.tip)?.unwrap_or_else(|| base.clone())),
+    let base = match line.base {
+        Some(base) => Some(main_fork(environ, line.tip)?.unwrap_or_else(|| base.clone())),
         None => None,
     };
     let scanned = |at| Scanned {
@@ -122,11 +139,18 @@ fn scans(plan: &Plan, line: &Line) -> Result<Vec<Scanned>, Failure> {
         .collect())
 }
 
-pub(super) fn failures(plan: &Plan) -> Result<Vec<String>, Exit> {
+/// `failures` scans the pages of every ref line of `plan`. `unbased` holds the tip of each line that has no
+/// comparison base; [`Plan::scans`] holds the pair of every other line.
+pub(super) fn failures(plan: &Plan, unbased: &[Text]) -> Result<Vec<String>, Exit> {
+    let based = plan.scans().iter().map(|(base, tip)| Line {
+        base: Some(base),
+        tip,
+    });
+    let unbased = unbased.iter().map(|tip| Line { base: None, tip });
     let mut failures = Vec::new();
     let mut judged: Vec<Scanned> = Vec::new();
-    for line in plan.lines() {
-        let planned = scans(plan, line);
+    for line in based.chain(unbased) {
+        let planned = scans(plan, &line);
         cancel::check()?;
         for scanned in planned.map_err(|failure| super::refused(&failure))? {
             if judged.contains(&scanned) {
