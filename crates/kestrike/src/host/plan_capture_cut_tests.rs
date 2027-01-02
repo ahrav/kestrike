@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
@@ -22,7 +23,7 @@ use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, UploadOutcome};
 use crate::sim::unwind::caught;
 use crate::storage::device::sim::{Attempt, Captured, Fault, HeldCommand, SimControl};
-use crate::storage::device::{CommandToken, Operation};
+use crate::storage::device::{CommandToken, DeviceRange, Operation};
 use crate::storage::page_coverage::decode_entries;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Key;
@@ -114,11 +115,11 @@ impl Ledger {
         self.begun = begun && self.upload.is_some();
         let puts = self.changes.iter().filter(|(_, version)| version.is_some());
         let lacking = PUBLISHED.get().0.checked_sub(puts.count() as u64);
-        let puts = self.flying.is_some_and(|(_, version)| version.is_some());
-        let counted = lacking == Some(0) || (lacking == Some(1) && puts);
+        let begun = self.begun && self.flying.is_some_and(|(_, version)| version.is_some());
+        let counted = lacking == Some(0) || (lacking == Some(1) && begun);
         assert!(
             counted,
-            "premise: the owner counts {lacking:?} PUTs beyond the client's"
+            "premise: the owner counts {lacking:?} PUTs beyond the client's, and a begun one is in flight: {begun}"
         );
         self.published = lacking == Some(1);
     }
@@ -254,6 +255,12 @@ impl Cut {
     }
 }
 
+/// Whether `device` holds a byte of `units`.
+fn meets(device: DeviceRange, units: &Range<u64>) -> bool {
+    let bytes = |unit: u64| unit * IO_UNIT as u64;
+    device.start() < bytes(units.end) && bytes(units.start) < device.end()
+}
+
 fn journal_open(round: &Round<'_, '_>) -> bool {
     round.storage.with_suffix(|log| log.is_open()) == Ok(true)
 }
@@ -347,6 +354,10 @@ impl Scene {
             return false;
         };
         let page = CoveragePage::decode(&item.value).expect("a stored page decodes");
+        assert!(
+            !page.saturated,
+            "premise: the page excludes by its entries alone"
+        );
         let entries = decode_entries(&page.entries).expect("its entries decode");
         let version = CacheVersion(self.standing[&REMOVED]);
         (entries.iter()).any(|(key, interval)| *key == removed && interval.contains(version))
@@ -374,7 +385,8 @@ impl Scene {
         };
         let mut ledger = self.ledger();
         let mut puts = (0..OBJECTS).filter(|n| n % 8 == LAST);
-        let (mut runs, mut rounds, mut left) = (Vec::<(u64, Vec<u8>)>::new(), 0, None);
+        let (mut runs, mut reads) = (Vec::<(u64, Vec<u8>)>::new(), 0);
+        let (mut rounds, mut left) = (0, None);
         let (mut asked, mut answered) = (None, None);
         let script = &mut |round: &mut Round<'_, '_>| {
             if left.is_some() {
@@ -395,11 +407,11 @@ impl Scene {
                 else {
                     continue;
                 };
-                let (start, len) = (device.start(), device.byte_len() as usize);
-                let unit = start / IO_UNIT as u64;
-                if !slots.contains(&unit) {
+                if !meets(device, &slots) {
                     continue;
                 }
+                let (start, len) = (device.start(), device.byte_len() as usize);
+                let unit = start / IO_UNIT as u64;
                 let writes = operation == Operation::Write;
                 if writes {
                     let n = runs.len();
@@ -415,11 +427,18 @@ impl Scene {
                     let bytes = control.submitted(token);
                     runs.push((start, bytes.expect("premise: it waits")));
                 }
+                // The bring-up reads the slots ahead of the pass's first write, and the pass alone behind it.
+                let reads_back = operation == Operation::Read && !runs.is_empty();
+                if reads_back {
+                    let owed = runs.get(reads).map(|(start, run)| (*start, run.len()));
+                    assert!(
+                        owed == Some((start, len)),
+                        "premise: read-back {reads} of the pass takes {len} bytes from byte {start} on, not {owed:?}"
+                    );
+                    reads += 1;
+                }
                 let here = match cut {
-                    Cut::ReadBack => {
-                        let whole = |run: &(u64, _)| (run.0, RUNS[nth] * IO_UNIT) == (start, len);
-                        operation == Operation::Read && runs.get(nth).is_some_and(whole)
-                    }
+                    Cut::ReadBack => reads_back && reads == nth + 1,
                     _ => writes && runs.len() == nth + 1,
                 };
                 if !here {
@@ -477,8 +496,8 @@ impl Scene {
     }
 
     /// Restarts over the volume of `left` and returns the version that each key is served at, and whether the bring-up read
-    /// the checkpoint slot that the record names and no other. A GET that ends neither missing with no byte nor with the
-    /// whole object of a version counts as version 0, which no PUT wrote.
+    /// the checkpoint slot that the record names and no byte of another. A GET that ends neither missing with no byte nor
+    /// with the whole object of a version counts as version 0, which no PUT wrote.
     fn served(&self, left: &Left) -> (Standing, bool) {
         let (cut, mut named) = (left.volume.shard().checkpoint, None);
         let layout = self.plan.layout();
@@ -498,10 +517,10 @@ impl Scene {
                         operation: Operation::Read,
                         device,
                         ..
-                    } => Some(device.start() / IO_UNIT as u64),
+                    } => Some(*device),
                     _ => None,
                 }));
-                read.retain(|unit| slots.contains(unit));
+                read.retain(|device| meets(*device, &slots));
             }
             if next == OBJECTS {
                 round.stop.store(true, Ordering::Relaxed);
@@ -523,7 +542,9 @@ impl Scene {
         let (exit, warm) = tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
         assert_eq!((exit, warm), (Exit::Stopped, true));
         assert_eq!(named, Some(cut), "the restart's record names the cut's");
-        let alone = !read.is_empty() && read.iter().all(|unit| slot.contains(unit));
+        let [from, to] = [slot.start, slot.end].map(|unit| unit * IO_UNIT as u64);
+        let inside = |read: &DeviceRange| from <= read.start() && read.end() <= to;
+        let alone = !read.is_empty() && read.iter().all(inside);
         (served, alone)
     }
 }
