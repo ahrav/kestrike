@@ -802,41 +802,55 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     tree.record_refuses(&third, &stood, &recorded, &changed);
 }
 
-/// Where an include root gives no prefix, `record` compares the digest of the raw bytes. That holds
-/// for an install whose metadata names its include root through a link, another path than its
-/// prefix and `/include`, and for a record whose include root does not end in `/include`. At each
-/// of the two layouts `record` takes the install where the record holds the digest of its raw
-/// bytes, although the record names another prefix, and leaves the install's lineage behind the
-/// record's three lines. It turns the install down where the record holds the digest of other
-/// headers, names both digests and leaves the record as it stood. For the linked install the other
-/// headers are its own with its prefix replaced by the record's.
+/// Where an include root gives no prefix, `record` compares the digest of the raw bytes and guesses
+/// no prefix. That holds for an install whose metadata names its include root through a link,
+/// another path than its prefix and `/include`, and for a record whose include root does not end in
+/// `/include`. At each of the two layouts `record` takes the install where the record holds the
+/// digest of its raw bytes, although the record names another prefix, and leaves the install's
+/// lineage behind the record's three lines. It turns the install down where the record holds the
+/// digest of other headers, gives each digest its role and leaves the record as it stood.
+///
+/// The other headers are the ones a guessed prefix gives. One header of both installs holds a
+/// quoted lead at the link, which is the prefix of neither. For the linked install the other
+/// headers are its own with its prefix replaced by the record's, which are the first install's,
+/// and its own with the link's lead replaced by the record's prefix, as a prefix guessed from the
+/// include root would have it. For the record whose include root ends otherwise, they are the
+/// first install's under the parent of that root, as a prefix guessed for the record would have
+/// them.
 #[test]
 fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
     let scratch = case_scratch();
     let tree = Tree::new(&scratch);
     let first = tree.install("first", 128);
     let odd = tree.install("odd", 128);
-    std::os::unix::fs::symlink(&odd, scratch.0.join("link"))
-        .expect("the link to the install is made");
-    let linked = scratch.0.join("link/include");
+    let link = scratch.0.join("link");
+    std::os::unix::fs::symlink(&odd, &link).expect("the link to the install is made");
+    let linked = link.join("include");
     metadata(&odd, &linked);
-    let (plain, raw) = (
-        digest(&scratch, &first.join("include"), None),
-        digest(&scratch, &linked, None),
-    );
-    assert_ne!(
-        raw, plain,
-        "premise: the install's prefix replaced by the record's gives another digest than its raw bytes"
-    );
+    let led = |lead: &Path| format!("#define STAND_IN_LINKED \"{}/lib\"\n", shown(lead));
+    for install in [&first, &odd] {
+        write(&install.join("include/rte_eal.h"), led(&link));
+    }
+    let elsewhere = scratch.0.join("elsewhere/headers");
+    let (by_link, under) = (scratch.0.join("by-link"), scratch.0.join("under"));
+    install_headers(&by_link, &odd, 128);
+    write(&by_link.join("rte_eal.h"), led(&first));
+    install_headers(&under, &scratch.0.join("elsewhere"), 128);
+    write(&under.join("rte_eal.h"), led(&link));
+    let plain = digest(&scratch, &first.join("include"), None);
+    let raw = digest(&scratch, &linked, None);
+    let by_link = digest(&scratch, &by_link, None);
+    let under = digest(&scratch, &under, None);
 
     let stood = tree.write_record(&first.join("include"), &raw);
     tree.record_takes(&odd, &stood);
-    let stood = tree.write_record(&first.join("include"), &plain);
-    tree.record_refuses(&odd, &stood, &plain, &raw);
+    for other in [&plain, &by_link] {
+        let stood = tree.write_record(&first.join("include"), other);
+        tree.record_refuses(&odd, &stood, other, &raw);
+    }
 
-    let elsewhere = scratch.0.join("elsewhere/headers");
     let stood = tree.write_record(&elsewhere, &plain);
     tree.record_takes(&first, &stood);
-    let stood = tree.write_record(&elsewhere, &raw);
-    tree.record_refuses(&first, &stood, &raw, &plain);
+    let stood = tree.write_record(&elsewhere, &under);
+    tree.record_refuses(&first, &stood, &under, &plain);
 }
