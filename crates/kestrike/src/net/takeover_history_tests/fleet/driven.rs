@@ -585,10 +585,10 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
     );
 }
 
-/// A reconciler's writes commit a new version of an untouched shard's volume record ahead of each view of its owner,
-/// while the shard serves a GET in each view period. Each view reads the volume record once and the shard record
-/// once: an owner that read the shard record again behind a moved volume record reads it twice a view and fails the
-/// reads rule.
+/// A reconciler's write commits a new version of an untouched shard's volume record ahead of each view period of its
+/// owner, and the shard takes a GET in each. Over the watch the owner reads the volume record once a period and the
+/// shard record as often: an owner that read the shard record again behind a moved volume record reads it twice as
+/// often and fails the reads rule. The counts are totals and attribute no read to a period.
 #[test]
 fn an_untouched_tenure_whose_volume_record_moves_under_load_reads_each_record_once_a_view() {
     const PERIODS: u64 = 4;

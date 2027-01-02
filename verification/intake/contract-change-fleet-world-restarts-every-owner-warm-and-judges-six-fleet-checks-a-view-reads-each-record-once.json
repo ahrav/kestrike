@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks-a-view-reads-each-record-once",
+  "kind": "contract-change",
+  "changed": "The invariant of fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks in verification/obligations.json, the relation of the reads in a serving tenure's record views. It asked for one shard-record read for each volume-record read and one more for each new version of the volume record. It asks for one for each now, and for no joint call (Store::read_all) that finds a new version of the volume record. The relation for the views of deposed tenures was stated as the same one. It is spelled out now and admits what it admitted: one shard-record read more for each new version that a joint call finds. The record's tests gain the driven run of an untouched shard whose volume record takes a new version each view period.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-world-restarts-every-owner-warm-and-judges-six-fleet-checks",
+    "reason": "A serving owner's view sends one read of each record in two calls in order, and the record's relation still admitted the second shard-record read of the view of one call."
+  }
+}

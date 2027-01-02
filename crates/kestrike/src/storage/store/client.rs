@@ -492,6 +492,11 @@ pub(crate) mod plant {
     pub(crate) fn restamp<R>(read: &mut super::Read<R>, sent_at: u64) {
         read.sent_at = Some(sent_at);
     }
+
+    /// The sample that the read carries.
+    pub(crate) fn stamp<R>(read: &super::Read<R>) -> Option<u64> {
+        read.sent_at
+    }
 }
 
 /// The acknowledged success of the client's own flip: the record of `shard` holds `generation` with `E = 0`.

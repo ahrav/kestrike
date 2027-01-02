@@ -2,11 +2,14 @@
 
 An owner looks at its records once in each view period. The view reads the
 volume record, and behind that answer the shard record, each once and in a
-request of its own (`Job::View` in `crates/kestrike/src/host/lane.rs`). The
-fleet's check of the untouched shards holds an owner to that count again
-(`Views::exact` in
+request of its own (`Job::View` in `crates/kestrike/src/host/lane.rs`). A
+volume answer that withdraws the store client, such as a version below one
+that the client has read, ends the view there with no shard read. A client
+that was withdrawn before sends neither read. The fleet's check of the
+untouched shards holds an owner to that count again (`Views::exact` in
 `crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs`): as many
-shard-record reads as volume-record reads, whatever version either returned.
+shard-record reads as volume-record reads, whatever version either returned,
+and no `read_all` call that finds a new version of the volume record.
 
 This takes the place of two entries of 2026-12-27 in `docs/DECISIONS.md`. The
 one that opens "A view of the shard sends its two reads in one store call"
@@ -18,11 +21,12 @@ unavailable" said what that second read returned when it failed.
 before it. None found a right run that the older rule fails. The second
 shard read repaired an order that the joint call itself had lost.
 
-**What has to hold together.** A view makes one read of each record and no
-read of another one. A check uses a shard read taken at or behind a point at
-which the volume record held the value that the check judges (READ-ORDER of
-`failover::poll`). An owner learns of the end of its attachment, of a new
-owner and of a raised epoch no later than with two calls in order.
+**What has to hold together.** A view makes at most one read of each record
+and no read of another one. A check uses a shard read taken at or behind a
+point at which the volume record held the value that the check judges
+(READ-ORDER of `failover::poll`). An owner learns of the end of its
+attachment, of a new owner and of a raised epoch no later than with two calls
+in order.
 
 **The forms that were held against it, by reading.**
 
@@ -40,12 +44,18 @@ owner and of a raised epoch no later than with two calls in order.
   behind the first answer, so a new owner that commits in between is seen in
   this view and not in the next one.
 
-**What it gives up.** A view holds the store's lane for two requests in the
-place of one. A suffix step that falls due behind a view waits for both, so
-under load more writes are refused than with the joint call. The first entry
-of 2026-12-27 gives the figures of its day. The reviewers held that a gain in
-served writes does not show the older count to be wrong.
+**What it gives up.** A view over records that stand still takes two round
+trips to the store where the joint call took one. A tenure's first view and
+the view behind a failed one took two before as well, and a view behind a
+moved volume record could. A suffix step that falls due behind a view waits
+for both, so a writer can wait longer, and under enough pressure a write can
+be refused that the joint call would have let through. The refused writes in
+the first entry of 2026-12-27 were counted on the code of that day and say
+nothing of today's. The reviewers held that a gain in served writes does not
+show the older count to be wrong.
 
 **What stays.** The count of a deposed tenure's reads (`DeposedViews`) is a
-question of its own and is not turned here. Its check admits a second shard
-read only beside a joint call of both records, and no owner makes that call.
+question of its own and is not turned here. Its check admits one shard read
+more for each `read_all` call in which the volume record has a version new to
+the tenure's host. It does not look at the call's other keys. No owner makes
+such a call.

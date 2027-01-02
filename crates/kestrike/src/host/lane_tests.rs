@@ -1,9 +1,12 @@
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
 use super::{DEPTH, Done, GONE, Job, Lane, Listing, Mode, Monitors, Plane};
 use crate::failover::attachments::{ControlPlane, Unlisted};
-use crate::failover::records::{NamedCheckpoint, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{NamedCheckpoint, Record, ShardRecord, VolumeId, VolumeRecord};
 use crate::failover::restart::tests::{volume_id, volume_record};
 use crate::failover::retire::Target;
 use crate::host::HostGate;
@@ -11,6 +14,8 @@ use crate::soak::store::Paced;
 use crate::storage::checkpoint::tests::SESSION;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
 use crate::storage::page_coverage::PageRequest;
+use crate::storage::seeded::SplitMix64;
+use crate::storage::store::plant::stamp;
 use crate::storage::store::sim::{Arm, Shared, SimStore};
 use crate::storage::store::{
     Client, Item, Key, Outcome, Read, Store, StoreError, Tallied, Unavailable, Watermark,
@@ -1941,4 +1946,350 @@ fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
     assert_eq!(threads.len() - ahead, 2, "two reads a view");
     let lanes = |thread: &Option<String>| thread.as_deref() == Some("store-lane");
     assert!(threads[ahead..].iter().all(lanes), "{threads:?}");
+}
+
+/// What another writer commits ahead of one answer of [`Moving`].
+#[derive(Clone, Copy, Debug)]
+enum Commits {
+    None,
+    Volume,
+    Shard,
+    ShardThenVolume,
+}
+
+/// What [`Moving`] answers one key with.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Current,
+    /// No value, as at an outage.
+    Unavailable,
+    /// The record's version before the current one.
+    Earlier,
+}
+
+/// The store's history and the calls it took, which a test holds beside the lane's [`Moving`].
+struct World {
+    /// The commits ahead of each of the next answers, and the answer; behind the last one the store stands still.
+    script: VecDeque<(Commits, Answer)>,
+    /// `shard_at[v]` is the shard record's version when the store committed version `v` of the volume record.
+    shard_at: Vec<u64>,
+    /// The keys of each call, one entry a call.
+    calls: Vec<Vec<Key>>,
+}
+
+/// A store whose two records take commits between its answers. It records each call with every key of it.
+struct Moving {
+    inner: Shared,
+    world: Rc<RefCell<World>>,
+}
+
+impl Moving {
+    fn commit(&self, commits: Commits) {
+        let rewrite = |key: Key, edit: &dyn Fn(Vec<u8>) -> Vec<u8>| {
+            let held = self.inner.0.borrow().current(&key).cloned().unwrap();
+            let write = Write::Exact {
+                expect: held.version,
+                value: edit(held.value),
+            };
+            match self.inner.0.borrow_mut().write(&key, &write) {
+                Outcome::Committed(version) => version.get(),
+                other => panic!("{other:?}"),
+            }
+        };
+        if matches!(commits, Commits::Shard | Commits::ShardThenVolume) {
+            rewrite(Key::Shard(shard()), &|held| held);
+        }
+        if matches!(commits, Commits::Volume | Commits::ShardThenVolume) {
+            // Each version holds bytes of its own, so a value of another version differs.
+            let version = rewrite(Key::Volume(volume_id()), &|held| {
+                let mut held = VolumeRecord::decode(&held).unwrap();
+                held.events[0].era += 1;
+                held.encode()
+            });
+            let store = self.inner.0.borrow();
+            let shard = store.current(&Key::Shard(shard())).unwrap().version.get();
+            let shard_at = &mut self.world.borrow_mut().shard_at;
+            assert_eq!(version as usize, shard_at.len());
+            shard_at.push(shard);
+        }
+    }
+
+    fn answer(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        let next = self.world.borrow_mut().script.pop_front();
+        let (commits, answer) = next.unwrap_or((Commits::None, Answer::Current));
+        self.commit(commits);
+        match answer {
+            Answer::Current => self.inner.read(key),
+            Answer::Unavailable => Err(Unavailable),
+            Answer::Earlier => {
+                let store = self.inner.0.borrow();
+                let [.., earlier, _] = store.versions(key) else {
+                    panic!("one version of {key:?}");
+                };
+                Ok(Some(earlier.clone()))
+            }
+        }
+    }
+}
+
+impl Store for Moving {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        self.world.borrow_mut().calls.push(vec![*key]);
+        self.answer(key)
+    }
+
+    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
+        self.world.borrow_mut().calls.push(keys.to_vec());
+        keys.iter().map(|key| self.answer(key)).collect()
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+}
+
+/// An isolated lane over a store that holds version 1 of the volume record and of the shard record.
+struct Isolated<'a> {
+    lane: Lane<'a, Moving, SharedLog, TestPlatform>,
+    inner: Shared,
+    world: Rc<RefCell<World>>,
+    sent_at: u64,
+}
+
+/// The two results of one view.
+type Viewed = (
+    Result<Read<VolumeRecord>, StoreError>,
+    Result<Read<ShardRecord>, StoreError>,
+);
+
+impl<'a> Isolated<'a> {
+    fn new(storage: &'a Storage<TestPlatform>) -> Self {
+        let inner = crate::storage::store_tests::seeded();
+        let volume = client(&inner)
+            .create(Key::Volume(volume_id()), volume_record())
+            .unwrap();
+        let held = inner.0.borrow().current(&Key::Shard(shard())).cloned();
+        assert_eq!(
+            (volume.version().get(), held.unwrap().version.get()),
+            (1, 1)
+        );
+        let world = Rc::new(RefCell::new(World {
+            script: VecDeque::new(),
+            shard_at: vec![0, 1],
+            calls: Vec::new(),
+        }));
+        let store = Moving {
+            inner: inner.clone(),
+            world: Rc::clone(&world),
+        };
+        Self {
+            lane: Lane::inline(Client::open(store, SharedLog::default()).unwrap(), storage),
+            inner,
+            world,
+            sent_at: 0,
+        }
+    }
+
+    /// Runs one view over `script` and returns its results with the calls it made.
+    fn view(&mut self, script: &[(Commits, Answer)]) -> (Viewed, Vec<Vec<Key>>) {
+        self.world.borrow_mut().script = script.iter().copied().collect();
+        self.sent_at += 1;
+        let job = Job::View {
+            volume: volume_id(),
+            shard: shard(),
+            sent_at: self.sent_at,
+        };
+        self.lane.submit(job).unwrap();
+        let Some(Done::View {
+            sent_at,
+            volume,
+            shard,
+        }) = self.lane.poll()
+        else {
+            panic!("the inline lane returns the view");
+        };
+        assert_eq!(sent_at, self.sent_at);
+        let calls = std::mem::take(&mut self.world.borrow_mut().calls);
+        ((volume, shard), calls)
+    }
+
+    /// The versions that one view over `script` returns, `None` for a record with no answer. The view makes one call
+    /// for the volume record and then one for the shard record. Each record it returns is the one the store
+    /// committed at that version, and the shard read bears the view's own sample.
+    fn versions(&mut self, script: &[(Commits, Answer)]) -> (Option<u64>, Option<u64>) {
+        let ((volume, shard_read), calls) = self.view(script);
+        let keys = [Key::Volume(volume_id()), Key::Shard(shard())];
+        assert_eq!(calls, keys.map(|key| vec![key]), "{script:?}");
+        let store = self.inner.0.borrow();
+        let committed = |key: &Key, version: u64| &store.versions(key)[version as usize - 1].value;
+        let volume = answered(volume).map(|read| {
+            let version = read.version().get();
+            assert_eq!(read.value().encode(), *committed(&keys[0], version));
+            version
+        });
+        let shard = answered(shard_read).map(|read| {
+            let version = read.version().get();
+            assert_eq!(read.value().encode(), *committed(&keys[1], version));
+            assert_eq!(stamp(&read), Some(self.sent_at));
+            version
+        });
+        (volume, shard)
+    }
+}
+
+/// The read a view returned, or `None` where the store gave no value.
+fn answered<R>(read: Result<Read<R>, StoreError>) -> Option<Read<R>> {
+    match read {
+        Ok(read) => Some(read),
+        Err(StoreError::Unavailable) => None,
+        Err(error) => panic!("{error:?}"),
+    }
+}
+
+/// A view makes two calls of one key each and returns what each answered: the first view, one over records that
+/// stand still, one behind a new version of the volume record, one that finds neither record, and the view behind
+/// it. Where one of the two has no answer, the other one's answer still comes back.
+#[test]
+fn a_view_makes_one_call_for_each_record_and_returns_what_each_answered() {
+    use Answer::{Current, Unavailable};
+    use Commits::{None as Quiet, Volume};
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut isolated = Isolated::new(&storage);
+    for (case, script, versions) in [
+        ("the first", [(Quiet, Current); 2], (Some(1), Some(1))),
+        ("a steady", [(Quiet, Current); 2], (Some(1), Some(1))),
+        (
+            "a moved",
+            [(Volume, Current), (Quiet, Current)],
+            (Some(2), Some(1)),
+        ),
+        ("a failed", [(Quiet, Unavailable); 2], (None, None)),
+        (
+            "one behind a failure",
+            [(Quiet, Current); 2],
+            (Some(2), Some(1)),
+        ),
+        (
+            "one with no volume record",
+            [(Volume, Unavailable), (Quiet, Current)],
+            (None, Some(1)),
+        ),
+        (
+            "one with no shard record",
+            [(Volume, Current), (Quiet, Unavailable)],
+            (Some(4), None),
+        ),
+        ("the last", [(Quiet, Current); 2], (Some(4), Some(1))),
+    ] {
+        assert_eq!(isolated.versions(&script), versions, "{case} view");
+    }
+}
+
+/// READ-ORDER, by versions worked by hand: commits of the two records ahead of a view's first call and between its two
+/// calls. A view ahead of it has read version 1 of both.
+#[test]
+fn a_view_returns_the_versions_that_stood_at_its_two_calls() {
+    use Commits::{None as Quiet, Shard, ShardThenVolume, Volume};
+    for (commits, versions) in [
+        ([Quiet, Quiet], (1, 1)),
+        ([Quiet, Volume], (1, 1)),
+        ([Quiet, Shard], (1, 2)),
+        ([Quiet, ShardThenVolume], (1, 2)),
+        ([Volume, Quiet], (2, 1)),
+        ([Shard, Quiet], (1, 2)),
+        ([ShardThenVolume, Quiet], (2, 2)),
+        ([ShardThenVolume, ShardThenVolume], (2, 3)),
+    ] {
+        let storage: Storage<TestPlatform> = storage(1);
+        let mut isolated = Isolated::new(&storage);
+        assert_eq!(isolated.versions(&[]), (Some(1), Some(1)));
+        let script = commits.map(|commits| (commits, Answer::Current));
+        let (volume, shard) = versions;
+        assert_eq!(
+            isolated.versions(&script),
+            (Some(volume), Some(shard)),
+            "{commits:?}"
+        );
+    }
+}
+
+/// READ-ORDER under drawn commits and drawn outages: no view returns a shard record older than the one that stood
+/// when its volume record was committed.
+#[test]
+fn no_view_returns_a_shard_version_below_the_one_at_its_volume_version_s_commit() {
+    for seed in [1, 2, 3] {
+        let storage: Storage<TestPlatform> = storage(1);
+        let mut isolated = Isolated::new(&storage);
+        let mut draws = SplitMix64::new(seed);
+        let (mut judged, mut between) = (0_u64, 0_u64);
+        for _ in 0..20_000 {
+            let script = [(); 2].map(|()| {
+                let commits = match draws.below(10) {
+                    0 => Commits::Volume,
+                    1 => Commits::Shard,
+                    2 => Commits::ShardThenVolume,
+                    _ => Commits::None,
+                };
+                let answer = match draws.below(20) {
+                    0 => Answer::Unavailable,
+                    _ => Answer::Current,
+                };
+                (commits, answer)
+            });
+            let (Some(volume), Some(shard)) = isolated.versions(&script) else {
+                continue;
+            };
+            let at_commit = isolated.world.borrow().shard_at[volume as usize];
+            assert!(
+                shard >= at_commit,
+                "seed {seed}: {volume} and {shard}, {at_commit} at its commit"
+            );
+            judged += 1;
+            between += u64::from(matches!(script[1].0, Commits::ShardThenVolume));
+        }
+        // Of 20,000 views 361 in 400 get both answers, and one in ten of those has both commits between its calls.
+        assert!(judged > 17_000, "seed {seed}: {judged} views judged");
+        assert!(
+            between > 1_500,
+            "seed {seed}: {between} views with both commits between their calls"
+        );
+    }
+}
+
+/// WATERMARK: a volume record below the version that the client has read withdraws the client at that answer, so the
+/// view sends no read of the shard record, and the next view sends none of either.
+#[test]
+fn a_view_whose_volume_answer_regresses_sends_no_shard_read() {
+    let storage: Storage<TestPlatform> = storage(1);
+    let mut isolated = Isolated::new(&storage);
+    let moved = [
+        (Commits::Volume, Answer::Current),
+        (Commits::None, Answer::Current),
+    ];
+    assert_eq!(isolated.versions(&moved), (Some(2), Some(1)));
+    let ((volume, shard_read), calls) = isolated.view(&[(Commits::None, Answer::Earlier)]);
+    assert!(
+        matches!(volume, Err(StoreError::Regression(_))),
+        "{volume:?}"
+    );
+    assert!(
+        matches!(shard_read, Err(StoreError::Withdrawn)),
+        "{shard_read:?}"
+    );
+    assert_eq!(calls, [[Key::Volume(volume_id())]]);
+    let ((volume, shard_read), calls) = isolated.view(&[]);
+    assert!(matches!(volume, Err(StoreError::Withdrawn)), "{volume:?}");
+    assert!(
+        matches!(shard_read, Err(StoreError::Withdrawn)),
+        "{shard_read:?}"
+    );
+    assert_eq!(calls, Vec::<Vec<Key>>::new());
 }

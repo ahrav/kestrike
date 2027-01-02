@@ -2675,6 +2675,7 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
             other: 0,
             writes: 0,
             drops: 0,
+            moved: 0,
             rounds: 9,
             faulted: 0,
             splits: 0,
@@ -2804,6 +2805,25 @@ fn each_oracle_fails_each_rule_by_name_and_reads_a_missing_event_unrun() {
         once_more,
         Verdict::Fail(reads, at),
         "one shard-record read past its volume read"
+    );
+    let behind_a_version = read_with(oracles::Views {
+        shard: 4,
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        behind_a_version.rule(),
+        Some(reads),
+        "one shard-record read more behind one new version of the volume record"
+    );
+    let kept_pair = read_with(oracles::Views {
+        moved: 1,
+        ..watch.views
+    });
+    assert_eq!(
+        kept_pair.rule(),
+        Some(reads),
+        "a view that kept its pair's shard read behind a new version of the volume record"
     );
     let fewer = read_with(oracles::Views {
         shard: 2,

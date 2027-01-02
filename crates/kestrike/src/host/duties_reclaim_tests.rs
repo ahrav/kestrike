@@ -993,27 +993,26 @@ impl Store for AtShardRead {
 }
 
 #[derive(Clone)]
-struct BetweenReads {
+struct AheadOfARead {
     inner: Shared,
     /// The reads of the volume record and of the shard record so far, two a view.
     reads: Rc<Cell<usize>>,
-    /// `between` runs behind the first answer of view number `at`, counted from one.
+    /// `step` runs ahead of read number `at`, counted from one: view `v` sends the reads `2 * v - 1` and `2 * v`.
     at: usize,
-    between: Hook,
+    step: Hook,
 }
 
-impl Store for BetweenReads {
+impl Store for AheadOfARead {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
-        let answer = self.inner.read(key);
         if matches!(key, Key::Volume(_) | Key::Shard(_)) {
             self.reads.set(self.reads.get() + 1);
-            if self.reads.get() + 1 == 2 * self.at
-                && let Some(between) = self.between.borrow_mut().take()
+            if self.reads.get() == self.at
+                && let Some(step) = self.step.borrow_mut().take()
             {
-                between();
+                step();
             }
         }
-        answer
+        self.inner.read(key)
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -1029,9 +1028,17 @@ impl Store for BetweenReads {
     }
 }
 
-/// Whether the duties drop C's ended pair, and the number of the view behind which they do, where the reconciler
-/// designates C behind the first answer of the view `designated`.
-fn dropped_beside_a_designation_in_a_view(designated: Option<usize>) -> (bool, Option<usize>) {
+/// What another writer commits inside the view of the given number, counted from one.
+#[derive(Clone, Copy, Debug)]
+enum Raced {
+    /// The volume record's own bytes at a new version, ahead of the view's first read.
+    Rewrite(usize),
+    /// The designation of C, between the view's two reads.
+    Designation(usize),
+}
+
+/// Whether the duties drop C's ended pair, and the number of the view behind which they do, beside `raced`.
+fn dropped_beside_a_commit_in_a_view(raced: Option<Raced>) -> (bool, Option<usize>) {
     staged_keyed(|mut stage| {
         end_c(&stage.store);
         stage
@@ -1039,18 +1046,25 @@ fn dropped_beside_a_designation_in_a_view(designated: Option<usize>) -> (bool, O
             .borrow_mut()
             .entries
             .retain(|entry| entry.pair != keyed_c());
-        let store = BetweenReads {
+        let (view, at) = match raced {
+            None => (None, 0),
+            Some(Raced::Rewrite(view)) => (Some(view), 2 * view - 1),
+            Some(Raced::Designation(view)) => (Some(view), 2 * view),
+        };
+        let designated = matches!(raced, Some(Raced::Designation(_)));
+        let store = AheadOfARead {
             inner: stage.store.clone(),
             reads: Rc::default(),
-            at: designated.unwrap_or(0),
-            between: Rc::default(),
+            at,
+            step: Rc::default(),
         };
         let reads = Rc::clone(&store.reads);
         let (shared, watched) = (stage.store.clone(), stage.store.clone());
-        *store.between.borrow_mut() = Some(Box::new(move || {
-            designate(&shared, Some(c_host()));
+        *store.step.borrow_mut() = Some(Box::new(move || match designated {
+            true => designate(&shared, Some(c_host())),
+            false => rewrite_volume(&shared, |_| {}),
         }));
-        let raced = Rc::clone(&store.between);
+        let left = Rc::clone(&store.step);
         let mut duties = duties_on(&stage, Client::open(store, MemLog::default()).unwrap());
         let mut dropped_at = None::<usize>;
         let (served, _) = stage.serve_until(
@@ -1061,33 +1075,34 @@ fn dropped_beside_a_designation_in_a_view(designated: Option<usize>) -> (bool, O
                 if dropped_at.is_none() && dropped(&watched) {
                     dropped_at = Some(views);
                 }
-                let settled = designated
-                    .or(dropped_at)
-                    .is_some_and(|from| views >= from + 8);
+                let settled = view.or(dropped_at).is_some_and(|from| views >= from + 8);
                 exit.or(settled.then_some(Exit::Stopped))
             },
         );
-        assert_eq!(served.exit, Exit::Stopped, "{designated:?}");
-        assert_eq!(
-            raced.borrow().is_none(),
-            designated.is_some(),
-            "{designated:?}"
-        );
-        let standby = designated.map(|_| c_host());
+        assert_eq!(served.exit, Exit::Stopped, "{raced:?}");
+        assert_eq!(left.borrow().is_none(), raced.is_some(), "{raced:?}");
+        let standby = designated.then(c_host);
         assert_eq!(shard_now(&stage.store).standby, standby);
         (dropped(&stage.store), dropped_at)
     })
 }
 
 /// NAMED-PAIR-KEPT over READ-ORDER: a designation that lands behind a view's volume read is in the shard record the
-/// view reads next, so that view keeps the pair. A view that read the shard record first would drop it.
+/// view reads next, so that view keeps the pair. A view that read the shard record first would drop it. Where the
+/// volume record alone takes a new version ahead of that view and nobody is designated, the view drops the pair: a
+/// moved record puts no drop off.
 #[test]
 fn a_designation_behind_a_view_s_first_answer_keeps_the_ended_pair_of_the_host_it_names() {
-    let (dropped, at) = dropped_beside_a_designation_in_a_view(None);
+    let (dropped, at) = dropped_beside_a_commit_in_a_view(None);
     let at = at.expect("the duties drop the ended pair");
     assert!(dropped && at >= 1, "the drop behind view {at}");
+    assert_eq!(
+        dropped_beside_a_commit_in_a_view(Some(Raced::Rewrite(at))),
+        (true, Some(at)),
+        "with no designation, the view that reads the new version drops the ended pair"
+    );
     assert!(
-        !dropped_beside_a_designation_in_a_view(Some(at)).0,
+        !dropped_beside_a_commit_in_a_view(Some(Raced::Designation(at))).0,
         "the duties dropped the pair of the host that the shard record names standby"
     );
 }

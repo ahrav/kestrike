@@ -1677,8 +1677,8 @@ fn an_aimed_stale_read_keeps_an_unavailable_reply_and_the_aim() {
     }
 }
 
-/// `DeposedViews::exact` admits a second shard read of a view only beside such a count, and the serving duties make
-/// no call of both records.
+/// `Views::exact` refuses such a count and `DeposedViews::exact` admits one shard read more for each. The serving duties
+/// make no such call.
 #[test]
 fn the_duties_counting_store_counts_one_move_for_each_call_of_both_records_that_finds_a_new_volume_version()
  {

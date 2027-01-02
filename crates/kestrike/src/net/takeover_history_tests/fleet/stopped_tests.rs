@@ -828,7 +828,7 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
             panic!("one watch of shard {shard}: {watches:?}");
         };
         let views = watch.views;
-        assert_eq!(views.shard, views.volume, "{views:?}");
+        assert_eq!((views.shard, views.moved), (views.volume, 0), "{views:?}");
         let summed = oracles::Watched {
             views: oracles::Views {
                 volume: views.volume + once.volume,
@@ -847,12 +847,17 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
 enum More {
     Nothing,
     ServingShardRead,
+    ServingJoint,
     ServingDrop,
     DeposedView,
+    DeposedJoint,
     DeposedOtherRecord,
     DeposedDrop,
 }
 
+/// The watch of one shard over three views of its serving tenure and one of a deposed tenure, and `more`. With a
+/// `Joint`, that tenure's last view is one call of both records behind a version that another writer committed. Ahead
+/// of the watch's sample each tenure made one such call, so a count that leaves the sample out shows in every watch.
 fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
     use crate::failover::records::EventKind;
     use crate::storage::store::sim::MemLog;
@@ -912,6 +917,16 @@ fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
     let written = Store::write(&mut fleet.store.clone(), &key, &write);
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
     view(&mut serving);
+    let joint = |fleet: &Fleet<'_>, host| {
+        let write = replaced(fleet, &|_| {});
+        let written = Store::write(&mut fleet.store.clone(), &key, &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        *fleet.tallied.borrow_mut().entry(key).or_default() += 1;
+        let read = Store::read_all(&mut store_of(fleet, host), &[key, Key::Shard(shard)]);
+        assert!(read.iter().all(Result::is_ok), "{read:?}");
+    };
+    joint(&fleet, hosts.0);
+    joint(&fleet, hosts.1);
     fleet.round = fleet.host_start + 50;
     let live: Live<'_> = (0..fleet.cells.len()).map(|_| None).collect();
     let mut sampled = fleet.sample(&live, at);
@@ -921,16 +936,26 @@ fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
         before: vec![sampled],
         due: Vec::new(),
     };
-    for _ in 0..3 {
-        view(&mut serving);
-    }
-    view(&mut deposed);
     let read = |fleet: &Fleet<'_>, host, key: Key| {
         let read = Store::read(&mut store_of(fleet, host), &key);
         assert!(read.is_ok(), "{key:?}: {read:?}");
     };
+    for _ in 0..2 {
+        view(&mut serving);
+    }
     match more {
-        More::Nothing => {}
+        More::ServingJoint => joint(&fleet, hosts.0),
+        _ => view(&mut serving),
+    }
+    match more {
+        More::DeposedJoint => {
+            joint(&fleet, hosts.1);
+            read(&fleet, hosts.1, Key::Shard(shard));
+        }
+        _ => view(&mut deposed),
+    }
+    match more {
+        More::Nothing | More::ServingJoint | More::DeposedJoint => {}
         More::ServingShardRead => read(&fleet, hosts.0, Key::Shard(shard)),
         More::ServingDrop => {
             Store::write(&mut store_of(&fleet, hosts.0), &key, &drop);
@@ -951,7 +976,9 @@ fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
 }
 
 /// The serving tenure's three views and the deposed tenure's one view pass. An extra shard read by the serving
-/// tenure triggers `VIEW_READS`; a drop of an ended pair by the serving tenure passes. A second view, a read of
+/// tenure triggers `VIEW_READS`, and so does one call of both records behind a new version of the volume record with
+/// its shard record kept; a drop of an ended pair by the serving tenure passes. Such a call of the deposed tenure
+/// with one more shard read counts for that tenure alone and passes. A second view, a read of
 /// another record or a drop of an ended pair by the deposed tenure triggers `DEPOSED_VIEWS`.
 #[test]
 fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_that_sent_it() {
@@ -973,8 +1000,8 @@ fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_th
     };
     let watch = watched_beside_a_deposed_view(More::Nothing);
     let views = watch.views;
-    let serving = (views.volume, views.shard, views.other);
-    assert_eq!((serving, views.rounds), ((3, 3, 0), 9), "{views:?}");
+    let serving = (views.volume, views.shard, views.other, views.moved);
+    assert_eq!((serving, views.rounds), ((3, 3, 0, 0), 9), "{views:?}");
     assert_eq!(views.deposed, once);
     assert_eq!(judged(watch), Verdict::Pass);
 
@@ -986,6 +1013,23 @@ fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_th
     let watch = watched_beside_a_deposed_view(More::ServingShardRead);
     assert_eq!((watch.views.shard, watch.views.deposed), (4, once));
     assert_eq!(judged(watch).rule(), Some(oracles::VIEW_READS));
+
+    let watch = watched_beside_a_deposed_view(More::ServingJoint);
+    let views = watch.views;
+    let serving = (views.volume, views.shard, views.other, views.moved);
+    assert_eq!((serving, views.deposed), ((3, 3, 0, 1), once));
+    assert_eq!(judged(watch).rule(), Some(oracles::VIEW_READS));
+
+    let watch = watched_beside_a_deposed_view(More::DeposedJoint);
+    let views = watch.views;
+    let serving = (views.volume, views.shard, views.other, views.moved);
+    let again = oracles::DeposedViews {
+        shard: 2,
+        moved: 1,
+        ..once
+    };
+    assert_eq!((serving, views.deposed), ((3, 3, 0, 0), again));
+    assert_eq!(judged(watch), Verdict::Pass);
 
     let apart = "an untouched shard's deposed tenures made requests other than one record view each at most: one volume-record and one shard-record read, and one shard-record read more behind a version of the volume record new to the tenure";
     let watch = watched_beside_a_deposed_view(More::DeposedView);

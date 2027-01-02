@@ -7384,6 +7384,7 @@
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_loop_entered_after_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_acknowledgement_turn_that_names_an_exit_still_records_a_published_capture",
             "net::takeover_history_tests::fleet::driven::an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_reads_rule",
+            "net::takeover_history_tests::fleet::driven::an_untouched_tenure_whose_volume_record_moves_under_load_reads_each_record_once_a_view",
             "net::takeover_history_tests::fleet::driven::control_a_published_cut_that_holds_an_entry_the_history_removed_fails_retention",
             "net::takeover_history_tests::fleet::driven::control_a_restart_from_a_checkpoint_of_no_entry_fails_retention_where_an_entry_was_live",
             "net::takeover_history_tests::fleet::driven::control_a_takeover_from_a_published_cut_the_history_does_not_record_fails_retention",

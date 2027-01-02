@@ -666,7 +666,9 @@ impl Waits {
 /// entry of it, and nothing else changed. A drop counts whether it commits or loses its version to a later write.
 /// `faulted` counts the rounds of the interval in which a store outage or latency reaching the duties' actor, or in
 /// a run with hosts a store outage of the duties' holder host, or that window's first recovery window, was in
-/// force, and `splits` the windows that reached them: such a window holds the views back.
+/// force, and `splits` the windows that reached them: such a window holds the views back. `moved` counts the joint
+/// calls (`Store::read_all`) whose volume-record read returned a version above every version the tenure's host read
+/// or committed through its duties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct Views {
     pub(crate) volume: u64,
@@ -674,6 +676,7 @@ pub(crate) struct Views {
     pub(crate) other: u64,
     pub(crate) writes: u64,
     pub(crate) drops: u64,
+    pub(crate) moved: u64,
     pub(crate) rounds: u64,
     pub(crate) faulted: u64,
     pub(crate) splits: u64,
@@ -681,9 +684,8 @@ pub(crate) struct Views {
 }
 
 /// What the serving duties of a shard's deposed tenures did on its records over the interval of its [`Views`].
-/// `tenures` counts the deposed tenures whose duties ran when the interval began. `moved` counts the volume-record
-/// reads that returned a version above every version the tenure's host read or committed through its duties. The
-/// other fields count as those of [`Views`] do.
+/// `tenures` counts the deposed tenures whose duties ran when the interval began. The other fields count as those of
+/// [`Views`] do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct DeposedViews {
     pub(crate) tenures: u64,
@@ -725,10 +727,15 @@ impl Views {
     }
 
     /// Whether the duties made the interval's record views and no read beside them: one read of the volume record and
-    /// one of the shard record a view, whatever version either returned.
+    /// one of the shard record a view, whatever version either returned, and no joint call that found a new version of
+    /// the volume record. Such a call can take its shard record first. The totals of the interval are judged, and no
+    /// read is attributed to a view.
     pub(crate) fn exact(&self) -> bool {
         let views = self.due()..=self.bound();
-        self.other == 0 && views.contains(&self.volume) && self.shard == self.volume
+        self.other == 0
+            && self.moved == 0
+            && views.contains(&self.volume)
+            && self.shard == self.volume
     }
 }
 

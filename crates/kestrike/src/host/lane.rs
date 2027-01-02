@@ -68,7 +68,8 @@ pub const DEPTH: usize = 4;
 #[derive(Debug)]
 pub enum Job {
     /// Reads the volume record `volume` through the client's volume memo ([`Client::read_volume`]), then the shard
-    /// record of `shard`, each once and in a request of its own (READ-ORDER). `sent_at` is a serving-clock sample
+    /// record of `shard`, each once and in a request of its own (READ-ORDER). A volume answer that withdraws the client
+    /// ends the View with no shard read, and a withdrawn client sends neither. `sent_at` is a serving-clock sample
     /// the submitter takes before the submit, which [`Done::View`] returns unchanged. A View can wait in the queue and
     /// behind the job running at its submit, so the shard read is sent at or after `sent_at` and before the
     /// completion's adoption: `sent_at` is a lower bound on the send time, and the adoption time an upper bound.

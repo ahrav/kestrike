@@ -907,9 +907,10 @@ fn a_withdrawal_with_nobody_holding_keeps_viewing_each_period() {
 
 /// Each view sends one read of the volume record and then one of the shard record: the first view, a view that finds
 /// the volume record at a new version, one whose two reads fail, and one whose shard read fails behind a good read
-/// of a moved volume record. No failed read and no new version ends the tenure.
+/// of a moved volume record. No unavailable read and no new version ends the tenure.
 #[test]
-fn each_view_reads_the_volume_record_once_and_then_the_shard_record_once_whatever_either_answers() {
+fn each_view_reads_the_volume_record_once_and_then_the_shard_record_once_behind_moves_and_outages()
+{
     use super::tests::rewrite;
     staged(|mut stage| {
         let (mut duties, store) = view_duties(&stage, None);
