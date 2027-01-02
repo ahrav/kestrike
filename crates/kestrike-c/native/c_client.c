@@ -124,7 +124,9 @@
  * at the cache version LATER, through the loop of the step `put`.
  * `purge-replace` first invalidates the key's version VERSION and puts only
  * behind an acknowledged invalidate. For any other object the step submits
- * nothing and its reply's code is `check:object`. Its code is `check:purge`
+ * nothing and its reply's code is `check:object`, and so it is for a `put`
+ * of an object that a step replaced: the start sends no first bytes behind
+ * the later ones. A replacing step's code is `check:purge`
  * for a purge that was not acknowledged, `check:replace` for a put that did
  * not end published, and `check:owner` for a put that another owner
  * published than the start's last `put`: neither step feeds the facts an
@@ -1528,6 +1530,14 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		reply->over = 1;
 	} else if (step == REPLACE || step == PURGE_REPLACE) {
 		replace(handle, step, object, deadline_us, reply);
+	} else if (step == PUT_ONE && placed(object) >= 0 && replaced[placed(object)].word != 0) {
+		/*
+		 * A key that a step replaced takes its first bytes no second time:
+		 * the owner publishes a put whatever version the key's object
+		 * carries, and a get behind it would read a right owner's answer
+		 * as an earlier publication.
+		 */
+		add(reply, "failed code=check:object");
 	} else if (step == PUT_ONE) {
 		/*
 		 * The step's own instant, ahead of its first submit: where its put

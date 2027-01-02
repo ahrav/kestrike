@@ -220,7 +220,7 @@ fn the_check_fails_the_first_bytes_of_a_replaced_key_by_its_word_its_arm_and_the
 
 /// `check requests` over statuses of a replaced key that a service does not state, or states of another run than the one its arm names, each with the code of the first fact that does not hold.
 ///
-/// The fact `replaced` is the status's own count, held to the names of its own get fact: a count of another reading, one that counts a key more, and a status that states none give `check:replaced`. A reading of a replaced key passes only by the one fact this file forms for it: the later digest with no name or under the name `earlier`, the first digest under the name `later`, a name behind the reading of a key that was not replaced, and a replaced key read at the second place of its object too give `check:get`. The puts' fact holds passing writes alone: a replace that ended otherwise than published, one that met an owner change, one whose purge was not acknowledged, one of an object that no put ahead of it published and a second one of one key give `check:put`. And under an event arm a key whose replace stands behind the last put, the one behind the change, may neither miss nor return its first bytes under the word that the earlier owner was killed: the owner behind the change published it. The case rejects a check that reads the counts from the status alone, one that reads a name and no digest, and one that asks the place of the first put alone.
+/// The fact `replaced` is the status's own count, held to the names of its own get fact: a count of another reading, one that counts a key more, and a status that states none give `check:replaced`. A reading of a replaced key passes only by the one fact this file forms for it: the later digest with no name or under the name `earlier`, the first digest under the name `later`, a name behind the reading of a key that was not replaced, and a replaced key read at the second place of its object too give `check:get`. The puts' fact holds passing writes alone: a replace that ended otherwise than published, one that met an owner change, one whose purge was not acknowledged, one of an object that no put ahead of it published, a second one of one key and a put of a key behind its replace give `check:put`. And under an event arm a key whose replace stands behind the last put, the one behind the change, may neither miss nor return its first bytes under the word that the earlier owner was killed: the owner behind the change published it. The case rejects a check that reads the counts from the status alone, one that reads a name and no digest, and one that asks the place of the first put alone.
 #[cfg_attr(
     miri,
     ignore = "derives the fill set's megabytes byte by byte, which the interpreter runs for minutes"
@@ -295,7 +295,9 @@ fn the_check_turns_away_a_status_whose_count_name_or_write_of_a_replaced_key_doe
     let unput = format!("{plain},102.{PUTS}:replace:Published");
     let again = format!("{ahead},100.{PUTS}:purge-replace:Acknowledged:Published");
     let early = format!("100.{PUTS}:replace:Published,{plain}");
-    for puts in [unput, again, early] {
+    // A put of the first bytes behind the replace of their key is no write a start makes.
+    let reput = format!("{ahead},100.{PUTS}:Published");
+    for puts in [unput, again, early, reput] {
         assert_eq!(
             control(&puts, &whole, Some(one)),
             Some("check:put"),
@@ -417,11 +419,11 @@ fn a_replaced_key_reads_its_later_bytes_by_name_and_its_first_bytes_fail_the_get
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// The two words name an object that a `put` of this start published and that it has not replaced: for an object that was never put, and for one that was replaced already, each word's reply is `failed` with the code `check:object` and no pair, no request is sent, and the service keeps nothing of the step.
+/// The two words name an object that a `put` of this start published and that it has not replaced: for an object that was never put, and for one that was replaced already, each word's reply is `failed` with the code `check:object` and no pair, no request is sent, and the service keeps nothing of the step. The word `put` is turned away the same way for an object that a word replaced: the start sends no first bytes behind the later ones, which the owner would publish over them whatever their versions.
 ///
 /// That no put was sent is read at the word's own seam: a word that puts reads the rows ahead of its submit ([`READ`]), and the case fails on such a read. That no purge was sent is read at the owner: an acknowledged invalidate of version 1 fences that version for good, so behind the refused `purge-replace` a put of this file at version 1 under the same key still ends `Published`. The puts' fact then holds the one put and the one replace that passed.
 ///
-/// The case rejects a word that replaces whatever it is asked, one that replaces a key a second time, and one that purges ahead of its look at the object.
+/// The case rejects a word that replaces whatever it is asked, one that replaces a key a second time, one that purges ahead of its look at the object, and a `put` that sends a replaced key's first bytes again.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -432,8 +434,8 @@ fn a_word_sends_no_request_for_an_object_that_was_never_put_or_was_replaced_alre
     let runtime = roomy(&gate);
     let (handle, mut service) = (runtime.handle(), Service::default());
     went(&mut service, &handle, &at("put", 0));
-    let refused = |service: &mut Service, place: u8| {
-        for word in ["replace", "purge-replace"] {
+    let refused = |service: &mut Service, place: u8, words: &[&'static str]| {
+        for word in words.iter().copied() {
             let submits = move || panic!("{word} reads its rows for a put of place {place}");
             READ.set(Some(Box::new(submits)));
             let reply = step(service, &handle, &at(word, place));
@@ -443,9 +445,9 @@ fn a_word_sends_no_request_for_an_object_that_was_never_put_or_was_replaced_alre
         // No invalidate of version 1 reached the owner: it publishes that version under the key.
         planted(&handle, 100 + place, 1, &first(100 + place));
     };
-    refused(&mut service, 1);
+    refused(&mut service, 1, &["replace", "purge-replace"]);
     went(&mut service, &handle, &at("replace", 0));
-    refused(&mut service, 0);
+    refused(&mut service, 0, &["put", "replace", "purge-replace"]);
     let told = step(&mut service, &handle, "status");
     assert_eq!(
         pairs(&told)["put"],

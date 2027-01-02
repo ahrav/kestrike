@@ -546,7 +546,10 @@
 //!   `put`. `purge-replace` first invalidates version 1 of the key and
 //!   puts only behind `Acknowledged`. Each names an object that the start
 //!   published by `put` and has not replaced, and sends no request for
-//!   any other: its code is then `check:object`. The code is `check:purge`
+//!   any other: its code is then `check:object`. A `put` of an object
+//!   that a word replaced is turned away the same way, so the start sends
+//!   no first bytes behind the later ones, which an owner would publish
+//!   over them whatever their versions. The code is `check:purge`
 //!   for a purge that ended otherwise, `check:replace` for a put that did
 //!   not end `Published`, and `check:owner` for a put that another owner
 //!   published than the start's last `put`: neither word feeds the pair

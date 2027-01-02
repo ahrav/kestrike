@@ -1837,7 +1837,9 @@ mod program {
     /// published, and for one that was replaced already, `replace` and
     /// `purge-replace` each read `failed` with the code `check:object` and
     /// no pair: under the stand-in's act `none` a lend, a get or an
-    /// invalidate ends the process, and the service answers on. A
+    /// invalidate ends the process, and the service answers on. A `put` of
+    /// an object that a step replaced reads the same, under the same act:
+    /// the start sends no first bytes behind the later ones. A
     /// `purge-replace` whose invalidate ends failed, expired or with no
     /// ticket reads `failed` with `check:purge`, names the purge's ending
     /// and `-` for the put, and states one time and no attempt: under the
@@ -1848,7 +1850,8 @@ mod program {
     /// submitted nothing.
     ///
     /// The case rejects a step that replaces whatever it is asked or a key
-    /// a second time, one that purges ahead of its look at the object, one
+    /// a second time, a `put` that sends a replaced key's first bytes
+    /// again, one that purges ahead of its look at the object, one
     /// that puts behind a purge that was not acknowledged, and one that
     /// takes a key for replaced behind a step that failed.
     #[test]
@@ -1883,6 +1886,8 @@ mod program {
             refused("replace", 0),
             act("none"),
             refused("purge-replace", 0),
+            act("none"),
+            refused("put", 0),
             act("puts:published"),
             said(&at("put", 1), "ok put=101.9:Published us=1000 attempts=1"),
             act("purges:failed unlent"),
