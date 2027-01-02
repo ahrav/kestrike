@@ -6,15 +6,17 @@ use std::ffi::OsString;
 
 use super::super::cell::binding::{Binder, Host};
 use super::super::cell::commands::{opened_by, own_euid, submitted};
-use super::super::cell::exercise::{record_name, start_record, tenure_record};
+use super::super::cell::exercise::{Exercise, record_name, start_record, tenure_record};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::measure::Stopped;
+use super::super::cell::ops::Op;
 use super::super::cell::owner::Opened;
 use super::super::cell::sim::{CYCLE, RUN};
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::commands::{
-    Cased, Worded, admitted, arms, earlier, owner_under, recorded, start_under, worded,
+    Cased, Worded, admitted, arms, carried, earlier, one_exercise, owner_under, reached, recorded,
+    start_under, worded,
 };
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
@@ -515,7 +517,9 @@ fn a_word_neither_reader_takes_ends_the_start_and_the_owner_with_2_at_their_firs
 /// keeps the kind's own refusal. Each row beside the pair differs from it in one setting and is told no such
 /// line: the word with no timeout, the timeout with no word, the pair under the control arm, where the word
 /// names no state, the point with no timeout, the timeout beside a crash's instant, and a form with no timeout.
-/// In the host's PID namespace the first three of those rows reach their launch.
+/// In the host's PID namespace the first three of those rows reach their launch. The first of them names a
+/// segment state, so each start's workload is one whose every class gives a record longer than the shape's
+/// buffer ([`reaching`]).
 #[test]
 fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahead_of_its_bind() {
     // The child writes the cell's lines to its own descriptors, so its standard error holds what was told.
@@ -546,6 +550,7 @@ fn a_timeout_beside_a_word_that_arms_the_writes_record_ends_the_start_with_2_ahe
                 let (arm, word, point) = words;
                 let mut cycle = Cycle::new();
                 cycle.manifested();
+                reaching(&mut cycle);
                 worded_as(&mut cycle, arm, word);
                 if let Some(point) = point {
                     let name = "KESTRIKE_CELL_POINT".to_owned();
@@ -1047,7 +1052,8 @@ fn the_owner_holds_a_standing_writes_record_to_an_earlier_start_that_left_both_i
 /// owner that reads those words arms the cycle's first tenure, begins the record and runs under
 /// `hold::tenured`: over the simulated disk the tenure opens and stops clean, its record states each write with
 /// its completion, and the composition returns no latch. Over a record that lost its name ahead of its first
-/// line, the same composition returns the latch beside a refused open.
+/// line, the same composition returns the latch beside a refused open. The start names a segment state, so
+/// its workload is one whose every class gives a record longer than the shape's buffer ([`reaching`]).
 #[test]
 fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_latch() {
     let source = include_str!("commands.rs");
@@ -1074,6 +1080,7 @@ fn the_start_s_own_command_runs_through_to_a_recorded_tenure_that_returns_its_la
     }
     let mut cycle = Cycle::new();
     cycle.manifested();
+    reaching(&mut cycle);
     worded_as(&mut cycle, Some("event"), Some("segment-write"));
     let host = Host::system();
     let handed = match host.in_initial_pid_namespace().ok() {
@@ -1246,7 +1253,8 @@ fn started(cycle: &Cycle, host: &Host) -> (i32, Handed) {
 /// the control arm or with no instant. It exits 2 ahead of its launch for a word that neither reader of the
 /// instant's variable takes, under either arm, for `root-slot-landed`, and beside a writes record of another
 /// cycle. The unit unsets each name that a reader of the start reads: the crash reader's five, the endings
-/// record's, the capture ceiling's, the takeover's, the arm's and the clock's.
+/// record's, the capture ceiling's, the takeover's, the arm's and the clock's. A row names a segment state, so
+/// the cycle's workload is one whose every class gives a record longer than the shape's buffer ([`reaching`]).
 #[test]
 fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_otherwise() {
     let host = Host::system();
@@ -1256,6 +1264,7 @@ fn a_gated_start_hands_its_owner_both_words_under_the_event_arm_and_neither_othe
     }
     let mut cycle = Cycle::new();
     cycle.manifested();
+    reaching(&mut cycle);
     let mut names = Given::names();
     names.push(Reader::name(instants::ENDINGS));
     names.push(Reader::name(super::ceiling::CEILING));
@@ -1604,4 +1613,340 @@ fn a_point_arms_the_cycle_s_first_tenure_behind_a_publication_and_stands_beside_
 
 fn own_cycle() -> (&'static str, u64) {
     ("made-run-1", 4)
+}
+
+/// `worked` gives `cycle` a workload of one class, of `body` body bytes and 48 metadata bytes.
+fn worked(cycle: &mut Cycle, body: u64) {
+    let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let large = format!("\"large_object_bytes\": {body}");
+    let sized = fixture
+        .replace("[4096, 200000]", &format!("[{body}]"))
+        .replace("[64, 256]", "[48]")
+        .replace("[1, 3]", "[1]")
+        .replace("\"large_object_bytes\": 200000", &large);
+    assert_eq!(sized.matches(&body.to_string()).count(), 2, "{sized}");
+    let path = cycle.vars[&Reader::name("WORKLOAD")].clone();
+    std::fs::write(path, &sized).unwrap();
+    let digest = sha256_of(sized.as_bytes());
+    cycle.vars.insert(Reader::name("WORKLOAD_SHA256"), digest);
+}
+
+/// `reaching` gives `cycle` a workload over which a start under a segment state reaches its launch: one
+/// class, whose record is longer than the shape's buffer, and four keys, whose acts the tenure's slot
+/// pool holds. On every host it holds that workload to the two rules of a start that read it ahead of
+/// the launch: the sizing carries it, and under a segment state, which asks the most of a workload, the
+/// state is reached.
+fn reaching(cycle: &mut Cycle) {
+    worked(cycle, 20_000);
+    cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+    let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+    let digest = cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone();
+    let sized = carried(&exercise, &digest, &Given::default(), None);
+    assert!(sized.is_ok(), "premise: the sizing carries it: {sized:?}");
+    let segment = words(Some("event"), Some("segment-write"));
+    let held = reached(&segment, &exercise, &digest, &Given::default());
+    assert_eq!(held, Ok(()), "premise: a segment state is reached over it");
+}
+
+/// `segment-*` names the write that was held. The hold of a segment state takes the tenure's first
+/// payload write, whichever fill issues it, which is a later segment of a fill's record only where that
+/// record is longer than one buffer of the shape, 16,384 bytes: a record that fits one buffer is one
+/// write command, which holds the header as well. The record of a class of 48 metadata bytes and `body`
+/// body bytes is 168 bytes longer than its body here: the 48, the header's 108 fixed bytes and three
+/// table entries of 4 bytes, for a payload of two windows of 8,192 bytes. So a body of 16,216 bytes gives
+/// a record of exactly one buffer. Under a segment state, and under a header state, which needs a fill of
+/// more than one write command, the start's rule refuses a workload whose record is one byte short of the
+/// buffer and one that fills it exactly, and takes one that is one byte longer. Under a suffix state,
+/// under a state of the open, under the control arm and with no state it takes each of them.
+///
+/// Under a segment state every class of the workload gives a record longer than the buffer. The cases'
+/// own workload holds one class that fits a buffer and one that does not: a header state is reached over
+/// it, and a segment state is refused whichever class the pattern's first fill is of, a first fill of
+/// the longer class among them.
+///
+/// The rule decides on what the start's owner gets, from bytes of the digest of the start's first read:
+/// a workload that changed behind that read is refused and not read as it then stands. The gated start
+/// holds its workload to the rule ahead of its launch.
+#[test]
+fn a_gated_start_refuses_a_state_of_a_fill_that_its_workload_cannot_reach() {
+    const EDGE: u64 = 16_384 - 168;
+    let refused = "one write command";
+    let held = |cycle: &Cycle| {
+        let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+        let digest = cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone();
+        reached(&cycle.var(), &exercise, &digest, &Given::default())
+    };
+    for (arm, state, bound) in [
+        (Some("event"), Some("segment-write"), true),
+        (None, Some("segment-landed"), true),
+        (Some("event"), Some("header-write"), true),
+        (Some("event"), Some("header-landed"), true),
+        (Some("event"), Some("suffix-write"), false),
+        (Some("event"), Some("activation-write"), false),
+        (Some("control"), Some("segment-write"), false),
+        (None, None, false),
+    ] {
+        for body in [EDGE - 1, EDGE, EDGE + 1] {
+            let row = format!("{arm:?}, {state:?}, a body of {body} bytes");
+            let mut cycle = Cycle::new();
+            worded_as(&mut cycle, arm, state);
+            worked(&mut cycle, body);
+            // The tenure's slot pool holds the acts of four keys of this one class.
+            cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+            let reached = held(&cycle);
+            match !bound || body > EDGE {
+                true => assert_eq!(reached, Ok(()), "{row}"),
+                false => {
+                    let why = reached.expect_err(&row);
+                    assert!(why.contains(refused), "{row}: {why}");
+                }
+            }
+        }
+    }
+    let mut cycle = Cycle::new();
+    worded_as(&mut cycle, None, Some("header-landed"));
+    assert_eq!(held(&cycle), Ok(()), "a longer class, under a header state");
+    let mut firsts = std::collections::BTreeSet::new();
+    for seed in 0..32_u64 {
+        cycle.vars.insert(Reader::name("SEED"), seed.to_string());
+        let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+        let (pattern, _) = exercise.loaded().unwrap();
+        let fills = (pattern.acts().into_iter()).filter(|act| act.op == Op::Fill);
+        let first = fills.map(|act| pattern.class(act.key)).next();
+        let longer = first.map(|class| pattern.classes()[class].body == 200_000);
+        firsts.insert(longer);
+        for state in ["segment-write", "segment-landed"] {
+            worded_as(&mut cycle, None, Some(state));
+            let why = held(&cycle).expect_err("a class that fits one buffer");
+            let told = why.contains(refused) && why.contains("every class of the workload");
+            assert!(
+                told,
+                "seed {seed}, {state}, a longer first fill {longer:?}: {why}"
+            );
+        }
+    }
+    assert_eq!(
+        firsts.into_iter().collect::<Vec<_>>(),
+        [Some(false), Some(true)],
+        "premise: a first fill of each class among the seeds"
+    );
+    let mut cycle = Cycle::new();
+    worded_as(&mut cycle, None, Some("header-write"));
+    worked(&mut cycle, EDGE + 1);
+    cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+    assert_eq!(
+        held(&cycle),
+        Ok(()),
+        "premise: a class of more than one buffer"
+    );
+    let first = cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone();
+    worked(&mut cycle, EDGE + 2);
+    cycle.vars.insert(Reader::name("WORKLOAD_SHA256"), first);
+    let changed = held(&cycle).expect_err("a workload of another digest than the first read's");
+    assert!(
+        changed.contains("the workload changed behind its first read"),
+        "{changed}"
+    );
+    let source = include_str!("commands.rs");
+    let start = &source[source.find("\npub(crate) fn start_kinded<").unwrap()..];
+    let start = &start[..start.find("\n}\n").unwrap()];
+    let rule = start.find("reached(var, exercise, workload_sha256, &crash)");
+    let launch = start.find("launch(exercise, held, manifest, units, binder, workload_sha256)");
+    assert!(rule.is_some() && rule < launch, "{start}");
+    let rule = &source[source.find("\npub(super) fn reached(").unwrap()..];
+    let rule = &rule[..rule.find("\n}\n").unwrap()];
+    for read in ["admitted_workload(", "snapshot(", ".shaped("] {
+        assert!(
+            !rule.contains(read),
+            "the rule reads no workload of its own: {read}"
+        );
+    }
+    // `formed` states again the steps of `carried` up to the tenure's shape, which `carried` hands to no
+    // caller: the two texts are equal but for their spacing and the cut's counts, which the rule does
+    // not read.
+    let steps = |opens: &str, ends: &str| {
+        let body = &source[source.find(opens).unwrap()..];
+        let body = &body[body.find("    exercise.supported_under(").unwrap()..];
+        let body = &body[..body.find(ends).unwrap()];
+        body.chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+    };
+    let carried = steps(
+        "\npub(crate) fn carried(",
+        "    let width = Workload::parse(",
+    );
+    let formed = steps("\nfn formed(", "    Ok((acts, shape))");
+    for step in [
+        "admitted_workload(exercise)?",
+        "exercise.shaped(&workload,cpus)?",
+    ] {
+        assert_eq!(
+            carried.matches(step).count(),
+            1,
+            "premise: {step}: {carried}"
+        );
+    }
+    let formed = formed.replace("let(shape,_)=", "let(shape,cut)=");
+    assert_eq!(
+        formed, carried,
+        "the steps `formed` states again and `carried`'s"
+    );
+}
+
+/// ONE-EXERCISE at the start. A start whose word names a state of the write path arms the exercise of a
+/// held write and takes no other: beside a form of a takeover it ends with 2 ahead of its units and of its
+/// launch, with one line that names the takeover's variable, the form, the state and the instant's
+/// variable; beside a point it ends with 2 ahead of its launch, by what the words arm. The twins are told
+/// no such line: a form with no state, and a state with no form. The wrong form this turns away is a start
+/// that launches an owner under both, whose cycle neither check judges.
+#[test]
+fn a_start_at_a_state_of_the_write_path_takes_no_form_of_a_takeover_and_no_point() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_start_at_a_state_of_the_write_path_takes_no_form_of_a_takeover_and_no_point",
+        std::time::Duration::from_secs(120),
+        || {
+            let host = Host::system();
+            let started = |state: Option<&str>, point: Option<&str>, form: Option<&str>| {
+                let mut cycle = Cycle::new();
+                cycle.manifested();
+                worded_as(&mut cycle, Some("event"), state);
+                for (name, word) in [
+                    ("KESTRIKE_CELL_POINT", point),
+                    ("KESTRIKE_CELL_TAKEOVER", form),
+                ] {
+                    if let Some(word) = word {
+                        cycle.vars.insert(name.to_owned(), word.to_owned());
+                    }
+                }
+                let (made, launched) = (Cell::new(0), Cell::new(0));
+                let var = cycle.var();
+                let start = || {
+                    start_under(
+                        &var,
+                        (own_euid(), (0, &host)),
+                        |_| {
+                            made.set(made.get() + 1);
+                            lingering()
+                        },
+                        |_, _, _, _, _, _| {
+                            launched.set(launched.get() + 1);
+                            7
+                        },
+                    )
+                };
+                let (exit, told) = heard(start);
+                (exit, (made.get(), launched.get()), told)
+            };
+            let one = "a start takes no form of a takeover";
+            let namespaced = host.in_initial_pid_namespace().ok() == Some(true);
+            let states = Instant::ALL.into_iter();
+            for state in states.filter(|state| *state != Instant::RootSlotLanded) {
+                let name = state.name();
+                for form in ["self", "foreign", "refused"] {
+                    let row = format!("{name} beside the form {form}");
+                    let (exit, counts, told) = started(Some(name), None, Some(form));
+                    assert_eq!((exit, counts), (Some(2), (0, 0)), "{row}: {told}");
+                    let line = format!(
+                        "KESTRIKE_CELL_TAKEOVER: {one} ({form}) beside the state {name} of \
+                         KESTRIKE_CELL_INSTANT: "
+                    );
+                    assert!(told.contains(&line), "{row}: {told}");
+                }
+                let row = format!("{name} beside a point");
+                let (exit, (_, launched), told) = started(Some(name), Some("segment-write"), None);
+                assert_eq!((exit, launched), (Some(2), 0), "{row}: {told}");
+                // What the words arm is read behind the cell's admission of the command's host.
+                if namespaced {
+                    let beside = "KESTRIKE_CELL_POINT: it admits no word beside a state of";
+                    assert!(told.contains(beside), "{row}: {told}");
+                }
+            }
+            for (state, form) in [(None, Some("self")), (Some("segment-write"), None)] {
+                let (_, _, told) = started(state, None, form);
+                assert!(!told.contains(one), "{state:?}, {form:?}: {told}");
+            }
+        },
+    );
+}
+
+/// The start's rule on a state of a fill decides on bytes of the digest of the start's first read and on
+/// no other. It opens the workload once more, and a workload whose bytes changed behind that first read
+/// is turned down there, ahead of the decision: the changed file holds a class that fits one buffer, so
+/// the rule, read over those bytes, would refuse it for its record's length, and it is refused as a
+/// changed workload. Through a start the same change, made behind the start's first read, ends the
+/// start with 2 and that sentence, ahead of its units' listing and of its launch. The wrong form this
+/// turns away is a rule that sizes the hold's write from a second read that nothing binds to the first.
+#[test]
+fn a_workload_that_changed_behind_the_start_s_first_read_is_turned_down_ahead_of_the_rule() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::a_workload_that_changed_behind_the_start_s_first_read_is_turned_down_ahead_of_the_rule",
+        std::time::Duration::from_secs(120),
+        || {
+            let changed = "KESTRIKE_CELL_WORKLOAD: the workload changed behind its first read";
+            let keyed = |cycle: &mut Cycle, body: u64| {
+                worked(cycle, body);
+                cycle.vars.insert(Reader::name("KEYS"), "4".to_owned());
+                cycle.vars[&Reader::name("WORKLOAD_SHA256")].clone()
+            };
+            let mut cycle = Cycle::new();
+            worded_as(&mut cycle, Some("event"), Some("header-write"));
+            let first = keyed(&mut cycle, 20_000);
+            let exercise = Exercise::read(&cycle.var()).expect("the cycle's exercise");
+            let held = |cycle: &Cycle| reached(&cycle.var(), &exercise, &first, &Given::default());
+            assert_eq!(
+                held(&cycle),
+                Ok(()),
+                "premise: the workload of the first read"
+            );
+            let later = keyed(&mut cycle, 4_096);
+            assert_ne!(later, first, "premise: other bytes behind the first read");
+            assert_eq!(
+                held(&cycle),
+                Err(changed.to_owned()),
+                "the changed workload"
+            );
+            let own = reached(&cycle.var(), &exercise, &later, &Given::default());
+            let short = own.expect_err("premise: the changed bytes, read as they stand");
+            assert!(short.contains("one write command"), "{short}");
+            // Through a start: the cell's start reads the workload first, ahead of its units.
+            let host = Host::system();
+            if host.in_initial_pid_namespace().ok() != Some(true) {
+                eprintln!("skipped: the start's row needs the host's PID namespace");
+                return;
+            }
+            let mut cycle = Cycle::new();
+            cycle.manifested();
+            worded_as(&mut cycle, Some("event"), Some("header-write"));
+            keyed(&mut cycle, 20_000);
+            let path = cycle.vars[&Reader::name("WORKLOAD")].clone();
+            let (made, launched) = (Cell::new(0), Cell::new(0));
+            let var = cycle.var();
+            let start = || {
+                start_under(
+                    &var,
+                    (own_euid(), (0, &host)),
+                    |_| {
+                        // The bytes change behind the start's first read of them.
+                        let stood = std::fs::read_to_string(&path).unwrap();
+                        std::fs::write(&path, stood.replace("20000", "20001")).unwrap();
+                        made.set(made.get() + 1);
+                        lingering()
+                    },
+                    |_, _, _, _, _, _| {
+                        launched.set(launched.get() + 1);
+                        7
+                    },
+                )
+            };
+            let (exit, told) = heard(start);
+            assert_eq!((exit, launched.get()), (Some(2), 0), "{told}");
+            assert_eq!(
+                made.get(),
+                1,
+                "premise: the change came behind the first read"
+            );
+            assert!(told.contains(changed), "{told}");
+        },
+    );
 }
