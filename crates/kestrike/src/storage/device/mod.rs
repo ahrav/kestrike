@@ -190,6 +190,7 @@ pub use config::{
     BufferConfig, BufferConfigError, IO_UNIT, PoolKind, PoolSpec, SECTOR, ValidatedBufferConfig,
 };
 pub(crate) use custody::{source_frees, source_writable};
+pub(crate) use disk::FOLLOWING;
 pub use disk::{
     CommandToken, Completion, CompletionSink, Disk, DmaRange, LossLatch, LossWord, QuiesceStatus,
     RefusalReason, SubmitRefusal,
