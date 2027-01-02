@@ -1343,9 +1343,9 @@ struct Checker {
     /// INVALIDATE of its key completed with a version that INVALIDATE
     /// named. The leaked-unit plant acts when `leak_unit` reserves its
     /// unit, and the uncounted plant acts when owner 0's transport reports
-    /// its armed swallow spent. The failed-behind plant acts once a
-    /// driver's step read an engine's `Incomplete` as `Failed`, by the
-    /// drivers' own count from the plant's arming. An ordering plant acts
+    /// its armed swallow spent. The failed-behind plant acts where a get is
+    /// collected whose engine's outcome reads `Failed` though the driver's
+    /// mark says a step of that get took a fragment. An ordering plant acts
     /// when it changes a
     /// read. A partition records the same binding observed later in its
     /// own [`Cell::late`], and [`Cluster::planted`] reads both. A run that
@@ -2771,12 +2771,16 @@ impl<'s, 'm> Part<'s, 'm> {
         {
             checker.leaked = Some(self.cell);
         }
-        // The armed plant acted once an engine's `Incomplete` read
-        // `Failed` where a driver's step took it, which the plant itself
-        // counts from its arming.
+        // The armed plant acted at this get where the outcome its engine
+        // gave it reads `Failed` while the driver's mark says a step of it
+        // took a fragment: an engine hands a get it fails no byte, so the
+        // pair is the plant's trace on this very get. The plant's own
+        // count is of the thread, and says nothing of which get it
+        // changed.
         checker.acted |= plant == Plant::FailedBehind
             && checker.planted
-            && crate::net::driver_tests::failed_behind_count() > 0;
+            && handed
+            && matches!(engine, Some(Fetched::Failed(_)));
         let ended = ended(&terminal, engine);
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))

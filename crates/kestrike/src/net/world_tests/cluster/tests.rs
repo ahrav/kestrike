@@ -5060,6 +5060,101 @@ fn an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check(
     );
 }
 
+/// The failed-behind plant's mark travels with the get that the plant
+/// changed: it stands where a get is collected whose engine's outcome
+/// reads `Failed` though a step of that get took a fragment. The wrong
+/// form is a mark read from the plant's count of the thread, which stands
+/// at whatever get is collected next. Owner 0 holds an object of three
+/// fragments, and client 1's get of it is cancelled behind its first
+/// fragment, so its driver ends it with no outcome of an engine. The
+/// plant stands on the thread and has changed one terminal of an engine,
+/// which is none of this get's. The get is collected under the armed
+/// plant: it counts as refused with no failure, and the plant's mark does
+/// not stand. The swarm run of the case above holds the other half: the
+/// mark stands in the run whose own get the plant changed.
+#[test]
+fn the_failed_behind_plants_mark_stands_at_no_get_but_the_one_it_changed() {
+    use crate::net::driver_tests::{fail_behind, failed_behind, failed_behind_count};
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
+    let one_by_one = crate::net::link::LinkLimits {
+        tx_slots: 1,
+        ..crate::net::link::UNBOUNDED
+    };
+    let mut judged = false;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, one_by_one),
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[0].active(0) && cells[0].active(1),
+            );
+            let put = cells[0].put(0, 0, content(0, 0, 0, len), false, now);
+            assert_eq!(put, super::APPLIED);
+            checker.invoked(0, 0, len);
+            let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+            cells[0].apply(&collection, now, &mut checker, Plant::None);
+            let get = cells[0].get(1, 0, (0, 0), false, now);
+            assert_eq!(get, super::APPLIED);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| crate::net::driver::handed_any() || cells[0].pending(1) == 0,
+            );
+            assert!(
+                crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
+                "the premise: a step took a fragment, and the get stands undecided"
+            );
+            assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+            // The plant stands, armed, and has changed the terminal of
+            // another get than the one the partition holds.
+            let _failing = fail_behind();
+            let other = failed_behind(crate::net::fetch::Terminal {
+                attempt: crate::net::requests::RequestId::from_wire(0),
+                intended_us: now,
+                decided_us: now,
+                decided_by: crate::net::fetch::Decider::Wait,
+                outcome: Fetched::Incomplete(Status::OwnerUnavailable),
+            });
+            assert_eq!(
+                (other.outcome, failed_behind_count()),
+                (Fetched::Failed(Status::OwnerUnavailable), 1),
+                "the premise: the plant changed one terminal of an engine on this thread"
+            );
+            checker.planted = true;
+            driven_to(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                (u64::MAX, Plant::FailedBehind),
+                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+            );
+            assert_eq!(
+                (
+                    cells[0].pending(1),
+                    checker.first.get(),
+                    checker.reached.refused
+                ),
+                (0, None, 1),
+                "the premise: the cancelled get was collected and counts as refused"
+            );
+            assert!(
+                !checker.acted,
+                "the plant's mark stands at a get whose engine's outcome the plant did not change"
+            );
+            judged = true;
+        },
+    );
+    assert!(judged);
+}
+
 /// A hook counting the invalidates a driver accepted, and the probes the
 /// world started behind the first of them.
 #[derive(Default)]
