@@ -1045,7 +1045,10 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             self.report.reads_failed += u64::from(!arrived);
             let fault = match (&terminal, noted.failed.crc) {
                 (Terminal::Read { done, .. }, Some(crc)) => {
-                    (self.crc.checksum(done.bytes()) == crc).then_some(ReadFault::Check)
+                    // The second read asks for the whole command, and the first sum covers the bytes the failed command took from the device.
+                    let front = device_len(&record.command, record.expected.len_units) as usize;
+                    let repeated = self.crc.checksum(&done.bytes()[..front]) == crc;
+                    repeated.then_some(ReadFault::Check)
                 }
                 (Terminal::Failed { status, .. }, None) if own => {
                     Some(match status.unrecovered_read() {
@@ -1769,7 +1772,7 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
 }
 
 /// The bytes `command` takes from the device, in an extent of `units` units. A command that copied its record's kept last bytes leaves the last unit out.
-pub(super) fn device_len(command: &Command, units: u32) -> u32 {
+fn device_len(command: &Command, units: u32) -> u32 {
     match command.tail {
         Tail::Kept => units.saturating_sub(1) * IO_UNIT as u32,
         Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,
