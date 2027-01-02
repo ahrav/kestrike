@@ -195,10 +195,8 @@
 //!   held request again. A snapshot that holds no read of the port ends the wait for the port
 //!   at once, whatever `port_wait_us` is, with each of the port's six counts missing: no read
 //!   was made yet, or the port's counts are withdrawn for the runtime's life. A closing bound
-//!   whose first snapshot counts a turn of the polling thread above the opening bound's
-//!   count, where the runtime states no longest turn, waits for that turn's length: inside
-//!   the same `port_wait_us` it starts a further snapshot while each snapshot it has taken
-//!   counts the same turns and the runtime states no longest turn in it.
+//!   whose snapshot counts a turn of the polling thread that has not returned from its call
+//!   takes further snapshots, within the same `port_wait_us`, until one counts it returned.
 //!
 //! Invariants owned by this module:
 //!

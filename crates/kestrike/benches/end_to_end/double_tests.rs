@@ -94,19 +94,26 @@ pub(super) struct Table {
     /// The count of the reads of the polling thread's clock.
     pub(super) cpu_reads: u64,
     /// The made turns of the polling thread, in the order of their count: each turn's length
-    /// in microseconds, and `None` for a turn that is counted and has not published its
-    /// length. A double with made turns states the longest turn as the hosted handle does: of
-    /// the span that the last opening snapshot began, where a turn is counted in it and the
-    /// last counted turn has published its length.
+    /// in microseconds, and `None` for a turn that is counted and has not returned from its
+    /// call. A double with `None` here states no longest turn, as a seam that gives none; one
+    /// with made turns states the longest turn as the hosted handle does: of the span that
+    /// the last opening snapshot began, where a turn is counted in it and the last counted
+    /// turn has returned.
     pub(super) made: Option<Vec<Option<u64>>>,
     /// The count of made turns at the last opening snapshot, and `None` while none was taken.
     pub(super) opened: Option<usize>,
-    /// The length of one turn that each snapshot adds to the made turns, with its length
-    /// published, ahead of its own read, by the snapshot's place among the snapshots.
+    /// The count of made turns at which a closing snapshot ended the span that the last
+    /// opening snapshot began, and `None` while that span stands open or none was opened.
+    pub(super) ended: Option<usize>,
+    /// The length of one turn that each snapshot counts and returns ahead of its own read, by
+    /// the snapshot's place among the snapshots.
     pub(super) turn_us: Option<fn(u64) -> u64>,
-    /// The place of one snapshot among the snapshots, and the length that the last made turn
-    /// publishes ahead of that snapshot's read.
+    /// The place of one snapshot among the snapshots, and the length with which the last made
+    /// turn returns ahead of that snapshot's read.
     pub(super) returns: Option<(u64, u64)>,
+    /// The place of one snapshot among the snapshots, and the length of one turn that is
+    /// counted and returns ahead of that snapshot's read, behind what `returns` makes there.
+    pub(super) follows: Option<(u64, u64)>,
     /// The place of one snapshot among the snapshots, and the reading the clock is set to as
     /// that snapshot is taken.
     pub(super) set: Option<(u64, u64)>,
@@ -130,13 +137,18 @@ fn numbered(key: [u8; 32]) -> u64 {
 
 impl Table {
     /// The count of the snapshots taken so far.
-    fn snapshots(&self) -> u64 {
+    pub(super) fn snapshots(&self) -> u64 {
         let snapshots = self.calls.iter().filter(|call| **call == Call::Snapshot);
         snapshots.count() as u64
     }
 
     /// One read of the counters, which opens a span of the made turns at its own count where
-    /// `opens`. Either read is one snapshot of the seam's log.
+    /// `opens`. Either read is one snapshot of the seam's log. A read that opens no span is a
+    /// closing one, and states the made turns as the hosted handle's closing call does: the
+    /// first such read of an open span ends it at its own count, each such read of an ended
+    /// span states that count, and the longest turn is of the span's turns up to it. An
+    /// opening read states every made turn, and the longest turn of an ended span while no
+    /// turn is made above its end.
     fn read(&mut self, opens: bool) -> Snapshot {
         let call = self.snapshots();
         self.calls.push(Call::Snapshot);
@@ -161,18 +173,29 @@ impl Table {
         {
             *last = Some(us);
         }
-        let span = self.opened.map_or(&[][..], |from| &made[from..]);
-        // The longest turn is stated where the span's last counted turn has published its length.
+        if let Some((_, us)) = self.follows.filter(|(at, _)| *at == call) {
+            made.push(Some(us));
+        }
+        if !opens && self.opened.is_some() {
+            self.ended.get_or_insert(made.len());
+        }
+        // The span's turns end at the count of the closing read that ended it, and at the
+        // last made turn while it stands open. A closing read states that count, and an
+        // opening read states each made turn.
+        let last = self.ended.unwrap_or(made.len());
+        let stated = if opens { made.len() } else { last };
+        let span = self.opened.map_or(&[][..], |from| &made[from..last]);
+        // The longest turn is stated where the span's last counted turn has returned.
         let longest = match span.last() {
-            Some(Some(_)) => span.iter().flatten().copied().max(),
+            Some(Some(_)) if stated == last => span.iter().flatten().copied().max(),
             _ => None,
         };
         snapshot.longest_us = Some(longest);
         if self.turns.is_none() {
-            snapshot.turns = Some(made.len() as u64);
+            snapshot.turns = Some(stated as u64);
         }
         if opens {
-            self.opened = Some(made.len());
+            (self.opened, self.ended) = (Some(made.len()), None);
         }
         snapshot
     }
@@ -382,12 +405,12 @@ impl Hosted for Double {
         rows
     }
 
-    fn snapshot(&self) -> Snapshot {
-        self.0.borrow_mut().read(false)
-    }
-
     fn opening(&self) -> Snapshot {
         self.0.borrow_mut().read(true)
+    }
+
+    fn closing(&self) -> Snapshot {
+        self.0.borrow_mut().read(false)
     }
 
     /// Answers the made reading of this read's place, and counts the read. The call is no

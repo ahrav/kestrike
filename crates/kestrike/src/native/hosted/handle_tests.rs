@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use super::handle::{
-    Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
-    Ticket, micros,
+    Completion, Counters, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted,
+    Taken, Ticket, micros,
 };
 use super::lock::Report;
 use super::runtime::StartError;
@@ -1269,7 +1269,7 @@ fn a_second_containment_leaves_the_first_notice_standing_with_its_stages() {
     assert_eq!(shell.tell.told(), told);
 }
 
-/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its fold, which takes its length from two readings `us` apart.
+/// One made turn of `us` microseconds on `shell`: its report, which counts it, and behind it its return, which folds its length from two readings `us` apart.
 fn timed_turn(shell: &Shell, us: u64) {
     reported(shell);
     shell.turned(1_000, 1_000 + us);
@@ -1280,9 +1280,9 @@ fn reported(shell: &Shell) {
     shell.report(quiet(), None, 0);
 }
 
-/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and publish their lengths, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 700 there, and one that kept its last turn states 4 and then 2.
+/// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
 ///
-/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not published its length: its report counts it, and its length is no part of the maximum until then. A turn that the opening snapshot counts and that publishes its length behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
+/// The longest turn reads absent, and never zero, where no snapshot has opened a span, where no turn has been counted in the span, and where the last counted turn has not returned: its report counts it, and its length is no part of the maximum until its return. A turn that the opening snapshot counts and that returns behind it belongs to the range ahead of the span, whatever its length. A turn of no whole microsecond is a turn, and reads `Some(0)`.
 #[test]
 fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened() {
     let shell = shell(1);
@@ -1297,7 +1297,7 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
         (1, None),
         "no span is open, and a life's turn is no reading"
     );
-    // The opening snapshot counts a turn that has reported and not published its length: that turn stands ahead of the span.
+    // The opening snapshot counts a turn that has reported and not returned: that turn stands ahead of the span.
     reported(&shell);
     let opening = handle.counters_opening();
     assert_eq!((opening.poll_turns, opening.poll_longest_us), (2, None));
@@ -1307,11 +1307,7 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
         timed_turn(&shell, us);
     }
     reported(&shell);
-    assert_eq!(
-        read(),
-        (5, None),
-        "the last counted turn has not published its length"
-    );
+    assert_eq!(read(), (5, None), "the last counted turn has not returned");
     shell.turned(1_000, 1_004);
     assert_eq!(read(), (5, Some(9)));
     assert_eq!(read(), (5, Some(9)), "a snapshot empties nothing");
@@ -1324,6 +1320,93 @@ fn a_snapshot_states_the_longest_turn_of_the_turns_counted_since_the_span_opened
     let _ = handle.counters_opening();
     timed_turn(&shell, 0);
     assert_eq!(read(), (8, Some(0)), "a turn of no whole microsecond");
+}
+
+/// The count of turns and the longest turn that a snapshot states.
+fn stated(counters: &Counters) -> (u64, Option<u64>) {
+    (counters.poll_turns, counters.poll_longest_us)
+}
+
+/// A CLOSING SNAPSHOT ENDS ITS SPAN, over made turns. A span opens; turns of 3 and 9 microseconds are counted and return, and a third turn is counted and has not returned. A closing snapshot states three turns more than the opening one and no longest turn. That turn returns with 20, and a turn of 90 is counted and returns. A second closing snapshot states the first one's count and 20: the turn that the first one counted last is in the maximum, and the turn behind it is in neither the count nor the maximum. A call that ended nothing states one turn more and 90 there, and one that stopped the fold at the call itself loses the 20 and states 9.
+///
+/// A plain snapshot behind the ended span states the runtime's own count: the longest turn while that count is the span's last, and none once a turn is counted above it, since the runtime keeps no maximum for that range. An opening snapshot states the same, ends the ended span and opens the next, whose only turn of 5 a plain and a closing snapshot then state as 5.
+#[test]
+fn a_closing_snapshot_ends_its_span_at_its_own_count_and_counts_no_later_turn() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    timed_turn(&shell, 50);
+    assert_eq!(stated(&handle.counters_opening()), (1, None));
+    for us in [3, 9] {
+        timed_turn(&shell, us);
+    }
+    reported(&shell);
+    assert_eq!(
+        stated(&handle.counters_closing()),
+        (4, None),
+        "the last counted turn has not returned"
+    );
+    shell.turned(1_000, 1_020);
+    assert_eq!(stated(&handle.counters()), (4, Some(20)));
+    timed_turn(&shell, 90);
+    assert_eq!(stated(&handle.counters_closing()), (4, Some(20)));
+    assert_eq!(
+        stated(&handle.counters_closing()),
+        (4, Some(20)),
+        "a closing snapshot of an ended span moves nothing"
+    );
+    assert_eq!(
+        stated(&handle.counters()),
+        (5, None),
+        "no maximum stands for a count above the span's end"
+    );
+    assert_eq!(stated(&handle.counters_opening()), (5, None));
+    timed_turn(&shell, 5);
+    assert_eq!(stated(&handle.counters()), (6, Some(5)));
+    assert_eq!(stated(&handle.counters_closing()), (6, Some(5)));
+}
+
+/// Where no snapshot has opened a span, a closing snapshot states what a plain one states and ends nothing: the runtime's count, which rises with each turn, and no longest turn. A call that ended a span that was never opened states its first count again behind a later turn. A span opened behind those calls stands open, and its turn is counted and stated.
+#[test]
+fn a_closing_snapshot_with_no_span_open_states_the_plain_snapshot_and_ends_nothing() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    assert_eq!(stated(&handle.counters_closing()), (0, None));
+    timed_turn(&shell, 7);
+    assert_eq!(stated(&handle.counters_closing()), (1, None));
+    assert_eq!(stated(&handle.counters()), (1, None));
+    timed_turn(&shell, 8);
+    assert_eq!(
+        stated(&handle.counters_closing()),
+        (2, None),
+        "the count is the runtime's, and nothing was ended"
+    );
+    assert_eq!(stated(&handle.counters_opening()), (2, None));
+    timed_turn(&shell, 6);
+    assert_eq!(stated(&handle.counters()), (3, Some(6)));
+}
+
+/// A closing snapshot in a span that counted no turn states the opening snapshot's count and no longest turn, also behind the return of the turn that the opening snapshot counted last: that turn stands ahead of the span, whatever its length. A form that asks only whether the turn of the stated count has returned states a longest turn there, of a span that holds no turn. A turn counted behind the closing snapshot stands above the span's end and is in no snapshot of it.
+#[test]
+fn a_closing_snapshot_of_a_span_that_counted_no_turn_states_no_longest_turn() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    timed_turn(&shell, 50);
+    reported(&shell);
+    assert_eq!(stated(&handle.counters_opening()), (2, None));
+    assert_eq!(stated(&handle.counters_closing()), (2, None));
+    shell.turned(1_000, 1_700);
+    assert_eq!(
+        stated(&handle.counters_closing()),
+        (2, None),
+        "the returned turn stands ahead of the span"
+    );
+    timed_turn(&shell, 4);
+    assert_eq!(
+        stated(&handle.counters_closing()),
+        (2, None),
+        "a turn above the span's end is in no snapshot of it"
+    );
+    assert_eq!(stated(&handle.counters()), (3, None));
 }
 
 /// A clock's reading is stated in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds, with the rest dropped. A reading of 2 seconds and 345,678,999 nanoseconds is 2,345,678 microseconds, which a conversion to nanoseconds, to milliseconds or of the seconds alone does not give, and neither does one that rounds up. A reading with a negative member is no reading, and so is one whose microseconds pass a `u64`: neither reads as 0.

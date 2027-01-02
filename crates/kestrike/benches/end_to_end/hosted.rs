@@ -91,12 +91,12 @@ impl Hosted for Handle {
         shown(&rows)
     }
 
-    fn snapshot(&self) -> Snapshot {
-        mapped(&Handle::counters(self))
-    }
-
     fn opening(&self) -> Snapshot {
         mapped(&Handle::counters_opening(self))
+    }
+
+    fn closing(&self) -> Snapshot {
+        mapped(&Handle::counters_closing(self))
     }
 
     fn poll_cpu_us(&self) -> Option<u64> {

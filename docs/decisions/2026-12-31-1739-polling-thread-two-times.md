@@ -138,8 +138,7 @@ named clock gives no reading. For the longest turn a turn pays one
 reading of the clock, which it makes behind its publication, its wakes
 and its count of refused reports. Behind that reading and outside the
 turn's length it pays one section of the
-report's lock, which stores the mark and, where the turn stands in an
-open span, keeps the maximum (`Shell::turned`). For
+report's lock, a compare, and one or two stores (`Shell::turned`). For
 the CPU time a turn pays nothing: no turn reads that clock and no turn
 takes its lock. Reason: the two calls make both readings available, and
 the runtime alone can give them. A thread times its own
@@ -154,3 +153,13 @@ not map (`crates/kestrike/src/native/hosted/boundary/calls.rs`).
 
 Limits: this entry records what the code holds and changes none of it.
 No run was made for it, and it states no measured figure.
+
+2027-01-02. [The decision on a closing snapshot](2027-01-02-0531-a-closing-snapshot-ends-its-span.md)
+gives the handle a third call of the counters, `Handle::counters_closing()`,
+and changes one order that this entry states. Where the entry says of a
+turn that the call folds the length and "then chooses the thread's
+period and returns the time to which the thread waits at the latest",
+the turn now chooses the period and that time first, then makes its
+second reading of the clock and folds the length, and hands the time
+back: the same value, with the reading and its fold as the last act of
+the call. Every other sentence of this entry stands as it reads.

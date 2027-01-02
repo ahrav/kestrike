@@ -155,10 +155,10 @@ pub enum Poll {
 /// time or a longest turn it refuses where a line of `load`, `steady` or `saturation` lacks
 /// the CPU time, or a closing line of one lacks the longest turn though its phase counted a
 /// turn. So a client that gives the two times gives the CPU time at every bound, and a run in
-/// which a reading failed at one bound of `load`, `steady` or `saturation` while another line
-/// states a time leaves a file that the reader refuses at that line; a run whose every
-/// reading of the two times failed leaves a file that states neither and reads as one whose
-/// runtime gives none.
+/// which a reading failed at one bound leaves a file that the reader refuses at that line.
+/// The reader does not keep that for two files: one whose only missing CPU time stands at a
+/// bound of the read-back, which it takes, and one in which no reading of either time came at
+/// any bound, which it reads as the file of a runtime that gives none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Readings {
     /// The runtime's cumulative count of the thread's turns.
@@ -170,12 +170,11 @@ pub struct Readings {
     /// the runtime counted between the client's answer at the same phase's [`Bound::Begin`]
     /// and this one, so that the count of turns and the longest turn of a phase's two lines
     /// speak of one range of turns. A turn's length is the wall time of the turn's call on
-    /// the runtime's clock, from the turn's own time to a reading behind the turn's
-    /// publication, and holds no wait between two turns. `None` where no turn was counted in
-    /// the range, where the last counted turn had not published its length while the
-    /// client waited at the bound, and where a further turn was counted while the client
-    /// waited there for that length. At [`Bound::Begin`] the driver reads no such member: the
-    /// call there is where the client opens the phase's range.
+    /// the runtime's clock, from the turn's own time to a reading at the call's return, and
+    /// holds no wait between two turns. `None` where no turn was counted in the range, and
+    /// where the last counted turn had not returned from its call while the client waited at
+    /// the bound. At [`Bound::Begin`] the driver reads no such member: the call there is
+    /// where the client opens the phase's range.
     pub longest_us: Option<u64>,
 }
 

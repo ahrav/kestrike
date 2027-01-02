@@ -5381,21 +5381,18 @@ pair the samples file that `measure-pair` reads is written by the cache crate's 
 of the launcher, so the table holds no row for it. The hosted client's runtime turns the client's
 poll on a thread of its own, so at each phase's bound the program's adapter reads that thread's CPU
 time through the handle, from the thread's own CPU-time clock, and it takes the count of that
-thread's turns and the longest turn of the phase from snapshots of the handle's counters, whose
+thread's turns and the longest turn of the phase from one snapshot of the handle's counters, whose
 span of turns the phase's opening snapshot began. A bound can wait for a read of the port, and what
 the thread runs in that wait is in no phase: an opening bound takes the count from its last
 snapshot and reads the clock behind it, and a closing bound reads the clock ahead of its first
-snapshot and takes the count from that one, whatever a later snapshot of the bound counts. It
-takes the longest turn for that count alone: from the first snapshot or, where that one counts a
-turn above the phase's opening count and the runtime states no longest turn, from the first later
-snapshot that counts the same turns and whose last counted turn has published its length. For that
-length the bound starts a further snapshot only while less than the settings file's `port_wait_us`
-has passed since its reading of the clock. Where a later snapshot counts a further turn ahead of
-that length, the closing line states the first count and no longest turn,
-and `measure-pair` refuses a file that states the thread's times at such a closing line of `load`,
-`steady` or `saturation`. The phase lines state them: `poll_turns`
+snapshot and takes the count and the longest turn from that one, or from the first whose last
+counted turn has returned from its call. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
 each absent where it was not read and never 0 in its place.
+The two counts of a phase span the turns from the last snapshot of its opening bound, whose count
+is not among them, to the first snapshot of its closing bound, whose count is, and the CPU time is
+read at two points of its own, behind the one snapshot and ahead of the other, so the two ranges
+are close and not equal.
 [The raw measure tools](#the-raw-measure-tools) states
 how to read a `MEASURE` line.
 
@@ -6460,9 +6457,8 @@ over the phase. A CPU time that does not
 move over a phase is a reading and is stated as 0. Behind
 the phases stands `longest_span`, the fixed word `turn-call`: a longest turn is the call of one
 turn of the polling thread. It opens at the turn's own time, which the thread reads as the turn
-takes the table's work, and ends at one reading of the same clock behind the turn's publication,
-that publication's wakes and its count of refused reports. It leaves out the wait for the table's
-lock ahead of the turn's
+takes the table's work, and ends at one reading of the same clock as the call returns, behind the
+turn's publication and its wakes. It leaves out the wait for the table's lock ahead of the turn's
 time, the recovery of the port, the look at the port with its read of the port's counts, and the
 wait between two turns. It is wall time in whole microseconds on the runtime's clock, so it holds
 time in which the system had the thread off its processor; it is taken over each turn that the

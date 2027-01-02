@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop and behind a containment.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for three: [`Handle::counters`] and [`Handle::counters_opening`] wait beside it for the lock of the polling thread's last report, [`Handle::poll_cpu_us`] waits for the lock of the polling thread's clock alone, which that thread takes twice in its life, and [`Handle::peers`] waits for the report's lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] and [`Handle::rekey`] alone block, and no longer than the deadline they are given.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for three: [`Handle::counters`] and [`Handle::counters_opening`] wait beside it for the lock of the polling thread's last report, [`Handle::poll_cpu_us`] waits for the lock of the polling thread's clock alone, which that thread takes twice in its life, and [`Handle::peers`] waits for the report's lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] and [`Handle::rekey`] alone block, and no longer than the deadline they are given. [`Handle::counters_closing`] waits for the two locks that [`Handle::counters`] waits for, and holds the report's for the same build.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note, nor [`Handle::peers`], which copies the rows and leaves none.
 //! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all, as the C boundary's call does into its caller's array through [`Handle::peers_with`]. None of the three allocates.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries and the port's link as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them and reads the link it left.
@@ -88,12 +88,14 @@ struct Turns {
     refused_reports: u64,
     /// The finished turns, one for each report: written in the report's own section and by nothing else, so neither a stop nor a session's loss or return sets it back.
     poll_turns: u64,
-    /// The count of finished turns at which the last turn that published its length stood: `poll_turns`, or one less while the last counted turn has not published its length. [`Shell::turned`] alone writes it.
+    /// The count of finished turns at which the last turn that returned from its call stood: `poll_turns`, or one less while the last counted turn is between its report and its return. [`Shell::turned`] alone writes it.
     returned_turns: u64,
     /// The place among the finished turns of the first turn of the span that the last opening snapshot began, one above that snapshot's `poll_turns`; zero while no snapshot has opened a span.
     span_first: u64,
-    /// The longest turn of the span, in microseconds, among its turns that have published their length; zero in a span of which none has.
+    /// The longest turn of the span, in microseconds, among its turns that returned; zero in a span of which none has.
     longest_us: u64,
+    /// The place among the finished turns of the last turn of the span: the largest value while the span stands open, the count of the closing snapshot that ended it ([`Handle::counters_closing`]) from that snapshot on, and zero while no snapshot has opened a span. A span that ended at a count below its first turn holds no turn.
+    span_last: u64,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
@@ -122,6 +124,7 @@ const _: () = assert!(
             + size_of::<Option<(Recoveries, Link)>>()
             + size_of::<Vec<PeerRow>>()
             + size_of::<Option<driver::Counters>>()
+            + size_of::<u64>()
             + size_of::<u64>()
             + size_of::<u64>()
             + size_of::<u64>()
@@ -203,13 +206,15 @@ impl Shell {
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
     }
 
-    /// Folds a turn's length into what the snapshot states of the longest turn. A TURN'S LENGTH ENDS AT ITS SECOND READING: `began_us` is the turn's own time, which its drain read, and `ended_us` one reading of the same clock that the turn makes behind its publication, its wakes and its count of refused reports, ahead of this call. The polling side calls this once for each turn that made a report, behind that reading, and for no pass that found admission closed, which makes no report and returns ahead of it. The reading stands ahead of this call's section of the report's lock, so a turn's length holds no wait for that lock at this section and nothing of the fold.
+    /// Folds the length of the turn that returns into what the snapshot states of the longest turn. A TURN'S LENGTH ENDS AT ITS RETURN: `began_us` is the turn's own time, which its drain read, and `ended_us` one reading of the same clock that the turn makes as its last act, behind its publication and its count of refused reports. The polling side calls this once for each turn that made a report, behind that reading, and for no pass that found admission closed, which makes no report and returns ahead of it. The reading stands ahead of this call's section of the report's lock, so a turn's length holds no wait for that lock and nothing of the fold.
     ///
-    /// The section marks that the last counted turn has published its length, so a snapshot can tell that the longest turn it holds is of the turns its count names, and keeps the maximum where the turn stands in the span that the last opening snapshot began. THE COST IS THE TURN'S: one reading of the clock, and one section of the report's lock, which stores the mark and, where the turn stands in an open span, keeps the maximum.
+    /// The section marks the last counted turn as returned, so a snapshot can tell that the longest turn it holds is of the turns its count names, and keeps the maximum where the turn stands in the span that the last opening snapshot began. THE COST IS THE TURN'S: one reading of the clock, one section of the report's lock, a compare, and one or two stores.
+    ///
+    /// A CLOSING SNAPSHOT ENDS ITS SPAN: the turn stands in the span where its place among the finished turns lies in the closed range from the span's first turn to its last, so a turn counted above the count at which a closing snapshot ended the span is folded into no maximum of it, whenever it returns, and the turn that the closing snapshot counted last is folded where it returns behind that snapshot. The range's two ends are the test's two comparisons: while no span was opened its last turn is zero, below every counted turn, and while the span stands open it is the largest value.
     pub(crate) fn turned(&self, began_us: u64, ended_us: u64) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.returned_turns = turns.poll_turns;
-        if turns.span_first != 0 && turns.poll_turns >= turns.span_first {
+        if (turns.span_first..=turns.span_last).contains(&turns.poll_turns) {
             turns.longest_us = turns.longest_us.max(ended_us.saturating_sub(began_us));
         }
     }
@@ -403,13 +408,13 @@ pub struct Counters {
     ///
     /// The member is of the last look. A park stands behind the turn's publication and ahead of its look: under the parking supervisor a stop of the port that stays unproven and a recovery that passes its deadline park the polling thread inside the call where a recovery of the port runs, so the snapshot keeps the link of the look before, and a snapshot that reads `Up` does not show that the polling thread runs. A start refuses a recovery watch whose watchdog worker did not start, and a recovery's arm is refused otherwise only behind a recovery that passed its deadline, which parks the thread the same way: no path is known by which a started runtime under that supervisor finishes a look with the link lost, so a service does not wait for `Lost` to learn that its port's link is lost. Under the controller supervisor the polling thread goes on behind the controller's acknowledgement, and the look behind it writes `Lost`. A turn that finds admission closed makes no look. The member names the link's states and no state of the polling thread, and no link is written ahead of a park, where the runtime tells its containment. A caller that a completion of a turn woke can read the counters ahead of that turn's look or behind it, and the completion does not tell which; a completion that a later turn published stands behind that look, since the polling thread makes a turn's look ahead of the next turn's publication.
     pub link: Link,
-    /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted.
+    /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted. A snapshot of [`Handle::counters_closing`] states the count at which its span of turns ended, which stands while that span stands ended and which the runtime's own count, as every other snapshot states it, can have passed.
     pub poll_turns: u64,
     /// The longest turn of the polling thread, in microseconds, among the turns that [`poll_turns`](Self::poll_turns) counts above the count of the last snapshot that opened a span, [`Handle::counters_opening`]: a maximum of that span, and none of the runtime's life or of its last turn. It is read in the section that reads `poll_turns`, so one snapshot states both for one range of turns.
     ///
-    /// It reads absent, and never zero in a missing reading's place, in three cases: no snapshot has opened a span; no turn has been counted since the one that did; and the last counted turn has not published its length, so it is not in the maximum yet.
+    /// It reads absent, and never zero in a missing reading's place, in three cases: no snapshot has opened a span; no turn has been counted since the one that did; and the last counted turn has not returned from its call, so its length is not in the maximum yet. A snapshot taken a moment later, behind that return, states it. A caller of [`Handle::counters_closing`], and no other, meets a fourth: behind a span that a closing snapshot ended, [`Handle::counters`] and [`Handle::counters_opening`] read it absent once a turn is counted above the count at which the span ended, since the runtime keeps no maximum for that range.
     ///
-    /// A TURN'S LENGTH ENDS AT ITS SECOND READING: a turn's length is the difference of two readings of the runtime's clock, in whole microseconds, so 0 and 1 are lengths. The first is the turn's own time, read as the turn takes the table's work; the second is read behind the publication of what the turn decided, its wakes and the count of the reports the table refused; the fold, the choice of the thread's period and the call's return stand behind it. The length holds the turn's pickup of a note of the counters, the driver's turn with the cleanup the poll itself makes of what the device returned, and the publication. It holds no wait for the table's lock ahead of the turn's time, no recovery of the port and no look at the port with its read of the port's counts, which stand behind the call, and no wait between two turns. The fold of the length into the maximum stands behind the second reading, so the length holds no wait for the report's lock there. It is wall time: where the system had the thread off its processor inside a turn, the length holds that time. It is no bound on the wait of a datagram, which also waits through the work between two turns.
+    /// A TURN'S LENGTH ENDS AT ITS RETURN: a turn's length is the difference of two readings of the runtime's clock, in whole microseconds, so 0 and 1 are lengths. The first is the turn's own time, read as the turn takes the table's work; the second is read as the last act of the turn's call, behind the publication of what the turn decided, its wakes and the count of the reports the table refused. The length holds the turn's pickup of a note of the counters, the driver's turn with the cleanup the poll itself makes of what the device returned, and the publication. It holds no wait for the table's lock ahead of the turn's time, no recovery of the port and no look at the port with its read of the port's counts, which stand behind the call, and no wait between two turns. The fold of the length into the maximum stands behind the second reading, so the length holds no wait for the report's lock there. It is wall time: where the system had the thread off its processor inside a turn, the length holds that time. It is no bound on the wait of a datagram, which also waits through the work between two turns.
     ///
     /// Every turn that made a report is timed, an idle one and one whose poll failed among them; a pass that finds admission closed is neither counted nor timed. The runtime keeps no lengths beside the maximum, so it states no median and no percentile of them.
     pub poll_longest_us: Option<u64>,
@@ -569,11 +574,22 @@ impl Handle {
 
     /// The snapshot [`counters`](Self::counters) returns, with its note, whose section also opens a span of turns at the snapshot's own count: from this call on a snapshot's [`poll_longest_us`](Counters::poll_longest_us) is the longest of the turns counted above this snapshot's [`poll_turns`](Counters::poll_turns), until the next call opens another. The returned snapshot states the longest turn of the span that stood until it.
     ///
-    /// A caller that measures a phase opens a span where the phase begins and reads plain snapshots where it ends. The count and the span open in one section, so the turn that the opening snapshot counts last belongs to the range ahead of it also where it returns behind this call, and the first turn of the span is the first one counted behind it. No call of [`counters`](Self::counters) empties the span, so the several snapshots a caller takes at one instant all state it. THE SPAN HAS ONE OPENER: the span is the runtime's, and a second caller that opens one ends the first caller's.
+    /// A caller that measures a phase opens a span where the phase begins and reads plain snapshots where it ends. The count and the span open in one section, so the turn that the opening snapshot counts last belongs to the range ahead of it also where it returns behind this call, and the first turn of the span is the first one counted behind it. No call of [`counters`](Self::counters) empties the span, so the several snapshots a caller takes at one instant all state it. THE SPAN HAS ONE OPENER: the span is the runtime's, and a second caller that opens one ends the first caller's. A caller whose plain snapshots at a phase's end would count a turn that ran behind the first of them ends the span there with [`counters_closing`](Self::counters_closing), which states the first one's count in each of them.
     pub fn counters_opening(&self) -> Counters {
         self.shell.noted.store(true, Ordering::SeqCst);
         serialize_before_sample();
-        self.snapshot(true)
+        self.snapshot(true, false)
+    }
+
+    /// The snapshot [`counters`](Self::counters) returns, with its note, whose section also ends the open span of turns at the snapshot's own count. A CLOSING SNAPSHOT ENDS ITS SPAN: the call that finds a span open states [`poll_turns`](Counters::poll_turns) as the runtime's count at that call, N, and ends the span there; called again while that span stands ended, it states N again and not the runtime's later count. Its [`poll_longest_us`](Counters::poll_longest_us) is the longest of the span's turns up to N: absent where no turn of the span is counted, absent while turn N has not returned from its call, and stated from that return on. A turn counted above N is folded into no maximum of that span, whenever it returns. So the first closing snapshot whose last counted turn has returned states the count and the longest turn of one range, whatever turns the polling thread made behind the first of them. Each other member is what [`counters`](Self::counters) gives at the same call.
+    ///
+    /// Where no snapshot has opened a span, the call states what [`counters`](Self::counters) states and ends nothing. Behind an ended span [`counters`](Self::counters) states the runtime's own count, as always, and the longest turn while that count is N; once a turn above N is counted it states the longest turn absent, since the runtime keeps no maximum for that range. [`counters_opening`](Self::counters_opening) ends an ended span as it ends an open one, and opens the next. THE SPAN HAS ONE OPENER, and one end: the span is the runtime's, so where two callers close one span each of them states the count at which the first of their calls ended it.
+    ///
+    /// A caller that measures a phase and waits at its end, as for a read of the port, takes each snapshot of that end through this call: the turns that the polling thread makes during the wait are then in no count and in no maximum of the phase.
+    pub fn counters_closing(&self) -> Counters {
+        self.shell.noted.store(true, Ordering::SeqCst);
+        serialize_before_sample();
+        self.snapshot(false, true)
     }
 
     /// The CPU time, in microseconds, that the runtime's polling thread has run over its life, read at this call from that thread's own CPU-time clock; `None` until that thread has named its clock, which it does ahead of its polling body, from the end of the thread's body on, and where the clock gives no reading. A reading that is missing is `None` and never 0.
@@ -593,20 +609,31 @@ impl Handle {
 
     /// The snapshot [`counters`](Self::counters) returns, with no note left and none taken: a copy that asks the polling thread nothing. The C boundary's call of the counters reads through it, since its record maps none of the port's seven members and a note of its own would ask a port read whose numbers no C caller reads.
     pub(crate) fn counters_unnoted(&self) -> Counters {
-        self.snapshot(false)
+        self.snapshot(false, false)
     }
 
-    /// One snapshot, built in one section of the report's lock, which opens a span of turns at the snapshot's count where `opens`.
-    fn snapshot(&self, opens: bool) -> Counters {
+    /// One snapshot, built in one section of the report's lock, which opens a span of turns at the snapshot's count where `opens`. Where `ends`, the section ends the open span at the snapshot's count in place of opening one, and the snapshot states the count at which the span stands ended: A CLOSING SNAPSHOT ENDS ITS SPAN. No caller asks both.
+    fn snapshot(&self, opens: bool, ends: bool) -> Counters {
         let table = self.shell.lock.counters();
         // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. With the lock held, the build takes no other lock and waits for nothing.
         let mut turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
-        // ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE: the longest turn is stated where a span stands open, a turn has been counted in it and the last counted turn has published its length, so it is in the maximum.
-        let spanned = turns.span_first != 0 && turns.poll_turns >= turns.span_first;
-        let longest =
-            (spanned && turns.returned_turns == turns.poll_turns).then_some(turns.longest_us);
+        // A CLOSING SNAPSHOT ENDS ITS SPAN: the count never falls, so the smaller of the span's last turn and the count is the count itself where the span stood open, which ends it here, and the count at which an earlier closing snapshot ended it otherwise. That is the count this snapshot states. Where no span was opened nothing ends, and the snapshot states the runtime's count, as every snapshot that ends nothing does.
+        let ended = ends && turns.span_first != 0;
+        if ended {
+            turns.span_last = turns.span_last.min(turns.poll_turns);
+        }
+        let counted = if ended {
+            turns.span_last
+        } else {
+            turns.poll_turns
+        };
+        // ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE: the longest turn is stated where a span stands open, a turn has been counted in it and the last counted turn has returned, so its length is in the maximum. A span that a closing snapshot ended is read the same way up to the count at which it ended: the stated count lies in the span's closed range, and the turn of that count has returned. A snapshot that states a count above that range has no maximum for its turns and states none.
+        let spanned =
+            turns.span_first != 0 && (turns.span_first..=turns.span_last).contains(&counted);
+        let longest = (spanned && turns.returned_turns >= counted).then_some(turns.longest_us);
         if opens {
-            (turns.span_first, turns.longest_us) = (turns.poll_turns.saturating_add(1), 0);
+            (turns.span_first, turns.span_last, turns.longest_us) =
+                (turns.poll_turns.saturating_add(1), u64::MAX, 0);
         }
         let (engine, port, looked) = (turns.engine.as_ref(), turns.port, turns.looked);
         let late = engine.map_or(0, |engine| engine.late_results);
@@ -633,7 +660,7 @@ impl Handle {
             port_recoveries: looked.map(|(counted, _)| counted.left_up),
             // No look has written: the bring-up lends a port whose link is up, and a transport with no port has no link to lose.
             link: looked.map_or(Link::Up, |(_, link)| link),
-            poll_turns: turns.poll_turns,
+            poll_turns: counted,
             poll_longest_us: longest,
             key_epoch: table.key_epoch,
             rekeys_decided: table.rekeys_decided,
