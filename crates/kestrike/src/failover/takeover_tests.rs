@@ -4870,6 +4870,7 @@ fn a_takeover_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint() {
             "row {at}: the last read's record decodes at the takeover's tenure"
         );
         let completes = completable(&stored, &with_c().layout);
+        assert_eq!(completes.is_ok(), !capped, "row {at}: {completes:?}");
         assert_eq!(
             matches!(completes, Err(Check::Coverage(_))),
             capped,

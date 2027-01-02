@@ -109,6 +109,8 @@ mod format_tests;
 #[cfg(test)]
 mod index_tests;
 #[cfg(test)]
+mod known_version_tests;
+#[cfg(test)]
 test_module! { mod saturated_tests; }
 #[cfg(test)]
 mod placement_tests;

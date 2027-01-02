@@ -701,6 +701,7 @@ fn a_lineage_restart_refuses_a_last_read_that_holds_a_suffix_under_no_checkpoint
             "row {at}: the last read's record decodes at the bumped tenure"
         );
         let completes = completable(&stored, &handed().layout);
+        assert_eq!(completes.is_ok(), !capped, "row {at}: {completes:?}");
         assert_eq!(
             matches!(completes, Err(Check::Coverage(_))),
             capped,
