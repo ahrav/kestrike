@@ -157,10 +157,12 @@ pub fn glyph(outcome: &Outcome) -> char {
 
 /// Counts over one snapshot. `by_state` counts every job; `by_domain` and
 /// `by_label` count settled jobs by outcome. `attempts` counts attempt
-/// rows with a finish time, and `finished_last_hour` those finished at or
-/// after `observed_ms.saturating_sub(HOUR_MS)`. The wall quantiles take
-/// the zero-based index `ceil((n - 1) * q / 100)` of the sorted wall times
-/// of rows whose finish follows their intent.
+/// rows with a finish time, and `finished_last_hour` those finished from
+/// `observed_ms.saturating_sub(HOUR_MS)` through `observed_ms`, both
+/// included. A finish later than the observation counts in `attempts` and
+/// not in `finished_last_hour`. The wall quantiles take the zero-based
+/// index `ceil((n - 1) * q / 100)` of the sorted wall times of rows whose
+/// finish follows their intent.
 #[derive(Debug, Clone, Default)]
 pub struct Totals {
     pub by_state: BTreeMap<JobState, u64>,
@@ -174,7 +176,7 @@ pub struct Totals {
 }
 
 pub fn totals(snapshot: &Snapshot) -> Totals {
-    let hour_ago = snapshot.observed_ms.saturating_sub(HOUR_MS);
+    let last_hour = snapshot.observed_ms.saturating_sub(HOUR_MS)..=snapshot.observed_ms;
     let parts = parallel::runs(&snapshot.jobs, JOBS_PER_THREAD, |jobs| {
         let mut totals = Totals::default();
         let mut walls = Vec::new();
@@ -190,7 +192,7 @@ pub fn totals(snapshot: &Snapshot) -> Totals {
                     continue;
                 };
                 totals.attempts += 1;
-                if finished >= hour_ago {
+                if last_hour.contains(&finished) {
                     totals.finished_last_hour += 1;
                 }
                 walls.extend(row.wall_ms());
@@ -318,5 +320,28 @@ mod tests {
         assert_eq!(counted.wall_p50_ms, Some(11_000));
         assert_eq!(counted.wall_p95_ms, Some(20_000));
         assert_eq!(counted.wall_max_ms, Some(20_000));
+    }
+
+    #[test]
+    fn the_last_hour_ends_at_the_observation() {
+        let finishes: &[u64] = &[3_599_999, 3_600_000, 7_200_000, 18_000_000];
+        for (observed, finishes, expected) in [
+            (7_200_000, finishes, (4, 2)),
+            (10_800_001, finishes, (4, 0)),
+            (1, &[0, 1, 2], (3, 2)),
+        ] {
+            let jobs = finishes
+                .iter()
+                .map(|&finished| job(&finished.to_string(), "p", 0, "pass", finished))
+                .collect();
+            let mut shown = snapshot(jobs);
+            shown.observed_ms = observed;
+            let counted = totals(&shown);
+            assert_eq!(
+                (counted.attempts, counted.finished_last_hour),
+                expected,
+                "observed at {observed}"
+            );
+        }
     }
 }

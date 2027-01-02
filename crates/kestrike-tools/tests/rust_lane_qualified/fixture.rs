@@ -11,6 +11,7 @@ use kestrike_tools::tools::lane_read::declared::{quint_apalache, quint_prefix};
 use crate::pre_push_checks::push::{Run, directory, top};
 use crate::restart::{executable, shell_word};
 
+use crate::recorded_support::head_form::named_run;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_asan_qemu::install_unsanitized;
@@ -20,9 +21,34 @@ use crate::rust_lane_workflows::workflow::read;
 const STEP: Duration = Duration::from_secs(120);
 
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
+
+/// The recorded lines, each run line of the fleet's scenarios as the head's judge reads it. The recording predates
+/// the names on a run line, so a recorded run line takes, behind its two counts, as many names as it counts reached,
+/// from the list that a run of the worker printed for its scenario, in the list's order and from the first again
+/// where the count passes the list. The recorded lines of `stall`, `impaired-brief` and `zone-paused` count another
+/// number than their scenario's list holds. Those lists stand under `reached` of the `long-run` fixture, copied from
+/// the member lines of one run of the two fleet cases, each scenario's as it stood on all 16 roots. They are no copy
+/// of the inventory's row: the judge refuses a fixture's line whose names and the row's list for its scenario differ
+/// as collections of names, and it holds no order of the names.
+/// A recorded run line of a scenario that `reached` does not hold takes the name `unnamed` for each situation it
+/// counts reached. The judge refuses such a line that counts one or more where a span uses the line.
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let recorded = read("crates/kestrike-tools/src/selector/pattern_recorded.json");
+    let Value::Object(reached) = member(member(&FIXTURES, "long-run"), "reached") else {
+        panic!("the long-run fixture holds the situations each scenario's run reached")
+    };
+    let held = |scenario: &str, _: bool| -> Vec<&'static str> {
+        let names = reached.get(scenario).map(items).unwrap_or_default();
+        let name = |name: &'static Value| match name {
+            Value::String(name) => name.to_str().expect("a name of scalar values"),
+            other => panic!("a situation's name, not {other:?}"),
+        };
+        names.iter().map(name).collect()
+    };
     words(member(&parsed(&recorded), "lines"))
+        .into_iter()
+        .map(|line| named_run(&line, "unnamed", held).unwrap_or(line))
+        .collect()
 });
 
 #[derive(Clone, Copy)]
@@ -290,7 +316,8 @@ fn cached_quint(lane: &Lane, home: &Path) -> PathBuf {
 }
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
-/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. The literal form is for
+/// span of [`WITNESSES`], the recorded lines as the head's judge reads them; a string is a literal line, taken as
+/// written. The literal form is for
 /// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
 /// lane, and it is one line as the judge splits a run's output, so a string that `Text::splitlines` does not give
 /// back whole as its one line is refused: an empty string, and one that holds a line terminator of that rule.
