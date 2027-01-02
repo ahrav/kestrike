@@ -417,6 +417,79 @@ fn a_stop_during_the_runner_removes_the_lanes_tools_build() {
     assert!(absent(&directory), "the stopped lane removes its build");
 }
 
+/// A startup file leaves `QUINT_TOOLS` as a reference to `argv`, a local name of the lane's function, whose
+/// first word the lane sets to `bash` behind its tools' build. The lane's head clears the reference, so the
+/// removal behind the runner takes the lane's own build, and a tracked directory `bash` of the checkout stays.
+#[test]
+fn a_tools_name_left_as_a_reference_to_a_local_of_the_lane_removes_the_lanes_build_alone() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    written(&root.join("bash/kept"), "kept\n");
+    git(&lane, &root, &["add", "bash/kept"]);
+    git(
+        &lane,
+        &root,
+        &[&IDENTITY[..], &["commit", "--quiet", "-m", "kept"]].concat(),
+    );
+    written(&lane.path("startup"), "declare -n QUINT_TOOLS=argv\n");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("BASH_ENV", lane.path("startup"));
+    let step = lane.run(command);
+    assert_eq!(
+        fs::read_to_string(root.join("bash/kept")).ok().as_deref(),
+        Some("kept\n"),
+        "the checkout's directory: {}",
+        shown(&step)
+    );
+    let (directory, _) = built(&lane, &root);
+    assert!(
+        absent(&directory),
+        "the lane removes its build: {}",
+        shown(&step)
+    );
+    assert_eq!(step.code, Some(0), "{}", shown(&step));
+    assert_eq!(lane.read("evidence/quint.exit"), "0\n");
+}
+
+/// A stand-in for `mktemp` in the Quint lane. For the template of the lane's tools directory it prints the
+/// path `STUB_PRINTED` names and exits 1, and makes nothing. Each other call starts the program `STUB_REAL`
+/// names with the call's own words.
+const MKTEMP: &str = r#"#!/bin/bash
+case "$*" in
+  *quint-tools.*) printf '%s\n' "$STUB_PRINTED"; exit 1 ;;
+esac
+exec "$STUB_REAL" "$@"
+"#;
+
+/// The lane takes its tools directory's name from a `mktemp` that exited 0 alone. A `mktemp` that prints a path
+/// and exits 1 fails the lane with its own line, ahead of the tools' build, and the exit trap leaves the
+/// printed path, a directory of the caller here, in place.
+#[test]
+fn a_mktemp_that_prints_a_path_and_fails_ends_the_quint_lane_and_leaves_the_printed_path() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    executable(&lane.bin().join("mktemp"), MKTEMP);
+    let printed = lane.path("printed");
+    written(&printed.join("kept"), "kept\n");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command
+        .env("STUB_PRINTED", &printed)
+        .env("STUB_REAL", lane.path("shell/mktemp"));
+    let step = lane.run(command);
+    assert_eq!(
+        fs::read_to_string(printed.join("kept")).ok().as_deref(),
+        Some("kept\n"),
+        "the printed path: {}",
+        shown(&step)
+    );
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n", "{}", shown(&step));
+    assert_eq!(
+        lane.read("evidence/failure.txt"),
+        "mktemp could not make the Quint lane's tools directory under target\n"
+    );
+}
+
 /// `PASSED_OVER` is shorter than the Quint fetch step's `deadline 10m` and than the grace of
 /// `lane-supervise` (`GRACE`, 30 seconds), so a case fails where its lane waits out the fetch's
 /// deadline or the grace behind the runner's `TERM`.

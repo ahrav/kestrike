@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::fis_support::absent;
 use crate::locale_support::turkish;
-use crate::pre_push_checks::push::{Run, top};
+use crate::pre_push_checks::push::{Run, signal, top, waited};
 use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
@@ -1810,55 +1810,109 @@ esac
 const LAB_LAUNCHER: &str =
     "#!/bin/bash\nshift\n[ \"$1\" != pair ] || shift\nshift 3\n\"$@\" > /dev/null 2>&1\nexit 0\n";
 
-/// The lab step's own lines, from the one that assigns the step's flags to the lane's end, taken from the
-/// lane's text, run behind the lane's `fail` and `step` over a stand-in Cargo and a stand-in launcher. Two
+/// The lab step as the lane runs it: its own lines, from the one that assigns the step's flags to the end of
+/// `workspace`, inside a function `workspace` under that function's own `local` lines, behind the lane's head,
+/// from its first line to the line that sets its shell options, and behind the lane's `on_error`, `fail`,
+/// `step` and `on_signal` with the lane's traps on `ERR` and on its two stop signals. Each function and the
+/// step's lines are taken from the lane's text. Cargo and the launcher are
+/// stand-ins. The function returns ahead of the shell's end, so the exit trap runs outside it, where none of
+/// its local names stands. The lane's function that makes a step's directory is taken too where the script
+/// defines it: a program whose lines call a function that it lacks ends with status 127, which no case asks.
+fn lab_program(script: &str) -> String {
+    let (head, _) = script
+        .split_once("\nset -Eeuo pipefail\n")
+        .expect("the lane's head ends at the line of its shell options");
+    let (ahead, lines) = body(script, "workspace")
+        .split_once("\n  lab_flags=")
+        .expect("workspace runs the lab step");
+    let locals: Vec<&str> = ahead
+        .lines()
+        .filter(|line| line.starts_with("  local "))
+        .collect();
+    assert!(
+        locals.iter().any(|line| line.contains(" lab_flags ")),
+        "workspace declares the lab step's names local: {locals:?}"
+    );
+    let mut names = vec!["on_error", "fail", "step", "on_signal"];
+    if script.contains("\nown_directory() {") {
+        names.push("own_directory");
+    }
+    let functions = cut(script, &names);
+    format!(
+        "{head}\nset -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\n\
+         unheld_kept() {{ :; }}\nSTABLE_CARGO=(cargo \"+$STABLE\")\nRUNNER=LANE_RUNNER\nLAB_CASES=()\n\
+         LAB_DOC_CASES=()\nSTARTING='' CHILD='' LANE_WORD=workspace QUINT_UNCHECKED=''\n\
+         trap 'on_error \"$LINENO\" \"$BASH_COMMAND\"' ERR\ntrap on_signal TERM INT\n\
+         workspace() {{\n{}\n  lab_flags={lines}\n}}\nworkspace\n",
+        locals.join("\n")
+    )
+}
+
+/// One run of [`lab_program`] in the top `name` of `lane`, which `lab_step` makes with its `target` and its
+/// stand-in launcher. The run shares `run` of the lane as `CARGO_TARGET_DIR` with each other run of the lane
+/// and marks its build in `built`, where the stand-in Cargo waits for the mark of the run `other`. The
+/// subcommand `fails` of the stand-in Cargo exits 1.
+fn lab_step(lane: &Lane, program: &str, name: &str, other: &str, fails: &str) -> Command {
+    let top = lane.path(name);
+    for directory in [
+        top.clone(),
+        top.join("target"),
+        top.join("scripts"),
+        lane.path("built"),
+    ] {
+        made(&directory);
+    }
+    executable(&top.join("scripts/tool.sh"), LAB_LAUNCHER);
+    let mut command = bash(lane, program);
+    command
+        .current_dir(&top)
+        .env("EVIDENCE", top.join("evidence"))
+        .env("GITHUB_STEP_SUMMARY", top.join("summary.md"))
+        .env("CARGO_TARGET_DIR", lane.path("run"))
+        .env("LAB_BUILT", lane.path("built"))
+        .env("LAB_RUN", name)
+        .env("LAB_OTHER", other)
+        .env("LAB_FAILS", fails);
+    command
+}
+
+/// The directory that the first call of the run `name` names to the stand-in Cargo as its target directory.
+fn lab_directory(lane: &Lane, name: &str) -> String {
+    let calls = lane.read(&format!("{name}/calls.txt"));
+    let first = calls.lines().next().expect("a first call");
+    first.split('\t').nth(1).expect("a directory").to_owned()
+}
+
+/// The entries of `target` in the top `name` of `lane`: the lab step makes its directory there.
+fn lab_left(lane: &Lane, name: &str) -> Vec<String> {
+    let mut left: Vec<String> = fs::read_dir(lane.path(name).join("target"))
+        .expect("the top's target lists")
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    left
+}
+
+/// The lab step's own lines, run as [`lab_program`] gives them: inside a function, under `workspace`'s own
+/// `local` lines. Two
 /// runs at once, in the tops of two checkouts that share one `CARGO_TARGET_DIR` as two lanes of one account
 /// do, each hand Cargo one directory as its target directory and as its build directory in all eight
 /// commands: another directory than the other run's and than the name the two would share, `CARGO_TARGET_DIR`
 /// with `-lab` behind it. Each run starts the file its own build wrote, though both builds have written before
 /// either start, and each leaves no directory behind it. A run whose `lab-test` fails leaves none either: the
-/// shell's exit removes it.
+/// shell's exit removes it. The exit trap runs behind the function's return, so a `LAB_DIR` that the
+/// function's `local` lines declared would leave each run's directory behind and fail the case.
 #[test]
 fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_leave_none_behind() {
-    let script = lane_script();
-    let (_, lines) = body(&script, "workspace")
-        .split_once("\n  lab_flags=")
-        .expect("workspace runs the lab step");
-    let functions = cut(&script, &["fail", "step"]);
-    let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}deadline() {{ shift; \"$@\"; }}\n\
-         unheld_kept() {{ :; }}\nSTABLE_CARGO=(cargo \"+$STABLE\")\nRUNNER=LANE_RUNNER\nLAB_CASES=()\n\
-         LAB_DOC_CASES=()\n  lab_flags={lines}\n"
-    );
+    let program = lab_program(&lane_script());
     let lane = Lane::new();
     executable(&lane.bin().join("cargo"), LAB_CARGO);
     let shared = lane.path("run");
-    let built = lane.path("built");
-    made(&built);
     let started = |name: &str, other: &str, fails: &str| {
-        let top = lane.path(name);
-        for directory in [top.clone(), top.join("target"), top.join("scripts")] {
-            made(&directory);
-        }
-        executable(&top.join("scripts/tool.sh"), LAB_LAUNCHER);
-        let mut command = bash(&lane, &program);
-        command
-            .current_dir(&top)
-            .env("EVIDENCE", top.join("evidence"))
-            .env("GITHUB_STEP_SUMMARY", top.join("summary.md"))
-            .env("CARGO_TARGET_DIR", &shared)
-            .env("LAB_BUILT", &built)
-            .env("LAB_RUN", name)
-            .env("LAB_OTHER", other)
-            .env("LAB_FAILS", fails);
-        lane.start(command)
+        lane.start(lab_step(&lane, &program, name, other, fails))
     };
     // The directory a run's first call names as its target directory.
-    let named = |name: &str| {
-        let calls = lane.read(&format!("{name}/calls.txt"));
-        let first = calls.lines().next().expect("a first call");
-        first.split('\t').nth(1).expect("a directory").to_owned()
-    };
+    let named = |name: &str| lab_directory(&lane, name);
     let runs = [
         ("first", started("first", "second", "")),
         ("second", started("second", "first", "")),
@@ -1893,6 +1947,214 @@ fn two_lab_steps_at_once_each_build_and_start_in_a_directory_of_their_own_and_le
     let (status, stdout, stderr) = started("third", "third", "test").wait(LIMIT);
     assert_eq!(status.code(), Some(1), "{stdout}{stderr}");
     assert!(absent(Path::new(&named("third"))), "{stdout}{stderr}");
+}
+
+/// A startup file leaves `LAB_DIR` as a reference to `record`, a local name of `workspace`, and the caller's
+/// environment names a directory of its own under `record` where `outside` holds. The lane's head clears the
+/// reference, so the step's directory stands under the lane's own name: each of the step's eight commands
+/// gets it, the exit trap removes it, and the caller's directory stays.
+fn lab_under_a_reference(outside: bool) {
+    let program = lab_program(&lane_script());
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    let startup = lane.path("startup");
+    fs::write(&startup, "declare -n LAB_DIR=record\n").expect("the startup file is written");
+    let callers = lane.path("callers");
+    made(&callers);
+    fs::write(callers.join("kept"), "kept\n").expect("the caller's file is written");
+    let mut command = lab_step(&lane, &program, "top", "top", "");
+    command.env("BASH_ENV", &startup);
+    if outside {
+        command.env("record", &callers);
+    }
+    let ran = lane.run(command);
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        fs::read_to_string(callers.join("kept")).ok().as_deref(),
+        Some("kept\n"),
+        "the caller's directory: {shown}"
+    );
+    assert_eq!(lab_left(&lane, "top"), Vec::<String>::new(), "{shown}");
+    assert_eq!(ran.code, Some(0), "{shown}");
+    let directory = lab_directory(&lane, "top");
+    let target = lane.path("top/target/lab.");
+    assert!(directory.starts_with(target.to_str().unwrap()), "{shown}");
+    assert_eq!(lane.read("top/calls.txt").lines().count(), 8, "{shown}");
+}
+
+/// Under a reference that stood, the step would write its directory's name into the function's local
+/// `record`, and the exit trap, which runs outside the function, would read the caller's `record` and remove
+/// the directory it names.
+#[test]
+fn a_lab_name_left_as_a_reference_leaves_a_directory_the_caller_s_environment_names() {
+    lab_under_a_reference(true);
+}
+
+/// Under a reference that stood and with no `record` outside the function, the exit trap would read no name
+/// and leave the step's directory under `target`.
+#[test]
+fn a_lab_name_left_as_a_reference_to_a_local_of_the_lane_leaves_no_lab_directory_behind() {
+    lab_under_a_reference(false);
+}
+
+/// A stand-in for `mktemp` in the lab step's lines, which starts the program `LAB_REAL` names with its own
+/// words. With `LAB_MKTEMP` set to `printed` it prints the path `LAB_PRINTED` names and exits 1, and makes
+/// nothing. With `held` it makes the directory, writes its own process ID to the file `LAB_HELD` names and
+/// prints the directory's name once the file `LAB_SENT` names stands, which it looks for 6,000 times, 10 ms
+/// apart: a signal that ends it in between leaves a directory whose name nobody read.
+const LAB_MKTEMP: &str = r#"#!/bin/bash
+case ${LAB_MKTEMP-} in
+  printed) printf '%s\n' "$LAB_PRINTED"; exit 1 ;;
+  held)
+    made=$("$LAB_REAL" "$@") || exit 1
+    printf '%s\n' "$$" > "$LAB_HELD.new" && mv "$LAB_HELD.new" "$LAB_HELD" || exit 1
+    for _ in {1..6000}; do [ ! -e "$LAB_SENT" ] || break; sleep 0.01; done
+    printf '%s\n' "$made" ;;
+  *) exec "$LAB_REAL" "$@" ;;
+esac
+"#;
+
+/// The lab step takes its directory's name from a `mktemp` that exited 0 alone. A `mktemp` that prints a path
+/// and exits 1 fails the lane with the step's own line, ahead of each command of the step, and the exit trap
+/// leaves the printed path, a directory of the caller here, in place.
+#[test]
+fn a_mktemp_that_prints_a_path_and_fails_ends_the_lab_step_and_leaves_the_printed_path() {
+    let program = lab_program(&lane_script());
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    executable(&lane.bin().join("mktemp"), LAB_MKTEMP);
+    let printed = lane.path("printed");
+    made(&printed);
+    fs::write(printed.join("kept"), "kept\n").expect("the caller's file is written");
+    let mut command = lab_step(&lane, &program, "top", "top", "");
+    command
+        .env("LAB_MKTEMP", "printed")
+        .env("LAB_PRINTED", &printed)
+        .env("LAB_REAL", lane.path("shell/mktemp"));
+    let ran = lane.run(command);
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        fs::read_to_string(printed.join("kept")).ok().as_deref(),
+        Some("kept\n"),
+        "the printed path: {shown}"
+    );
+    assert_eq!(ran.code, Some(1), "{shown}");
+    assert_eq!(
+        lane.read("top/evidence/failure.txt"),
+        "mktemp could not make the lab step's directory under target\n",
+        "{shown}"
+    );
+    assert!(absent(&lane.path("top/calls.txt")), "{shown}");
+}
+
+/// A stop reaches the lane and its `mktemp` while `mktemp` has made the lab step's directory and has not
+/// printed its name. `mktemp` runs with the lane's two stop signals ignored and prints the name, the lane
+/// holds its stop until the name stands where the exit trap reads it, and the stopped lane then leaves no
+/// directory under `target`, writes 143 to `exit.txt` and exits 143, with no command of the step started.
+#[test]
+fn a_stop_between_the_making_of_the_lab_directory_and_its_naming_leaves_no_directory_behind() {
+    let program = lab_program(&lane_script());
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    executable(&lane.bin().join("mktemp"), LAB_MKTEMP);
+    let (held, sent) = (lane.path("held"), lane.path("sent"));
+    let mut command = lab_step(&lane, &program, "top", "top", "");
+    command
+        .env("LAB_MKTEMP", "held")
+        .env("LAB_HELD", &held)
+        .env("LAB_SENT", &sent)
+        .env("LAB_REAL", lane.path("shell/mktemp"));
+    let running = lane.start(command);
+    assert!(
+        waited(|| held.exists()),
+        "the stand-in mktemp made a directory"
+    );
+    assert_eq!(
+        lab_left(&lane, "top").len(),
+        1,
+        "the directory stands unnamed"
+    );
+    let stand_in: u32 = lane.read("held").trim().parse().expect("a process ID");
+    signal(running.pid(), libc::SIGTERM);
+    signal(stand_in, libc::SIGTERM);
+    fs::write(&sent, "").expect("the mark of the sent stop is written");
+    let (status, stdout, stderr) = running.wait(LIMIT);
+    let shown = format!("{stdout}{stderr}");
+    assert_eq!(lab_left(&lane, "top"), Vec::<String>::new(), "{shown}");
+    assert_eq!(status.code(), Some(143), "{shown}");
+    assert_eq!(lane.read("top/evidence/exit.txt"), "143\n", "{shown}");
+    assert!(absent(&lane.path("top/calls.txt")), "{shown}");
+}
+
+/// A stand-in for `rm` in the lab step's lines, which starts the program `LAB_REAL` names with its own words.
+/// A removal of a tree, the words `-rf` first, is the exit trap's. With `LAB_RM` set to `fails` that removal
+/// says a line and exits 1, and removes nothing. With `held` it writes its own process ID to the file
+/// `LAB_HELD` names and removes once the file `LAB_SENT` names stands, which it looks for 6,000 times, 10 ms
+/// apart: a signal that ends it in between leaves the tree.
+const LAB_RM: &str = r#"#!/bin/bash
+[ "$1" = -rf ] || exec "$LAB_REAL" "$@"
+case ${LAB_RM-} in
+  fails) echo "the stand-in rm removes nothing" >&2; exit 1 ;;
+  held)
+    printf '%s\n' "$$" > "$LAB_HELD.new" && mv "$LAB_HELD.new" "$LAB_HELD" || exit 1
+    for _ in {1..6000}; do [ ! -e "$LAB_SENT" ] || break; sleep 0.01; done ;;
+esac
+exec "$LAB_REAL" "$@"
+"#;
+
+/// The lane's status is the one it had where the exit trap's removal fails: a lab step whose every command
+/// passed exits 0 over an `rm` that says its line and removes nothing.
+#[test]
+fn a_removal_that_fails_at_the_lane_s_end_leaves_the_lane_s_status() {
+    let program = lab_program(&lane_script());
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    executable(&lane.bin().join("rm"), LAB_RM);
+    let mut command = lab_step(&lane, &program, "top", "top", "");
+    command
+        .env("LAB_RM", "fails")
+        .env("LAB_REAL", lane.path("shell/rm"));
+    let ran = lane.run(command);
+    let shown = format!("{}{}", ran.stdout, ran.stderr);
+    assert_eq!(ran.code, Some(0), "{shown}");
+    assert!(
+        ran.stderr.contains("the stand-in rm removes nothing\n"),
+        "{shown}"
+    );
+    assert_eq!(lab_left(&lane, "top").len(), 1, "{shown}");
+    assert!(absent(&lane.path("top/evidence/failure.txt")), "{shown}");
+}
+
+/// A stop that reaches the lane and its `rm` inside the exit trap's removal, at the end of a lane whose every
+/// command passed, does not cut the removal short: the trap ignores the lane's two stop signals ahead of the
+/// removal, for the shell and for `rm`, so the directory goes and the lane exits with the status it had.
+#[test]
+fn a_stop_inside_the_removal_at_the_lane_s_end_does_not_cut_the_removal_short() {
+    let program = lab_program(&lane_script());
+    let lane = Lane::new();
+    executable(&lane.bin().join("cargo"), LAB_CARGO);
+    executable(&lane.bin().join("rm"), LAB_RM);
+    let (held, sent) = (lane.path("held"), lane.path("sent"));
+    let mut command = lab_step(&lane, &program, "top", "top", "");
+    command
+        .env("LAB_RM", "held")
+        .env("LAB_HELD", &held)
+        .env("LAB_SENT", &sent)
+        .env("LAB_REAL", lane.path("shell/rm"));
+    let running = lane.start(command);
+    assert!(
+        waited(|| held.exists()),
+        "the exit trap started its removal"
+    );
+    let stand_in: u32 = lane.read("held").trim().parse().expect("a process ID");
+    signal(running.pid(), libc::SIGTERM);
+    signal(stand_in, libc::SIGTERM);
+    fs::write(&sent, "").expect("the mark of the sent stop is written");
+    let (status, stdout, stderr) = running.wait(LIMIT);
+    let shown = format!("{stdout}{stderr}");
+    assert_eq!(lab_left(&lane, "top"), Vec::<String>::new(), "{shown}");
+    assert_eq!(status.code(), Some(0), "{shown}");
+    assert_eq!(lane.read("top/calls.txt").lines().count(), 8, "{shown}");
 }
 
 /// `cleared` removes the file at `path`, or the directory tree where `tree` holds, if present.

@@ -1862,7 +1862,9 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// step's own directory as Cargo's target directory and as its build directory, and names the owner binary's
 /// package with `-p`; the flags deny warnings and carry `lse` on
 /// aarch64; the test command selects the binaries, so the step runs no doctest. The step's directory is the
-/// run's: the lane makes it with `mktemp -d` under the checkout's `target`, behind a trap on the shell's exit
+/// run's: the lane makes it with `own_directory`, whose lines run `mktemp -d` with the template under the
+/// checkout's `target` in a shell that ignores the lane's two stop signals and name the directory in `LAB_DIR`
+/// only where `mktemp` exited 0, behind a trap on the shell's exit
 /// that removes it, and the two lines the lane prints ahead of the step name that directory. The lane prints the step's marker
 /// and flags ahead of it and requires the passing line of each case of `LAB_CASES`, which are the `#[test]`
 /// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
@@ -1917,8 +1919,8 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         "  [ \"$(uname -m)\" != aarch64 ] || lab_flags+=\" -C target-feature=+lse\"\n",
         "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n",
         "  unset -v LAB_DIR\n",
-        "  trap '[ -z \"${LAB_DIR-}\" ] || rm -rf \"$LAB_DIR\"' EXIT\n",
-        "  LAB_DIR=$(mktemp -d \"$PWD/target/lab.XXXXXX\") || fail \"mktemp could not make the lab step's directory under target\"\n",
+        "  trap 'trap \"\" TERM INT; [ -z \"${LAB_DIR-}\" ] || rm -rf \"$LAB_DIR\" || :' EXIT\n",
+        "  own_directory LAB_DIR \"$PWD/target/lab.XXXXXX\" || fail \"mktemp could not make the lab step's directory under target\"\n",
         "  lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR=\"$LAB_DIR\"\n",
         "    CARGO_BUILD_BUILD_DIR=\"$LAB_DIR\" \"${STABLE_CARGO[@]}\")\n",
         "  lab=(env -u CARGO_ENCODED_RUSTFLAGS \"$lab_marker\" RUSTFLAGS=\"$lab_flags\" \"${lab_cargo[@]}\")\n",
@@ -1943,6 +1945,17 @@ fn the_lab_step_sets_the_lab_cfg_in_three_commands_and_requires_each_lab_case_an
         compiled(r"deadline \d+m").replace_all(lab, "deadline Nm"),
         step
     );
+    let made = concat!(
+        "\n  local made held=$STARTING started\n",
+        "  STARTING=${held:-1}\n",
+        "  made=$(trap '' TERM INT; mktemp -d \"$2\") && printf -v \"$1\" '%s' \"$made\" || made=''\n",
+        "  if [ -z \"$held\" ]; then\n",
+        "    started=$STARTING STARTING=''\n",
+        "    [ \"$started\" != stopped ] || on_signal\n",
+        "  fi\n",
+        "  [ -n \"$made\" ]",
+    );
+    assert_eq!(function(&script, "own_directory"), made);
     assert_eq!(script.matches("kestrike_lab").count(), 1);
     assert_eq!(script.matches("KESTRIKE_LAB_SETTER").count(), 1);
     let listed = matched(r"(?m)^LAB_CASES=\(([^()]+)\)$", &script);

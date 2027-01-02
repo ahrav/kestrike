@@ -38,6 +38,16 @@ unset -n KESTRIKE_MEASURE_INSTALL_RUN && unset -v KESTRIKE_MEASURE_INSTALL_RUN &
   printf 'rust-lane.sh: KESTRIKE_MEASURE_INSTALL_RUN does not unset, so a build the lane starts would take its install tick\n' >&2 || :
   exit 2
 }
+# The exit trap of the lab step, of the QEMU lane and of the Quint lane removes the directory that `LAB_DIR`,
+# `QEMU_REFERENCE` or `QUINT_TOOLS` names. Under a name reference the step would write its directory's name
+# into a local name of its function, and the trap would read another value where that function changed the
+# local or had returned. The lane clears the three names as it clears `BASH_ENV` and exits with status 2 on
+# the same conditions.
+unset -n LAB_DIR QEMU_REFERENCE QUINT_TOOLS && unset -v LAB_DIR QEMU_REFERENCE QUINT_TOOLS &&
+  [[ ! -R LAB_DIR && ! -R QEMU_REFERENCE && ! -R QUINT_TOOLS && -z ${LAB_DIR+set}${QEMU_REFERENCE+set}${QUINT_TOOLS+set} ]] || {
+  printf 'rust-lane.sh: LAB_DIR, QEMU_REFERENCE or QUINT_TOOLS does not unset, so the exit trap that reads it could remove a directory this run did not make\n' >&2 || :
+  exit 2
+}
 # The lane disables POSIX mode because Bash can lose the timeout on `read -t` in POSIX mode.
 set +o posix
 if shopt -qo posix; then
@@ -626,6 +636,26 @@ deadline() {
   wait "$CHILD" || code=$?
   CHILD=''
   return "$code"
+}
+
+# Makes a directory with `mktemp -d` from the template $2 and assigns its name to the variable $1, the name
+# that the caller's exit trap removes. The variable takes the name only where `mktemp` exited 0, so the trap
+# reads no path that a failed `mktemp` printed. `mktemp` runs in a shell that ignores TERM and INT, the two
+# signals that stop a lane, so a stop to the lane's process group leaves it to print the name of the directory
+# it made. STARTING is set from ahead of `mktemp` until the variable holds the name: a stop in between leaves
+# `stopped` there and runs on the line behind the assignment, where the exit trap removes the directory. Where
+# the caller holds STARTING already, as the QEMU lane does until it has unlinked the earlier records, STARTING
+# stays as it is and the caller runs the stop. The function returns 0 where the directory stands under the
+# variable and 1 where `mktemp` failed.
+own_directory() {
+  local made held=$STARTING started
+  STARTING=${held:-1}
+  made=$(trap '' TERM INT; mktemp -d "$2") && printf -v "$1" '%s' "$made" || made=''
+  if [ -z "$held" ]; then
+    started=$STARTING STARTING=''
+    [ "$started" != stopped ] || on_signal
+  fi
+  [ -n "$made" ]
 }
 
 fail() {
@@ -1711,10 +1741,15 @@ workspace() {
   # since the source rule and a case of the tools crate admit this script one occurrence of each name; another
   # case of that crate, the one of this lane case, holds the two texts to the words of the owner binary's lab line
   # and to the message in the gate's file.
-  # The step's directory is the run's own. The lane makes it with `mktemp` under the checkout's `target`, where
-  # the launcher builds the tools, and names it to each command of the step and of the lane case as Cargo's
+  # The step's directory is the run's own. The lane makes it with `own_directory` under the checkout's `target`,
+  # where the launcher builds the tools, and names it to each command of the step and of the lane case as Cargo's
   # target directory and as its build directory. A trap on the shell's exit removes it: at the lane's end, where
-  # a step fails and where a stop ends the lane, since each leaves through `exit`. A directory that the lanes of
+  # a step fails and where a stop ends the lane, since each leaves through `exit`. The trap runs behind this
+  # function's return and reads `LAB_DIR` there, so the name is no local name of the function. The trap ignores
+  # TERM and INT ahead of its removal, so a stop at the lane's end does not cut the removal short, and a removal
+  # that fails leaves the lane's status. A stop that arrives while the shell enters the trap, ahead of the
+  # trap's first command, runs the stop handler inside the trap, whose `exit` ends the shell there: that stop
+  # leaves the directory. A directory that the lanes of
   # one account shared would hold the owner binary under one name for every checkout: a lane could start, and
   # judge, the file that a lane of another checkout built there in between, and two lanes would wait on each
   # other's build lock inside their deadlines. A lane that is killed with no handler run leaves its directory
@@ -1733,8 +1768,8 @@ workspace() {
   [ "$(uname -m)" != aarch64 ] || lab_flags+=" -C target-feature=+lse"
   lab_marker="KESTRIKE_LAB_SETTER=workspace-lane"
   unset -v LAB_DIR
-  trap '[ -z "${LAB_DIR-}" ] || rm -rf "$LAB_DIR"' EXIT
-  LAB_DIR=$(mktemp -d "$PWD/target/lab.XXXXXX") || fail "mktemp could not make the lab step's directory under target"
+  trap 'trap "" TERM INT; [ -z "${LAB_DIR-}" ] || rm -rf "$LAB_DIR" || :' EXIT
+  own_directory LAB_DIR "$PWD/target/lab.XXXXXX" || fail "mktemp could not make the lab step's directory under target"
   lab_cargo=(CARGO_TERM_COLOR=never CARGO_TERM_PROGRESS_WHEN=never CARGO_TARGET_DIR="$LAB_DIR"
     CARGO_BUILD_BUILD_DIR="$LAB_DIR" "${STABLE_CARGO[@]}")
   lab=(env -u CARGO_ENCODED_RUSTFLAGS "$lab_marker" RUSTFLAGS="$lab_flags" "${lab_cargo[@]}")
@@ -2240,11 +2275,13 @@ qemu() {
     "$EVIDENCE"/{build.txt,guest-initrd.img,guest.txt,pkg-config.txt,measure.txt,native.txt} \
     "$EVIDENCE"/{native-archives.txt,native-configure.txt,native-lineage.txt})
   export CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only
-  # The lane reads its own copies of the inputs file and of the artifact reference in QEMU_REFERENCE.
+  # The lane reads its own copies of the inputs file and of the artifact reference in QEMU_REFERENCE, a
+  # directory that `own_directory` makes. The exit trap, in the form of the lab step's, removes it where the
+  # lane ends ahead of its own removal behind the envelope.
   # A failed `mktemp` leaves QEMU_REFERENCE empty, and `guest_inputs` then refuses the inputs file.
   unset -v QEMU_REFERENCE
-  trap '[ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE"' EXIT
-  QEMU_REFERENCE=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX") || QEMU_REFERENCE=
+  trap 'trap "" TERM INT; [ -z "${QEMU_REFERENCE-}" ] || rm -rf "$QEMU_REFERENCE" || :' EXIT
+  own_directory QEMU_REFERENCE "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/guest-reference.XXXXXX" || QEMU_REFERENCE=
   inputs=${QEMU_REFERENCE:+$QEMU_REFERENCE/guest-inputs.env}
   guest_inputs "$inputs"
   [[ $GUEST_QEMU == */* ]] || GUEST_QEMU=$(command -v -- "$GUEST_QEMU") || GUEST_QEMU=
@@ -3364,10 +3401,12 @@ quint() {
   step tlctools tlc_tools "$tlc"
   TLA_TOOLS_JAR=$(realpath "$tlc/tla2tools.jar") || fail "the path of the TLA+ tools jar does not resolve: $tlc/tla2tools.jar"
   export TLA_TOOLS_JAR
+  # The lane builds its tools in QUINT_TOOLS, a directory that `own_directory` makes under `target`. The exit
+  # trap, in the form of the lab step's, removes it where the lane ends ahead of its own removal behind the runner.
   unset -v QUINT_TOOLS
-  trap '[ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS"' EXIT
+  trap 'trap "" TERM INT; [ -z "${QUINT_TOOLS-}" ] || rm -rf "$QUINT_TOOLS" || :' EXIT
   mkdir -p target || fail "the Quint lane could not make the directory target for its tools build"
-  QUINT_TOOLS=$(mktemp -d target/quint-tools.XXXXXX) || fail "mktemp could not make the Quint lane's tools directory under target"
+  own_directory QUINT_TOOLS target/quint-tools.XXXXXX || fail "mktemp could not make the Quint lane's tools directory under target"
   made=$(cd "$QUINT_TOOLS" && pwd -P && printf x) || fail "the Quint lane's tools directory $QUINT_TOOLS cannot be entered"
   QUINT_TOOLS=${made%$'\nx'}
   step quint-tools deadline 30m bash scripts/tool.sh --fresh-build "$QUINT_TOOLS" binder_fixtures --help
