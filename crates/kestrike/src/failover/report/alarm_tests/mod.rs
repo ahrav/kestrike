@@ -25,7 +25,9 @@
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
 //! rest as any other record. A held record leaves its series unchanged. A record outside the
-//! row's `where` filter ends the run. A `positive` row that states `again` 0 also fires inside a run, on a record
+//! row's `where` filter ends the run. A row over the withdrawal label or the store client's alarm also fires inside a
+//! run, on an entry withdrawn for a store regression under a tenure whose withdrawal it has not fired on
+//! (`Rule::withdrawn`). A `positive` row that states `again` 0 also fires inside a run, on a record
 //! whose count exceeds the last count the run read (`Rule::counted`). The evaluator caps severity at `ticket` for
 //! rows with an assumed number. A
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
@@ -993,6 +995,11 @@ const RETENTION: &str = "entries.retention";
 /// recorded at the last firing.
 const ENDED: &str = "entries.ended_exit";
 
+/// The signals of the rows that page an entry withdrawn for a store regression: the withdrawal's own label, and the
+/// store client's alarm beside it. A row over one of them fires for each such withdrawal, also where one tenure's
+/// stands directly behind another's ([`Rule::withdrawn`]).
+const WITHDRAWN: [&str; 2] = ["entries.withdrawal", "entries.watermark"];
+
 /// A counter's reading within one reset identity and the tick of the zone part that carried it.
 #[derive(Debug, Clone, Copy)]
 struct Held {
@@ -1017,7 +1024,8 @@ struct Series {
     fired: bool,
     /// `clear` counts consecutive failing records toward the latch-clear threshold, including the first failure.
     clear: u64,
-    /// The tenures an `above` row fired on.
+    /// The tenures an `above` row fired on, or those whose withdrawal for a store regression a [`WITHDRAWN`] row
+    /// fired on.
     tenures: BTreeSet<String>,
     /// The count of the last record the run read, kept for a `positive` row that states [`AGAIN`] 0.
     count: Option<u64>,
@@ -1515,6 +1523,16 @@ impl<'r> Rule<'r> {
         starts
     }
 
+    /// A row over one of [`WITHDRAWN`] fires where its run starts ([`Rule::run`]) and, inside a run that fired, on an
+    /// entry withdrawn for a store regression under a tenure whose withdrawal it has not fired on. An entry with no
+    /// such withdrawal adds no firing to a run, whatever its tenure.
+    fn withdrawn(&self, state: &mut Series, scope: &Value, holds: bool) -> bool {
+        let starts = self.run(state, holds);
+        let regressed = holds && state.fired && scope["withdrawal"] == "regression";
+        let unpaged = self.above(state, scope, regressed);
+        starts || unpaged
+    }
+
     /// What a firing that `record` raised names of it: `Some` for a row whose condition is `in` over one report,
     /// where `value`, the value the row read for the firing's series, is one of the row's values. A firing on an
     /// unavailable value, which a `breach` row counts as holding, names none.
@@ -1655,6 +1673,9 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
                     match (rule.retention(), rule.ended()) {
                         (true, _) => rule.damaged(state, scope, holds),
                         (_, true) => rule.exited(state, scope, holds),
+                        _ if WITHDRAWN.contains(&rule.signal) => {
+                            rule.withdrawn(state, scope, holds)
+                        }
                         _ => rule.counted(state, holds, count),
                     }
                 }

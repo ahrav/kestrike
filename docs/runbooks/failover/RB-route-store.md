@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 31 |
+| Revision | 32 |
 | Status | DRAFT |
 | Outcome | The operator has recorded what the reads establish, opened the procedures called for by step G2, recorded an ended condition or the table's observation where applicable, and made the required escalations. Where step G1 left the label unread, the operator escalated instead of opening a procedure in step G2; where the store restore was opened first and step G1 holds the `log` procedure, the wait or the reason for withholding it is recorded. A log failure escalated alongside a restore, or a disagreeing document escalated without opening a log step, has its own source on the escalation. |
 | Applies to / excludes | Every alarm row whose `route` is `store` and whose `runbook` is this guide. `hold-store` names `RB-hold-store` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)); `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler` and `mutation-backlog-full` name [RB-store-degraded](RB-store-degraded.md). |
@@ -140,11 +140,16 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   `withdrawn-regression`, an exception to that rule, no later read is an end.
   Record each later read with its report's writer host, writer boot and sequence. The evaluator fires the row
   once for a run of consecutive accepted reports from one host in which the entry for the same shard and volume
-  reads `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, even across
-  tenures. Where a later report in that run shows the label at another `entries.tenure`, record that entry's
-  `entries.tenure` and `entries.watermark` as well. If the report lacks that withdrawal, record what the entry
-  reads or that the report holds no entry of the series, and that the read shows no repair of the store. In step
-  G2 open the procedure the table names; opening the store restore authorizes no step of it.
+  reads `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, and inside that run
+  once more for each further `entries.tenure` that reads so. So a second page whose report names another tenure
+  is another owner's withdrawal for a store regression and no repeat of the first page: take it through this step
+  by the report that raised it. A second page whose report names the same tenure is the same withdrawal, read again
+  behind a report that did not show it. `store-regression` and `store-instance-change` fire for each such tenure
+  as well, also inside a run that began on their own label: there a second page of one tenure can be the client's
+  alarm first and the withdrawal behind it. Where a later report shows the label at another `entries.tenure`,
+  record that entry's `entries.tenure` and `entries.watermark` as well. If the report lacks that withdrawal,
+  record what the entry reads or that the report holds no entry of the series, and that the read shows no repair
+  of the store. In step G2 open the procedure the table names; opening the store restore authorizes no step of it.
   For `coverage-saturated` no later read is an end. For `coverage-page-near-cap`, a `largest` below nine tenths
   is that end only where the same host report reads both gauges and its `entries.coverage.saturated` reads 0
   used; a gauge that reads `unavailable` and a report with no entry of the series are no end. Where
