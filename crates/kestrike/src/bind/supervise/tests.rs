@@ -7928,10 +7928,14 @@ fn what_the_inbox_pipe_has_no_room_for_stays_owed_in_its_order_and_a_newer_nomin
         .collect();
     assert_eq!(owed.iter().filter(|owed| **owed).count(), INBOX);
     assert_eq!(owed.last(), Some(&false));
-    // A pipe whose reader has gone refuses the write, and the outbox writes no more.
+    // A pipe whose reader has gone refuses the write, and the outbox writes no more. A process that another
+    // case forked holds a copy of the read end until its exec, and the full pipe then has no room and no
+    // error, so the offer is made again until that copy is gone.
     drop(taken);
     drop(read);
-    let refused = outbox.offer(now_us).expect_err("a pipe with no reader");
+    let refused = until("the refusal of a pipe with no reader", || {
+        outbox.offer(now_us).err()
+    });
     assert_eq!(refused.kind(), io::ErrorKind::BrokenPipe);
     assert!(outbox.owe(request(1)), "a closed outbox takes and drops");
     outbox
