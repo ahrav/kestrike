@@ -145,8 +145,9 @@ fn said(output: &Output) -> String {
 }
 
 /// The bytes of `file` under `directory`, a file that a script wrote or may have written: read by
-/// the tests' bounded reader, which takes a regular file of [`EVIDENCE_LIMIT`] bytes at the most
-/// and passes through no link on its way to it.
+/// the tests' bounded reader, which takes a regular file of [`EVIDENCE_LIMIT`] bytes at the most.
+/// It follows no link at the last name of `directory` and none beneath it; the names above
+/// `directory` resolve as the kernel resolves them.
 #[track_caller]
 fn written(directory: &Path, file: &str) -> Vec<u8> {
     Held::hold(directory)
