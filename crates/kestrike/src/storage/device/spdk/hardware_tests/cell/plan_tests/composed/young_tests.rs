@@ -6,7 +6,6 @@ use super::cell::owner_tests::Scratch;
 use super::cell::phases::End;
 use super::cell::phases_tests::FIRST_US;
 use super::cell::sim::Sim;
-use super::fragments_tests::{laid, lending};
 use super::input::{Composed, Fills};
 use super::input_tests::{TAPE, WORKLOAD};
 use super::measure::{LOADED_MISSES, mixed};
@@ -110,6 +109,7 @@ fn count(value: &Value) -> u64 {
     value.as_u64().unwrap_or_else(|| panic!("a count: {value}"))
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn a_run_counts_each_paced_phase_s_gets_of_loaded_keys_that_missed_apart_from_the_misses_of_new_keys()
  {
@@ -132,7 +132,9 @@ fn a_run_counts_each_paced_phase_s_gets_of_loaded_keys_that_missed_apart_from_th
     let written = "(ended.record[YOUNG_KEYS], ended.record[LOADED_MISSES]) = (young, misses);";
     assert_eq!(include_str!("measure.rs").matches(written).count(), 1);
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn an_evicting_run_in_fragments_under_the_planned_turn_that_asks_the_young_keys_misses_the_tape_s_new_keys_alone_and_each_hit_reads_the_laid_bytes()
  {
@@ -144,7 +146,8 @@ fn an_evicting_run_in_fragments_under_the_planned_turn_that_asks_the_young_keys_
     assert_eq!(composed.young_keys(), Some(YOUNG));
     let mut plan = (composed.workload).plan("made-full-1", 64 << 20, 3_600_000_000);
     let record = plan.shape.record.take();
-    let record = lending(record, &plan.shape.classes, plan.shape.concurrency);
+    let record =
+        super::fragments_tests::lending(record, &plan.shape.classes, plan.shape.concurrency);
     plan.shape.record = record.map(|record| record.filling(TURN.puts));
     composed.turned(true);
     composed.spared(Fills::default(), 1).unwrap();
@@ -155,7 +158,7 @@ fn an_evicting_run_in_fragments_under_the_planned_turn_that_asks_the_young_keys_
         NEW > plan.shape.keys + 1,
         "premise: more new keys than slots"
     );
-    let pool = laid(FULL_SEED, &plan.shape.classes);
+    let pool = super::fragments_tests::laid(FULL_SEED, &plan.shape.classes);
     let arrival = pool.arrival.as_ref().expect("an arrival");
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
@@ -213,4 +216,5 @@ fn an_evicting_run_in_fragments_under_the_planned_turn_that_asks_the_young_keys_
     let edges = hits * 2 * BLOCK as u64;
     assert!(compared.is_some_and(|bytes| bytes >= edges), "{compared:?}");
     assert_eq!(ran.cell.samples.mismatched(), 0);
+}
 }

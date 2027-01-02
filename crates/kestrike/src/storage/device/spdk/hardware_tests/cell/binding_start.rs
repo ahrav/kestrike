@@ -2353,6 +2353,60 @@ pub(crate) fn composed(
     Ok(None)
 }
 
+/// Judges `KESTRIKE_CELL_OWNER` at the input check, in the usage's place of the variable: the start commit's crate holds no owner of the product's for a run to turn. A word other than `product` is refused by the rule of the one word, and `product` because the start form starts no such owner. Unset, the run turns the cell's own owner, and a word that stands beside `product` alone is refused by its name, in the head form's words.
+///
+/// # Errors
+///
+/// Each names the variable and its word: a value that is not UTF-8, a word other than `product`, and `product`. With the owner unset, the refusal of `Reader::unowned` of `cell/inputs.rs`.
+pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
+    use super::inputs::Reader;
+    let reader = Reader(var);
+    let Some(word) = reader.set("OWNER")? else {
+        return reader.unowned();
+    };
+    Reader::held("OWNER", &word, "the one word is product", word == "product")?;
+    let unserved = "the start form of the cell starts no owner of the product's";
+    Err(Reader::refused("OWNER", &word, unserved))
+}
+
+/// A start form whose input check reads no word of the owner admits `product`, and one that reads no word of the product's table where no owner is named admits each row of that table in the usage, which four spaces and the variable's name open. `LAID` and `PREPARES` stand in the list of those words and in no row of the table, and the check refuses them alike.
+#[test]
+fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_is_admitted() {
+    use super::inputs_tests::{admitted, refusal};
+    let scratch = super::owner_tests::Scratch::new();
+    let whole = admitted(&scratch);
+    assert_eq!(refusal(&whole, &[]), None);
+    let refused = |word: &str, rule: &str| Some(format!("KESTRIKE_CELL_OWNER: {word}: {rule}"));
+    for word in ["", "cell", "Product"] {
+        let one = refused(word, "the one word is product");
+        assert_eq!(refusal(&whole, &[("OWNER", word)]), one);
+    }
+    let unserved = "the start form of the cell starts no owner of the product's";
+    let product = refusal(&whole, &[("OWNER", "product")]);
+    assert_eq!(product, refused("product", unserved));
+    let rows = super::inputs::USAGE.lines();
+    let rows = rows.filter_map(|row| row.strip_prefix("    KESTRIKE_CELL_"));
+    let table: Vec<&str> = rows.filter_map(|row| row.split(' ').next()).collect();
+    assert_eq!(table.len(), 22, "the rows of the usage's table");
+    for word in table.into_iter().chain(["LAID", "PREPARES"]) {
+        let alone = "a word beside KESTRIKE_CELL_OWNER=product alone";
+        let named = format!("KESTRIKE_CELL_{word}: {alone}");
+        assert_eq!(refusal(&whole, &[(word, "20")]), Some(named));
+    }
+}
+
+/// [`owner_worded`] at the composed measure's input check, in the usage's place of the variable: the start form refuses a set `KESTRIKE_CELL_OWNER` there as at the measure command's, and with the owner unset a word that stands beside `product` alone.
+///
+/// # Errors
+///
+/// Those of [`owner_worded`].
+#[cfg(test)]
+pub(crate) fn composed_owner(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    owner_worded(var)
+}
+
 pub(crate) fn selected(
     _kind: &str,
     _rated: Option<&Rated>,
@@ -2378,7 +2432,7 @@ pub(crate) struct OwnerTurn {
     pub(crate) run_waiters: u32,
     pub(crate) run_wait_us: u64,
     pub(crate) requests: u32,
-    pub(crate) kind: DeviceKind,
+    pub(crate) kind: Unkinded,
 }
 
 #[cfg(test)]
@@ -2429,15 +2483,8 @@ pub(crate) fn plan_marked(
     _config: crate::storage::StorageConfig,
     _keys: usize,
     _marked: (u32, (u32, u32)),
-    _kind: DeviceKind,
-) -> Result<
-    (
-        crate::storage::ValidatedConfig,
-        serde_json::Value,
-        crate::storage::Rest,
-    ),
-    String,
-> {
+    _kind: Unkinded,
+) -> Result<(crate::storage::ValidatedConfig, serde_json::Value, Rest), String> {
     Err("this build plans no owner".to_owned())
 }
 
@@ -2685,7 +2732,7 @@ impl Journal {
     pub(crate) fn covered(
         &mut self,
         _key: &[u8; 32],
-        _version: u64,
+        _versions: (u64, u64),
     ) -> Result<bool, super::owner::Cut> {
         match *self {}
     }
@@ -2776,6 +2823,250 @@ impl Journal {
     }
 }
 
+/// The arrival of a fill's body in fragments as the start form names it: a type with no value. The start commit's crate holds no body checker, no lending fill and no edged hold, and the start form's input check refuses the word `fragments`, so no pool holds an arrival and no method here is reached.
+pub(crate) enum Arrival {}
+
+impl Arrival {
+    pub(crate) fn cut(&self, _len: usize) -> Option<(super::arrival::Parts, usize)> {
+        match *self {}
+    }
+
+    pub(crate) fn lay<'a>(
+        &self,
+        _pool: &super::ops::Pool,
+        _arena: &'a crate::storage::BufferArena<TestPlatform>,
+        _recovery: Option<crate::storage::CpuSet>,
+    ) -> Result<Buffers<'a>, String> {
+        match *self {}
+    }
+
+    pub(crate) fn offer(
+        &self,
+        _pool: &super::ops::Pool,
+        _id: u64,
+        _object: (u64, u64, usize),
+    ) -> Option<usize> {
+        match *self {}
+    }
+
+    pub(crate) fn begins(&self, _id: u64, _at_us: u64) -> u64 {
+        match *self {}
+    }
+
+    pub(crate) fn turn(&self, _at_us: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn receive(&self) {
+        match *self {}
+    }
+
+    pub(crate) fn hand_over(&self, _buffers: &mut Buffers<'_>) {
+        match *self {}
+    }
+
+    pub(crate) fn verdicts(&self, _buffers: &mut Buffers<'_>) {
+        match *self {}
+    }
+
+    pub(crate) fn lend<'s, 'a, D: crate::storage::Disk>(
+        &self,
+        _slot: usize,
+        _buffers: &Buffers<'a>,
+        _fill: &mut crate::storage::WritableFill<'s, 'a, TestPlatform>,
+        _volume: &mut crate::storage::warm_cycle::RigVolume<'s, 'a, D>,
+    ) -> super::arrival::Lent {
+        match *self {}
+    }
+
+    pub(crate) fn dropped(&self, _slot: usize) {
+        match *self {}
+    }
+
+    pub(crate) fn ended(&self, _slot: usize) {
+        match *self {}
+    }
+
+    pub(crate) fn record(&self) -> (serde_json::Value, serde_json::Value) {
+        match *self {}
+    }
+
+    pub(crate) fn waited(&self, _fills: u64) {
+        match *self {}
+    }
+
+    pub(crate) fn closed(&self, _phase: &'static str) {
+        match *self {}
+    }
+}
+
+/// The buffers of an arrival as the start form names them: a type with no value, which borrows the arena as the head form's does.
+pub(crate) struct Buffers<'a>(std::convert::Infallible, std::marker::PhantomData<&'a ()>);
+
+/// The pool as given where no turn is asked or no pool stands, as the head form answers there, and else an error: the start form lays no fragment.
+pub(crate) fn arrival_over(
+    pool: Option<super::ops::Pool>,
+    _classes: &[super::ops::Class],
+    _stride: usize,
+    asked: Option<(super::arrival::Turn, u64)>,
+) -> Result<Option<super::ops::Pool>, String> {
+    match (pool.as_ref(), asked) {
+        (Some(_), Some(_)) => Err("arrival: the start form lays no fragment".to_owned()),
+        _ => Ok(pool),
+    }
+}
+
+/// The bytes of a kept tail as the start form names them: a marker with the one value `NONE`, since the start commit's volume keeps no tail and its crate holds no type of those bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct KeptBytes;
+
+impl KeptBytes {
+    pub(crate) const NONE: Self = Self;
+}
+
+/// The owner's rest until its certified end as the start form names it: a marker with the one value `NONE`, since the start commit's storage rests on no certified end.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Rest;
+
+#[cfg(test)]
+impl Rest {
+    pub(crate) const NONE: Self = Self;
+}
+
+/// The kind of a turn as the start form names it: one value, since the start commit's mappings record states no kind.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unkinded;
+
+/// No pass: the start commit's owner holds no bound of turns or of time under which a turn skips its maintenance stage, so `tended` of `cell/ops.rs`, which skips the log's stage only while its count of skipped turns is below the first number and the time since the stage last ran is below the second, runs the stage in each turn that read a time.
+pub(crate) const LOG_PASS: (u32, u64) = (0, 0);
+
+/// The one kind of a turn that a case writes by hand.
+#[cfg(test)]
+pub(crate) const UNMAPPED: Unkinded = Unkinded;
+
+/// Whether a publication's refusal is the suffix log's: the start commit's variant carries no shortage.
+pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {
+    matches!(error, crate::storage::FillPublishError::History)
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds no bytes of a kept tail, and the start form's `keeps` answers false, so no plan states them.
+pub(crate) fn kept_tail(_volume: &mut crate::storage::VolumeConfig, _bytes: KeptBytes) {}
+
+/// Nothing held: the cases of the start commit share no bound of their process's memory, so a case of the start tree takes no part of one.
+#[cfg(test)]
+pub(crate) fn holding_mib(_mib: u32) {}
+
+/// No lend, for every volume: the start commit's volume lends no fill and its report counts no lend.
+pub(crate) fn lends_checked<D: crate::storage::Disk>(
+    _volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> u64 {
+    0
+}
+
+/// The start commit's `Storage::invalidate` of `key`, which spares no resident and so asks `_spares` nothing.
+pub(crate) fn invalidated(
+    storage: &Storage<TestPlatform>,
+    key: &[u8; 32],
+    _spares: impl Fn(crate::storage::CacheVersion) -> bool,
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {
+    storage.invalidate(key, tries, budget)
+}
+
+/// No seat and no error: the start commit's `CpuSet` seats no thread under a memory policy, so the thread keeps the policy it has.
+pub(crate) fn seated(_set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {
+    Ok(None)
+}
+
+/// Nothing: the start commit's volume lends no fill ahead of a certified end and holds no such end.
+pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(
+    _volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) {
+}
+
+/// Nothing: the start commit's capture states no key pair, and its cut holds none.
+pub(crate) fn cut_keyed(
+    _storage: &Storage<TestPlatform>,
+    _cut: &mut crate::storage::checkpoint::Cut,
+) {
+}
+
+/// Nothing: the start commit's test platform holds no such word. The start form builds the storage of an input check over a heap platform ([`platform_on`]), whose drop drains the reservations that are still live and unmaps each.
+pub(crate) fn returning(_storage: &Storage<TestPlatform>) {}
+
+/// Nothing, as [`returning`]: the start commit's arena names no platform.
+pub(crate) fn arena_returning(_arena: &crate::storage::BufferArena<TestPlatform>) {}
+
+/// `Ok`: the start commit's storage rests on no certified end, and the start form's `Rest` holds the one value `NONE`.
+#[cfg(test)]
+pub(crate) fn rested(
+    _storage: &Storage<TestPlatform>,
+    _rest: Rest,
+) -> Result<(), std::convert::Infallible> {
+    Ok(())
+}
+
+/// Whether a maintenance report's domain is short of a mark, by the rule of the start commit's `DomainReport::short`, which that crate keeps private: a domain with a member whose placeable units less its escrow, with the units in flight, stand below its low mark, or whose free slots with those in flight stand below its slot mark.
+#[cfg(test)]
+pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {
+    let units = domain.placeable_units.saturating_sub(domain.escrow_units) + domain.in_flight_units;
+    let slots = domain.free_slots + domain.in_flight;
+    domain.members > 0 && (units < domain.low_units || slots < domain.min_free_slots)
+}
+
+/// 0: the start commit's report counts no slot of a fill apart.
+#[cfg(test)]
+pub(crate) fn filling_slots(_domain: &crate::storage::DomainReport) -> usize {
+    0
+}
+
+/// Nothing: the start commit's `VolumeConfig` holds no word of shared tails, and the start form's `shares` answers false, so no plan shares them.
+pub(crate) fn shared_tail(_volume: &mut crate::storage::VolumeConfig, _shared: bool) {}
+
+/// Copies the next entry of the storage's capture into a clean stop's cut by the start commit's `capture_visit` over one slot and `Cut::push`, which takes the entry that the capture lends: its capture hands an entry alone, with no read mark and no tail unit beside it. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
+pub(crate) fn cut_pushed(
+    storage: &Storage<TestPlatform>,
+    counter: u32,
+    cut: &mut crate::storage::checkpoint::Cut,
+    budget: &crate::storage::EngineBudget,
+) -> Result<
+    Result<(), crate::storage::recovery::checkpoint::EncodeRefusal>,
+    crate::storage::CaptureError,
+> {
+    let mut copied = Ok(());
+    storage.capture_visit(counter, 1, |entry| copied = cut.push(entry, budget))?;
+    Ok(copied)
+}
+
+/// Ends the queue of a simulated drive through its driver, ahead of the driver's drop by `stop_driver` of `cell/sim.rs`: the start commit's control holds no call that drops a queue, so the driver is stopped under `QuiesceMode::Reset`, which drops each pending command and each posted completion. The reset also marks the device gone, logs `Event::Stopped` and counts one call of the driver. `control` is the control of `disk`, and a quiesce that a case scripted on it holds up to this call.
+///
+/// # Panics
+///
+/// Where the driver answers the reset with another status than `Stopped`: `control` is then no control of `disk`, and the queue of `disk` stands.
+#[cfg(test)]
+pub(crate) fn queue_reset(
+    control: &crate::storage::device::sim::SimControl,
+    disk: &mut impl crate::storage::Disk,
+) {
+    control.set_quiesce(crate::storage::device::sim::QuiesceMode::Reset);
+    let reset = disk.quiesce();
+    assert_eq!(reset, crate::storage::QuiesceStatus::Stopped);
+}
+
+/// Nothing: the start form ends the queue through the driver, ahead of its drop, in [`queue_reset`], since the start commit's simulated drive holds no call that ends a dropped driver's queue.
+#[cfg(test)]
+pub(crate) fn queue_ended(_control: &crate::storage::device::sim::SimControl) {}
+
+/// Hands the bytes of the running test executable to `each` as one block, read whole from the path that `std::env::current_exe` answers: the start commit's crate holds no reader that hands them in blocks, so the start form holds this one of its own.
+#[cfg(test)]
+pub(crate) fn executable_blocks(mut each: impl FnMut(&[u8])) -> io::Result<()> {
+    each(&std::fs::read(std::env::current_exe()?)?);
+    Ok(())
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     crate::storage::store_tests::record()
 }
@@ -2823,10 +3114,11 @@ pub(crate) fn asked(depth: u16, _lock: &OwnerLock) -> SpdkConfig {
     super::device::asked_of(depth, None)
 }
 
-/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, so [`queue_granted`] makes no value of it.
+/// The queue grant as the start form names it, for the `part` that `cell/device.rs` reads off a grant. The start commit's identify data states no grant, and no value of this type can be made: its second member is of a type that has no value.
 #[derive(Clone, Copy)]
 pub(crate) struct Ungranted {
     pub(crate) part: u32,
+    _never: std::convert::Infallible,
 }
 
 /// No grant, for all facts: the start commit's attach facts state no kind and its identify data no queue grant.
@@ -2872,59 +3164,116 @@ fn once_free<T>(mut ask: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. It leaves the roads unread only where the posture rules out a physical address for a device: under a guest IOMMU that reads present, or with VFIO's no-IOMMU mode read as off. Under every other reading, one that did not read among them, it reads both: the start commit's registration reads the posture again and holds no such check, so a reading that failed here and reads there would hand a device a page's physical address with no road read. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each file is read through the cell's checked reader, `shown_or_absent` of `cell/measure.rs`: the entry is pinned with no link followed and nothing opened for data, its type is read on the pin, and a regular file alone is read, with no wait, where it stands on the mount of its root. `sys/vm` is held as a directory of that mount ahead of the lookup of its two entries, so only a name missing from the held directory is the kernel's own absence. A road opened behind the read is not seen. It reads nothing where `early`, the caller's allowance of a start with no IOMMU, is clear: the start commit's registration refuses a posture it does not admit at its own mode step.
+/// The start form's own read of the two roads by which a kernel moves a huge page by itself, since the start commit's crate reads neither: the words by which a start refuses `host`, which open `registration: Frames:` and name each road the read does not show closed. Under `early`, the caller's allowance of a start with no IOMMU, it leaves the roads unread only where a guest IOMMU reads present: a start that left them unread keeps no allowance for its registrations ([`posture_started`] and [`posture_policy`]), so the start commit's registration, which looks for the guest IOMMU again, refuses at its own mode step where that look finds none. Under every other reading of the guest IOMMU, one that did not read among them, it reads both, whatever VFIO's mode reads: the start commit's registration reads that mode again and holds no check of the roads, so a mode that read off here and reads on there would hand a device a page's physical address with no road read. With no guest IOMMU and the mode off, that registration admits no posture, so the read refuses no start that could succeed. A contiguous memory area is closed where `CmaTotal` of `meminfo` reads 0, or where the text holds no line of the areas and one `Hugepagesize` line; either field is a count of kibibytes whose bytes fit a `u64`. Soft offlining is closed where `vm.enable_soft_offline` reads 0, or where the kernel has neither that switch nor `vm.memory_failure_recovery`. A file or a value of the roads that does not read shows no closed road. Each name is looked up in the directory held ahead of it, through that directory's descriptor and with no link followed, so only a name that the held directory does not hold is the kernel's own absence: `sys`, `vm` and each file below the root of `proc`. A regular file is pinned, its type is read on the pin, and it is read through the pin's path under the descriptor alias, with no wait, where it stands on the mount of its root; a pin that does not open again is an error and no absence. `memory_failure_recovery` is never opened: its entry is judged by the metadata that the held `vm` gives for its name. A road opened behind the read is not seen. It reads nothing where `early` is clear and refuses nothing there: the start commit's registration refuses a posture it does not admit at its own mode step, behind the environment's start.
 pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
     if !early {
         return None;
     }
-    let (guest, mode) = (host.0.guest_iommu(), vfio_no_iommu(&host.0.sys));
-    if guest == Some(true) || mode == Some(false) {
-        return None;
+    roads_read(host, Path::new(state::ALIAS)).err()
+}
+
+/// [`posture_refused`] under the allowance, with `alias` in the place of the root under which a thread opens a descriptor it holds again: a case hands it a root that does not stand.
+#[cfg(test)]
+pub(crate) fn posture_through(host: &Host, alias: &Path) -> Option<String> {
+    roads_read(host, alias).err()
+}
+
+thread_local! {
+    /// Whether the last start of this thread, a call of [`posture_started`], read both roads, found both closed and got its environment. A thread with no start holds `false`.
+    static ROADS_CLOSED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// What `start` makes, called only where the read of [`posture_refused`] gives no words for `host` under `early`; where it gives some, they are the refusal and `start` is not called. The roads are read here, ahead of `start`, and at no registration. Each call makes its thread's answer anew, and [`posture_policy`] reads it: from the call's first line the answer allows nothing, and it holds that the start read both roads and found both closed only once `start` has made its environment. So a start under a clear allowance, a start that left the roads unread under a guest IOMMU, a start that the read refuses and a start that `start` refuses each leave an answer that allows nothing, whatever a start ahead of them left. The crate's environment belongs to the thread that initialized it, and a registration borrows it, so a registration runs on the thread of its start and no start of another thread changes its answer.
+pub(crate) fn posture_started<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce() -> Result<E, Refused>,
+) -> Result<E, Refused> {
+    ROADS_CLOSED.set(false);
+    let closed = match early {
+        true => roads_read(host, Path::new(state::ALIAS)).map_err(Refused::new)?,
+        false => false,
+    };
+    let started = start()?;
+    ROADS_CLOSED.set(closed);
+    Ok(started)
+}
+
+/// The policy a registration on this thread gets under `early`, the caller's allowance of a start with no IOMMU: the allowance only where the last start of this thread, a call of [`posture_started`], read both roads, found both closed and got its environment. The start commit's registration looks for the guest IOMMU again and reads no road, and its rule takes physical addresses where that look finds none, VFIO's mode reads on and the policy allows it. So where the start saw a guest IOMMU and left the roads unread, and where this thread made no start, the policy allows nothing, and a registration that finds no guest IOMMU refuses at its own mode step. The answer is a cell of the thread: no file is read here.
+pub(crate) fn posture_policy(early: bool) -> crate::native::DmaPolicy {
+    crate::native::DmaPolicy {
+        allow_no_iommu: early && ROADS_CLOSED.get(),
     }
-    let roads = [contiguous_road(&host.0.proc), offline_road(&host.0.proc)];
+}
+
+/// Whether a read under the allowance found both roads closed: `Ok(false)` where a guest IOMMU reads present and the roads stay unread, `Ok(true)` where it read both and both read closed, and the refusal's words where it read both and either does not.
+fn roads_read(host: &Host, alias: &Path) -> Result<bool, String> {
+    if host.0.guest_iommu() == Some(true) {
+        return Ok(false);
+    }
+    let roads = [
+        contiguous_road(&host.0.proc, alias),
+        offline_road(&host.0.proc, alias),
+    ];
     let roads: Vec<String> = roads.into_iter().flatten().collect();
     let opening = "registration: Frames: no IOMMU pins a huge page here, and the kernel may move one that a device addresses";
-    (!roads.is_empty()).then(|| format!("{opening}: {}", roads.join("; and ")))
+    match roads.is_empty() {
+        true => Ok(true),
+        false => Err(format!("{opening}: {}", roads.join("; and "))),
+    }
 }
 
 /// The most bytes a read of the roads takes of one file.
 const FRAME_BYTES: usize = 1 << 16;
 
-/// The directory that `names` lead to below `root`, held by its descriptor. `root` and then each name are opened as directories with no link followed, each name through the descriptor of the directory ahead of it, and each must stand on the mount of `root` (`held_directory` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it, which is the kernel's own absence. A link at a name, an entry of another type and a directory of another mount are errors.
+/// The entry at `name` in the directory `held`, opened through that directory's descriptor with `flags` and no link followed at the name. `Ok(None)` where the directory holds no such name, which `openat` reports as `ENOENT` for a held directory that stands: the kernel's own absence. Every other failure is an error.
+fn frame_entry(held: &File, name: &str, flags: libc::c_int) -> io::Result<Option<File>> {
+    use std::os::fd::FromRawFd;
+    let name = std::ffi::CString::new(name)?;
+    let flags = flags | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // SAFETY: `held` keeps its descriptor open across the call, and `name` is a NUL-terminated string that lives through it.
+    let opened = unsafe { libc::openat(held.as_raw_fd(), name.as_ptr(), flags) };
+    if opened >= 0 {
+        // SAFETY: `openat` returned a descriptor that no other value owns.
+        return Ok(Some(unsafe { File::from_raw_fd(opened) }));
+    }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENOENT) => Ok(None),
+        _ => Err(error),
+    }
+}
+
+/// The directory that `names` lead to below `root`, held by its descriptor. `root` is opened as a directory with no link followed, and each name is then looked up in the directory held ahead of it ([`frame_entry`]) and must stand on the mount of `root` (`held_on` of `cell/measure.rs`). `Ok(None)` where a name is absent from the directory held ahead of it. A link at a name, an entry of another type and a directory of another mount are errors.
 fn frame_directory(root: &Path, own: libc::c_long, names: &[&str]) -> io::Result<Option<File>> {
     let mut held = super::measure::held_directory(root, own, root)?;
     for name in names {
-        let named = super::commands::within(&held).join(name);
-        held = match super::measure::held_directory(root, own, &named) {
-            Ok(next) => next,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
+        let Some(next) = frame_entry(&held, name, libc::O_RDONLY | libc::O_DIRECTORY)? else {
+            return Ok(None);
         };
+        held = super::measure::held_on(root, own, next)?;
     }
     Ok(Some(held))
 }
 
-/// VFIO's no-IOMMU mode as its module parameter under `sys` reads: on for a first byte `Y` and off for another byte. Each directory of the parameter's path is held on the mount of `sys` ahead of the next lookup, so a name that is absent there, a directory's or the parameter's, is the kernel's own absence and reads as the mode off, as the pinned DPDK reads an absent parameter. No reading where a directory of the path or the parameter is refused by the reader, a link or a cover at one of them among those, or where the parameter gives no byte.
-fn vfio_no_iommu(sys: &Path) -> Option<bool> {
-    let own = libc::SYSFS_MAGIC;
-    let parameters = match frame_directory(sys, own, &["module", "vfio", "parameters"]) {
-        Ok(Some(parameters)) => parameters,
-        Ok(None) => return Some(false),
-        Err(_) => return None,
-    };
-    let parameter = super::commands::within(&parameters).join("enable_unsafe_noiommu_mode");
-    match super::measure::shown_or_absent(sys, own, &parameter, FRAME_BYTES) {
-        Ok(Some(text)) => text.first().map(|&first| first == b'Y'),
-        Ok(None) => Some(false),
-        Err(_) => None,
-    }
-}
-
-/// The text of the regular file at `path` under `root`, read through the cell's checked reader: `Ok(None)` where no entry stands at the path's last name, and an error for a text above [`FRAME_BYTES`] bytes or outside UTF-8 and for each entry the reader refuses.
-fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<String>> {
-    let Some(bytes) = super::measure::shown_or_absent(root, own, path, FRAME_BYTES)? else {
+/// The text of the regular file at `name` in the directory `held` under `root`: `Ok(None)` where the directory holds no such name, and an error for a link, an entry of another type, a pin that does not open again under `alias`, an entry on another mount than the root's, and a text above [`FRAME_BYTES`] bytes or outside UTF-8. The steps behind the lookup are the checked reader's: `reopened` of `cell/state.rs` and `base` and `shown_on` of `cell/measure.rs`.
+fn frame_text(
+    (root, own): (&Path, libc::c_long),
+    held: &File,
+    name: &str,
+    alias: &Path,
+) -> io::Result<Option<String>> {
+    let Some(pinned) = frame_entry(held, name, libc::O_PATH)? else {
         return Ok(None);
     };
+    let file = state::reopened(pinned, name, alias)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("the entry is no regular file"));
+    }
+    let Some((_root, base)) = super::measure::base(root, own) else {
+        return Err(io::Error::other("the root shows no mount"));
+    };
+    let bytes = super::measure::shown_on(base, file, FRAME_BYTES, |_| true)?;
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(text)),
         Err(_) => Err(io::ErrorKind::InvalidData.into()),
@@ -2932,9 +3281,11 @@ fn frame_text(root: &Path, own: libc::c_long, path: &Path) -> io::Result<Option<
 }
 
 /// The road of a contiguous memory area as the text of `meminfo` under `proc` shows it, in the refusal's words: `None` where it reads closed.
-fn contiguous_road(proc: &Path) -> Option<String> {
+fn contiguous_road(proc: &Path, alias: &Path) -> Option<String> {
     let unread = "CmaTotal of /proc/meminfo gives no reading, and a start needs it at 0";
-    let meminfo = frame_text(proc, libc::PROC_SUPER_MAGIC, &proc.join("meminfo"));
+    let own = libc::PROC_SUPER_MAGIC;
+    let meminfo = frame_directory(proc, own, &[])
+        .and_then(|held| frame_text((proc, own), &held.expect("the root"), "meminfo", alias));
     let Ok(Some(text)) = meminfo else {
         return Some(unread.to_owned());
     };
@@ -2963,31 +3314,51 @@ fn contiguous_road(proc: &Path) -> Option<String> {
     }
 }
 
-/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups. The entry of the handling is judged by its metadata alone, with no open: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading.
-fn offline_road(proc: &Path) -> Option<String> {
+/// Whether the held `vm` holds the entry of the handling of memory failures, by its metadata alone and with no open: `Ok(false)` where `vm` holds no such name, `Ok(true)` for a regular file on the device of `vm`, and an error for anything else.
+fn handling(vm: &File) -> io::Result<bool> {
+    let mut found = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    let name = c"memory_failure_recovery";
+    let flags = libc::AT_SYMLINK_NOFOLLOW;
+    // SAFETY: `vm` keeps its descriptor open across the call, `name` is a NUL-terminated string, and `found` is writable for one `stat` record.
+    if unsafe { libc::fstatat(vm.as_raw_fd(), name.as_ptr(), found.as_mut_ptr(), flags) } != 0 {
+        let error = io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    // SAFETY: the call returned 0, so it wrote the record.
+    let found = unsafe { found.assume_init() };
+    let regular = found.st_mode & libc::S_IFMT == libc::S_IFREG;
+    match regular && found.st_dev == vm.metadata()?.dev() {
+        true => Ok(true),
+        false => Err(io::Error::other(
+            "the entry is no file of the held directory",
+        )),
+    }
+}
+
+/// The road of soft offlining as the two entries of `sys/vm` under `proc` show it, in the refusal's words: `None` where it reads closed. `vm` is held ahead of both lookups, and each entry is looked up through its descriptor. The switch is read as the kernel writes it, one digit and at most one line feed; a padded value gives no reading here, where the crate's reader trims white space, so the start form refuses where the head form reads `0`. The entry of the handling is judged by [`handling`]: a regular file on the device of the held `vm` is the handling present, no entry at its name is the handling absent, and anything else is no reading. A regular file mounted over the entry reads as the handling present where it stands on the device of `vm`, since the device number does not tell it from the kernel's own, and as no reading where it stands on another device; both refuse, and only an absent name reads as no handling.
+fn offline_road(proc: &Path, alias: &Path) -> Option<String> {
     let unread = "vm.enable_soft_offline gives no reading, and a start needs it at 0";
     let own = libc::PROC_SUPER_MAGIC;
-    let Ok(Some(held)) = frame_directory(proc, own, &["sys", "vm"]) else {
+    let Ok(Some(vm)) = frame_directory(proc, own, &["sys", "vm"]) else {
         return Some(unread.to_owned());
     };
-    let vm = super::commands::within(&held);
-    match frame_text(proc, own, &vm.join("enable_soft_offline")) {
+    match frame_text((proc, own), &vm, "enable_soft_offline", alias) {
         Ok(Some(text)) => match text.strip_suffix('\n').unwrap_or(&text) {
             "0" => None,
             "1" => Some("vm.enable_soft_offline = 1: set vm.enable_soft_offline=0".to_owned()),
             _ => Some(unread.to_owned()),
         },
-        Ok(None) => {
-            let handling = fs::symlink_metadata(vm.join("memory_failure_recovery"));
-            match (handling, held.metadata()) {
-                (Err(error), _) if error.kind() == io::ErrorKind::NotFound => None,
-                (Ok(entry), Ok(holder)) if entry.is_file() && entry.dev() == holder.dev() => Some(
-                    "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
-                        .to_owned(),
-                ),
-                _ => Some(unread.to_owned()),
-            }
-        }
+        Ok(None) => match handling(&vm) {
+            Ok(false) => None,
+            Ok(true) => Some(
+                "a kernel that offlines pages softly and has no vm.enable_soft_offline: boot a kernel that has it and set vm.enable_soft_offline=0"
+                    .to_owned(),
+            ),
+            Err(_) => Some(unread.to_owned()),
+        },
         Err(_) => Some(unread.to_owned()),
     }
 }

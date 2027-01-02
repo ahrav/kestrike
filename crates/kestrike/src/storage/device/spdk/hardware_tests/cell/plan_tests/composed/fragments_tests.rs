@@ -32,6 +32,7 @@ const TURN: Turn = Turn {
     edged: [true, true],
 };
 const STRIDE: usize = BUFFER_BYTES as usize;
+super::cell::binding::head_form! {
 /// `FRAGMENTS` gives the number of fragments per record, indexed by full-workload class.
 const FRAGMENTS: [u64; 4] = [2, 2, 30, 1];
 const PHASES: [&str; 7] = [
@@ -57,7 +58,7 @@ pub(super) fn lending(
 pub(super) fn laid(seed: u64, classes: &[Class]) -> Pool {
     let longest = classes.iter().map(Class::staged).max().unwrap();
     let pool = Pool::drawn(seed, longest, BLOCKS * FRAGMENT).unwrap();
-    let pool = arrival::over(Some(pool), classes, STRIDE, Some((TURN, 0)));
+    let pool = super::cell::binding::arrival_over(Some(pool), classes, STRIDE, Some((TURN, 0)));
     pool.unwrap().expect("a pool")
 }
 
@@ -164,7 +165,7 @@ fn offers(line: &Value) -> u64 {
 #[test]
 fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_completes_reads_the_laid_bytes()
  {
-    let _memory = crate::host::plan::tests::holding_mib(350);
+    let _memory = super::cell::binding::holding_mib(350);
     let population = ruled(531, 8);
     let asked = Asked {
         population,
@@ -267,9 +268,9 @@ fn a_run_in_fragments_evicts_in_its_phases_of_fills_refills_and_every_get_that_c
 #[test]
 fn under_the_planned_turn_a_load_in_fragments_fills_a_full_volume_behind_evictions_and_checks_each_fragment_once()
  {
-    let _memory = crate::host::plan::tests::holding_mib(350);
+    let _memory = super::cell::binding::holding_mib(350);
     let turn = OwnerTurn {
-        kind: crate::storage::AttachShape::UNMAPPED,
+        kind: super::cell::binding::UNMAPPED,
         small_puts: 0,
         maintain: 1,
         rest_us: 1_000,
@@ -319,7 +320,7 @@ fn under_the_planned_turn_a_load_in_fragments_fills_a_full_volume_behind_evictio
 #[test]
 fn a_refused_fill_in_fragments_of_the_load_and_of_a_phase_of_fills_is_offered_again_and_counts_under_its_pressure()
  {
-    let _memory = crate::host::plan::tests::holding_mib(350);
+    let _memory = super::cell::binding::holding_mib(350);
     let caused = |line: &Value| -> Vec<(String, u64)> {
         let causes = line["refused"].as_object().unwrap().iter();
         causes
@@ -400,6 +401,7 @@ fn a_byte_turned_in_one_fragment_of_the_load_ends_the_run_at_that_fill_by_name()
     let counted = &fragments["load"];
     assert_eq!(count(&counted["mismatched"]), 1);
 }
+}
 
 #[test]
 fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the_golden_files() {
@@ -415,7 +417,7 @@ fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the
         );
     }
     let ran = fixture_run_over(&|classes| {
-        let pool = arrival::over(None, classes, STRIDE, None).unwrap();
+        let pool = super::cell::binding::arrival_over(None, classes, STRIDE, None).unwrap();
         assert!(pool.is_none());
         pool
     });
@@ -427,13 +429,14 @@ fn with_the_word_unset_the_run_lays_no_fragment_and_the_fixture_s_run_writes_the
     assert_eq!(ran.cell.samples.text(), GOLDEN_SAMPLES);
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_record_held_stays_in_flight_and_is_acknowledged()
  {
     let (mut shape, scratch) = (shape(), Scratch::new());
     shape.record = lending(shape.record.take(), &shape.classes, shape.concurrency);
     let turn = OwnerTurn {
-        kind: crate::storage::AttachShape::UNMAPPED,
+        kind: super::cell::binding::UNMAPPED,
         small_puts: 0,
         maintain: 1,
         rest_us: 1_000,
@@ -500,4 +503,5 @@ fn under_the_planned_turn_a_fill_in_fragments_whose_start_finds_every_fill_recor
     assert_eq!(counts.bodies, 3, "each fill that began is checked once");
     drop(ops);
     stop(&mut sim, tenure).unwrap();
+}
 }

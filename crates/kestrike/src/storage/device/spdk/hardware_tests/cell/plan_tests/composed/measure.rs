@@ -6,8 +6,8 @@ use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::cell::arrival::{self, Arrival};
-use super::cell::binding::{self, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
+use super::cell::arrival;
+use super::cell::binding::{self, Arrival, HeldLog, Host, Manifest, OwnerLock, OwnerTurn};
 use super::cell::clocked::{Clocks, Provider};
 use super::cell::commands::{Var, crosses, own_euid, within};
 use super::cell::device::{Bound, Spdk};
@@ -47,7 +47,8 @@ composed measure: a workload file that ends with a composition member, against a
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them,
-KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments each fill of each phase takes
+except KESTRIKE_CELL_OWNER, which it refuses wherever it is set because it starts no owner of the product's,
+and with KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments each fill of each phase takes
 its body in fragments, a replace and a fill of a phase of fills among them, the owner's turn checks them and
 hands them to the storage as that text states, and RECORD states bodies and fragments as that command's RECORD
 does, each phase of fills under its own name. A fill that starts again is offered again with the same body and
@@ -342,6 +343,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    binding::composed_owner(var)?;
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
     let journal = Word::named(var)?.beside(clock == Provider::Segment)?;
@@ -936,7 +938,7 @@ fn measured(var: Var<'_>) -> i32 {
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let stride = super::cell::owner::BUFFER_BYTES as usize;
-                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                let pool = binding::arrival_over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,

@@ -1,3 +1,4 @@
+super::binding::head_form! {
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2095,4 +2096,5 @@ fn the_wait_for_a_watching_thread_to_leave_an_owner_ends() {
     let (began, wait) = (Instant::now(), Duration::from_millis(20));
     assert!(!peer::left(&peer::Shared::default(), wait));
     assert!(began.elapsed() >= wait);
+}
 }

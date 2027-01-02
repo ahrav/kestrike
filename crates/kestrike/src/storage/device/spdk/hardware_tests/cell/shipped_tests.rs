@@ -1542,7 +1542,6 @@ fn the_start_s_instant_is_read_once_the_arena_stands_and_ahead_of_its_registrati
     });
     assert!(places.is_sorted(), "{places:?}");
 }
-}
 
 /// Checks on the other node would read each body across the link between the two, so a set that spans both keeps them on
 /// the owner's. No set is refused for its nodes: one with nothing on the owner's keeps the product's choice.
@@ -1559,4 +1558,5 @@ fn the_checks_stand_on_the_owner_s_node_where_its_set_spans_two() {
     assert_eq!(checks(&[4, 5, 6], &both, Some(0)), [4, 5, 6]);
     assert_eq!(checks(&far, &[96, 97, 98, 99], Some(0)), far);
     assert_eq!(checks(&far, &both, None), far);
+}
 }

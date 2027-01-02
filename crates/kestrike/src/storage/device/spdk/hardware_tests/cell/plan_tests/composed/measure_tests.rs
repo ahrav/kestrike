@@ -109,6 +109,93 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
     );
 }
 
+/// A start form whose composed check calls no reader of the owner takes `product`, one that reads the owner behind the compare refuses an empty compare first, and one that reads the owner where the end's word is unset alone takes each row beside `ENDS=saturation`, where no reader of the end asks for the owner. In both forms the check refuses an owner's word that is no UTF-8 beside that set end, in the reader's words; a form that reads the word lossily states the rule of the one word there. In both forms it refuses, with no owner named, a word that stands beside `product` alone, by the word's name and whether the end's word is unset or set; a form that reads no word of the product's table where the owner is unset takes both rows. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind those rows.
+#[test]
+fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_ahead_of_the_compare()
+ {
+    use std::os::unix::ffi::OsStringExt;
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let unset = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    assert_eq!(unset.map(drop), Ok(()), "an unset owner");
+    let (class, end) = (("CLASS", "characterization"), ("ENDS", "saturation"));
+    let ended = given(&whole, &[class, end]);
+    let torn = |name: &str| match name {
+        "KESTRIKE_CELL_OWNER" => Some(std::ffi::OsString::from_vec(vec![0xff])),
+        name => ended.get(name).cloned().map(Into::into),
+    };
+    assert_eq!(
+        on_low_cpus(|| checked(&torn)).map(drop),
+        Err("KESTRIKE_CELL_OWNER: \u{fffd}: a value in UTF-8".to_owned())
+    );
+    let beside = "KESTRIKE_CELL_STORE_MS: a word beside KESTRIKE_CELL_OWNER=product alone";
+    assert_eq!(refusal(&whole, &[("STORE_MS", "20")]), beside);
+    assert_eq!(refusal(&whole, &[class, end, ("STORE_MS", "20")]), beside);
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        return;
+    }
+    assert_eq!(
+        refusal(&whole, &[("OWNER", "product")]),
+        "KESTRIKE_CELL_OWNER: product: the start form of the cell starts no owner of the product's"
+    );
+    assert_eq!(
+        refusal(&whole, &[("OWNER", ""), ("COMPARE", "")]),
+        "KESTRIKE_CELL_OWNER: : the one word is product"
+    );
+    let unserved = "the start form of the cell starts no owner of the product's";
+    let one = "the one word is product";
+    for (word, rule) in [("product", unserved), ("", one), ("cell", one)] {
+        assert_eq!(
+            refusal(&whole, &[class, end, ("OWNER", word)]),
+            format!("KESTRIKE_CELL_OWNER: {word}: {rule}")
+        );
+    }
+    let unset = on_low_cpus(|| checked(&|name| ended.get(name).cloned().map(Into::into)));
+    assert_eq!(unset.map(drop), Ok(()), "an unset owner beside a set end");
+}
+
+super::cell::binding::head_form! {
+/// The head form's composed check refuses each set owner, and with the owner unset a word that stands beside `product` alone, whether the end's word is unset or set; an unset owner with no such word passes beside a set end. A head form whose check reads nothing of the owner takes every row beside `ENDS=saturation`, where no reader of the end asks for the owner, and answers `product` with the refusal of a word of the product's run; one that reads the owner behind the compare and the end refuses the empty compare first. The start form refuses a set owner in its own words, which the case above holds with the two rows of a word beside `product` that both forms refuse alike, so the start tree compiles no line of this case.
+#[test]
+fn the_head_form_s_composed_check_refuses_a_set_owner_and_a_word_beside_product_whatever_the_end_holds()
+ {
+    type Changes<'c> = &'c [(&'c str, &'c str)];
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let answer = |changes: Changes<'_>| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into))).map(drop)
+    };
+    let owner = |word: &str, rule: &str| Err(format!("KESTRIKE_CELL_OWNER: {word}: {rule}"));
+    let one = "the one word is product";
+    let unserved = "the composed measure starts no owner of the product's";
+    let beside = "KESTRIKE_CELL_STORE_MS: a word beside KESTRIKE_CELL_OWNER=product alone";
+    let (class, end) = (("CLASS", "characterization"), ("ENDS", "saturation"));
+    let rows: [(Changes<'_>, Result<(), String>); 10] = [
+        (&[("OWNER", "cell")], owner("cell", one)),
+        (&[("OWNER", "")], owner("", one)),
+        (&[("OWNER", "product")], owner("product", unserved)),
+        (&[class, end, ("OWNER", "cell")], owner("cell", one)),
+        (&[class, end, ("OWNER", "")], owner("", one)),
+        (
+            &[class, end, ("OWNER", "product")],
+            owner("product", unserved),
+        ),
+        (
+            &[("OWNER", "product"), ("COMPARE", ""), ("ENDS", "")],
+            owner("product", unserved),
+        ),
+        (&[("STORE_MS", "20")], Err(beside.to_owned())),
+        (&[class, end, ("STORE_MS", "20")], Err(beside.to_owned())),
+        (&[class, end], Ok(())),
+    ];
+    let answered = rows
+        .each_ref()
+        .map(|(changes, _)| (*changes, answer(changes)));
+    assert_eq!(answered, rows);
+}
+}
+
 #[test]
 fn the_input_check_refuses_a_stated_rate_of_a_kind_the_product_plans_no_start_for_and_makes_no_state_directory()
  {
@@ -118,8 +205,17 @@ fn the_input_check_refuses_a_stated_rate_of_a_kind_the_product_plans_no_start_fo
         ("VOLUME_IOPS", "256000"),
         ("VOLUME_BYTES_PER_SEC", "4194304000"),
     ];
-    let named = "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the product plans no \
-                 start for the kind made-composed";
+    // The head form's `granted` refuses the rates in the plan's words. The start form's refuses every stated rate by the two variables' names, since the start commit's crate plans no start from a rate.
+    let named = match include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        true => {
+            "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the product plans no \
+             start for the kind made-composed"
+        }
+        false => {
+            "KESTRIKE_CELL_VOLUME_IOPS, KESTRIKE_CELL_VOLUME_BYTES_PER_SEC: the start commit's \
+             crate plans no start from a rate"
+        }
+    };
     assert_eq!(refusal(&whole, &rates), named);
     assert!(!scratch.path().join("state").exists());
 }
@@ -444,6 +540,7 @@ fn the_composed_judge_holds_the_clock_first_and_a_short_run_to_its_state_directo
     assert_eq!(behind.matches(judged).count(), 1);
 }
 
+super::cell::binding::head_form! {
 #[test]
 fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refused_by_name_under_the_cell_s()
  {
@@ -486,7 +583,9 @@ fn a_workload_at_72_in_flight_on_nvme_attaches_under_the_plan_s_turn_and_is_refu
     let refused = check("cell").map(drop).unwrap_err();
     assert_eq!(refused, "shape-record: ReceiveBuffersBelowFills");
 }
+}
 
+super::cell::binding::head_form! {
 #[test]
 fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_for_fragments() {
     use super::cell::arrival::{PACE_WHOLE, PLANNED, POOLED, SEALED, Turn, Word};
@@ -556,6 +655,7 @@ fn the_input_check_reads_the_bodies_word_and_the_pace_and_asks_the_kind_s_turn_f
         refused(&[class, ("ARRIVAL_US", "5")]),
         format!("KESTRIKE_CELL_ARRIVAL_US: 5: {PACE_WHOLE}")
     );
+}
 }
 
 super::cell::binding::head_form! {

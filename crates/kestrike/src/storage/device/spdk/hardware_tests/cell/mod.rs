@@ -8,6 +8,9 @@ macro_rules! unit_test {
 pub(super) mod ahead;
 pub(super) mod arrival;
 #[cfg(test)]
+#[macro_use]
+pub(super) mod over_support;
+#[cfg(test)]
 mod arrival_tests;
 pub(super) mod binding;
 #[cfg(test)]

@@ -258,8 +258,10 @@ impl Fixture {
         let patch = Patch {
             path: "src/kind/volume.patch",
             sha256: leaked(hexdigest(PATCH.as_bytes())),
-            file: "src/volume.rs",
-            patched: leaked(hexdigest(PATCHED.as_bytes())),
+            files: Box::leak(Box::new([(
+                "src/volume.rs",
+                leaked(hexdigest(PATCHED.as_bytes())),
+            )])),
         };
         Row {
             name,
@@ -1160,13 +1162,29 @@ fn a_lay_that_its_checks_refuse_gets_no_verdict_and_leaves_no_tree() {
         (NO_VERDICT, refused.to_owned(), String::new())
     );
     let mut patch = held.overlay.patches[0];
-    patch.patched = leaked(hexdigest(b"another file"));
+    let other = leaked(hexdigest(b"another file"));
+    patch.files = Box::leak(Box::new([("src/volume.rs", other)]));
     row.overlay.patches = Box::leak(Box::new([patch]));
     let left = "one: no verdict: the lay failed: src/volume.rs is not the file \
                 src/kind/volume.patch leaves\n";
     assert_eq!(
         fixture.run(&[row]),
         (NO_VERDICT, left.to_owned(), String::new())
+    );
+    // A patch that names a second file it does not change: the lay reads each file of the list,
+    // so the tree's changed files are fewer than the row states.
+    let mut patch = held.overlay.patches[0];
+    let unchanged = (
+        "src/cell.rs",
+        leaked(hexdigest(b"the start commit's cell\n")),
+    );
+    patch.files = Box::leak(Box::new([patch.files[0], unchanged]));
+    row.overlay.patches = Box::leak(Box::new([patch]));
+    let fewer = "one: no verdict: the lay failed: the start tree's changed files are not the \
+                 overlay's\n";
+    assert_eq!(
+        fixture.run(&[row]),
+        (NO_VERDICT, fewer.to_owned(), String::new())
     );
     fixture.write("src/kind/volume.patch", "a text that is no patch\n");
     fixture.committed();
@@ -1252,8 +1270,10 @@ fn a_link_above_a_patched_file_refuses_the_lay_ahead_of_its_first_write() {
     let linked = Patch {
         path: "src/kind/linked.patch",
         sha256: leaked(hexdigest(text.as_bytes())),
-        file: "linked/volume.rs",
-        patched: leaked(hexdigest(PATCHED.as_bytes())),
+        files: Box::leak(Box::new([(
+            "linked/volume.rs",
+            leaked(hexdigest(PATCHED.as_bytes())),
+        )])),
     };
     let standing = fixture.row("one").overlay;
     let children = children(&fixture.caller);
@@ -1862,17 +1882,22 @@ fn the_table_s_rows_are_the_cell_as_its_recipe_states_it_and_the_kind_io2_itself
     let volume = "crates/kestrike/src/storage/volume";
     holds(format!("volume={volume}"));
     let names: Vec<&str> = cell.patches.iter().map(|patch| patch.path).collect();
-    let patches = ["warmed.patch", "tick.patch"].map(|name| format!("{}/{name}", cell.laid[0]));
+    let patches =
+        ["warmed.patch", "tick.patch", "wait.patch"].map(|name| format!("{}/{name}", cell.laid[0]));
     assert_eq!(names, patches.each_ref().map(String::as_str));
-    holds("git -C \"$tree\" apply \"$cell/warmed.patch\" \"$cell/tick.patch\"".to_owned());
+    holds(
+        "git -C \"$tree\" apply \"$cell/warmed.patch\" \"$cell/tick.patch\" \"$cell/wait.patch\""
+            .to_owned(),
+    );
+    let changed: Vec<usize> = cell.patches.iter().map(|patch| patch.files.len()).collect();
+    assert_eq!(changed, [1, 1, 2], "the files that each patch changes");
     for patch in cell.patches {
-        let [laid, file] = [
-            (patch.path, cell.laid[0], "$cell"),
-            (patch.file, volume, "$volume"),
-        ]
-        .map(|(path, under, named)| path.replacen(under, named, 1));
+        let laid = patch.path.replacen(cell.laid[0], "$cell", 1);
         holds(format!("{}  $tree/{laid}", patch.sha256));
-        holds(format!("{}  $tree/{file}", patch.patched));
+        for (file, patched) in patch.files {
+            let file = file.replacen(volume, "$volume", 1);
+            holds(format!("{patched}  $tree/{file}"));
+        }
     }
     assert_eq!(
         (CELL.name, CELL.package, CELL.lock),

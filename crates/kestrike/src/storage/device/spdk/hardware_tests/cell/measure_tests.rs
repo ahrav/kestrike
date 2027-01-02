@@ -2481,7 +2481,7 @@ fn the_pair_is_the_cpu_and_the_set_less_it_and_an_empty_remainder_or_a_failed_re
     let code = (body.lines().skip(1)).filter(|line| !line.trim_start().starts_with("//"));
     let read = [
         "    let set = CpuSet::current();",
-        "    let policy = set.as_ref().map(CpuSet::seat_current);",
+        "    let policy = set.as_ref().map(super::binding::seated);",
         "    if let Ok(Err(error)) = policy {",
         "        let kind = error.kind();",
         "        return Err(format!(\"recovery-cpus: the thread's seat: {kind:?}\"));",
@@ -4292,6 +4292,7 @@ fn a_record_states_both_patch_sets_and_a_candidate_over_another_library_than_the
     assert_eq!(handed(include_str!("record.rs")), [read, read]);
 }
 
+super::binding::head_form! {
 #[test]
 fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_count_and_no_line() {
     let scratch = Scratch::new();
@@ -4339,6 +4340,7 @@ fn a_hit_reported_from_the_draining_state_ends_the_run_with_exit_1_its_phase_s_c
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["gets_reported_from_draining"], counted);
     assert_eq!((&saved["exit"], &saved["cut"]), (&1.into(), &cut.into()));
+}
 }
 
 #[test]
@@ -4406,6 +4408,7 @@ fn a_whole_run_whose_counts_hold_a_hit_reported_from_the_draining_state_starts_n
     assert_eq!((end.exit, &end.record["cut"]), (1, &"limit".into()));
 }
 
+super::binding::head_form! {
 #[test]
 fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a_judged_run() {
     let scratch = Scratch::new();
@@ -4451,6 +4454,7 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_the_record_of_a
     assert_eq!(saved, last);
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
     assert_eq!(saved["gets_reported_from_draining"], counted);
+}
 }
 
 #[test]
@@ -4646,6 +4650,7 @@ fn a_record_states_its_run_s_two_rates_under_volume_rates_beside_shape_scope_and
     assert!(members.contains_key("shape_selected"));
 }
 
+super::binding::head_form! {
 #[test]
 fn the_usage_text_states_the_count_s_key_and_the_cut_of_a_hit_reported_from_the_draining_state() {
     let scratch = Scratch::new();
@@ -4689,6 +4694,7 @@ line as `{form}`: exit 1 and no MEASURE line. A get
 that ended in error or mismatched that way counts under other and cuts nothing.\n"
     );
     assert_eq!(USAGE.matches(&sentence).count(), 1, "{sentence}");
+}
 }
 
 #[test]
@@ -4993,10 +4999,11 @@ fn the_two_words_of_the_cell_read_their_defaults_unset_and_refuse_every_other_wo
     );
 }
 
+super::binding::head_form! {
 /// The table of 1,834,944 objects takes more than the 268,435,456 bytes of the default, and the stated bytes hold it.
 #[test]
 fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_states() {
-    let _memory = crate::host::plan::tests::holding_mib(800);
+    let _memory = super::binding::holding_mib(800);
     let scratch = Scratch::new();
     let whole = super::inputs_tests::admitted(&scratch);
     let workload = scratch.path().join("drive.json");
@@ -5038,6 +5045,7 @@ fn a_run_of_the_product_s_owner_reads_its_workload_under_the_engine_bytes_it_sta
         }
         assert_eq!(read(kind, &stated("536870912")), Ok(()), "{kind}");
     }
+}
 }
 
 #[test]

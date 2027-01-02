@@ -12,8 +12,8 @@ use super::super::super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::super::super::native::Native;
 use super::super::{CONFIG, PATIENCE, Unreachable, address};
 use super::binding::{
-    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_refused,
-    private_state_dir, quiet,
+    DeviceDir, Host, OwnerLock, Recorded, admitted_volume, asked, attach, posture_policy,
+    posture_started, private_state_dir, quiet,
 };
 pub(crate) use super::binding::{asked_of, queue_granted as granted, queue_noted as queued};
 use super::cap::Capped;
@@ -340,7 +340,7 @@ pub(crate) fn started(
     initialized(cpus, Environment::initialize)
 }
 
-/// The closure holds the binding claim through `start`. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment only where [`posture_refused`] gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
+/// The closure holds through `start` what `claimed` of the binding file answers: the head form's claim of the recorded function, and nothing in the start form, whose `claimed` takes no lock. With `early` set, which is the caller's allowance of a start with no IOMMU, it also requires [`hugepages_pooled`] to succeed. It then starts the environment through [`posture_started`], which calls `start` only where `posture_refused` of the binding file gives no words for the host under that allowance. The head form's words are the crate's DMA admission: `registration: Frames:` with the open roads where `early` is set and the reading holds such roads, and `registration: Mode:` with the posture in every other refusal. The start form's words are its own read of the two roads, which it makes where `early` is set alone; each start of that form makes its thread's answer anew, that it read both roads and found both closed only once its environment stands, and [`posture_policy`] gives each registration of that thread its policy from that answer. Refusals before `start` preserve their diagnostics and leave the environment and stop mark unchanged.
 pub(crate) fn pooled<E>(
     host: &Host,
     early: bool,
@@ -351,10 +351,7 @@ pub(crate) fn pooled<E>(
         if early {
             hugepages_pooled(host).map_err(Refused::new)?;
         }
-        if let Some(refused) = posture_refused(host, early) {
-            return Err(Refused::new(refused));
-        }
-        start(nvme)
+        posture_started(host, early, || start(nvme))
     }
 }
 
@@ -900,7 +897,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
         self.start_by((pair, Medium::Gate), register, bind)
     }
 
-    /// If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
+    /// The registration gets the policy that [`posture_policy`] gives under the caller's allowance of a start with no IOMMU: the allowance as given in the head form of the binding file, and in its start form the allowance only where the last start of this thread read both roads, found both closed and got its environment. If `medium` differs from `Medium::Gate`, `start_by` reads the canary with a five-second timeout. If `ready` or `Capped::new` returns an error, `start_by` calls `halt(disk)`.
     pub(super) fn start_by(
         &mut self,
         (pair, medium): (Pair, Medium),
@@ -920,9 +917,7 @@ impl<'a, 'l> Spdk<'a, 'l> {
     ) -> Result<Capped<SpdkDisk<'l>>, Refused> {
         #[cfg(test)]
         HALTED.set(None);
-        let policy = DmaPolicy {
-            allow_no_iommu: no_iommu_allowed(),
-        };
+        let policy = posture_policy(no_iommu_allowed());
         let limits = self.limits.map_or_else(limits, Ok)?;
         let config = asked(self.depth, self.lock);
         let mut registration = register(self.env, self.arena, policy)

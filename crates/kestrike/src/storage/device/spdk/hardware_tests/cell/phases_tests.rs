@@ -4987,7 +4987,7 @@ fn an_ungated_run_steps_its_rig_at_no_reading_between_a_phase_s_end_and_the_next
 fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
     let (ran, _) = ran(&plan(), &Scratch::new());
     let digest = super::tools::sha256_of(ran.samples.text().as_bytes());
-    let sealed = Cell::new("77426a90c28b93799ad031eb43aedfdd2bd0b601d92db7bc00b67311c64a5f6f");
+    let sealed = Cell::new("5a1635e02bf4c62ff6bc04b785933c47182faaf833724d5e8d27f5974a44bab4");
     super::binding::head_form! {
         sealed.set("642921774054f5ae535bcadfb15e04d3368cad7419cae40a3fa4c888f41ce5f7");
     }
@@ -4997,7 +4997,7 @@ fn an_ungated_run_writes_the_bytes_its_build_form_seals() {
 /// `UNGATED_AHEAD` pairs the line count through the restart's opening line with the start form's SHA-256 of those newline-terminated samples.
 const UNGATED_AHEAD: (usize, &str) = (
     82,
-    "3278492e6c04f59615158710d7c0315c447cf9b692847d1b2fc4f11ab205c45e",
+    "de7da64c689671fc654175f1b79b6c396245cc3a37511716dd0fab449dd94ebc",
 );
 
 /// `UNGATED_BEHIND` covers the lines after the restart's opening line and masks phase timestamps as `N`. Sample rows retain the operation, key, byte count, and outcome. Samples in the restart phase append the intended time relative to `command_us`.
@@ -5169,6 +5169,7 @@ fn cut_at_its_drained_hit(ran: &Ran) -> Vec<Phase> {
     phases
 }
 
+super::binding::head_form! {
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_run_behind_it() {
     let (whole, watch) = drained_in_saturation(&Scratch::new(), true);
@@ -5192,7 +5193,9 @@ fn a_hit_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_the_r
     assert_eq!(watch.starts, watch.stops);
     assert!(!watch.attached);
 }
+}
 
+super::binding::head_form! {
 #[test]
 fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_cuts_nothing() {
     let (_, watch) = drained_in_saturation(&Scratch::new(), false);
@@ -5222,7 +5225,9 @@ fn a_get_in_error_reported_from_the_draining_state_is_counted_in_its_phase_and_c
     assert!(overtaken >= 4, "{overtaken} rows end ahead of {first:?}");
     assert_eq!(watch.starts, watch.stops);
 }
+}
 
+super::binding::head_form! {
 #[test]
 fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_with_its_compared_bytes_and_writes_no_later_word()
  {
@@ -5270,6 +5275,7 @@ fn a_gated_run_whose_saturation_reports_a_hit_from_the_draining_state_closes_it_
 
     assert_eq!(written, "load\nsteady\nsaturation\n");
     assert_eq!(ran.opens.len(), 1);
+}
 }
 
 #[test]

@@ -190,7 +190,7 @@ impl Cpus {
 /// The thread that runs the owner's loop calls `cpus` before the environment's start pins it to `owner`. `cpus` samples the thread's permitted set and then its current CPU, once each. An affinity change between the two samples can place the CPU outside the set.
 pub(crate) fn cpus() -> Result<Cpus, String> {
     let set = CpuSet::current();
-    let policy = set.as_ref().map(CpuSet::seat_current);
+    let policy = set.as_ref().map(super::binding::seated);
     if let Ok(Err(error)) = policy {
         let kind = error.kind();
         return Err(format!("recovery-cpus: the thread's seat: {kind:?}"));
@@ -463,9 +463,9 @@ impl Shape {
         }
         super::binding::fitted(&mut volume, values.best_fit, values.hold_full);
         if values.kept_tails {
-            volume.kept_bytes = values.kept_bytes;
+            super::binding::kept_tail(&mut volume, values.kept_bytes);
         }
-        volume.shared_tails = shared_tails;
+        super::binding::shared_tail(&mut volume, shared_tails);
         super::binding::head_form! {
             volume.short_removals = values.short_removals;
         }
@@ -1812,8 +1812,7 @@ pub(crate) fn open<'s, 'a, R: CellRig<'a>>(
             storage,
             super::binding::cold_authority(authority, layout),
         )?;
-        volume.lend_ahead(true);
-        volume.certify_to(0);
+        super::binding::cold_lent(&mut volume);
         record.open = Opened::Cold;
         if !record.fallback {
             record.reason_code = label(&MetadataOutcome::Open);
@@ -1956,17 +1955,12 @@ fn staged<D: crate::storage::Disk>(
     let staging = |refusal: StageRefusal| Cut::new(format!("checkpoint {refusal:?}"));
     let mut cut = CutCopy::new();
     for _ in 0..storage.pool().records().len() {
-        let mut copied = Ok(());
-        let walked = storage.capture_walk(counter, 1, |entry, captured| {
-            copied = cut.push_captured(entry, captured, &budget);
-        });
-        walked.map_err(|unvisited| capture(unvisited.error))?;
+        let copied = super::binding::cut_pushed(storage, counter, &mut cut, &budget);
+        let copied = copied.map_err(capture)?;
         copied.map_err(|refusal| staging(StageRefusal::Encode(refusal)))?;
     }
     cut.save(storage.capture_saved(counter).map_err(capture)?);
-    if let Some(pair) = storage.capture_key_pair() {
-        cut.key(pair);
-    }
+    super::binding::cut_keyed(storage, &mut cut);
     let shard = volume.tenure().shard();
     let mut possible = PossiblyNamed::new((shard, session), layout, None);
     let checkpoint = Checkpoint {

@@ -91,14 +91,32 @@ pub(super) const CELL: Row<'static> = Row {
             Patch {
                 path: "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",
                 sha256: "ae10efc8b20c43095a038631b847a98eedeadfd9485ec8b0d6042cf7cdfc612d",
-                file: "crates/kestrike/src/storage/volume/warm_cycle_tests.rs",
-                patched: "0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da",
+                files: &[(
+                    "crates/kestrike/src/storage/volume/warm_cycle_tests.rs",
+                    "0a1480c551dc05a947804ee15e26cee97081ac7f5f7d9df826cbfadc8c0669da",
+                )],
             },
             Patch {
                 path: "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/tick.patch",
                 sha256: "40ff9a44d548f4b9290b83eb8891a9789558d1501cf20513d6d13fb65891df1f",
-                file: "crates/kestrike/src/storage/volume/warm.rs",
-                patched: "bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e",
+                files: &[(
+                    "crates/kestrike/src/storage/volume/warm.rs",
+                    "bbe11e7d81e091e459bf714ad552aca9cc3a606a28d6d491fd181a29dfa88f2e",
+                )],
+            },
+            Patch {
+                path: "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/wait.patch",
+                sha256: "06a3091250b6741a2632e5dd92c764d9c0fdb5663897e82606711fb286248ea9",
+                files: &[
+                    (
+                        "crates/kestrike/src/storage/volume/helpers.rs",
+                        "3de35c42772bf2f44941e24bb340af1a06beac8672e8bdee38240afb1eb01f88",
+                    ),
+                    (
+                        "crates/kestrike/src/storage/volume/mod.rs",
+                        "113d529f6d07efbe0e5aea02c99c9f574d2dd382a5c0f8a2715f4003ebccdb8d",
+                    ),
+                ],
             },
         ],
     },

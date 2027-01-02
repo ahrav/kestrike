@@ -6938,11 +6938,22 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     }
 }
 
-/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both holders stand in two forms, one for each refusal of the lock: beside the first an acquisition meets the lock of the file `bind.lock`, and beside the second, whose lock file another file replaced behind its acquisition, the holder's byte of the directory. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+/// The bind module's `DirectoryLockRefusal` by its word, for a tree whose bind module holds no type of that name, which is the start commit of the kind. Where the module holds the type, a glob of the module inside a block hides this one there.
+struct DirectoryLockRefusal;
+
+impl DirectoryLockRefusal {
+    /// `Some` where `refused` carries an error whose `Debug` word is the type's name. An error of another path with the same word passes it as well, and the crate holds none.
+    fn of(refused: &std::io::Error) -> Option<Self> {
+        let word = refused.get_ref().map(|carried| format!("{carried:?}"))?;
+        (word == "DirectoryLockRefusal").then_some(Self)
+    }
+}
+
+/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both holders stand in two forms, one for each refusal of the lock: beside the first an acquisition meets the lock of the file `bind.lock`, and beside the second, whose lock file another file replaced behind its acquisition, the holder's byte of the directory. The refusal of that byte carries the bind module's `DirectoryLockRefusal`, which the case reads twice: by the `Debug` word of the carried error, through this file's own [`DirectoryLockRefusal`], and by the bind module's type and its downcast, through a glob of that module inside one block, where the module's type hides the file's. The module is laid over a start commit whose bind module holds no such type: there the name inside the block stays the file's, so the file compiles, and the case holds that only the start form reads the word at both places. That commit's acquisition locks the file alone, and beside the second holder it is refused nothing. Laid over that commit, the case asks the first holder alone. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
 #[test]
 fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
     use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
-    use crate::bind::DirectoryLockRefusal;
+    const BY_DIRECTORY: &str = "DirectoryLockRefusal";
     let id = concat!(
         module_path!(),
         "::a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound",
@@ -6978,13 +6989,27 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
         };
         assert_eq!(asked(None, 0), (unrecorded.clone(), 0), "no holder");
         let forms: [(&dyn Fn() -> Option<OwnerLock>, _); 2] =
-            [(&holder, None), (&replaced, Some(DirectoryLockRefusal))];
-        for (holder, refusal) in forms {
+            [(&holder, None), (&replaced, Some(BY_DIRECTORY))];
+        let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
+        for (holder, refusal) in forms.into_iter().take(2 - usize::from(start_form)) {
             let held = holder();
             let beside = OwnerLock::acquire(state.path()).map(drop).unwrap_err();
+            // A glob of a block hides an item of the file. Where the bind module holds `DirectoryLockRefusal`, the name is that type inside this block and `of` is its downcast; where the module holds none, the name stays the file's type, whose `of` reads the word. `beside` is the refusal of the cell's own `OwnerLock`, acquired outside the block, so either `of` reads what that wrapper hands on.
+            let (typed, asked_of) = {
+                use crate::bind::*;
+                let typed = DirectoryLockRefusal::of(&beside).map(|_| BY_DIRECTORY);
+                let asked_of = std::any::TypeId::of::<DirectoryLockRefusal>();
+                (typed, asked_of)
+            };
             drop(held);
-            let met = (beside.kind(), DirectoryLockRefusal::of(&beside));
-            let owed = (std::io::ErrorKind::WouldBlock, refusal);
+            let worded = DirectoryLockRefusal::of(&beside).map(|_| BY_DIRECTORY);
+            let the_file_s = asked_of == std::any::TypeId::of::<DirectoryLockRefusal>();
+            assert_eq!(
+                the_file_s, start_form,
+                "the head form asks the bind module's type"
+            );
+            let met = (beside.kind(), worded, typed);
+            let owed = (std::io::ErrorKind::WouldBlock, refusal, refusal);
             assert_eq!(met, owed, "premise: the refusal beside this holder");
             let freed = asked(holder(), 3);
             assert_eq!(

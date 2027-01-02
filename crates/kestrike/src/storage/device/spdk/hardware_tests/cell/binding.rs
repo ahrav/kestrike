@@ -2357,6 +2357,34 @@ pub(crate) fn composed(
     }
 }
 
+/// Judges the words of the owner that the run turns, at the input check and in the usage's place of `KESTRIKE_CELL_OWNER`: `owner_worded` of `cell/counted.rs`.
+///
+/// # Errors
+///
+/// That function's refusal of the owner's word or of a word beside it.
+pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
+    super::counted::owner_worded(var)
+}
+
+/// Refuses a set `KESTRIKE_CELL_OWNER` at the composed measure's input check, in the usage's place of the variable and so ahead of the compare and whatever the end's word holds: the composed measure starts no owner of the product's. A word other than `product` is refused by the rule of the one word, and `product` because no composed run starts that owner. Unset, the words are judged as [`owner_worded`] judges them, which refuses each word that stands beside `product` alone.
+///
+/// # Errors
+///
+/// Each names its variable: an owner's value that is not UTF-8, a word other than `product`, `product`, and with the owner unset the refusal of [`owner_worded`].
+#[cfg(test)]
+pub(crate) fn composed_owner(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    use super::counted::{OWNER, PRODUCT};
+    use super::inputs::Reader;
+    let Some(word) = Reader(var).set(OWNER)? else {
+        return owner_worded(var);
+    };
+    Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
+    let unserved = "the composed measure starts no owner of the product's";
+    Err(Reader::refused(OWNER, &word, unserved))
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors
@@ -2922,6 +2950,152 @@ pub(crate) use bounded::{bounded_limits, draw_bounded, serving_member, window_en
 mod journal;
 pub(crate) use journal::Journal;
 
+pub(crate) use super::arrival::{Arrival, Buffers, over as arrival_over};
+pub(crate) use crate::storage::KeptBytes;
+#[cfg(test)]
+pub(crate) use crate::storage::Rest;
+
+/// The pass that `tended` of `cell/ops.rs` gives the log's stage: the consecutive turns that may skip the stage and the microseconds since it last ran, as the product's owner holds them for its maintenance stage.
+pub(crate) const LOG_PASS: (u32, u64) = (
+    crate::net::MAINTAIN_PASS_TURNS,
+    crate::net::MAINTAIN_PASS_US,
+);
+
+/// The kind of a turn that a case writes by hand: the one the attach shape takes where a mapping states none.
+#[cfg(test)]
+pub(crate) const UNMAPPED: DeviceKind = crate::storage::AttachShape::UNMAPPED;
+
+/// Whether a publication's refusal is the suffix log's, whatever shortage the log states.
+pub(crate) fn history_refused(error: &crate::storage::FillPublishError) -> bool {
+    matches!(error, crate::storage::FillPublishError::History(_))
+}
+
+/// Sets the bytes of a kept tail on the volume's config, as a shape's plan in `cell/owner.rs` states them where the host's plan keeps tails for the kind.
+pub(crate) fn kept_tail(volume: &mut crate::storage::VolumeConfig, bytes: KeptBytes) {
+    volume.kept_bytes = bytes;
+}
+
+/// The part of the test process's shared memory that a large case takes ahead of all it builds, by the host plan's cases.
+#[cfg(test)]
+pub(crate) fn holding_mib(mib: u32) -> crate::host::plan::tests::SharedMemory {
+    crate::host::plan::tests::holding_mib(mib)
+}
+
+/// The lends that the volume's write commands checked, as its report counts them.
+pub(crate) fn lends_checked<D: crate::storage::Disk>(
+    volume: &crate::storage::warm_cycle::RigVolume<'_, '_, D>,
+) -> u64 {
+    volume.counters().lends_checked
+}
+
+/// The storage's invalidation of `key` that spares a resident whose version `spares` answers true for.
+pub(crate) fn invalidated(
+    storage: &Storage<TestPlatform>,
+    key: &[u8; 32],
+    spares: impl Fn(crate::storage::CacheVersion) -> bool,
+    tries: usize,
+    budget: &mut crate::storage::WorkBudget,
+) -> Result<crate::storage::Invalidation, crate::storage::InvalidateError> {
+    storage.invalidate_sparing(key, spares, tries, budget)
+}
+
+/// Seats the calling thread on `set` under the local memory policy, as `CpuSet::seat_current` answers it.
+pub(crate) fn seated(set: &crate::storage::CpuSet) -> io::Result<Option<io::Error>> {
+    set.seat_current()
+}
+
+/// A cold tenure's volume lends ahead of its certified end, which starts at 0.
+pub(crate) fn cold_lent<P: crate::storage::Platform, D: crate::storage::Disk>(
+    volume: &mut crate::storage::Volume<'_, '_, P, D>,
+) {
+    volume.lend_ahead(true);
+    volume.certify_to(0);
+}
+
+/// Writes the key pair that the storage's capture states into a clean stop's cut, where it states one.
+pub(crate) fn cut_keyed(
+    storage: &Storage<TestPlatform>,
+    cut: &mut crate::storage::checkpoint::Cut,
+) {
+    if let Some(pair) = storage.capture_key_pair() {
+        cut.key(pair);
+    }
+}
+
+/// Has the storage's platform unmap at its drop the ranges that its kernel backing still maps, for a storage that an input check builds for a figure.
+pub(crate) fn returning(storage: &Storage<TestPlatform>) {
+    storage.platform.returning();
+}
+
+/// [`returning`] for the platform of an arena that an input check builds for a figure.
+pub(crate) fn arena_returning(arena: &crate::storage::BufferArena<TestPlatform>) {
+    arena.platform().returning();
+}
+
+/// Rests the storage's marks by `rest` until its certified end, as `Storage::rest_until_certified` answers it.
+#[cfg(test)]
+pub(crate) fn rested(
+    storage: &Storage<TestPlatform>,
+    rest: Rest,
+) -> Result<(), impl std::fmt::Debug> {
+    storage.rest_until_certified(rest)
+}
+
+/// Whether a maintenance report's domain is short of a mark, by the storage's own rule.
+#[cfg(test)]
+pub(crate) fn domain_short(domain: &crate::storage::DomainReport) -> bool {
+    domain.short()
+}
+
+/// The slots that fills hold, which a maintenance report's domain counts apart from its free slots.
+#[cfg(test)]
+pub(crate) fn filling_slots(domain: &crate::storage::DomainReport) -> usize {
+    domain.filling_slots
+}
+
+/// Sets on the volume's config whether its tails are shared, as a shape's plan in `cell/owner.rs` states it for a record that shares them.
+pub(crate) fn shared_tail(volume: &mut crate::storage::VolumeConfig, shared: bool) {
+    volume.shared_tails = shared;
+}
+
+/// Copies the next entry of the storage's capture into a clean stop's cut with the read mark and the tail unit that the capture hands beside it: one step of the walk that `staged` of `cell/owner.rs` makes. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
+pub(crate) fn cut_pushed(
+    storage: &Storage<TestPlatform>,
+    counter: u32,
+    cut: &mut crate::storage::checkpoint::Cut,
+    budget: &crate::storage::EngineBudget,
+) -> Result<
+    Result<(), crate::storage::recovery::checkpoint::EncodeRefusal>,
+    crate::storage::CaptureError,
+> {
+    let mut copied = Ok(());
+    let walked = storage.capture_walk(counter, 1, |entry, captured| {
+        copied = cut.push_captured(entry, captured, budget);
+    });
+    walked.map_err(|unvisited| unvisited.error)?;
+    Ok(copied)
+}
+
+/// Nothing: the head form ends the queue of a simulated drive through the drive's control, behind the driver's drop, in [`queue_ended`].
+#[cfg(test)]
+pub(crate) fn queue_reset(
+    _control: &crate::storage::device::sim::SimControl,
+    _disk: &mut impl crate::storage::Disk,
+) {
+}
+
+/// Ends the queue of a simulated drive whose driver was dropped, so that no copy of its control still runs a command of that queue.
+#[cfg(test)]
+pub(crate) fn queue_ended(control: &crate::storage::device::sim::SimControl) {
+    control.drop_pending();
+}
+
+/// Hands the bytes of the running test executable to `each` in file order, as the crate's reader of that executable does.
+#[cfg(test)]
+pub(crate) fn executable_blocks(each: impl FnMut(&[u8])) -> io::Result<()> {
+    crate::exact_child::executable_blocks(each)
+}
+
 pub(crate) fn planned_record() -> crate::failover::records::ShardRecord {
     use std::num::{NonZeroU16, NonZeroU32};
 
@@ -3083,6 +3257,31 @@ pub(crate) fn posture_refused(host: &Host, early: bool) -> Option<String> {
         Some(roads) => format!("registration: Frames: {roads}"),
         None => format!("registration: Mode: {posture:?}"),
     })
+}
+
+/// [`posture_refused`] under the allowance. The crate's reader takes no root of the descriptor alias from the cell, so `_alias` changes no answer.
+#[cfg(test)]
+pub(crate) fn posture_through(host: &Host, _alias: &Path) -> Option<String> {
+    posture_refused(host, true)
+}
+
+/// What `start` makes, called only where [`posture_refused`] gives no words for `host` under `early`; where it gives some, they are the refusal and `start` is not called.
+pub(crate) fn posture_started<E>(
+    host: &Host,
+    early: bool,
+    start: impl FnOnce() -> Result<E, Refused>,
+) -> Result<E, Refused> {
+    match posture_refused(host, early) {
+        Some(refused) => Err(Refused::new(refused)),
+        None => start(),
+    }
+}
+
+/// The policy a registration gets under `early`, the caller's allowance of a start with no IOMMU: the allowance as given. The crate's registration reads the posture and the roads of held frames itself, at each registration.
+pub(crate) fn posture_policy(early: bool) -> crate::native::DmaPolicy {
+    crate::native::DmaPolicy {
+        allow_no_iommu: early,
+    }
 }
 
 /// The config a bind step is asked at a table of `depth` for `pairs` queue pairs: the queue depth that `queue_depth` of `cell/device.rs` gives, with `pairs`, or the harness's own count of pairs for `None`, and with no report of a slow command registered.

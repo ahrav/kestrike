@@ -35,6 +35,7 @@ fn a_composed_file_gives_the_text_less_its_member_and_a_share_above_0_is_refused
     assert!(played(composed(&odd).as_bytes()).is_err());
 }
 
+super::binding::head_form! {
 #[test]
 fn a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone() {
     let scratch = Scratch::new();
@@ -70,6 +71,7 @@ fn a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone() {
             .expect("the member is no key of a plain file");
         assert!(refused.contains(named), "{refused}");
     }
+}
 }
 
 /// The file's 978,469 keys pass the attach budget that the cell's own tenure takes for a file with no member.

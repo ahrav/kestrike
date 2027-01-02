@@ -17,8 +17,10 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use super::super::AbortOnUnwind;
-use super::arrival::{self, Arrival, Turn};
-use super::binding::{self, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
+use super::arrival::{self, Turn};
+use super::binding::{
+    self, Arrival, Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound,
+};
 pub(crate) use super::binding::{cleared, stale_step};
 use super::clocked::{Clocks, Provider};
 use super::device::{
@@ -139,8 +141,8 @@ fn on(file: &File, own: libc::c_long) -> bool {
     found.f_type == own
 }
 
-/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long.
-fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
+/// `base` returns the directory `root`, held by a descriptor that is open for no data, with its mount id, where `root` is no mount root or stands on a file system of the type `own`. The caller keeps the descriptor until it has compared that id with another entry's: the open descriptor holds the root's mount in place, so the id names that mount for as long. A root that is no mount root is admitted whatever its file system: the hosts of the cases are rooted in a scratch directory. The start form's check of the roads hands `base` the root that its `Host` names for `proc`, `/proc` in a start, which is a mount root, so the type is checked there; a host whose `/proc` is a plain directory is one whose root built it, which no reader of the cell rules out.
+pub(crate) fn base(root: &Path, own: libc::c_long) -> Option<(File, u64)> {
     let flags = libc::O_PATH | libc::O_DIRECTORY;
     let root = (OpenOptions::new().read(true).custom_flags(flags).open(root)).ok()?;
     let (base, mounted) = mount(&root)?;
@@ -151,7 +153,7 @@ fn shown(root: &Path, own: libc::c_long, path: &Path, limit: usize) -> Option<Ve
     shown_or_absent(root, own, path, limit).ok().flatten()
 }
 
-/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is an absent entry: no entry stands at the path's last name in the directory the path leads to, so a caller that needs the kernel's own absence hands a path through a directory it holds by [`held_directory`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
+/// `shown_or_absent` is one checked read of the entry at `path` under `root`, with its three answers kept apart. `Ok(Some)` holds the bytes of a regular file that stands on the mount of `root`, `limit` of them at most. `Ok(None)` is a name that does not resolve: no entry stands at the path's last name, or a name further up the path is missing. A caller that needs the kernel's own absence looks the last name up through the descriptor of a directory it holds and hands the open entry to [`shown_on`]. Every other outcome is an error: a root that [`base`] does not admit, a link at the last name, an entry of another type, an entry on another mount than the root's, and a file past `limit` or one that does not read. The steps are [`opened`]'s and the comparison of the two mounts, with the root held across it.
 pub(crate) fn shown_or_absent(
     root: &Path,
     own: libc::c_long,
@@ -173,12 +175,21 @@ fn shown_where(
     let Some(file) = opened(path)? else {
         return Ok(None);
     };
+    shown_on(base, file, limit, admits).map(Some)
+}
+
+/// The bytes of the open regular file `file`, `limit` of them at most, where it stands on the mount `base` and `admits` it: the comparison of the two mounts and the bounded read of [`shown_or_absent`], for a caller that holds the root by [`base`] across the call and opened the entry itself.
+pub(crate) fn shown_on(
+    base: u64,
+    file: File,
+    limit: usize,
+    admits: impl FnOnce(&File) -> bool,
+) -> io::Result<Vec<u8>> {
+    let unshown = |why: &str| io::Error::other(why.to_owned());
     if mount(&file).map(|(id, _)| id) != Some(base) || !admits(&file) {
         return Err(unshown("the entry is on another mount than its root"));
     }
-    let read = within(file, limit);
-    read.map(Some)
-        .ok_or_else(|| unshown("the entry is past its bound or did not read"))
+    within(file, limit).ok_or_else(|| unshown("the entry is past its bound or did not read"))
 }
 
 pub(crate) fn shown_directory(sys: &Path, dir: &Path) -> io::Result<()> {
@@ -193,6 +204,11 @@ fn sys_directory(sys: &Path, dir: &Path) -> io::Result<File> {
 pub(crate) fn held_directory(root: &Path, own: libc::c_long, dir: &Path) -> io::Result<File> {
     let flags = libc::O_DIRECTORY | libc::O_NOFOLLOW;
     let opened = (OpenOptions::new().read(true).custom_flags(flags)).open(dir)?;
+    held_on(root, own, opened)
+}
+
+/// `held_on` returns the open directory `opened` where it stands on the mount of `root`, a root that [`base`] admits for the file system type `own`: the comparison of [`held_directory`], for a caller that opened the directory itself.
+pub(crate) fn held_on(root: &Path, own: libc::c_long, opened: File) -> io::Result<File> {
     let found = base(root, own).zip(mount(&opened));
     match found.is_some_and(|((_held, base), (id, _))| base == id) {
         true => Ok(opened),
@@ -3053,10 +3069,8 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    binding::head_form! {
-        if arena == Arena::Cell {
-            super::counted::owner_worded(var)?;
-        }
+    if arena == Arena::Cell {
+        binding::owner_worded(var)?;
     }
     let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
@@ -3995,7 +4009,7 @@ unsafe fn measured(var: &dyn Fn(&str) -> Option<std::ffi::OsString>, kind: Kind<
                     .map_err(Untenured::refused)?;
                 pool_bytes = pool.as_ref().map(Pool::run_bytes);
                 let stride = super::owner::BUFFER_BYTES as usize;
-                let pool = arrival::over(pool, &plan.shape.classes, stride, arrival)
+                let pool = binding::arrival_over(pool, &plan.shape.classes, stride, arrival)
                     .map_err(Untenured::refused)?;
                 let of = Tenures {
                     state: &inputs.state,

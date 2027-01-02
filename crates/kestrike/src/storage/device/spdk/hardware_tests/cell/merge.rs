@@ -1908,7 +1908,7 @@ impl Shaped {
             kept_tails: false,
             shared_tails: false,
             short_removals: false,
-            kept_bytes: crate::storage::KeptBytes::NONE,
+            kept_bytes: super::binding::KeptBytes::NONE,
         }
     }
 

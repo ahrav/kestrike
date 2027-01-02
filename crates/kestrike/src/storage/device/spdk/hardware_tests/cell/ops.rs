@@ -1,7 +1,7 @@
 //! The three operations of the owner seam (fill, invalidate, read) and their implementation over an open volume.
 
-use super::arrival::{Arrival, Buffers, Lent};
-use super::binding::Journal;
+use super::arrival::Lent;
+use super::binding::{Arrival, Buffers, Journal};
 use super::journal::Refused;
 use std::collections::VecDeque;
 
@@ -915,13 +915,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
     ) -> Result<(), String> {
         if let Some((pool, arrival)) = self.pool.and_then(Pool::arriving) {
             self.lent = Some(arrival.lay(pool, arena, recovery)?);
-            self.waited = self.volume.counters().lends_checked;
+            self.waited = super::binding::lends_checked(self.volume);
         }
         Ok(())
     }
 
     pub(crate) fn waited(&self) -> u64 {
-        (self.volume.counters().lends_checked).saturating_sub(self.waited)
+        super::binding::lends_checked(self.volume).saturating_sub(self.waited)
     }
 
     fn reclaim(&mut self) {
@@ -1216,7 +1216,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             false
         };
         let invalidated =
-            (self.storage).invalidate_sparing(&key_bytes(key), reads, TRIES, &mut budget());
+            super::binding::invalidated(self.storage, &key_bytes(key), reads, TRIES, &mut budget());
         let removed = match invalidated {
             Ok(invalidated) => invalidated.removed.is_some(),
             Err(InvalidateError::History) => return self.declined(None),
@@ -1418,7 +1418,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
                 self.settling_records += 1;
                 super::holds::published(id);
             }
-            Err(FillPublishError::History(_)) => {
+            Err(error) if super::binding::history_refused(&error) => {
                 if let Some(outcome) = self.declined(Some((id, request))) {
                     ended.push((id, outcome));
                 }
@@ -1819,9 +1819,9 @@ impl<'a, R: Rig<'a>> Local<'_, '_, 'a, R> {
         let busy = std::mem::take(&mut self.busy);
         let due = match self.read_us.take() {
             Some(now_us) => {
-                let waits = busy
-                    && self.passed < crate::net::MAINTAIN_PASS_TURNS
-                    && now_us.saturating_sub(self.logged_us) < crate::net::MAINTAIN_PASS_US;
+                let (turns, us) = super::binding::LOG_PASS;
+                let waits =
+                    busy && self.passed < turns && now_us.saturating_sub(self.logged_us) < us;
                 match waits {
                     true => self.passed += 1,
                     false => (self.passed, self.logged_us) = (0, now_us),

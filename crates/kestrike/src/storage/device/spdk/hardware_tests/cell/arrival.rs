@@ -1,42 +1,16 @@
 //! Under `Word::Fragments`, the word `fragments` of `KESTRIKE_CELL_BODIES`, a fill takes its body in wire fragments.
 
-use std::cell::RefCell;
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-use std::ptr::NonNull;
-
-use serde_json::{Value, json};
-
 use super::inputs::Reader;
-use super::ops::{BLOCK, Class, Pool, STEP, Slice};
-use super::owner::CHUNK_LEN;
-use crate::net::body_check::{Checkers, Held, Job};
-use crate::net::{
-    Direction, FRAGMENT_LEN, HEADER_LEN, HEADER_TAG_LEN, Header, KeyEntry, KeyRing, Kind, PeerId,
-    encode, seal,
-};
-use crate::storage::record::header_bytes;
-use crate::storage::test_platform::TestPlatform;
-use crate::storage::warm_cycle::RigVolume;
-use crate::storage::{
-    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, IO_UNIT, Part, PoolKind, ReceiveError,
-    WorkBudget, WritableFill,
-};
+use super::ops::{BLOCK, Class};
+use crate::net::FRAGMENT_LEN;
+use crate::storage::IO_UNIT;
 
 pub(crate) const FRAGMENT: usize = FRAGMENT_LEN as usize;
 pub(crate) const AT: usize = IO_UNIT;
-const ENTRY: usize = size_of::<u32>();
 pub(crate) const PLACES: usize = 1024;
 pub(crate) const LIES: &str = "the volume's arena, pool packet-receive";
 pub(crate) const TAGGED: &str = "tag and crc32c";
 pub(crate) const EDGED: [bool; 2] = [true, true];
-const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
-const RUN: usize = 32;
-const PEER: PeerId = PeerId(0);
-const PRINCIPAL: u32 = 1;
-const EPOCH: u32 = 1;
-const ENDPOINT: u32 = 1;
-const KEY: [u8; 32] = [0x6b; 32];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Word {
@@ -156,6 +130,54 @@ pub(crate) struct Parts {
 }
 
 impl Parts {
+    pub(crate) fn first(&self) -> usize {
+        self.first
+    }
+
+    pub(crate) fn tail(&self) -> usize {
+        self.tail
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Lent {
+    Pending,
+    Failed,
+    Wrong,
+}
+
+super::binding::head_form! {
+use std::cell::RefCell;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::ptr::NonNull;
+
+use serde_json::{Value, json};
+
+use super::ops::{Pool, STEP, Slice};
+use super::owner::CHUNK_LEN;
+use crate::net::body_check::{Checkers, Held, Job};
+use crate::net::{
+    Direction, HEADER_LEN, HEADER_TAG_LEN, Header, KeyEntry, KeyRing, Kind, PeerId, encode, seal,
+};
+use crate::storage::record::header_bytes;
+use crate::storage::test_platform::TestPlatform;
+use crate::storage::warm_cycle::RigVolume;
+use crate::storage::{
+    Buffer, BufferArena, CpuSet, Crc32c, Disk, EngineBudget, Part, PoolKind, ReceiveError,
+    WorkBudget, WritableFill,
+};
+
+const ENTRY: usize = size_of::<u32>();
+const BODY_AT: usize = HEADER_LEN + HEADER_TAG_LEN;
+const RUN: usize = 32;
+const PEER: PeerId = PeerId(0);
+const PRINCIPAL: u32 = 1;
+const EPOCH: u32 = 1;
+const ENDPOINT: u32 = 1;
+const KEY: [u8; 32] = [0x6b; 32];
+
+impl Parts {
     fn of(len: usize) -> Option<Self> {
         let front = usize::try_from(header_bytes(len as u64, u64::from(CHUNK_LEN))).ok()?;
         let first = FRAGMENT.checked_sub(front)?.min(len);
@@ -167,14 +189,6 @@ impl Parts {
             count: 1 + rest.div_ceil(FRAGMENT),
             tail: rest % FRAGMENT,
         })
-    }
-
-    pub(crate) fn first(&self) -> usize {
-        self.first
-    }
-
-    pub(crate) fn tail(&self) -> usize {
-        self.tail
     }
 
     fn last_apart(&self, at: usize) -> bool {
@@ -224,12 +238,36 @@ unsafe impl Held for Lies {
     }
 }
 
+/// Whether a case withholds the buffers' verdicts. Outside a test build the member holds no value: a member behind `#[cfg(test)]` among a macro's tokens is an element whose end the receipt verifier's census cannot read, so the member stands in both builds and its type differs. [`Steps`] and [`Turned`] follow the same rule.
+#[cfg(test)]
+pub(crate) type Withheld = bool;
+#[cfg(not(test))]
+pub(crate) type Withheld = ();
+
+/// The steps a case records, once it asked for them.
+#[cfg(test)]
+type Steps = Option<Vec<Step>>;
+#[cfg(not(test))]
+type Steps = ();
+
+/// The bytes a case flips, each by its buffer and its offset.
+#[cfg(test)]
+type Turned = Vec<(usize, usize)>;
+#[cfg(not(test))]
+type Turned = ();
+
 pub(crate) struct Buffers<'a> {
     checks: Checkers<Lies, Place>,
     cpu: Option<usize>,
     held: Vec<Buffer<'a>>,
-    #[cfg(test)]
-    pub(crate) withheld: bool,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case sets the member and a test build reads it; outside one it holds no value"
+        )
+    )]
+    pub(crate) withheld: Withheld,
 }
 
 impl Buffers<'_> {
@@ -366,12 +404,6 @@ struct Inbound {
     edges: [Option<bool>; 2],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Lent {
-    Pending,
-    Failed,
-    Wrong,
-}
 /// `ahead` counts the fills whose first check ran at a reading below their start. `wait_us` sums, and `wait_max_us` is the longest of, the times from a fill's start to the turn that checked its last fragment.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
@@ -408,10 +440,22 @@ struct State {
     phases: Vec<(&'static str, Counts)>,
     /// `handing` retains each landing's buffer index, offset, length, and `Place` until [`Arrival::hand_over`] processes the batch.
     handing: Vec<((usize, usize, usize), Place)>,
-    #[cfg(test)]
-    steps: Option<Vec<Step>>,
-    #[cfg(test)]
-    turned: Vec<(usize, usize)>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case asks for the steps and a test build records them; outside one the member holds no value"
+        )
+    )]
+    steps: Steps,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "a case names the bytes and a test build flips them; outside one the member holds no value"
+        )
+    )]
+    turned: Turned,
 }
 
 #[cfg(test)]
@@ -514,10 +558,8 @@ impl Arrival {
                 counts: Counts::default(),
                 phases: Vec::new(),
                 handing: Vec::with_capacity(turn.fragments as usize),
-                #[cfg(test)]
-                steps: None,
-                #[cfg(test)]
-                turned: Vec::new(),
+                steps: Steps::default(),
+                turned: Turned::default(),
             }),
         })
     }
@@ -610,8 +652,7 @@ impl Arrival {
             checks,
             cpu,
             held,
-            #[cfg(test)]
-            withheld: false,
+            withheld: Withheld::default(),
         })
     }
     /// Offers fill `id` of `object`, its key, version and class, with no part in the storage. With no pace its fragments are ready from this call; under a pace they land behind `begins`. Returns `false` for a body the arena holds no buffers for.
@@ -1160,4 +1201,5 @@ impl Buffers<'_> {
     pub(crate) fn cpu(&self) -> Option<usize> {
         self.cpu
     }
+}
 }

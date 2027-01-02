@@ -718,6 +718,7 @@ fn a_clean_stop_stages_its_checkpoint_under_the_shard_of_the_attach() {
     stop(&mut rig, tenure).unwrap();
 }
 
+super::binding::head_form! {
 #[test]
 fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_stated() {
     let scratch = Scratch::new();
@@ -741,6 +742,7 @@ fn a_warm_open_behind_a_clean_stop_reads_the_index_key_pair_that_the_stop_s_cut_
         "{hits:?}"
     );
     stop(&mut rig, tenure).unwrap();
+}
 }
 
 /// A cold open beside a standing owner file removes the file before it attaches, so the file is gone ahead of any acknowledgment. Behind that tenure's clean stop the opens are warm for as long as a tenure only reads; a warm tenure's fill is refused for the history a warm load requires, yet its start removes the owner file, so the open behind that tenure finds no owner file and is cold.
@@ -2573,6 +2575,48 @@ fn each_end_of_a_tenure_stops_its_driver() {
     assert_eq!((rig.stops, rig.attached()), (6, false));
 }
 
+/// Behind `stop_driver`, at either of its answers, a control that the case kept shows no pending and no posted command of the stopped driver, and a tick of it runs and posts none. The case stops a driver over a read that waits, over one that the drive ran and over one whose completion the drive posted. A stop that leaves the queue as the driver's drop left it keeps the read behind either answer, where a tick of the kept control runs it into memory that the owner of a stopped driver has taken back; one that ends the waiting commands alone keeps the read that ran, which the tick posts, and the posted completion. The case holds the read's buffer past the tick and reads no byte of it.
+#[test]
+fn behind_either_answer_of_a_driver_s_stop_a_kept_control_holds_and_runs_no_command_of_its_queue() {
+    use crate::storage::device::sim::Event;
+    use crate::storage::{DeviceRange, Disk, IO_UNIT};
+    // The stop's answer, the kept control's pending and outstanding commands behind the stop and behind one tick, and the commands that its log shows as run or posted behind the stop. Ahead of the stop the drive has moved the read by `steps`: none, its run, or its run and its completion's post.
+    let stopped = |steps: usize, refuses: bool| {
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+        let mut rig = Sim::new(&arena, shape().bytes);
+        rig.stop_refuses = refuses;
+        let mut disk = rig.driver().unwrap();
+        let kept = rig.control().cloned().expect("an attached drive");
+        let device = DeviceRange::new(0, IO_UNIT as u32).unwrap();
+        let memory = buffer.range(device.byte_len()).unwrap();
+        let token = CommandToken::from_raw(1);
+        // SAFETY: `buffer` outlives the driver and each copy of its control, and the simulated drive reaches it on this thread alone, inside a call of the driver or of the control.
+        unsafe { disk.submit_read(token, device, memory) }.unwrap();
+        let moves: [fn(&SimControl, CommandToken); 2] = [SimControl::execute, SimControl::post];
+        moves[..steps].iter().for_each(|step| step(&kept, token));
+        let held = (kept.pending(), kept.executed_unposted(), kept.outstanding());
+        assert_eq!(held, [(1, 0, 1), (1, 1, 1), (0, 0, 1)][steps], "premise");
+        let logged = kept.events().len();
+        let answer = rig.stop_driver(disk).map_err(|cut| cut.what);
+        assert_eq!((rig.stops, rig.attached()), (1, false));
+        let behind = (kept.pending(), kept.outstanding());
+        kept.tick(64);
+        let ticked = (kept.pending(), kept.outstanding());
+        let moved = |event: &Event| matches!(event, Event::Executed { .. } | Event::Posted(_));
+        let ran = (kept.events().into_iter().skip(logged))
+            .filter(moved)
+            .count();
+        (answer, behind, ticked, ran)
+    };
+    let ended = |answer: Result<(), &str>| (answer.map_err(str::to_owned), (0, 0), (0, 0), 0);
+    let each = [ended(Ok(())), ended(Err("stop-driver"))];
+    assert_eq!(
+        [0, 1, 2].map(|steps| [stopped(steps, false), stopped(steps, true)]),
+        [each.clone(), each.clone(), each]
+    );
+}
+
 /// If owner-file removal fails, a cold open reports `Opened::Refused` with reason `owner-file` and preserves the medium. Warm `Fill` and `Invalidate` requests return `Outcome::Error`; a file remains at the owner-file path, and `Get` still hits the key targeted by `Invalidate`. `clean_stop` stops the driver. Both `clean_stop` and `zero` return a cut whose `what` starts with `owner-file`.
 #[test]
 fn a_failed_owner_file_removal_refuses_the_open_the_operation_and_the_stop() {
@@ -3342,7 +3386,7 @@ fn an_owner_file_longer_than_the_bound_opens_cold_as_the_fallback() {
 
 #[test]
 fn a_tenure_fills_as_many_objects_above_one_extent_as_its_shape_counts() {
-    let _memory = crate::host::plan::tests::holding_mib(550);
+    let _memory = super::binding::holding_mib(550);
     let body = crate::storage::EXTENT_PAYLOAD as usize;
     let large = Shape {
         bytes: 560 << 20,
@@ -10727,6 +10771,7 @@ fn relabeled(relabel: Relabel, read: Read) -> Judged {
     }
 }
 
+super::binding::head_form! {
 #[test]
 fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_done_is_not() {
     const HELD: usize = 8;
@@ -10796,6 +10841,7 @@ fn a_hit_reported_from_the_draining_state_is_counted_and_a_get_reported_at_its_d
     drop(ops);
     assert!(exchanged.exchange.released());
     stop(&mut rig, tenure).unwrap();
+}
 }
 
 fn kept(rig: &Sim<'_>, dir: &std::path::Path) -> (Option<String>, Option<String>, Vec<u8>) {
@@ -12079,6 +12125,7 @@ fn volume_in_service_opens_an_authorized_line_without_an_id_warm_and_records_the
     stop(&mut rig, tenure).unwrap();
 }
 
+super::binding::head_form! {
 /// Rejects, row by row, an open that takes a line without an ID in every launch, one that compares no ID under the exercise's word, one that takes such a line with no authorization of its digest, and one that takes it over a volume that read no ID.
 #[test]
 fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_before() {
@@ -12156,6 +12203,7 @@ fn beside_the_line_of_volume_in_service_each_line_and_launch_opens_cold_as_befor
         }
         stop(&mut rig, tenure).unwrap();
     }
+}
 }
 
 /// Rejects an answer to `Attach::unstated` by the hook of any other caller of `open`: the two measures' gates, the batch cell's limit, or one added later. A type without the method keeps the trait's `false`.
@@ -13077,7 +13125,7 @@ fn the_authorization_s_revocation_is_synced_ahead_of_the_cold_attach_and_the_fir
         let ahead = |mark: &Mark| matches!(mark, Mark::Step(_, seen) if *seen == Some(before));
         assert!(marks[..end].iter().all(ahead), "{marks:?}");
         assert_eq!(unlinks(&marks), 2, "{marks:?}");
-        // The head's tenure refuses each mutation ahead of a write. The start commit's accepts a fill's payload write behind the sync.
+        // Neither mutation reaches a write under the head's tenure: the fill is refused, and the invalidation ends `Acked`. The start commit's accepts a fill's payload write behind the sync.
         match include_str!("binding.rs") != include_str!("binding_start.rs") {
             true => assert_eq!(accepted(&rig), before, "{mutation:?} reaches no write"),
             false => assert_eq!(
@@ -14352,7 +14400,7 @@ fn the_seam_s_work_follows_the_volume_s_counters_through_failed_writes_and_count
 #[test]
 fn a_clean_stop_that_charges_past_2_pow_28_under_131072_byte_buffers_opens_warm_for_nvme_and_hdd_alone()
  {
-    let _memory = crate::host::plan::tests::holding_mib(1_620);
+    let _memory = super::binding::holding_mib(1_620);
     use super::owner::ENGINE_BUDGET;
     use super::shape::{Arena, Dry, REFUSED, charged, dry_checked};
     let head = include_str!("binding.rs") != include_str!("binding_start.rs");
@@ -14848,6 +14896,7 @@ fn one_seed_chooses_the_same_gets_for_the_whole_compare_twice_and_another_seed_o
     assert!((800..1200).contains(&share), "{share} of 64000");
 }
 
+super::binding::head_form! {
 /// A start that reads the thread's CPUs and leaves its memory policy as it found it reads `MPOL_DEFAULT` behind the call.
 #[test]
 fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_cpus() {
@@ -14869,4 +14918,5 @@ fn the_cell_s_start_puts_its_thread_under_the_local_memory_policy_and_keeps_its_
         allowed.is_some() && kept == allowed,
         "the thread's CPUs stand"
     );
+}
 }

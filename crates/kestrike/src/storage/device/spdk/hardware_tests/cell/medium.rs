@@ -9,6 +9,7 @@
 //!   is the medium's last.
 //!   Under reservation limits the table's depth is one above their commands, since a table refuses a depth they reach.
 
+super::binding::head_form! {
 use std::time::Instant;
 
 use super::owner::{CellRig, Cut, variant};
@@ -205,4 +206,5 @@ fn ending(terminal: &Terminal<'_>) -> String {
         } => format!("failed {failure:?} {status:?}"),
         other => variant(other),
     }
+}
 }

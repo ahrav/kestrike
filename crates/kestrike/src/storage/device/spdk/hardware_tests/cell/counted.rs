@@ -231,32 +231,49 @@ const TARGETS: &str = "TARGETS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
-const OWN: [&str; 24] = [
-    STORE,
-    LISTING,
-    SENDS,
-    Ask::VARIABLE,
-    PLAYS,
-    YOUNG,
-    ABOVE,
-    ENGINE,
-    ANSWERS,
-    ZEROED,
-    TRIMMED,
-    BESIDE,
-    PEER,
-    WATCH,
-    LAID,
-    CHANGED,
-    PREPARES,
-    TTL,
-    CAPACITY,
-    HOSTS,
-    OWNERS,
-    OWNERS_STATE,
-    OWNERS_SEATS,
-    OWNERS_RECORD,
-];
+/// Holds each word of `BESIDE_PRODUCT` of `cell/inputs.rs` to the constant by which this file reads that word, in the list's order. The list states the words themselves, since the start tree compiles that file and none of this one, so a word that changes on one side alone fails the head form's build here.
+const _: () = {
+    let own = [
+        STORE,
+        LISTING,
+        SENDS,
+        Ask::VARIABLE,
+        PLAYS,
+        YOUNG,
+        ABOVE,
+        ENGINE,
+        ANSWERS,
+        ZEROED,
+        TRIMMED,
+        BESIDE,
+        PEER,
+        WATCH,
+        LAID,
+        CHANGED,
+        PREPARES,
+        TTL,
+        CAPACITY,
+        HOSTS,
+        OWNERS,
+        OWNERS_STATE,
+        OWNERS_SEATS,
+        OWNERS_RECORD,
+    ];
+    let listed = super::inputs::BESIDE_PRODUCT;
+    assert!(own.len() == listed.len());
+    let mut at = 0;
+    while at < own.len() {
+        let (word, stated) = (own[at].as_bytes(), listed[at].as_bytes());
+        assert!(word.len() == stated.len());
+        let mut byte = 0;
+        while byte < word.len() {
+            assert!(word[byte] == stated[byte]);
+            byte += 1;
+        }
+        at += 1;
+    }
+};
+
 const STANDING: [&str; 6] = [
     "SHAPE",
     "ENDS",
@@ -464,9 +481,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     let product = format!("{}={PRODUCT}", Reader::name(OWNER));
     let Some(word) = reader.set(OWNER)? else {
-        return set(&OWN).map_or(Ok(None), |name| {
-            Err(format!("{name}: a word beside {product} alone"))
-        });
+        return reader.unowned().map(|()| None);
     };
     Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
     Reader::held(OWNER, &word, NO_OWNER, super::shipped::STARTS)?;

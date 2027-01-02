@@ -4,9 +4,7 @@ use super::cap::Capped;
 use super::seconds::{self, Commands, Payload, Second};
 use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{
-    arena_classed, arena_with, attached, config_for, device_with,
-};
+use crate::storage::volume_fixture::{arena_with, attached, config_for};
 use crate::storage::{
     BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, PoolKind, Terminal,
 };
@@ -242,6 +240,7 @@ fn a_run_s_load_states_seconds_whose_bytes_are_whole_units() {
     assert!(phased("steady").is_some() && phased("saturation").is_some());
 }
 
+super::binding::head_form! {
 #[test]
 fn a_pick_that_unwinds_in_a_phase_hands_the_table_the_completion_it_pushed() {
     let arena = arena_with(4, 8);
@@ -257,6 +256,7 @@ fn a_pick_that_unwinds_in_a_phase_hands_the_table_the_completion_it_pushed() {
     seconds::end();
     assert!(picked.is_err(), "the pick's unwind reaches the caller");
     assert!(matches!(drive.out.as_slice(), [Terminal::Written { .. }]));
+}
 }
 
 /// Two reads go out at 1,000 us, one more read and a write at 3,000 us. The device ends all that stand at 5,000 us and
@@ -322,9 +322,11 @@ fn a_thread_that_times_no_read_counts_it_and_times_the_write_beside_it() {
     assert_eq!(counted, [(3, 0, 0), (1, 1, 2_000)]);
 }
 
+super::binding::head_form! {
 #[test]
 fn a_second_counts_its_payload_writes_by_length_the_writes_below_the_payload_and_each_break_in_place()
  {
+    use crate::storage::volume_fixture::{arena_classed, device_with};
     const KIB: u64 = 1 << 10;
     const PAYLOAD: u64 = 1 << 20;
     let arena = arena_classed((8, 262_144), (1, 16_384));
@@ -357,6 +359,7 @@ fn a_second_counts_its_payload_writes_by_length_the_writes_below_the_payload_and
         "a write below the payload breaks the order as it goes out and again as the payload resumes, and a read \
          elsewhere breaks it once; a second that begins behind the last command's end counts no break"
     );
+}
 }
 
 #[test]

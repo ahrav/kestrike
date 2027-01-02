@@ -1,0 +1,26 @@
+diff --git a/crates/kestrike/src/storage/volume/helpers.rs b/crates/kestrike/src/storage/volume/helpers.rs
+index c58969c611..49c6f9ffe2 100644
+--- a/crates/kestrike/src/storage/volume/helpers.rs
++++ b/crates/kestrike/src/storage/volume/helpers.rs
+@@ -139,7 +139,7 @@ thread_local! {
+     /// Encodes run on this thread panic.
+     pub(crate) static ENCODE_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+     /// Pools this thread starts wait for a running job's terminal at each poll, so a test's tick count does not depend on thread timing.
+-    pub(super) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
++    pub(crate) static WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+ }
+ 
+ /// Terminals a parked pool ran, and those a test released in the order the owner receives them.
+diff --git a/crates/kestrike/src/storage/volume/mod.rs b/crates/kestrike/src/storage/volume/mod.rs
+index 505eff36c1..ff40861177 100644
+--- a/crates/kestrike/src/storage/volume/mod.rs
++++ b/crates/kestrike/src/storage/volume/mod.rs
+@@ -247,6 +247,8 @@ pub use fence::{Fenced, GateRefusal, GateStep};
+ #[cfg(test)]
+ pub(crate) use helpers::ENCODE_PANIC;
+ pub use helpers::RecoveryLimits;
++#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
++pub(crate) use helpers::WAIT as WAIT_RECOVERY;
+ pub(crate) use helpers::contain;
+ #[cfg(test)]
+ pub(crate) use helpers::{INLINE as INLINE_RECOVERY, PARK as PARK_RECOVERY};

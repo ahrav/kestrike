@@ -35,7 +35,7 @@ use super::repository::{bytes, text, whole, words};
 use crate::environ::Environ;
 use crate::python::hexdigest;
 
-/// A patch that `head` holds under a laid directory and that the lay puts on one tracked file of
+/// A patch that `head` holds under a laid directory and that the lay puts on tracked files of
 /// the start tree.
 #[derive(Clone, Copy)]
 pub(crate) struct Patch<'a> {
@@ -43,10 +43,9 @@ pub(crate) struct Patch<'a> {
     pub(crate) path: &'a str,
     /// The SHA-256 of the patch's bytes.
     pub(crate) sha256: &'a str,
-    /// The tracked file of the start tree that the patch changes.
-    pub(crate) file: &'a str,
-    /// The SHA-256 of that file's bytes behind the patch.
-    pub(crate) patched: &'a str,
+    /// Each tracked file of the start tree that the patch changes, with the SHA-256 of that
+    /// file's bytes behind the patch.
+    pub(crate) files: &'a [(&'a str, &'a str)],
 }
 
 /// What is laid over a start commit. Every path is relative to the checkout's top level and holds
@@ -267,7 +266,8 @@ pub(super) fn checked<'a>(
     let path = |row: &&str| row.splitn(3, '\t').nth(2).unwrap_or_default().to_owned();
     let mut changed: Vec<String> = others.iter().map(path).collect();
     changed.sort_unstable();
-    let mut patched: Vec<&str> = overlay.patches.iter().map(|patch| patch.file).collect();
+    let files = overlay.patches.iter().flat_map(|patch| patch.files);
+    let mut patched: Vec<&str> = files.map(|(file, _)| *file).collect();
     patched.sort_unstable();
     patched.dedup();
     if changed != patched {
@@ -280,13 +280,12 @@ pub(super) fn checked<'a>(
     }
     pinned(overlay, tree)?;
     for patch in overlay.patches {
-        let file = tree.join(patch.file);
-        let held = fs::read(&file).map_err(|error| failed(&file, &error))?;
-        if hexdigest(&held) != patch.patched {
-            return Err(format!(
-                "{} is not the file {} leaves",
-                patch.file, patch.path
-            ));
+        for (named, digest) in patch.files {
+            let file = tree.join(named);
+            let held = fs::read(&file).map_err(|error| failed(&file, &error))?;
+            if hexdigest(&held) != *digest {
+                return Err(format!("{named} is not the file {} leaves", patch.path));
+            }
         }
     }
     let read = words([
@@ -430,7 +429,8 @@ fn unlinked(overlay: &Overlay<'_>, tree: &Path) -> Result<(), String> {
             Ok(_) => return Err(format!("{laid} stands in the start tree")),
         }
     }
-    let rewritten = overlay.patches.iter().map(|patch| patch.file);
+    let files = overlay.patches.iter().flat_map(|patch| patch.files);
+    let rewritten = files.map(|(file, _)| *file);
     for file in [overlay.tests].into_iter().chain(rewritten) {
         unlinked_above(file)?;
         match fs::symlink_metadata(tree.join(file)) {
