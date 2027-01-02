@@ -33,8 +33,9 @@ descriptor, so neither the held descriptor nor its name could be handed over.
 
 **What is given up.** The admission opens the checked volume, so its driver's open
 runs there and can wait, which it did at `fio-run` before. A node whose policy
-refuses the open no longer passes the admission. And the operator no longer reads
-the tools' help ahead of a run: that check kept fio from opening the caller's name
-anew, and no tool is handed that name now.
+refuses the open no longer passes the admission. The operator still reads the tools'
+help ahead of a run: it tells tools that read the held descriptor's name again from
+tools that open the path anew, and another process of root could replace the run's
+node between the two.
 
 The rest of the entry stands.
