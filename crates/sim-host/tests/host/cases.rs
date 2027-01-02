@@ -8214,6 +8214,8 @@ fn paused_runner(case: &Case) -> Running {
 struct RecordPut {
     /// The fake's first act, on its monotonic clock.
     start: u64,
+    /// The fake's first act, in Unix milliseconds.
+    unix_ms: u64,
     /// The place of the put's `call` line in the fake's log.
     called: usize,
     /// The fake's last act before its reply, once it has stored the object.
@@ -8252,6 +8254,7 @@ fn record_puts(case: &Case) -> Vec<RecordPut> {
         if entry["event"] == "call" {
             puts.push(RecordPut {
                 start: time(entry),
+                unix_ms: entry["unix_ms"].as_u64().expect("a Unix time"),
                 called: place,
                 end: None,
             });
@@ -8339,6 +8342,16 @@ fn assert_record_cadence(puts: &[RecordPut]) {
 /// and the bucket keeps storing its record, with its phase and its reason:
 /// each put follows the one before it by the rule of
 /// [`assert_record_cadence`], and the stored `written` advances.
+///
+/// The record that one put stores is the record the runner wrote for that
+/// put: behind a put of [`SLOW_PUT`], the put that follows it stores a
+/// record whose `written` second lies between the slow put's end and its
+/// own call. A runner that uploads the copy it staged for the upload
+/// before stores a record written ahead of the slow put, at least the
+/// delay before that end. The case holds the delay until the put behind
+/// the slow one has ended, so it plays two slow puts in a row: the slow
+/// put's record stays the stored one until the put behind it stores, and
+/// its age then is the time that both puts took.
 fn a_paused_runner_keeps_its_stored_record_fresh() {
     let case = Case::new("record-paused");
     let mut runner = paused_runner(&case);
@@ -8351,23 +8364,42 @@ fn a_paused_runner_keeps_its_stored_record_fresh() {
     });
     let logged = record_puts(&case);
     let later = stored_record(&case, RECORD).expect("the record");
+    let slow = case
+        .dir
+        .join(format!("aws.delay.{}", RECORD.replace('/', "_")));
+    fs::write(&slow, SLOW_PUT.to_string()).expect("slow puts of the record");
+    case.wait_on(
+        &mut runner,
+        "the end of the put behind a slow one",
+        |case| {
+            slow_pair(&record_puts(case)[logged.len()..]).is_some_and(|pair| pair[1].end.is_some())
+        },
+    );
+    let behind = stored_record(&case, RECORD).expect("the record");
+    let read = fake::now_ms();
+    fs::remove_file(&slow).expect("the puts answer at once again");
+    let slowed = record_puts(&case);
     stop(runner);
-    // The fake stores an object before it logs the put's end, so the record
-    // read after the log is the last ended put's or a later one's, and the
-    // runner wrote it once the put before that one had ended.
-    let settled = logged
-        .iter()
-        .rev()
-        .filter_map(|put| put.end)
-        .nth(1)
-        .expect("two ended puts")
-        .unix_ms;
+    // A put stores its object no sooner than its delay behind its call, and
+    // the delay stood until the record was read, so a put that was called
+    // less than the delay before that read had stored nothing by then: the
+    // record read is the one that the put behind the slow one stored.
+    let pair = slow_pair(&slowed[logged.len()..]).expect("a put behind a slow one");
     assert!(
-        later["written"]
+        slowed
+            .iter()
+            .filter(|put| put.called > pair[1].called)
+            .all(|put| put.start + SLOW_PUT > read),
+        "the stored record was read before a later put could store: read at {read}, {slowed:?}"
+    );
+    let ended = pair[0].end.expect("the slow put's end").unix_ms;
+    let called = pair[1].unix_ms;
+    assert!(
+        behind["written"]
             .as_u64()
-            .is_some_and(|written| written * 1_000 + 1_000 > settled),
-        "the stored written is not before the second of {settled} Unix ms, the end of the put \
-         before the last ended one in the log: {later:#}"
+            .is_some_and(|written| written * 1_000 + 999 >= ended && written * 1_000 <= called),
+        "the put behind the slow one stores a record written between the slow put's end, at \
+         {ended} Unix ms, and its own call, at {called} Unix ms: {behind:#}"
     );
     assert_eq!(later["phase"], "blocked");
     assert!(
