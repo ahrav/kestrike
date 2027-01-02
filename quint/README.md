@@ -6986,7 +6986,8 @@ that its copy admitted, an append of a turning tenure past its first region
 a slot in its second use (`witnessStrayBesideStep`).
 Each mutant replaces model text. Each row of `MUTANTS` must violate its part's inductive invariant in one
 step after a start state of the inductive case. The four `CLAUSES` searches are additional controls, not
-substitutes for that evidence: each must violate the one clause that its row names.
+substitutes for that evidence: each must violate the one clause that its row names in one step from a start
+state of its part's inductive case.
 
 | Mutant | Breaks |
 |---|---|
