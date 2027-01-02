@@ -81,6 +81,16 @@ its type check and its open as separate steps. A file put at that name
 behind the second lookup is the one the judge reads and the section
 names.
 
+NOT KEPT, for a manifest path that is a link which stands unmoved through
+the judgment: that the judge is handed the link as the invocation spelled
+it. The judge is handed the resolved path and reads the manifest there,
+and a judgment that gives no verdict is recorded with the path as given.
+The case
+`the_judge_is_asked_under_the_manifest_s_resolved_path_and_the_section_names_it`
+holds the resolved path and refuses the link, where the case ahead of this
+decision held the link and refused the resolved path; the two forms
+exclude each other, so no case holds both.
+
 It replaces one clause of the entry of 2026-12-15 that opens "`prefix` of
 the tool `native-install` looks PREFIX up as spelled, with one
 `fs::metadata`": the lookup ahead of the resolution is one `statx` of the

@@ -506,12 +506,26 @@ fn two_passes_that_differ_give_no_facts() {
 /// `Opens::counted` gives, with the limits its doc states: it is the test process's opens where
 /// no other process opens the file while the case runs, and an open by another process can stand
 /// as one event between two drains of the watch and move the count by one.
+///
+/// The watch counts the opens of the test process alone, and the case holds that sentence to one
+/// input: ahead of the reader's call another process opens the prepared file once and ends, so its
+/// open stands in the watch's queue and in its group ahead of the count's first read, and the
+/// count is still one. A watch that counts the opens of every process counts two. The input is one
+/// open that has ended; opens by another process beside the reader's call are the limit above.
 #[test]
 fn the_launch_s_reader_opens_the_mappings_file_once() {
     let scratch = scratch();
     let path = scratch.join("mappings");
     fs::write(&path, EBS).expect("the mappings file is written");
     let mut opens = Opens::own(&scratch);
+    let other = std::process::Command::new("cat")
+        .arg(&path)
+        .stdout(std::process::Stdio::null())
+        .status();
+    assert!(
+        other.is_ok_and(|status| status.success()),
+        "premise: another process opens the prepared file and ends"
+    );
     mapped_facts(Some(path.as_os_str())).expect("the record is eligible and gives facts");
     assert_eq!(
         opens.counted().get("mappings"),

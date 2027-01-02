@@ -2372,6 +2372,11 @@ fn a_signal_in_the_abandon_s_wait_the_close_or_the_kill_s_wait_leaves_the_case_t
 /// The finish resolves the manifest's path once, ahead of the judgment: the judge is asked under
 /// the resolved path, and a credited section names that path. A judgment that gives no verdict
 /// is recorded with the path as the invocation gave it.
+///
+/// The case does not hold the judge to the link's own spelling, also where the link stands
+/// unmoved through the judgment: the judge reads the manifest at the resolved path, so a judge
+/// that is handed the link fails here, and one handed the resolved path passes. The two forms
+/// exclude each other, and the decision on the one resolution records which one is kept.
 #[test]
 fn the_judge_is_asked_under_the_manifest_s_resolved_path_and_the_section_names_it() {
     let mut scene = Scene::new("end-manifest-link", LATENCY);
