@@ -21,9 +21,11 @@ restart for another cause would have met the same record and refused it.
 The property this keeps: no roll at the bound starts from a view whose
 record names no checkpoint and holds a suffix, and no fills stop for
 one. The reservation of a suffix refuses a record that names no
-checkpoint, and a replacement refuses to add a suffix to one. A create
-admits a record that holds suffixes under no checkpoint, and a write that
-leaves the chain of such a record unchanged keeps it.
+checkpoint. A replacement cannot add a suffix while it leaves the
+checkpoint absent. It may name the first checkpoint and add a legal
+suffix of the current session together. A create admits a record that
+holds suffixes under no checkpoint, and a write that leaves the chain of
+such a record unchanged keeps it.
 
 The other reading, to pass over the view as a stale one is passed over,
 would leave the open's jobs running over a record that the tenure cannot

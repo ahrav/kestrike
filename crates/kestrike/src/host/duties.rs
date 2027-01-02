@@ -225,9 +225,9 @@
 //!   all of the tenure's own session, as its own reservation of unknown outcome leaves it, so the Open behind that
 //!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
 //!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
-//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
-//!   and not to the ancestry. It is held to VIEW-MANIFEST (`manifests`) as well, which asks whether a suffix stands
-//!   under no checkpoint and reads no suffix's session.
+//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name, and
+//!   its check does not inspect the suffixes one by one. It is held to VIEW-MANIFEST (`manifests`) as well, which asks
+//!   whether a suffix stands under no checkpoint and reads no suffix's session.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
