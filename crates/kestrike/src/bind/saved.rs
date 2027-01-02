@@ -1,5 +1,6 @@
-//! The route dump `ip -4 route save table all` writes, read for one
-//! thing: which metrics of a route are locked.
+//! The route dump `ip -4 route save table all` writes, read for the
+//! metrics of a route as the kernel holds them: which are locked, and
+//! the value of each.
 //!
 //! The JSON of a route listing holds a route's metrics without the lock:
 //! the tool prints the word `lock` of a metric in its printed lines alone,
@@ -10,19 +11,23 @@
 //! of its process, so the listing is a strict one, as a capture's route
 //! listing is. A capture asks for the dump only where a route of the
 //! device holds the member `metrics`, and takes of it the lock of that
-//! route and nothing else.
+//! route. The dump is another process than the listing, so the message
+//! holds each metric's value as well, which the capture holds the
+//! listing's value against: a lock is recorded only beside the value it
+//! stood with.
 //!
 //! The dump is read in two steps. [`lines`] holds the stream to its form
 //! and gives its messages as text, one a line, which a settled listing
 //! run compares as it compares printed lines. [`routes`] reads of each
-//! line what names the route and the lock mask of its metrics.
+//! line what names the route, the lock mask of its metrics and each
+//! metric's payload.
 //!
 //! | Text | Taken | Refused |
 //! |---|---|---|
 //! | The stream | the magic `0x45311224` as the host orders its bytes, then messages one behind the other to the stream's end | another magic; a stream shorter than the magic |
 //! | A message of the stream | a length of its own, in its first four bytes, that is a multiple of four, holds the header's sixteen bytes and ends inside the stream | every other length |
 //! | A line | lowercase hexadecimal digits, two a byte, of one message, whose length is the line's bytes and whose type is that of a new route | every other line |
-//! | A route's message | the header, the route's twelve bytes with the IPv4 family, and attributes one behind the other to the message's end, each with a length of its own that holds its four bytes and ends inside the message; `RTA_DST` of four bytes, `RTA_OIF`, `RTA_PRIORITY` and `RTA_TABLE` of four bytes each and `RTA_METRICS`, whose attributes stand in it by the same rule, with `RTAX_LOCK` of four bytes, each once at the most; every other attribute unread | another family; an attribute that passes the message's end or is shorter than its own four bytes; one of the named attributes twice or of another length |
+//! | A route's message | the header, the route's twelve bytes with the IPv4 family, and attributes one behind the other to the message's end, each with a length of its own that holds its four bytes and ends inside the message; `RTA_DST` of four bytes, `RTA_OIF`, `RTA_PRIORITY` and `RTA_TABLE` of four bytes each and `RTA_METRICS`, each once at the most; the attributes of `RTA_METRICS`, which stand in it by the same rule, each type once at the most, with `RTAX_LOCK` of four bytes; every other attribute unread | another family; an attribute that passes the message's end or is shorter than its own four bytes; one of the named attributes twice or of another length; two attributes of one type among the metrics |
 //!
 //! A message holds its numbers in the host's byte order and a
 //! destination in the network's. [`lines`] writes a message's sequence
@@ -56,8 +61,8 @@ const RTAX_LOCK: u16 = 1;
 /// are flags of the attribute's form.
 const TYPE: u16 = 0x3fff;
 
-/// One route of a dump: what names it, and the lock of its metrics.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// One route of a dump: what names it, and its metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Saved {
     /// The number of the route's type.
     pub(super) kind: u8,
@@ -75,6 +80,11 @@ pub(super) struct Saved {
     /// The mask of the locked metrics: the bit at a metric's own number
     /// is set where the metric is locked. Zero for a route with no lock.
     pub(super) locks: u32,
+    /// Each metric the message holds, as its number and its payload, in
+    /// the message's order: four bytes of a number in the host's byte
+    /// order for every metric but the congestion control, whose payload
+    /// is its name. The lock mask is none of them.
+    pub(super) metrics: Vec<(u16, Vec<u8>)>,
 }
 
 fn refused(what: &str) -> io::Error {
@@ -175,11 +185,18 @@ fn route(line: &str) -> Option<Saved> {
     }
     let read = attributes(message.get(ATTRIBUTES..)?)?;
     let metrics = read.iter().filter(|(held, _)| *held == RTA_METRICS);
-    let locks = match metrics.collect::<Vec<_>>()[..] {
-        [] => 0,
-        [(_, metrics)] => sole(&attributes(metrics)?, RTAX_LOCK).ok()?.unwrap_or(0),
+    let metrics = match metrics.collect::<Vec<_>>()[..] {
+        [] => Vec::new(),
+        [(_, metrics)] => attributes(metrics)?,
         _ => return None,
     };
+    let twice = |(place, (kind, _)): (usize, &(u16, &[u8]))| {
+        metrics[..place].iter().any(|(held, _)| held == kind)
+    };
+    if metrics.iter().enumerate().any(twice) {
+        return None;
+    }
+    let locks = sole(&metrics, RTAX_LOCK).ok()?.unwrap_or(0);
     // A destination stands in the network's byte order.
     let destination = sole(&read, RTA_DST).ok()?.map_or(0, u32::to_be);
     Some(Saved {
@@ -190,5 +207,9 @@ fn route(line: &str) -> Option<Saved> {
         metric: sole(&read, RTA_PRIORITY).ok()?.unwrap_or(0),
         device: sole(&read, RTA_OIF).ok()?,
         locks,
+        metrics: (metrics.iter())
+            .filter(|(kind, _)| *kind != RTAX_LOCK)
+            .map(|(kind, payload)| (*kind, payload.to_vec()))
+            .collect(),
     })
 }

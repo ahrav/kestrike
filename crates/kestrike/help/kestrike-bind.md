@@ -1048,7 +1048,9 @@ name of a host's names file stands in the mappings file. A route's
 metrics print without their lock in that form, so where a route of the
 ENI holds metrics a bind reads the route dump as well
 (`ip -4 route save table all`), takes the lock from the one message
-that names the route, and refuses with `routes` where none or two do.
+that names the route, and refuses with `routes` where none or two do
+and where that message's metrics are not the listing's, each with its
+value.
 It runs those
 listings
 again until two runs in a row print the same listings and hold each

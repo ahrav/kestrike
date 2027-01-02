@@ -48,9 +48,24 @@ messages of the same listing, and takes the lock mask from the one
 message that names the route, by type, destination, type of service,
 table, metric and device (`crates/kestrike/src/bind/saved.rs`). None or
 two such messages refuse. The dump is a second read of the routes and
-not a second source: it gives the lock and nothing else, and a capture
-with no such route does not start it. Refusing every route with metrics
-was set aside, because it would turn away a bind that is made today.
+not a second source: it gives the lock, and a capture with no such
+route does not start it. Refusing every route with metrics was set
+aside, because it would turn away a bind that is made today.
+
+**The listing's metrics are held against the message's.** A printed
+line gave a metric's lock and its value in one reading; the listing and
+the dump are two processes, and a route whose metrics change between
+them, with its key kept, would be recorded with the value of one and
+the lock of the other, a route that never stood. So the capture refuses
+with `routes` where the message's metrics are not the listing's: a
+member's number is the number the message holds, and 0 for a locked
+metric the message does not hold, as the tool prints it; the congestion
+control is the name in the message; the features the listing names are
+the message's whole number; and each metric of the message stands in
+the listing (`written`). The tool prints `rtt` and `rttvar` as a
+fraction of the kernel's number and features of another bit under a
+member of the whole number; a route of the ENI with one of those was
+refused for what a release would replay and refuses here.
 
 **A record's words come from the binder's own tables.** A protocol and a
 scope are recorded under the name `ip` holds built in for the number and

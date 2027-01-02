@@ -377,8 +377,17 @@ fn printed(line: &str, device: Option<&str>) -> Option<Printed> {
                 (Some(milliseconds), _) => format!("{milliseconds:.0}").parse::<u32>().ok(),
                 (None, plain) => plain,
             };
+            // The kernel holds `rtt` in eighths and `rttvar` in fourths of what the tool prints.
+            let kept = |value: u32| match *name {
+                "rtt" => value.saturating_mul(8),
+                "rttvar" => value.saturating_mul(4),
+                _ => value,
+            };
             let (member, bytes) = match value {
-                Some(value) => (format!("\"{name}\":{value}"), value.to_ne_bytes().to_vec()),
+                Some(value) => (
+                    format!("\"{name}\":{value}"),
+                    kept(value).to_ne_bytes().to_vec(),
+                ),
                 None => (format!("\"{name}\":{}", quoted(listed)), vec![0; 4]),
             };
             route.metrics.push((*metric, locked, member, bytes));

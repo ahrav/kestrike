@@ -62,6 +62,7 @@ fn named(kind: u8, destination: (u32, u8), table: u32, metric: u32, device: u32)
         metric,
         device: Some(device),
         locks: 0,
+        metrics: Vec::new(),
     }
 }
 
@@ -140,7 +141,13 @@ const UNLOCKED: &str = "50000000 1800 2200 78563412 efcdab00 02100000 fe030001 0
                         0c000800 0800020078050000 \
                         080005000a000101 0800040006000000";
 
-/// The route of [`LOCKED`] and of [`UNLOCKED`], with `locks` as its mask.
+/// The payload of a metric whose value is the number `value`.
+fn payload(value: u32) -> Vec<u8> {
+    value.to_ne_bytes().to_vec()
+}
+
+/// The route of [`LOCKED`] and of [`UNLOCKED`], with `locks` as its mask:
+/// its one metric is the `mtu`, the number 2, of 1400.
 fn metered(locks: u32) -> Saved {
     Saved {
         kind: 1,
@@ -150,6 +157,7 @@ fn metered(locks: u32) -> Saved {
         metric: 7,
         device: Some(6),
         locks,
+        metrics: vec![(2, payload(1400))],
     }
 }
 
@@ -168,6 +176,13 @@ fn routes_of(messages: &[&str]) -> Option<Vec<Saved>> {
 /// metrics as nested, as a kernel may, and reads as the first. A reader
 /// that took a metric's presence for its lock would give the first two
 /// one mask.
+///
+/// Each metric reads with its payload in the message's order, the lock
+/// mask apart: the third message holds the `mtu` of 1400 and the
+/// `hoplimit` of 64, and the fifth a congestion control, the number 16,
+/// whose payload is the name `reno` with the byte that ends it, beside an
+/// `mtu` of 1500. A reader that kept the mask alone would give the fifth
+/// message and [`UNLOCKED`] one route.
 #[test]
 fn a_locked_metric_reads_as_its_bit_of_the_mask_and_an_unlocked_one_as_none() {
     let both = "60000000 1800 2200 78563412 efcdab00 02100010 fc030001 00000000 \
@@ -175,17 +190,26 @@ fn a_locked_metric_reads_as_its_bit_of_the_mask_and_an_unlocked_one_as_none() {
                 1c000800 0800010004040000 0800020078050000 08000a0040000000 \
                 080005000a000101 0800040006000000";
     let nested = LOCKED.replace("14000800", "14000880");
+    let reno = "5c000000 1800 2200 78563412 efcdab00 02100000 fe030001 00000000 \
+                 08000f00fe000000 080001000a090000 0800060007000000 \
+                 18000800 08000200dc050000 0900100072656e6f00000000 \
+                 080005000a000101 0800040006000000";
     assert_eq!(
-        routes_of(&[LOCKED, UNLOCKED, both, &nested]),
+        routes_of(&[LOCKED, UNLOCKED, both, &nested, reno]),
         Some(vec![
             metered(4),
             metered(0),
             Saved {
                 tos: 0x10,
                 table: 10000,
+                metrics: vec![(2, payload(1400)), (10, payload(64))],
                 ..metered(0x404)
             },
             metered(4),
+            Saved {
+                metrics: vec![(2, payload(1500)), (16, b"reno\0".to_vec())],
+                ..metered(0)
+            },
         ])
     );
 }
@@ -273,7 +297,7 @@ fn a_line_or_a_message_outside_its_form_gives_no_route() {
     let longer = |from: &str, to: &str, length: &str| {
         spaced(from, to).replacen("58000000 1800", &format!("{length} 1800"), 1)
     };
-    let rows: [(&str, String); 15] = [
+    let rows: [(&str, String); 16] = [
         ("digits in capitals", line(LOCKED).to_uppercase()),
         ("a digit too few", line(LOCKED)[1..].to_owned()),
         (
@@ -329,6 +353,15 @@ fn a_line_or_a_message_outside_its_form_gives_no_route() {
         (
             "a lock mask of two bytes",
             spaced("0800010004000000", "0600010004000000"),
+        ),
+        (
+            "two values of one metric",
+            longer(
+                "0800020078050000",
+                "0800020078050000 08000200dc050000",
+                "60000000",
+            )
+            .replacen("14000800", "1c000800", 1),
         ),
         (
             "a metric that passes the end of its block",

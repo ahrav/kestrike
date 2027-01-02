@@ -523,6 +523,138 @@ fn the_lock_of_a_metric_is_read_from_the_one_message_of_the_dump_that_names_the_
     assert!(!kernel.runs.borrow().iter().any(|run| run == SAVED4));
 }
 
+/// The message of the route of [`METERED`] whose metrics are `nest`, the
+/// attributes inside the message's block of metrics as hexadecimal
+/// digits: the message of [`UNLOCKED`] around another block. The two
+/// lengths grow with the block: the message's, 72 bytes around it, and
+/// the block's own four.
+fn metered(nest: &str) -> String {
+    let block = nest.len() / 2 + 4;
+    format!(
+        "{:02x}000000180022000000000000000000\
+         02100000fe03000100000000\
+         08000f00fe000000080001000a0900000800060007000000\
+         {block:02x}000800{nest}\
+         080005000a0001010800040006000000\n",
+        68 + block
+    )
+}
+
+/// The lock and the value of a metric come from two processes, the dump
+/// and the listing, so the capture holds the listing's metrics against
+/// the route's message: a lock is recorded only beside the value it
+/// stood with. The attributes of each row's block are worked by hand: a
+/// metric is eight bytes, its length, its number and its value (`mtu`
+/// the number 2, `window` 3, the features 12), the lock mask stands
+/// under the number 1, and a congestion control, the number 16, holds
+/// its name with the byte that ends it.
+///
+/// The capture records the route where each member is the message's: a
+/// number as the kernel holds it, 0 for a locked metric the message does
+/// not hold, which is what the tool prints for it, the congestion
+/// control's name, and the feature the listing names as the message's
+/// whole number. It refuses with `routes` where the message holds
+/// another value, another name or another feature beside the listed one,
+/// where either holds a metric that the other lacks, and where a value
+/// is no four bytes. A capture that took the lock alone from the message
+/// would record, in the second row, a lock that stood with an `mtu` of
+/// 1500 beside the `mtu` of 1400 that the listing read.
+#[test]
+fn a_metric_of_the_listing_is_held_against_the_route_s_message_of_the_dump() {
+    const MTU: &str = "0800020078050000";
+    let route = "10.9.0.0/16 via 10.0.1.1 metric 7 mtu";
+    let listed = |metrics: &str| METERED.replace(r#"{"mtu":1400}"#, metrics);
+    let rows: [(&str, String, String, _); 13] = [
+        (
+            "the control: one value in both",
+            listed(r#"{"mtu":1400}"#),
+            metered(MTU),
+            recorded(&[OWN, &format!("{route} 1400")]),
+        ),
+        (
+            "a locked value that the listing read otherwise",
+            listed(r#"{"mtu":1400}"#),
+            metered("080001000400000008000200dc050000"),
+            refused("routes"),
+        ),
+        (
+            "a value that the listing read otherwise",
+            listed(r#"{"mtu":1400}"#),
+            metered("08000200dc050000"),
+            refused("routes"),
+        ),
+        (
+            "a metric of the message that the listing lacks",
+            listed(r#"{"mtu":1400}"#),
+            metered(&format!("{MTU}0800030064000000")),
+            refused("routes"),
+        ),
+        (
+            "a metric of the listing that the message lacks",
+            listed(r#"{"mtu":1400,"window":100}"#),
+            metered(MTU),
+            refused("routes"),
+        ),
+        (
+            "a locked metric that the message does not hold",
+            listed(r#"{"mtu":1400,"window":0}"#),
+            metered(&format!("0800010008000000{MTU}")),
+            recorded(&[OWN, &format!("{route} 1400 window lock 0")]),
+        ),
+        (
+            "a metric of 0 that the message neither holds nor locks",
+            listed(r#"{"mtu":1400,"window":0}"#),
+            metered(MTU),
+            refused("routes"),
+        ),
+        (
+            "a value of two bytes",
+            listed(r#"{"mtu":1400}"#),
+            metered("0600020078050000"),
+            refused("routes"),
+        ),
+        (
+            "a congestion control under one name in both",
+            listed(r#"{"mtu":1400,"congestion":"reno"}"#),
+            metered(&format!("{MTU}0900100072656e6f00000000")),
+            recorded(&[OWN, &format!("{route} 1400 congctl reno")]),
+        ),
+        (
+            "a congestion control under another name",
+            listed(r#"{"mtu":1400,"congestion":"reno"}"#),
+            metered(&format!("{MTU}0a0010006375626963000000")),
+            refused("routes"),
+        ),
+        (
+            "the feature the listing names",
+            listed(r#"{"mtu":1400,"ecn":null}"#),
+            metered(&format!("{MTU}08000c0001000000")),
+            recorded(&[OWN, &format!("{route} 1400 features ecn")]),
+        ),
+        (
+            "a feature beside the one the listing names",
+            listed(r#"{"mtu":1400,"ecn":null}"#),
+            metered(&format!("{MTU}08000c0011000000")),
+            refused("routes"),
+        ),
+        (
+            "a feature that the listing lacks",
+            listed(r#"{"mtu":1400}"#),
+            metered(&format!("{MTU}08000c0001000000")),
+            refused("routes"),
+        ),
+    ];
+    for (name, listed, dump, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let by_device = [by(OWN4), by(&listed), by(LOCAL4)];
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &[OWN4, &listed, LOCAL4], &by_device);
+        (kernel.outputs.borrow_mut()).insert(SAVED4.to_owned(), Some(dump));
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
 /// The listing by device is a check of the complete listing and never
 /// the source of a route. The two have to hold the same routes of the
 /// device: the capture refuses with `routes` a route that the listing by

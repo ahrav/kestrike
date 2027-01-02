@@ -1197,10 +1197,11 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
                  a route of the host stands beside one of its routes or could leave with the \
                  interface or its addresses, the IPv4 listing of every table and the IPv4 \
                  listing by device do not hold the same routes of the interface, the route dump \
-                 holds no one message for a route of the interface with metrics, the \
-                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a line on \
-                 the interface that the IPv6 ip listing does not account for, or a route of a \
-                 listing could not be read; kestrike-bind --help states the routes a bind admits"
+                 holds no one message with the listed metrics for a route of the interface \
+                 with metrics, the kernel's own listing of its IPv6 routes, \
+                 /proc/net/ipv6_route, holds a line on the interface that the IPv6 ip listing \
+                 does not account for, or a route of a listing could not be read; kestrike-bind \
+                 --help states the routes a bind admits"
             ),
             classes,
         ),
@@ -7076,10 +7077,10 @@ mod tests {
                  release restores, a route of the host stands beside one of its routes or could \
                  leave with the interface or its addresses, the IPv4 listing of every table and \
                  the IPv4 listing by device do not hold the same routes of the interface, the \
-                 route dump holds no one message for a route of the interface with metrics, the \
-                 kernel's own listing of its IPv6 routes, /proc/net/ipv6_route, holds a \
-                 line on the interface that the IPv6 ip listing does not account for, or a route \
-                 of a listing could not be read",
+                 route dump holds no one message with the listed metrics for a route of the \
+                 interface with metrics, the kernel's own listing of its IPv6 routes, \
+                 /proc/net/ipv6_route, holds a line on the interface that the IPv6 ip listing \
+                 does not account for, or a route of a listing could not be read",
             ),
             (
                 EniError::Unverifiable("rules"),

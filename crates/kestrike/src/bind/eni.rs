@@ -230,7 +230,8 @@
 //! command a process, have started none by then, and no further run has
 //! started. Where a route of the device holds metrics the capture runs a
 //! sixth program, the route dump (`IP_SAVE`), for the lock of those
-//! metrics, which the tool's JSON holds in no member: it starts that
+//! metrics, which the tool's JSON holds in no member, and holds each
+//! metric's value of the listing against the dump's: it starts that
 //! program where it feeds and finishes it, so no return leaves it to its
 //! drop. Each of the four programs that list routes and rules, and the
 //! dump,
@@ -402,8 +403,9 @@ const ROUTES4_BY: [&str; 5] = ["route", "show", "table", "all", "dev"];
 /// capture feeds it ([`SAVES`]): the kernel's own messages of every IPv4
 /// route of the host ([`saved`]). A capture runs it only where a route
 /// of the device holds the member `metrics`, whose lock the JSON of
-/// `ip IP_ROUTES4` holds in no member, and takes the lock of that route
-/// from it. The program holds no `-batch`, so its listing is a strict
+/// `ip IP_ROUTES4` holds in no member, takes the lock of that route
+/// from it, and refuses where the route's metrics there are not the
+/// listing's. The program holds no `-batch`, so its listing is a strict
 /// one, as that of `ip IP_ROUTES4` is.
 const IP_SAVE: [&str; 1] = ["-4"];
 /// The command a capture feeds `ip IP_SAVE`.
@@ -499,6 +501,13 @@ const REPLAYED: [&str; 14] = [
 ];
 /// The number of the metric that holds a route's features.
 const FEATURES: u32 = 12;
+/// The number of the metric that holds a route's congestion control,
+/// whose value is a name.
+const CONGESTION: u32 = 16;
+/// The bits of a route's features that the tool prints as a member of
+/// their own: `ecn`, and `tcp_usec_ts` from 6.8.0 on.
+const ECN: u32 = 1;
+const TCP_USEC_TS: u32 = 1 << 4;
 /// The metrics of a route: the word `ip` prints for each, the metric's
 /// number, which is the place of its bit in the mask of a route's locked
 /// metrics, and the names of the members the tool's JSON holds for it.
@@ -2360,8 +2369,10 @@ impl Host {
         // for what the guard on keys and the gateways' lookups ask of it. The tool's JSON holds a
         // route's metrics without their lock, so where a route of the device holds metrics the
         // capture asks for the route dump, a sixth program that no other capture starts, and takes
-        // the lock from the one message of the dump that names the route. The dump's program is
-        // started, fed and finished here, so no return of this pass leaves it to its drop.
+        // the lock from the one message of the dump that names the route. The dump is another
+        // process than the listing, so each metric's value of the listing is held against the
+        // message's: a lock is recorded only beside the value it stood with. The dump's program
+        // is started, fed and finished here, so no return of this pass leaves it to its drop.
         let metered =
             |route: &listing::Route<'_>| route.device == Some(index) && route.metrics.is_some();
         let dumped = match listed.iter().any(metered) {
@@ -2376,12 +2387,12 @@ impl Host {
         let mut written = Vec::with_capacity(listed.len());
         for route in &listed {
             let mut met = dumped.iter().filter(|saved| saves(saved, route, index));
-            let locks = match (metered(route), met.next(), met.next()) {
+            let message = match (metered(route), met.next(), met.next()) {
                 (false, ..) => None,
-                (true, Some(saved), None) => Some(saved.locks),
+                (true, Some(saved), None) => Some(saved),
                 (true, ..) => return Err(EniError::Unverifiable("routes")),
             };
-            let words = self::written(route, locks).ok_or(EniError::Unverifiable("routes"))?;
+            let words = self::written(route, message).ok_or(EniError::Unverifiable("routes"))?;
             written.push(words);
         }
         let written: Vec<Vec<&str>> = (written.iter())
@@ -3132,7 +3143,7 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// every other, `proto` unless it is the protocol of a route added with
 /// no such word, `scope` unless it is global, `src`, `metric`, each flag
 /// but `linkdown` and `dead`, which follow the state of the device's link,
-/// `realm` or `realms`, and, where `locks` is given, the metrics. A
+/// `realm` or `realms`, and, where `message` is given, the metrics. A
 /// protocol and a scope print under the name
 /// `ip` holds built in for the number ([`names::protocol`],
 /// [`names::scope`]) and under the number where it holds none, so no name
@@ -3141,16 +3152,30 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// in the route, and a route of the device that holds one is refused
 /// ahead of its words ([`REPLAYED`]).
 ///
-/// `locks` is the mask of the route's locked metrics, which the tool's
-/// JSON holds in no member and the route's message of the kernel does
-/// ([`saved`]): the bit at a metric's number is set where the metric is
-/// locked. Each metric prints as its name, `lock` where it is locked, and
-/// its value, in the tool's order, which is the order of the members:
-/// `mtu`, `window`, `rtt`, `rttvar`, `ssthresh`, `cwnd`, `advmss`,
-/// `reordering`, `hoplimit`, `initcwnd`, `features` with each feature,
-/// `rto_min`, `initrwnd`, `quickack`, `congctl` and `fastopen_no_cookie`.
-/// With no `locks`, for a route that is not the device's, the words hold
-/// no metric.
+/// `message` is the route's message of the route dump ([`saved`]), which
+/// holds the mask of the route's locked metrics, where the tool's JSON
+/// holds the lock in no member: the bit at a metric's number is set where
+/// the metric is locked. Each metric prints as its name, `lock` where it
+/// is locked, and its value, in the tool's order, which is the order of
+/// the members: `mtu`, `window`, `rtt`, `rttvar`, `ssthresh`, `cwnd`,
+/// `advmss`, `reordering`, `hoplimit`, `initcwnd`, `features` with each
+/// feature, `rto_min`, `initrwnd`, `quickack`, `congctl` and
+/// `fastopen_no_cookie`. With no `message`, for a route that is not the
+/// device's, the words hold no metric.
+///
+/// The listing and the dump are two processes, so the metrics of the
+/// listing are held against the message's: each metric of the message
+/// stands in the listing, a member's number is the number the message
+/// holds for the metric, and 0 for a locked metric that the message does
+/// not hold, which is what `print_rta_metrics` of iproute2 prints for
+/// it; the congestion control is the name the message's payload holds;
+/// and the features the listing names by `ecn` and `tcp_usec_ts` are the
+/// message's whole number. The tool prints three values otherwise than
+/// the kernel holds them: `rtt` as an eighth and `rttvar` as a fourth of
+/// the kernel's number, and the features that hold another bit with a
+/// member of the whole number. A route of the device with one of those
+/// gives no words here, and the typed route refuses each of them for
+/// what a release would replay.
 ///
 /// These are the words a capture records for a route of the device, and
 /// [`RouteWords::captured`] judges them as it judges a listed line. On a
@@ -3161,9 +3186,11 @@ fn derived_entry(addresses: &[Assigned], words: &[&str]) -> bool {
 /// in another form than `0x` and two hexadecimal digits, for a member
 /// whose string is no one word, which a record would hold as two, for a
 /// metric the tool prints under no name of that list or with a value of
-/// another type than the tool gives it, and for a lock on anything but a
-/// metric the route holds.
-fn written(route: &listing::Route<'_>, locks: Option<u32>) -> Option<Vec<String>> {
+/// another type than the tool gives it, for a lock on anything but a
+/// metric the route holds, for a member whose value is not the one the
+/// tool prints for the message's, and for a metric of the message that
+/// the listing does not hold.
+fn written(route: &listing::Route<'_>, message: Option<&saved::Saved>) -> Option<Vec<String>> {
     let word = |text: &str| {
         let whole = !text.is_empty() && !text.contains(char::is_whitespace);
         whole.then(|| text.to_owned())
@@ -3220,11 +3247,26 @@ fn written(route: &listing::Route<'_>, locks: Option<u32>) -> Option<Vec<String>
             words.extend(["realms".to_owned(), word(&format!("{from}/{to}"))?]);
         }
     }
-    if let Some(locks) = locks {
-        // The bits of `locks` that no metric of the route has answered for.
-        let mut unmet = locks;
+    if let Some(message) = message {
+        let locks = message.locks;
+        // The payload of the message's metric at `number`.
+        let held = |number: u32| {
+            let numbered = |(held, _): &&(u16, Vec<u8>)| u32::from(*held) == number;
+            (message.metrics.iter().find(numbered)).map(|(_, payload)| &payload[..])
+        };
+        // The number the message holds for the metric at `number`: the tool reads a locked
+        // metric that the message does not hold as 0.
+        let kept = |number: u32| match held(number) {
+            None => (locks & (1 << number) != 0).then_some(0),
+            Some(payload) => Some(u32::from_ne_bytes(payload.try_into().ok()?)),
+        };
+        // The bits of `locks` that no metric of the route has answered for, and the metrics
+        // the listing holds, each as the bit at its number.
+        let (mut unmet, mut listed) = (locks, 0u32);
         // The number of the metric printed last: the features of a route are one metric.
         let mut last = 0;
+        // The features the listing names by a member of their own.
+        let mut featured = 0;
         for (name, value) in route.metrics.unwrap_or_default() {
             let (number, metric) = METRICS.iter().find_map(|(metric, number, names)| {
                 (names.contains(&name.as_str())).then_some((*number, *metric))
@@ -3235,15 +3277,50 @@ fn written(route: &listing::Route<'_>, locks: Option<u32>) -> Option<Vec<String>
                     words.push("lock".to_owned());
                 }
             }
-            (last, unmet) = (number, unmet & !(1 << number));
+            (last, unmet, listed) = (number, unmet & !(1 << number), listed | 1 << number);
             words.push(match (name.as_str(), value) {
-                ("ecn" | "tcp_usec_ts", listing::Value::Null) => name.clone(),
-                ("features" | "congestion", listing::Value::String(text)) => word(text)?,
-                (_, listing::Value::Number(value)) if number != FEATURES => value.to_string(),
+                ("ecn", listing::Value::Null) => {
+                    featured |= ECN;
+                    name.clone()
+                }
+                ("tcp_usec_ts", listing::Value::Null) => {
+                    featured |= TCP_USEC_TS;
+                    name.clone()
+                }
+                ("features", listing::Value::String(text)) => word(text)?,
+                ("congestion", listing::Value::String(text)) => {
+                    // The payload is the name and the byte that ends it.
+                    let named = held(number)?.split(|byte| *byte == 0).next()?;
+                    if named != text.as_bytes() {
+                        return None;
+                    }
+                    word(text)?
+                }
+                (_, listing::Value::Number(value))
+                    if number != FEATURES && number != CONGESTION =>
+                {
+                    if u64::from(kept(number)?) != *value {
+                        return None;
+                    }
+                    value.to_string()
+                }
                 _ => return None,
             });
         }
         if unmet != 0 {
+            return None;
+        }
+        // The two features are the message's whole number: one that holds another bit is
+        // another route than these words name.
+        if listed & (1 << FEATURES) != 0 && kept(FEATURES)? != featured {
+            return None;
+        }
+        // A metric of the message that the listing does not hold came between the two.
+        let answered = |(number, _): &(u16, Vec<u8>)| {
+            let number = u32::from(*number);
+            number < u32::BITS && listed & (1 << number) != 0
+        };
+        if !message.metrics.iter().all(answered) {
             return None;
         }
     }
