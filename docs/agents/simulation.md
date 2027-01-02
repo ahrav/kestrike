@@ -99,15 +99,18 @@ agreed when it existed before your finding in one of these places:
 4. An invariant a module's documentation states and its code asserts.
 5. An invariant of a model under `tla/` or `quint/`.
 6. The stated invariant or the disclosed behavior of a merged pull request.
+7. A promise: one of
+   [the promises of a block storage volume](../block-storage-promises.md), or
+   one of the object cache where that page names it.
 
-Cite the place and the identifier. Search all six before you classify. A
+Cite the place and the identifier. Search all seven before you classify. A
 merged pull request or a module's documentation that states the behavior you
-observed makes that behavior the contract unless another of the six places
+observed makes that behavior the contract unless another of the seven places
 forbids it, and your finding is then an observation or a design question.
 
 A bound, deadline or expectation you introduce is a hypothesis; exceeding it
 is, by itself, an observation. The ticket lead can adopt the bound as a
-property in one of the six places above and record the reason in a
+property in one of the first six places above and record the reason in a
 [decision entry](../DECISIONS.md). Apply the adopted property only to later
 findings; adoption does not change the class of earlier findings.
 
@@ -118,6 +121,15 @@ behavior. The lead of the ticket decides which one holds, behind one read by
 a reviewer of another model family, and records the decision with its reason
 in the member `holds` of the disagreement's [intake row](ci.md#intake).
 Correct the other text in the same change; that correction is a minor bug fix.
+Where one of the two sources is a promise, the promise holds and the lead
+decides nothing else. The duties stay for it as for each other disagreement:
+the one read by a reviewer of another model family, of the classification and
+of the correction, the decision with its reason in `holds`, and `corrected`
+once the other text is corrected. Where two promises disagree, or where a
+correction would drop a condition that binds by itself, neither text changes
+until that is settled on record;
+[Approvals for a protected text](ci.md#approvals-for-a-protected-text) names
+who approves a change of each.
 
 ## Write a profile or scripted history
 
@@ -1323,7 +1335,7 @@ requires.
 Class:     safety bug | correctness bug (prefix "candidate" until proven) |
            minor bug | availability observation | performance observation |
            design question | harness result
-Property:  the citation, or "none found" with the six places searched
+Property:  the citation, or "none found" with the seven places searched
 Trigger:   the steps and faults that reach it
 Effect:    with debug assertions; without them; the data at risk
 Evidence:  build, roots, bundle digest, replay result, tests and controls

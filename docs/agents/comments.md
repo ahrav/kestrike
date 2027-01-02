@@ -63,6 +63,8 @@ file and line, and exits 2 where Git fails. The pre-commit hook runs the
 staged form and the `tracker-references` workflow the other. A file that
 already holds a reference therefore fails the hook on its next change, until
 the reference is gone.
+What the rule of `AGENTS.md` said of the tool stands here in the rule's words:
+The tool `tracker-references` reports each reference; the pre-commit hook runs it on each file the index changes and the `tracker-references` workflow on the head's tree.
 
 The tool's help, `-h`, lists the forms it reports and the uses of `#` before a
 number that it passes. The rule stands in

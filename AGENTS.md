@@ -74,6 +74,27 @@ Beside the section, three rules hold:
 - Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
 - A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.
 
+**A campaign corrects its own mistakes and keeps the owner's goals.** His order of 2 January 2027, in his words:
+
+| What changes | What it takes | Who decides |
+|---|---|---|
+| Plans, architecture, implementation, assumptions | Evidence that the current choice is wrong or another is materially better | The campaign lead, on the record |
+| A requirement, specification or acceptance criterion that agents added, made clearer or stricter | Independent review | The campaign's normal reviewers |
+| The same, loosened or removed | Proof or a reproducible counterexample that it is impossible, contradictory, or rests on something false | Reviewers from other model families who wrote neither the requirement nor the change |
+
+"If something I asked for explicitly looks impossible, my words stay as written. Reviewers from at least two other model families, who wrote neither side, check the proof.
+- All agree: mark it "not kept, proven impossible" with the exact cases. Build the strongest version that can be kept and judge the gate on that, on its own evidence.
+- Any disagree: my words stand, the gate stays shut, work continues.
+Difficulty, cost and time are never grounds. If it is disputed whether a requirement is mine, treat it as mine."
+
+"Difficulty, cost, time or a gate that will not open is never a reason to loosen anything." "What counts as mine: the words I typed or signed, and the correctness, durability and quality standards they set. A document agents wrote is derived, even if it sits in the request folder or was approved in my place. If reviewers cannot agree whose a requirement is, treat it as mine."
+
+"Without new evidence, a frozen decision stands."
+
+A frozen line, test, bar or definition changes on one road: both forms whole, the evidence with its command, and what is lost, in the decision record, signed by two reviewers of two other model families and by a frozen path's judges. The old form stays in sight as superseded; what rested on it is open again. Until it lands, the old line binds.
+
+Of the order's "strongest version that can be kept": The gate is judged on that version only from the landed change on that names the gate, the exact cases, the proof and the reviewers who agreed. Until then, and for every other case and gate, the promise binds as it is written. That change takes this road, which comes on top of each older approval and takes the place of none; [the guide](docs/agents/ci.md#approvals-for-a-protected-text) names each.
+
 ## Rules for a change
 
 - Never stash or discard working changes. Preserve concurrent user edits.
@@ -114,9 +135,7 @@ Beside the section, three rules hold:
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
-  assertions and overflow checks stay on. The library and simulation tests
-  then run several times faster, and a change of the values rebuilds the
-  affected artifacts. Put the values on those commands only and do not export
+  assertions and overflow checks stay on. Put the values on those commands only and do not export
   them for the shell: the hardware lane, the tool `reproduce-test`,
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
@@ -147,24 +166,18 @@ Beside the section, three rules hold:
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`.
   `check` and `admit` run on Linux alone: from another host,
-  run them on a Linux host before the push. `check` runs the selector's rules and none of
-  its library's cases, which compare the inventory with the sources: after a
-  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
-  run
+  run them on a Linux host before the push. After a change to the inventory or
+  under `crates/kestrike-tools/src/selector/`, also run
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
-  While editing qualified inventory rows,
-  get quick sample-line feedback with
-  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
-  lines in `crates/kestrike-tools/src/selector/samples.json`;
-  this does not replace the full check before pushing. `admit` compares no
+  `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
   state. After a change to an `invariant` of the catalog or to a contract
   under `failover/report/`, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
-  changed `invariant` that no new `contract-change` row names, as
-  [the intake rules](docs/agents/ci.md#intake) state.
+  changed `invariant` that no new `contract-change` row names; for a weaker one
+  the row is not enough, as [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing a change to a verification ledger or the formal ledger, to
   the `project.yaml` beside a verification ledger or a file under its
   `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the
@@ -179,9 +192,6 @@ Beside the section, three rules hold:
   base, and no run reads a ledger that neither the list nor the command
   names: a change that adds a ledger adds its path to the list in the same
   change, and the author's run for it is the one with no `--ledger`.
-  The pre-push hook starts the
-  admission for no change to a ledger or to the list alone, so run it
-  yourself.
 - Judge a row of a verification ledger with
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command.
@@ -260,9 +270,6 @@ Beside the section, three rules hold:
   `scripts/gameday-fixtures/` or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- gameday:: gameday_judge::`.
-  The pre-push hook runs those cases on the pushed tips that need them; the
-  `workspace` job runs them with every case of the crate once its workflow is
-  enabled, and no CI job runs them until then.
 - Before pushing a change to the TLC runner's or judge's Rust modules under
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/judge_tlc/`, their tool roots, their cases, a
@@ -270,30 +277,24 @@ Beside the section, three rules hold:
   or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
-  The pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)
   list them), run
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
-  The pre-push hook runs those cases on the pushed tips that need them, and the
-  `workspace` job runs them with every case of the crate.
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
   `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
-  cases' and the spawner. Where it skips them, run the command on the
-  same tree on Linux before pushing. On a host without `/proc`, macOS among
+  On a host without `/proc`, macOS among
   them, the hook refuses the push, so run the command, and push, on a Linux
   host.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
-  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
-  pre-push hook runs those cases on the pushed tips that need them.
+  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`.
 - Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
   `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under
@@ -321,8 +322,7 @@ Beside the section, three rules hold:
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
   Linux alone: on another host, run both readings on a Linux host on the
-  same tree. The `workspace` job's suite holds the case once that job's
-  workflow is enabled. No hook row starts either reading.
+  same tree. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many
@@ -333,10 +333,7 @@ Beside the section, three rules hold:
 - Never write a reference to a tracker item or a code review into a tracked
   file: an issue, ticket or pull request number, or a link to one. This holds
   for code, comments, documents, records and test fixtures. State what the
-  code or the record holds, and name a piece of work by what it delivers.
-  The tool `tracker-references` reports each reference; the pre-commit hook
-  runs it on each file the index changes and the `tracker-references`
-  workflow on the head's tree. See
+  code or the record holds, and name a piece of work by what it delivers. See
   [Tracker references](docs/agents/comments.md#tracker-references).
 
 ## What gets committed
@@ -347,10 +344,8 @@ Apply these rules to every commit and PR.
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
   with its harness and the baseline it needs. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
-  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
-  neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
-  destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
-  holds more than 200 such commits ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
+  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan))
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
   end-to-end benchmark with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
@@ -364,14 +359,6 @@ Apply these rules to every commit and PR.
   unverified. A warm-recovery change also
   needs the measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
-  While `measurement-frame check` lists an open item, or the frame's judge
-  derives no control's outcome from evidence on the platform row a change is
-  measured on, a warm-recovery change made for performance, and a diff that
-  adds a read, a device command or a suffix pass to a recovery, lands on a
-  before-and-after pair (the two commits on the same device kind and workload,
-  each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
-  its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
-  and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`.

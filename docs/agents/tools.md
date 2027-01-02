@@ -5234,7 +5234,10 @@ The case `record_places::the_checkout_s_two_records_pass_pinned`, a case of the 
 that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
-then the case runs where an author or a landing check runs that test target. On a host that is not
+then the case runs where an author or a landing check runs that test target.
+What the rule of `AGENTS.md` on the two records said of that job stands here in the rule's words:
+The `workspace` job's suite holds the case once that job's workflow is enabled.
+On a host that is not
 Linux the test target holds no such case and the launcher runs no tool, so an author there runs
 both readings on a Linux host on the same tree. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts

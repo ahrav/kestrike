@@ -548,6 +548,12 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   A rule of `AGENTS.md` names the `cargo check`, `cargo clippy` and
+   `cargo test` commands that a writer runs after Rust changes, and the rule
+   behind it puts `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` on the commands of that rule.
+   What that second rule said of the two values stands here in its words:
+   The library and simulation tests then run several times faster, and a change of the values rebuilds the affected artifacts.
    `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
    crate's test targets short on aarch64. A branch there reaches 128 MiB,
    and in an executable with more code than that GNU `ld` lays stubs for
@@ -1727,6 +1733,19 @@ fails its full gate. The driver does it and waits for nobody.
    from the tip and revert every merge down to the faulty one, newest first.
    That gives back the tree from before it. The driver then lands the good
    merges among them again, by reverting their reverts in the next batch.
+   Where a revert would give a promise, an `invariant` or a frozen bar an
+   earlier text back that allows what the merged text forbids, or where that
+   is not settled, that text does not go back. A revert of every other file
+   of that merge stays open as long as it gives no such text back, and goes
+   on through step 6 as any revert; the whole revert stops only where the two
+   cannot be parted. Where no revert is made or it does not cure the
+   failure, the hold stays and the fault is repaired in a reviewed change. A
+   revert of that text is such a reviewed change once the record of
+   [the road](#approvals-for-a-protected-text) stands. The
+   driver finds the case in the files that differ between the tip and the
+   reverted tree: it reads once each record of the catalog whose `invariant`
+   differs, each changed line of [the promises](../block-storage-promises.md)
+   and each changed line of a bar that a project file freezes.
    Where any merge to revert changes a frozen path or a file that moves only
    forward, revert nothing. Keep the hold and repair the fault in a reviewed
    change, and leave a frozen path to
@@ -1739,7 +1758,8 @@ fails its full gate. The driver does it and waits for nobody.
    Two of its checks ask for a record of what the revert takes back. Put
    each into the revert's own commit:
    - `verify-receipts admit` refuses an invariant that goes back to its
-     earlier text. Add one [intake row](#intake) for each record it names, as
+     earlier text. Behind the stop of step 5 that earlier text allows nothing
+     more than the merged one. Add one [intake row](#intake) for each record it names, as
      `contract-change-<record>-back-to-its-earlier-text`, with the
      `property_action` `none` and the failed gate as the reason. Put an
      ordinal behind the name where the register holds it already.
@@ -1749,7 +1769,8 @@ fails its full gate. The driver does it and waits for nobody.
    Also run each check that [Source pushes](#source-pushes) selects for the
    files that the revert changes. Publish the tip ahead of the queue through
    the push lock. It needs no review, since it only takes reviewed changes
-   back.
+   back: that holds for a revert that step 5 lets through, which gives no
+   promise, `invariant` or frozen bar a text that allows more.
 
    If a check still refuses the revert, or the failed command fails on the
    reverted tip, publish nothing. Keep the hold and repair the fault in a
@@ -4159,7 +4180,11 @@ line, `Gate head:`. Only PASS merges as a performance change. A revision
 contrast's bound verdict is `PASS`,
 `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`, and `ticket` prints
 `Merges as a performance change: yes` for `PASS` alone and `no` for the other
-two. A change that lands on an `INCONCLUSIVE` receipt under the performance
+two.
+What the performance rule of `AGENTS.md` said of a frame with an open item
+stands here in the rule's words:
+While `measurement-frame check` lists an open item, or the frame's judge derives no control's outcome from evidence on the platform row a change is measured on, a warm-recovery change made for performance, and a diff that adds a read, a device command or a suffix pass to a recovery, lands on a before-and-after pair (the two commits on the same device kind and workload, each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver, and a change that claims a gain the frame has not read waits.
+A change that lands on an `INCONCLUSIVE` receipt under the performance
 rule of `AGENTS.md` lands with that line reading `no`: it merges as no
 performance change and claims no gain. On this revision
 `report` takes each control's outcome and each block and calibration value as
@@ -5889,6 +5914,8 @@ path at or under the cell's directory, a file under
 base, a change to another source under `crates/kestrike/src/` does not select
 the scan's row, so its writer runs the command by hand before the push; the
 hook can still run other rows for that push.
+What the rule of `AGENTS.md` on this scan said of the hook stands here in the rule's words, two sentences on one line:
+The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the cases' and the spawner. Where it skips them, run the command on the same tree on Linux before pushing.
 
 ## Lane admission
 
@@ -6004,6 +6031,12 @@ Read this section before you edit or repair the obligation catalog, and when
 is `bash scripts/tool.sh select-tests check`.
 A change that gives a record the name of a [wrapped](#test-wraps)
 test module, or of a module or test below one, takes that wrap out.
+
+Two sentences of that rule stand here in the rule's words. Of the first, on
+the cases of `selector::`, the rule keeps the trigger and the command; the
+second, on the sample lines, stands here alone.
+`check` runs the selector's rules and none of its library's cases, which compare the inventory with the sources: after a change to the inventory or under `crates/kestrike-tools/src/selector/`, also run `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+While editing qualified inventory rows, get quick sample-line feedback with `bash scripts/tool.sh select-tests samples`, which refuses a row with no lines in `crates/kestrike-tools/src/selector/samples.json`; this does not replace the full check before pushing.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -6121,6 +6154,8 @@ With no
 `--ledger` it reads each ledger the list names, one path a line, and none
 while the list is absent or empty; `--ledger <path>`, once for each, names the
 ledgers it reads in the list's place, as for a ledger the list lacks yet.
+What the ledger rule of `AGENTS.md` said of the hook stands here in the rule's words:
+The pre-push hook starts the admission for no change to a ledger or to the list alone, so run it yourself.
 
 A
 ledger whose path a later change adds to the list enters with that change,
@@ -7103,6 +7138,19 @@ game-day judge, the links check, the suite tool, the TLC runner's and
 the TLC judge's library modules and the cell start scan; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
+
+Four rules of `AGENTS.md` name cases of this list by their command and link
+this section. What each said of where its cases run stands here in the rule's
+words, one line a rule:
+
+- the rule on the game-day judge's cases:
+  The pre-push hook runs those cases on the pushed tips that need them; the `workspace` job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then.
+- the rule on the cases of the TLC runner and judge:
+  The pre-push hook runs those cases on the pushed tips that need them.
+- the rule on the host stop controller's cases:
+  The pre-push hook runs those cases on the pushed tips that need them, and the `workspace` job runs them with every case of the crate.
+- the rule on the cases of the tool `suite-with-selection`:
+  The pre-push hook runs those cases on the pushed tips that need them.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -8396,6 +8444,11 @@ passes shows what its writer declared. Every nonzero exit is a failed check,
 named by the same command behind `scripts/`, with `--head TIP` in it and each id
 in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
 and the marks.
+
+The rule of `AGENTS.md` on what is committed keeps the scan's name and its
+two links. What it said of the scan's range stands here in the rule's words,
+whole, with the two links written from this guide's directory:
+The pre-push hook runs the research-artifact scan ([its classes](tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that holds more than 200 such commits ([the pre-push checks](#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an end-to-end benchmark with its reason.
 
 Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
@@ -9832,7 +9885,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   A disagreement holds two distinct
   `sources`, and once the lead of the ticket decides, behind one read by a
   reviewer of another model family, `holds` (that decision with its reason) with
-  `corrected`, which reads `true` once the other text is corrected. An open
+  `corrected`, which reads `true` once the other text is corrected. Where one
+  source is a promise, the promise holds, and the read, `holds` with its
+  reason and `corrected` stay as for each other disagreement, as
+  [An agreed property](simulation.md#an-agreed-property) states. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
@@ -9855,7 +9911,23 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   record whose `invariant` the pull request changes: the record's id is the
   `reference` of the row's `property_action`, or stands whole in `changed`,
   with no letter, digit or `-` beside it.
-- `bash scripts/tool.sh verify-receipts admit --base REF` holds that rule for a
+  The author's own row is not enough for an `invariant` that gets weaker,
+  one whose new words allow a behavior that the old ones forbid. Such a
+  change takes the one road that
+  [`AGENTS.md`](../../AGENTS.md#ownership-and-autonomy) states, beside its
+  section "Ownership and autonomy", for a frozen line, and the row names
+  where the record of that road stands;
+  [Approvals for a protected text](#approvals-for-a-protected-text) names its
+  signers. No tool reads this: `admit`
+  compares texts and asks for a row, so review holds it.
+  A record counts as weaker as well where it then demands less: a record
+  that is deleted, one that is replaced by a narrower one under another name,
+  a premise added, a scope made smaller, and a case or a piece of evidence
+  that the record no longer asks for. `admit` compares the texts of records
+  of one name and finds none of these, so review holds them. A rule text, a
+  model or a cited item that gets weaker takes the same road, and `admit`
+  compares none of them with a base.
+- `bash scripts/tool.sh verify-receipts admit --base REF` holds the row of that rule for a
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from
@@ -9921,6 +9993,28 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   number as well, and no check reads it against the base. The pre-push hook
   starts no admission for a change to one of the two files alone, so run the
   command with `--base origin/main` after such a change.
+
+### Approvals for a protected text
+
+The road that [`AGENTS.md`](../../AGENTS.md#ownership-and-autonomy) states
+beside its section "Ownership and autonomy", for a frozen line, test, bar or
+definition, comes on top of each older approval and takes the place of none.
+Each row names the decision and the signers that one protected thing needs.
+Where another standing rule asks more than a row, that rule binds as well.
+
+| What changes | The decision and the signers it needs | The owner's words |
+|---|---|---|
+| A path under `frozen_paths` of `chaos/project.yaml`, or one of the four texts that state its route | The sitting of three judges, of two model families or more, approves the change's exact diff by name under its vote rule; the lead of its ticket marks the pull request ready; the driver of the campaign that works the ticket merges it by hand, behind the driver's gate on `main`'s tip and a passing secret scan of the pull request's exact head; and the record of the merge names the merge's full commit id as the freeze: all as the entry of 2026-12-10 under ["Guidance"](../DECISIONS.md#guidance) has them. "A frozen path's judges" of the road are that sitting. For a loosening, the decision record with both forms whole, the evidence with its command and what is lost, signed by two reviewers of two other model families who wrote neither the requirement nor the change, comes beside it. | What the order calls the owner's keeps its words. |
+| A promise of [the promises of a block storage volume](../block-storage-promises.md) | The panel approves a stricter or an added promise, and a wording by which users lose nothing, and the change gets its entry with its reason under ["Records and references"](../DECISIONS.md#records-and-references). No body weakens a promise. | What the order calls the owner's keeps its words. |
+| An `invariant` of `verification/obligations.json`, a rule text, a model, or an item that a row of `verification/models/links.json` cites | Where it gets stricter or clearer: its `contract-change` row and the normal review. Where it gets weaker: the row, and the decision record of the road with its two signatures, as the first row has them, on the grounds that the order's table names. No sitting signs, since no frozen path changes; where one does, the first row holds as well. | What the order calls the owner's keeps its words. |
+| A bar, a test or a definition that another project file freezes | That file's own rule first; for a loosening, the decision record of the road with its two signatures, as the first row has them, beside it. | What the order calls the owner's keeps its words. |
+
+A signature counts in one place: the two reviewers of the road are none of
+the signers that the older approval of the same row names.
+
+A narrower version of something the owner asked for passes no standing gate
+by itself: a release, a proof credit or a frozen bar that names the old words
+stays as it is until the change that names it has landed by that road.
 
 ## Mutation runs on kestrike changes
 
