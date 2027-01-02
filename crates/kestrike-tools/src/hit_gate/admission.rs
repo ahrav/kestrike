@@ -9,7 +9,8 @@
 //! turn, so a failure of an earlier receipt comes ahead of a later path that is no text. After
 //! `admit` reads and parses all receipts, it looks up the platforms and the qualification's profile
 //! before it calls the lane. The lane's error or its first reason comes next, then, for a caller
-//! whose [`Reads`] hold a run to its files, the reasons of those files, then the keying of
+//! whose [`Reads`] hold a run to its files, the reasons of those files and then a receipt that
+//! changed behind the importer's read, then the keying of
 //! each receipt's hardware by its role, a role's name that `unreserved` refuses, a section of
 //! another episode, the client's role, the binding
 //! of the samples by [`bound_samples`], the build environment, each role's host instance, volumes,
@@ -42,12 +43,16 @@ pub type Lane<'l> =
 /// `Held` holds the receipts of one run to the files of that run: from the profile's name, the
 /// revision and the receipts' paths as the run names them, in the run's order, it returns the
 /// reasons the files leave the receipts uncredited, as one text, or none where they credit
-/// them.
-pub(super) type Held<'h> = dyn Fn(&Text, &Text, &[Value]) -> Result<Option<Text>, Refusal> + 'h;
+/// them. Whatever keeps it from a judgment is a reason as well, so it credits only by an
+/// answer that says so.
+pub(super) type Held<'h> = dyn Fn(&Text, &Text, &[Value]) -> Option<Text> + 'h;
 
 /// `Reads` is how a caller of the gate reads a run: `decode` parses each receipt and each line
 /// of the samples, and `held`, where the caller gives one, holds the receipts the lane credits
-/// to the files of their run. The command `judge` gives both; [`admit`] and
+/// to the files of their run. `held` reads the receipts again by their paths, so
+/// [`admit_using`] takes its credit only for the bytes it read itself: it reads each receipt
+/// once more behind the answer and refuses a run whose receipt is then another file than the
+/// one it decoded. The command `judge` gives both; [`admit`] and
 /// [`super::judge`], which read no file of a run beside a receipt, give [`parse`] alone.
 #[derive(Clone, Copy)]
 pub(super) struct Reads<'r> {
@@ -384,7 +389,8 @@ fn hardware_identity(toolchain: &Value, places: Vec<Placed<'_>>) -> Vec<(Value, 
 /// lane's own command `judge` for the run's receipts by their paths, once for a run, and
 /// prefixes that judge's reasons as it does the lane's first, so a client's receipt and samples
 /// of one run beside an owner's receipt of another are refused there, and so is a receipt
-/// whose run's log says otherwise than it.
+/// whose run's log says otherwise than it. Behind that judge's credit it reads each receipt
+/// once more and refuses the run where a receipt's bytes are no longer the ones it decoded.
 ///
 /// # Errors
 ///
@@ -418,6 +424,24 @@ pub fn admit(
     )
 }
 
+/// `changed` reads each receipt of `paths` once more and returns a reason for the first whose
+/// bytes have another SHA-256 than `digests` holds for it, the digest of the bytes the importer
+/// decoded: a judge that read the receipts by their paths between the two reads judged those
+/// bytes unless the file changed twice in between.
+fn changed(paths: &[Value], digests: &[String]) -> Result<Option<Text>, Refusal> {
+    for (path, digest) in paths.iter().zip(digests) {
+        if python::hexdigest(&read_named(path, "receipt")?) != *digest {
+            return Ok(Some(text!(
+                "receipt ",
+                python::repr(path),
+                " changed between the gate's read and the hardware lane's judgment of the \
+                 run's files"
+            )));
+        }
+    }
+    Ok(None)
+}
+
 pub(super) fn admit_using(
     lane: &Lane<'_>,
     document: &Value,
@@ -431,11 +455,12 @@ pub(super) fn admit_using(
     let document = object(document, "the manifest")?;
     let q = member(document, "qualification", "the manifest")?;
     let mut receipts = Vec::new();
-    let mut paths = Vec::new();
+    let (mut paths, mut digests) = (Vec::new(), Vec::new());
     for path in receipt_paths(member(run, "receipts", "run")?)? {
         let data = read_named(&path, "receipt")?;
         receipts.push(decode(&data, &text!("receipt ", python::str_of(&path)))?);
         if reads.held.is_some() {
+            digests.push(python::hexdigest(&data));
             paths.push(path.into_owned());
         }
     }
@@ -458,7 +483,10 @@ pub(super) fn admit_using(
     let reasons =
         lane(platforms, name, profile, &receipts, digest, revision).map_err(Refusal::fault)?;
     let first = match (reasons.into_iter().next(), reads.held) {
-        (None, Some(held)) => held(name, revision, &paths)?,
+        (None, Some(held)) => match held(name, revision, &paths) {
+            None => changed(&paths, &digests)?,
+            reasons => reasons,
+        },
         (first, _) => first,
     };
     if let Some(first) = first {

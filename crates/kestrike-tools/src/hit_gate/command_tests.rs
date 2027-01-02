@@ -1885,16 +1885,41 @@ fn imported_by(
     let written = scratch("hit-gate-manifest");
     let path = written.0.join("manifest.json");
     file(&path, manifest.as_bytes());
+    imported_over(
+        &path,
+        &|| {},
+        id.to_str().expect("the id is UTF-8"),
+        receipts,
+    )
+}
+
+/// The importer's answer, as the command `judge` asks it, for the run `id` of `receipts` under
+/// the recorded run's manifest, which the importer holds decoded, where the hardware lane's
+/// judge is given the manifest at `manifest` and `ahead` runs ahead of that judge's reads.
+fn imported_over(
+    manifest: &Path,
+    ahead: &dyn Fn(),
+    id: &str,
+    receipts: [Value; 2],
+) -> Result<crate::hit_gate::Admitted, Refusal> {
+    let recorded = utf8(at(&LANE_RUN, "manifest"));
+    let digest = Text::from(python::hexdigest(recorded.as_bytes()));
+    let document = json::parse_unique(&recorded).expect("the recorded manifest is JSON");
+    let run = object_of(vec![
+        ("receipts", Value::Array(receipts.to_vec())),
+        ("workload", text("request-weighted")),
+    ]);
     let held = |profile: &Text, revision: &Text, receipts: &[Value]| {
-        files_judged(&path, profile, revision, receipts)
+        ahead();
+        files_judged(manifest, profile, revision, receipts)
     };
     crate::hit_gate::admission::admit_using(
         &lane,
         &document,
         &digest,
-        run,
-        &id,
-        (revision, 7),
+        members(&run),
+        &Text::from(id),
+        (string(at(&LANE_RUN, "revision")), 7),
         reads(&held),
     )
 }
@@ -1990,6 +2015,99 @@ fn a_whole_run_of_another_episode_is_refused_by_the_episode_rule() {
             format!("run {id} ran in another episode")
         );
     }
+}
+
+/// The importer reads the client's receipt of a whole run, and another receipt stands at its
+/// path by the time the hardware lane's judge reads it. The importer reads a receipt that
+/// names another host instance; ahead of the judge's read the run's true receipt stands at
+/// the path again, so the judge credits bytes that the importer did not decode. The importer
+/// refuses the run: the file it reads behind the judge's answer is not the file it read ahead
+/// of it. With the true receipt at both reads the run is admitted. An importer that takes the
+/// judge's credit for the bytes it read itself admits the run under the other instance.
+#[test]
+fn a_receipt_that_changes_between_the_importer_s_read_and_the_judge_s_credits_no_run() {
+    let scratch = scratch("hit-gate-second-read");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let [owner, client] = whole_run(&dir, "run", ("gate-1", 0), &|_, _| {});
+    let manifest = dir.join("manifest.json");
+    file(&manifest, utf8(at(&LANE_RUN, "manifest")).as_bytes());
+    let path = PathBuf::from(utf8(&client));
+    let judged = fs::read(&path).expect("the client's receipt reads");
+    let receipts = [owner, client];
+    let kept = imported_over(&manifest, &|| {}, "gate-1", receipts.clone())
+        .expect("the run whose receipt stands at both reads is admitted");
+    let instance = |run: &crate::hit_gate::Admitted| {
+        let client = run
+            .identity_of(&text("client"))
+            .expect("the client's identity");
+        at(members(client), "instance").clone()
+    };
+    assert_eq!(instance(&kept), text("i-client"));
+    let mut other = json::parse_unique(&String::from_utf8_lossy(&judged)).expect("a receipt");
+    as_object_mut(at_mut(at_mut(&mut other, "hardware"), "host"))
+        .insert("instance", text("i-other"));
+    placed_again(&path, json::line(&other).as_bytes());
+    let refusal = imported_over(
+        &manifest,
+        &|| placed_again(&path, &judged),
+        "gate-1",
+        receipts,
+    )
+    .expect_err("a credit of the judge for other bytes than the importer read credits no run");
+    assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+    assert_eq!(
+        refusal.sentence().to_string(),
+        format!(
+            "run gate-1 is uncredited: receipt {} changed between the gate's read and the \
+             hardware lane's judgment of the run's files",
+            Text::from(path.to_str().expect("the scratch path is UTF-8")).repr()
+        )
+    );
+}
+
+/// The hardware lane's judge decides, and the importer only asks: a whole run is admitted
+/// where the judge, given the manifest the gate read, answers with its credit. Where the judge
+/// cannot answer, the same whole run is refused with the judge's sentence: given a manifest
+/// path that holds no file, and given a manifest that declares no profile of the
+/// qualification's name. An importer that credits a run for which the judge gave no credit
+/// admits both.
+#[test]
+fn a_run_the_hardware_lane_s_judge_cannot_answer_for_is_refused_with_its_sentence() {
+    let scratch = scratch("hit-gate-no-answer");
+    let dir = fs::canonicalize(&scratch.0).expect("the scratch path resolves");
+    let receipts = whole_run(&dir, "run", ("gate-1", 0), &|_, _| {});
+    let recorded = utf8(at(&LANE_RUN, "manifest"));
+    let manifest = dir.join("manifest.json");
+    file(&manifest, recorded.as_bytes());
+    imported_over(&manifest, &|| {}, "gate-1", receipts.clone())
+        .expect("the judge's credit admits the run");
+    let refused = |manifest: &Path| {
+        let refusal = imported_over(manifest, &|| {}, "gate-1", receipts.clone())
+            .expect_err("a run the judge gives no credit is refused");
+        assert_eq!(refusal.kind(), Kind::Refused, "{refusal}");
+        refusal.sentence().to_string()
+    };
+    let absent = dir.join("absent.json");
+    assert_eq!(
+        refused(&absent),
+        format!(
+            "run gate-1 is uncredited: the hardware lane's judge rejects the run: the hardware \
+             manifest {} cannot be read: No such file or directory (os error 2)",
+            Text::from(absent.to_str().expect("the scratch path is UTF-8")).repr()
+        )
+    );
+    let mut other = json::parse_unique(&recorded).expect("the recorded manifest is JSON");
+    let profiles = as_object_mut(at_mut(&mut other, "profiles"));
+    profiles
+        .remove("hit-gate")
+        .expect("the manifest declares the gate's profile");
+    let unknown = dir.join("unknown.json");
+    file(&unknown, json::text(&other).as_bytes());
+    assert_eq!(
+        refused(&unknown),
+        "run gate-1 is uncredited: the hardware lane's judge rejects the run: KeyError: \
+         'hit-gate'"
+    );
 }
 
 /// The owner's exit event of the recorded run holds `mappings_changed`, the digest the lane

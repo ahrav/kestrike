@@ -443,27 +443,27 @@ fn reads<'r>(held: &'r Held<'r>) -> Reads<'r> {
 /// own command `judge`, the public road to the rule that reads the files beside a receipt. It
 /// gives that command the manifest at `manifest`, the profile `profile`, the revision `revision`
 /// and the receipts' paths `receipts` as the run names them, with no registry check, which the
-/// gate's commands do not run, and returns the reasons of the judge's line, as that line joins
-/// them, or none where the judge credits the profile. The judge reads the manifest and each
-/// receipt again by its path, so the importer's caller trusts those paths between the two
-/// reads, as it trusts each receipt's directory and the directory `observer` beside it. A
-/// manifest or a receipt that the judge rejects where the gate read it is a reason as well,
-/// behind the words `the hardware lane's judge rejects the run`.
-///
-/// # Errors
-///
-/// A fault where a name or a path holds a lone surrogate, which no argument encodes, where
-/// the judge's line cannot be read, or where the judge refuses its arguments.
+/// gate's commands do not run. The judge decides and `files_judged` only asks: it returns none
+/// where the judge exits 0 with its line of a credit, and every other answer is a reason. The
+/// reasons of an uncredited profile stand as the judge's line joins them. A manifest or a
+/// receipt that the judge rejects where the gate read it, as a manifest that is gone or one
+/// that declares no such profile, stands behind the words `the hardware lane's judge rejects
+/// the run`, and whatever else keeps the judge from an answer, a name or a path that holds a
+/// lone surrogate, which no argument encodes, among them, stands behind the words `the hardware
+/// lane's judge gave no judgment of the run`. The judge reads the manifest and each receipt
+/// again by its path, so the importer holds the bytes it decoded to the file it finds behind
+/// the judge's answer, and its caller trusts each receipt's directory and the directory
+/// `observer` beside it as the judge's caller does.
 fn files_judged(
     manifest: &Path,
     profile: &Text,
     revision: &Text,
     receipts: &[Value],
-) -> Result<Option<Text>, Refusal> {
-    let unencoded = || {
-        Refusal::fault(Text::from(
-            "a name or a receipt's path of the run holds a lone surrogate, which no argument \
-             of the hardware lane's judge encodes",
+) -> Option<Text> {
+    let unjudged = |cause: &str| {
+        Some(text!(
+            "the hardware lane's judge gave no judgment of the run: ",
+            cause
         ))
     };
     let attached = |option: &str, value: &OsStr| {
@@ -471,18 +471,21 @@ fn files_judged(
         argument.push(value);
         argument
     };
-    let mut arguments = vec![attached("--manifest=", manifest.as_os_str())];
-    for (option, value) in [("--profile=", profile), ("--revision=", revision)] {
-        arguments.push(attached(option, &value.to_os().ok_or_else(unencoded)?));
-    }
-    arguments.push(OsString::from("--"));
-    for receipt in receipts {
-        let path = match receipt {
-            Value::String(path) => path.to_os(),
-            _ => None,
-        };
-        arguments.push(path.ok_or_else(unencoded)?);
-    }
+    let named = [("--profile=", profile), ("--revision=", revision)];
+    let named = named.map(|(option, value)| Some(attached(option, &value.to_os()?)));
+    let paths = receipts.iter().map(|receipt| match receipt {
+        Value::String(path) => path.to_os(),
+        _ => None,
+    });
+    let arguments: Option<Vec<OsString>> = [Some(attached("--manifest=", manifest.as_os_str()))]
+        .into_iter()
+        .chain(named)
+        .chain([Some(OsString::from("--"))])
+        .chain(paths)
+        .collect();
+    let Some(arguments) = arguments else {
+        return unjudged("a name or a receipt's path of the run holds a lone surrogate");
+    };
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let unasked = || Err::<String, _>("the gate names the revision of each run");
     let code = hardware_lane::judge(
@@ -495,17 +498,21 @@ fn files_judged(
     );
     let line = String::from_utf8_lossy(&out);
     let line = line.strip_suffix('\n').unwrap_or(&line);
-    match (code, line.split_once(": not credited: ")) {
-        (Ok(0), _) => Ok(None),
-        (Ok(1), Some((_, reasons))) => Ok(Some(Text::from(reasons))),
-        (Ok(2), _) if line.starts_with("rejected input: ") => Ok(Some(text!(
-            "the hardware lane's judge rejects the run: ",
-            &line["rejected input: ".len()..]
-        ))),
-        _ => Err(Refusal::fault(text!(
-            "the hardware lane's judge gave no judgment of the run: ",
-            String::from_utf8_lossy(&err).trim_end()
-        ))),
+    match code {
+        Ok(0) if line.contains(": credited on platform row ") => None,
+        Ok(1) => match line.split_once(": not credited: ") {
+            Some((_, reasons)) => Some(Text::from(reasons)),
+            None => unjudged(line),
+        },
+        Ok(2) => match line.strip_prefix("rejected input: ") {
+            Some(sentence) => Some(text!(
+                "the hardware lane's judge rejects the run: ",
+                sentence
+            )),
+            None => unjudged(String::from_utf8_lossy(&err).trim_end()),
+        },
+        Ok(_) => unjudged(line),
+        Err(error) => unjudged(&error.to_string()),
     }
 }
 
