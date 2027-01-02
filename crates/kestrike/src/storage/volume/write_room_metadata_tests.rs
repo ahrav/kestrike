@@ -24,6 +24,10 @@
 //! shares of a short queue, a fill run that the driver holds back ends the flush alone, and the same poll submits
 //! the staged unit read (SHARE-HELD, the `write` module).
 //!
+//! `a_run_refused_ahead_of_a_longer_segment_goes_out_once_at_the_next_poll_in_the_order_of_its_place`:
+//! A run that the device queue refuses in the flush ahead of a segment longer than the join stays sealed with its
+//! bytes, and the next poll's flush sends its sealed runs in the order of their places, each once.
+//!
 //! The history copies what it saw into plain values and lets the volume, the arena and the storage go
 //! before the test asserts. A history whose staged-phase write is admitted ends there, because the later
 //! phases would write the same unit of the same set again.

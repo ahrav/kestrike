@@ -6,7 +6,7 @@
 //! The call preserves the output's capacity; the `volume` module's Tick bounds invariant states the stages that allocate and their per-tick work.
 //! The attach bootstrap folds root blocks into checksums outside that budget: the block of a root probe's terminal, the root positions of an atomic area's root area copy (`elsewhere` in `recovery::root`) and the RESET root the metadata step seals.
 //! After the terminals, the metadata step submits the bootstrap's staged command, also on a tick with no read and no terminal; reads take the rest of the submit burst.
-//! A submit that the device queue refuses as full ends the call's submits: behind a run the flush keeps, a Report, a reservation command of the gate or a metadata command refused so, the stages that follow submit nothing in that call. A run that the flush keeps on a volume whose attach facts hold shares ends the flush alone (SHARE-HELD, the `write` module): the stages that follow submit until the queue refuses one of their own commands.
+//! A submit that the device queue refuses as full ends the call's submits: behind a run the flush keeps, a Report, a reservation command of the gate or a metadata command refused so, the stages that follow submit nothing in that call. A run that the flush keeps on a volume whose attach facts hold shares ends the flush alone (SHARE-HELD, the `write` module): the stages that follow submit until the queue refuses one of their own commands. Where a refused submit ends the call's submits, the stages that follow have no quota, at which the second read of a failed read still leaves. On a volume with shares the flush ends alone only behind the device queue's own refusal, and a queue that is still full behind the tick's pick then refuses the later stages' commands in turn: a Report or a metadata command refused so leaves the stages behind it no quota, and a read refused so ends the submits of its read pass.
 //! An unmapped terminal is counted stale and changes nothing.
 //!
 //! A tick at or past an operation's deadline ends it `TimedOut`, also when its command's terminal arrives in that tick, and cancels its current command and every command ahead it has outstanding while the table holds each pending with admission open or lost; an operation with nothing outstanding frees at once.
@@ -442,7 +442,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         let burst = if full { 0 } else { self.tick.submit_burst };
         self.queue_full = false;
         let reports = if full { 0 } else { self.authority_reports() };
-        // A Report or a metadata command that the device queue refuses as full ends the tick's submits, as a flush that returned `full` does: the metadata step and the reads behind it submit nothing in this call.
+        // A Report or a metadata command that the device queue refuses as full ends the tick's submits, as a flush that returned `full` does: the metadata step and the reads behind it submit nothing in this call. The second read of a failed read is the exception: it leaves at a quota of zero.
         let mut refused = std::mem::take(&mut self.queue_full);
         let quota = if refused { 0 } else { burst - reports };
         let metadata = self.metadata_step(quota);

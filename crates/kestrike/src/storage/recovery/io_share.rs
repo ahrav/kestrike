@@ -21,7 +21,12 @@
 //!
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
 //! read-backs as the volume submits them to the device, and suffix-block writes as the suffix log hands one out for
-//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states. A command the bucket cannot hold stays staged with
+//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states.
+//! One exception: a suffix command that the device failed is sent again under one charge for all of its blocks, and
+//! that charge is at most the capacity (RESEND-WHOLE in the `suffix` module), so each such resend leaves uncharged at
+//! most the command's full charge less the capacity. A resend that is charged the capacity takes it from an empty
+//! bucket alone, so at most `1 + t * part / (interval * capacity)` of them are admitted in any span of `t` ticks.
+//! A command the bucket cannot hold stays staged with
 //! its buffer and is offered again at a later tick. The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
 //! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains
