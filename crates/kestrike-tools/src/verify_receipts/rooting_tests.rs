@@ -2178,3 +2178,42 @@ fn each_package_of_the_checkout_is_one_that_the_strict_read_of_a_control_s_text_
         "{held:?}"
     );
 }
+
+/// The class and the reason of the fault of `found`, or the rooting it gives in the place
+/// of one.
+fn faulted(found: &Result<Rooting, Fault>) -> Result<(&str, &str), &Rooting> {
+    match found {
+        Ok(rooting) => Err(rooting),
+        Err(fault) => Ok((fault.class(), fault.reason().to_str().unwrap())),
+    }
+}
+
+/// Cargo refuses a package whose name is empty, so a manifest that writes `name = ""` is a
+/// fault ahead of every target fact: of a library that names itself, of a written table
+/// and of a discovery member of the wrong type, whose own fault stands behind it. A
+/// neighbour that names itself reads beside it.
+#[test]
+fn a_package_with_an_empty_name_is_a_fault_ahead_of_every_target_fact() {
+    let empty = "crates/far/Cargo.toml: the [package] table holds an empty name";
+    let nameless = [
+        "[package]\nname = \"\"\n",
+        "[package]\nname = \"\"\n\n[lib]\nname = \"far\"\n",
+        "[package]\nname = \"\"\n\n[[test]]\nname = \"probe\"\npath = \"tests/probe.rs\"\n",
+        "[package]\nname = \"\"\nautotests = \"false\"\n",
+    ];
+    for manifest in nameless {
+        for (files, target) in [(&["src/lib.rs"][..], "far"), (FLAT, "probe")] {
+            let found = asked(manifest, files, target);
+            let told = faulted(&found).map(|(class, reason)| (class, reason.contains(empty)));
+            assert_eq!(told, Ok(("ValueError", true)), "{manifest:?} {target}");
+        }
+    }
+    let scratch = Scratch::new("rooting-neighbours");
+    let near = "[package]\nname = \"near\"\n";
+    written(&scratch.0, &[("crates/near/Cargo.toml", near.as_bytes())]);
+    written(&scratch.0, &[("crates/near/src/lib.rs", b"")]);
+    let found = placed(&scratch.0, nameless[0], &["src/lib.rs"], "far");
+    assert_eq!(faulted(&found).map(|(class, _)| class), Ok("ValueError"));
+    let found = rooting(&scratch.0, "near", "near", Kind::Every);
+    assert_eq!(found, Ok(Rooting::First));
+}

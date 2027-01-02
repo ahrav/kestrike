@@ -363,10 +363,14 @@ fn declared(text: &str, target: &str) -> Result<Declared, String> {
     let Some(DeValue::Table(package)) = member(tables, "package") else {
         return Err("the manifest holds no [package] table".to_owned());
     };
-    // Cargo refuses a package with no name, so no target fact is read from such a manifest.
+    // Cargo refuses a package with no name and one with an empty name, so no target fact is
+    // read from such a manifest.
     let Some(named) = string(package, "name", "package.name")? else {
         return Err("the [package] table holds no name, and a package names itself".to_owned());
     };
+    if named.is_empty() {
+        return Err("the [package] table holds an empty name, which names no package".to_owned());
+    }
     let automatic = discovery(package, "autotests", inferring(tables, package, "test"))?;
     let discovered = discovery(package, "autolib", true)?;
     let autobins = discovery(package, "autobins", inferring(tables, package, "bin"))?;
@@ -1137,7 +1141,7 @@ fn candidates(
 /// ends no line of TOML, while a line that ends in a carriage return and a line feed is read;
 /// a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
-/// table with no `name`, or holds a
+/// table with no `name` or with an empty one, or holds a
 /// `package.name`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
 /// target's `name`, the `harness` of `[lib]` or of a `[[bin]]` table or the `test` of `[lib]`
 /// with the wrong TOML
