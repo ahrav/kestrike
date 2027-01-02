@@ -1776,6 +1776,67 @@ fn a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_an
     );
 }
 
+/// A command that the poll of a deadline's collection writes ends within the takes where the driver hands it to
+/// the device at its submit, and a take credits its read. The driver leaves no submit unrung, as the simulated
+/// disk accepts it, and each pick hands over one completion. A read of two commands has its first command's
+/// completion posted as the clock reaches its deadline, a read of one command is posted behind it, and the
+/// device holds the command of a third read. The poll that reads the clock at the deadline takes the first
+/// buffer with its own pick and submits the read's second and last command. The first take takes the posted
+/// read. At the clock's next reading the device ticks, which finishes the command the poll wrote, and then
+/// finishes the command it held. The takes behind that reading take both completions: the poll ends with no
+/// read left, none Stalled and no failure, and the read that was due is credited by a take. A soak that judges
+/// behind its first take ends that read Stalled, with the completion of the command its poll wrote at the device.
+#[test]
+fn a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read()
+ {
+    use super::stepped::{Stepped, Trace};
+    use crate::storage::Operation;
+    let _uncapped = Uncapped;
+    let storage = heap_storage_on(512 << 10, 64 << 10);
+    let arena = crate::storage::gate_fixture::arena_with(16, 8);
+    let (mut soak, control) = reserving_soak(
+        &storage,
+        &arena,
+        crate::storage::volume_fixture::TICK.validate_bytes,
+    );
+    publish_sized(&mut soak, 0, 20_000..=21_000);
+    publish_sized(&mut soak, 1, 1..=100);
+    let before = control.accepted(Operation::Read);
+    let due = held_first(&mut soak, &control, 0);
+    let deadline = soak.reads[0].deadline;
+    let posted = held_first(&mut soak, &control, 1);
+    let behind = held_first(&mut soak, &control, 1);
+    for token in [due, posted] {
+        control.release(token);
+        control.post(token);
+    }
+    assert_eq!(
+        control.accepted(Operation::Read) - before,
+        3,
+        "premise: the device accepted the three reads' first commands and no other"
+    );
+    RUN.set(Some((control.clone(), behind, before + 4)));
+    soak.clock = Some(Stepped::by(deadline, 1).traced(&Trace::of(device_runs)));
+    crate::storage::gate_fixture::PICK_CAP.set(Some(1));
+    soak.poll();
+    crate::storage::gate_fixture::PICK_CAP.set(None);
+    assert_eq!(
+        (
+            control.accepted(Operation::Read) - before,
+            RUN.with_borrow(Option::is_none),
+            soak.reads.len(),
+            soak.stalled,
+            soak.failure(),
+        ),
+        (4, true, 0, 0, None),
+        "(the read commands the device accepted, the second command of the read that was due among them, \
+         whether the device ran behind that command's submit, the reads the ledger holds, the reads marked \
+         Stalled, the failure)"
+    );
+    let ended = soak.close();
+    assert_eq!(ended.failure, None);
+}
+
 /// Control: arrived bytes that wait for their check with no command out are checked by the collection's one take. The
 /// volume folds 4,096 bytes of arrived reads in a tick, so an ordinary poll that applies the terminals of four
 /// posted reads of about 12,000 bytes leaves their bytes unchecked and the table with no command of theirs. At

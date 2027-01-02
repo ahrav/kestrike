@@ -1483,6 +1483,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// and submits what the volume's turn submits, as any poll does. Where no live read's deadline has come at the
     /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
     /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
+    /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
+    /// holds written and not yet released as it stands, one the poll wrote among them. NOT KEPT on this input: the
+    /// simulated disk behind the driver of the case named below, which leaves no submit unrung and hands over one
+    /// completion a pick; three reads of one command each, the first's completion posted, the next's posted with its
+    /// bytes corrupted, the last's command held at the device; the poll at the last of their deadlines; and the
+    /// device finishing what it has at the soak's next reading of its clock behind the first take. The first take
+    /// fails the corrupted read at its check and writes that read's second read, the device ends that command at
+    /// that reading, and the second take applies its terminal. Shown by the case
+    /// `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+    /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
     /// releases a submission that waits: a take's pick reaps the device's completions and leaves each command the
     /// driver holds written and not yet released as it stands, one the poll wrote among them. On a device of kind
     /// `nvme` the poll can also leave a read that the shipped driver accepted and keeps, written to no queue of
@@ -1496,7 +1506,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
     /// none, it applied no terminal, and it left no completion it took waiting. The takes number at most the
     /// command slots the table holds occupied behind the poll, attached and abandoned alike, and one. That bound
-    /// counts terminals and no entries of the device's queue. On a driver that defers what it accepts, as the
+    /// counts terminals and no entries of the device's queue. The second read that a take can write is released by
+    /// no take, so no slot yields a second terminal within the takes: where each take ends a command, as many
+    /// takes as the table held commands end them all,
+    /// and the one further take leaves room for a single take that ends no command. NOT KEPT on this input: the
+    /// simulated disk behind the driver of the case named below, which leaves no submit unrung and hands over one
+    /// completion a pick; three reads of one command each, the first's completion posted, the next's posted with its
+    /// bytes corrupted, the last's command held at the device; the poll at the last of their deadlines; and the
+    /// device finishing what it has at the soak's next reading of its clock behind the first take. The first take
+    /// fails the corrupted read at its check and writes that read's second read, the device ends that command at
+    /// that reading, and the second take applies its terminal. Shown by the case
+    /// `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+    /// On a driver that defers what it accepts, as the
     /// shipped SPDK driver does, the second read that a take can write is released by no take, so no slot yields
     /// a second terminal within the takes: where each take ends a command, as many takes as the table held
     /// commands end them all, and the one further take leaves room for a single take that ends no command. A
@@ -1515,6 +1536,19 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// reads or writes the driver splits is a sound device that can bring the taking there.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
+    /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
+    /// waits for a grant or for a command slot, one whose command the poll wrote, which no take released, and
+    /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
+    /// due is cancelled there with its bytes unchecked, which records no failure. NOT KEPT on this input: the
+    /// simulated disk behind the driver of the case named below, which leaves no submit unrung and hands over one
+    /// completion a pick; a read of two commands whose first command's completion is posted, a read of one command
+    /// posted behind it, and a third read whose command the device holds; the poll at the first read's deadline;
+    /// and the device finishing what it has at the soak's next reading of its clock behind the first take. The
+    /// poll takes the first buffer and writes the read's second command, the device ends that command at that
+    /// reading, and a take takes its completion and credits the read, which does not end `Stalled`. Shown by the
+    /// case
+    /// `soak::monitor_tests::a_command_the_poll_at_a_deadline_writes_ends_within_the_takes_on_a_driver_that_does_not_defer_and_a_take_credits_its_read`.
+    /// A read that stands with no verdict and is due at that
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
     /// waits for a grant or for a command slot, one whose command the poll wrote and the driver deferred, and
     /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
@@ -1566,12 +1600,33 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// One take of what the device hands over, with no submission released: the volume applies the terminals one
+    /// reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes join their read,
+    /// and an outcome settles its read as at a poll. NOT KEPT on this input: the simulated disk behind the driver
+    /// of the case named below, which leaves no submit unrung and hands over one completion a pick; three reads of
+    /// one
+    /// command each, the first's completion posted, the next's posted with its bytes corrupted, the last's
+    /// command held at the device; the poll at the last of their deadlines; and the device finishing what it has
+    /// at the soak's next reading of its clock behind the first take. The first take fails the corrupted read at
+    /// its check and writes that read's second read, the device ends that command at that reading, and the
+    /// second take applies its terminal. Shown by the case
+    /// `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
     /// One take of what the device hands over, with no waiting submission released: the volume applies the
     /// terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes
     /// join their read, and an outcome settles its read as at a poll. The take gives no read its next command,
     /// advances no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place
     /// of being given. It can write one kind of command: the second read of a read that failed its check or, on
-    /// the kinds `nvme` and `hdd`, that the device failed or cut short. On a driver that defers what it accepts,
+    /// the kinds `nvme` and `hdd`, that the device failed or cut short. No take releases it: it waits, written,
+    /// for the next whole poll. NOT KEPT on this input: the simulated disk behind the driver of the case named
+    /// below, which leaves no submit unrung and hands over one completion a pick; three reads of one command
+    /// each, the first's
+    /// completion posted, the next's posted with its bytes corrupted, the last's command held at the device; the
+    /// poll at the last of their deadlines; and the device finishing what it has at the soak's next reading of
+    /// its clock behind the first take. The first take fails the corrupted read at its check and writes that
+    /// read's second read, the device ends that command at that reading, and the second take applies its
+    /// terminal. Shown by the case
+    /// `soak::monitor_tests::a_take_s_second_read_ends_within_the_takes_on_a_driver_that_does_not_defer_and_spends_the_further_take`.
+    /// On a driver that defers what it accepts,
     /// no take releases that read. The shipped SPDK driver is one: on the kinds `ebs` and `hdd` its submit
     /// writes the read to its queue pair, whose submission doorbell the pair's next ordinary poll rings, and on
     /// kind `nvme` it keeps the read, written to no queue, until a pick with room or a `ring` writes it to its
