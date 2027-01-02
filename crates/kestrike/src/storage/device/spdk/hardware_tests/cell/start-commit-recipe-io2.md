@@ -297,4 +297,7 @@ in this file or beside it.
 - The module's cases run over the start tree with the lane's values, in that tree and with the tick's
   variable unset:
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test --locked -p kestrike --lib -- storage::device::spdk::hardware_tests::io2::`.
-  They pass there as they pass at `head`: each tree compiles the module against its own cell.
+  Where the start tree compiles the module they pass there as they pass at `head`, since each tree compiles the
+  module against its own cell. The start tree does not compile it while `io2/measure_tests.rs` imports
+  `crate::bind::DirectoryLockRefusal`, a name the start commit lacks: the build above and this command then both
+  end at that import, and no baseline's executor is made from this recipe.
