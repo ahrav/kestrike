@@ -1111,8 +1111,8 @@ fn an_exit_of_1_names_a_wipe_only_with_what_the_wipe_waits_for_and_none_beside_a
             .to_owned(),
         "stop's handback of the device is another act than release".to_owned(),
         "the owner lock: WouldBlock, shows a command or an owner that holds the directory: the cell \
-         waits for that command, or ends that owner with the cell's stop, and wipes nothing while it \
-         holds."
+         waits for that command, or asks that owner to stop with the cell's stop, which exits 1 where \
+         the stop runs into its limit, and wipes nothing while it holds."
             .to_owned(),
     ];
     for sentence in sentences {

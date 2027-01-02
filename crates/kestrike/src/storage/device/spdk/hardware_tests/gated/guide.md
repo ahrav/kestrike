@@ -156,7 +156,8 @@ the cache's own owner.
   That is the whole condition of the step `wipe`, which states its
   grounds. An exit of 1 for an owner lock the case cannot take, which prints
   `the owner lock: WouldBlock`, shows a command or an owner that holds the directory: the cell waits for that
-  command, or ends that owner with the cell's `stop`, and wipes nothing while it holds.
+  command, or asks that owner to stop with the cell's `stop`, which exits 1 where the stop runs into its
+  limit, and wipes nothing while it holds.
 
   A record does not read back in two cases. A retained refusal of the cache for the same words, an entry
   `authority-refused-*`, outlived the wipe, which removes every entry of the state directory, the cache's own
@@ -272,57 +273,60 @@ the cache's own owner.
 
 Every unit that a `start` of the cell launches, under either composition and every kind, carries
 `SendSIGKILL=no` beside its stop timeout. A `stop`, and the stop of a failed `start`, asks the service
-manager to stop the unit: the manager sends the unit's processes its stop signal, at each stage of its stop
-that sends one, and where the stop timeout runs out it sends no kill. Neither command signals a process of
-the unit. `stop` asks a unit whose request the manager took once for as long as the unit stays listed, and
-asks again a unit that the manager answered as not loaded and that a later listing names. The stop of a
+manager to stop the unit. Neither command signals a process of the unit. `stop` reads a unit's launch and its
+`SendSIGKILL` in one `show` ahead of its request. It sends a unit whose request the manager took no second
+request for as long as the unit stays listed. A unit that the manager answered as not loaded, and that a
+later listing names, is read anew and asked where that read takes it for the state directory's. The stop of a
 failed `start` asks its unit once.
 
 `stop` waits one limit for the unit's end, and its release behind that wait has a limit of its own, so the
-command can return later than one limit. Where the wait runs out, `stop` exits 1. Its error names the unit in
-the words `the owner of the unit <run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill`
-where three readings stand together: the unit's own `SendSIGKILL` reads `no` in a `show` that `stop` makes
-ahead of its request, the clock reads at or past the end of the wait, and a listing that `stop` takes behind
-that reading, within five seconds of it, shows the unit running behind the stop request. Behind a stop request
-that returned its error, that listing has to show a unit whose stop is under way. Short of one of the
-three the error says what `stop` saw and claims nothing of signals. Where a listing fails behind a stop
-request that the manager took, the error names that unit as asked with its end not observed. `stop` hands
-nothing back while the owner holds the owner lock.
+command can return later than one limit. Where the wait runs out, or a request or a listing fails, `stop`
+exits 1. Its error says of each unit it met what it read, and nothing else:
 
-While that owner runs, a `start` over the state directory exits 2, at the unit that is still listed or at the
-owner lock; a further `stop` exits 1; `fill` and `check` read no ended owner, since no end record stands; and
-a release is refused at the owner lock. An end record says that an owner's tenure ended: the owner writes it
-ahead of its process's exit.
+- what the unit's request came to: `was asked to stop`, `was not sent` with the reason, or `returned an error`
+  with the error;
+- the unit's state in the listing's own word, read `ahead of the limit` or `behind the limit`, or
+  `no later listing came`;
+- the word of the unit's `SendSIGKILL` as that `show` read it, or `was not read`.
 
-A service manager that has waited its last stop timeout gives the unit up as failed with its processes left,
-as systemd 252 did behind a second stop timeout. It keeps the unit listed, and holds the unit's control
-group, for as long as one of those processes runs. The cell asks the manager for the control group of each
-unit that the listing shows ended, and reads a unit that still has one as a unit that may run: `start` exits
-2 and names it, and `stop` asks it nothing and exits 1 with the words `stop left the unit
-<run>-<cycle>-<ordinal> running: the service manager gave its stop up and a process of the unit still runs`.
-A process that holds the owner lock keeps the device. The release of `stop` stays with that lock, so behind a
-process that stalled ahead of its claim and took no lock, `stop` hands the device back and still exits 1.
-A service manager older than systemd 250 lets go of the unit with its process left: no unit then shows the
-process, and the owner lock alone stands for an owner.
+Of a unit whose request the manager took and that is in its stop behind the limit, the error reads `the unit
+<run>-<cycle>-<ordinal> was asked to stop and reads deactivating behind the limit; its SendSIGKILL reads no`.
+Where the clock reads at or past the limit, `stop` takes one listing more, within five seconds of that
+reading, and a state `behind the limit` is that listing's. A unit that it no longer shows is named no more,
+and a listing that fails stands in the error with its own error. Where the clock does not read, the error
+says so and `stop` takes no such listing. The error says nothing of what an owner or a process did and
+nothing of a signal: the state and the setting are what `stop` reads of them.
 
-What the cell then does has three parts, and each is read off the host.
+Of a unit that the units' listing shows ended, the cell reads the state, the control group and the job in one
+`show`. Ended with a control group and no job, the unit reads given up, as `failed with a control group and
+no job`. With a job, or in another state, it is listed with what was read. The cell takes each for a unit
+that may run: `start` exits 2 and names it, and `stop` sends a unit that reads given up no request, names it
+and exits 1. The release of `stop` runs behind such an error as behind a unit's end, and is refused while the
+owner lock is held.
 
-- **What a command can reach.** A kill through the service manager reaches a unit that the listing shows, a
-  unit given up included, and the crash exercise's `kill` signals a listed unit alone. No command of the
-  cell reaches a process that no unit shows, and the cell sends no kill by a name that no unit shows.
-- **The process's end.** It shows as the unit's end in the units' listing, and for an owner as a free owner
-  lock. An owner whose thread is parked may never end by itself.
-- **The hand-back.** A `stop` behind the end releases where the owner lock is free and no custody mark of
-  this boot forbids it. Where the cycle's order names a kill, the cell runs `kill` of the crash exercise,
-  which releases as `stop` does. That is a killed owner: on a host with no IOMMU the device stays bound under
-  the stop mark of its boot until the proof of a quiet controller or the host's next boot, and an order that
-  asks a boot is met by a boot alone.
+`start` reads the service manager's version ahead of its lifecycle lock and launches no unit under one older
+than systemd 250, exit 2, or under one whose version does not read, exit 1. The cell reads a unit that a
+stop left by the units' listing alone, and an older systemd keeps no such unit listed.
+
+What these readings do not show:
+
+- A listed unit is no proof that a kill reaches a process. The crash exercise's `kill` signals a listed unit
+  alone, and the cell sends no kill by a name that no unit shows.
+- A free owner lock is no proof that no process of the unit lives.
+- `fill` and `check` read an ended owner from an end record alone, and reach an owner that listens by its
+  socket, whatever the listing shows.
+
+What an operator does behind a `stop` that exits 1 so: read the unit with `systemctl status` and
+`systemctl show`, and run `stop` again once the listing no longer shows it. A further `stop` of a unit that
+reads given up says `a unit that reads so is asked nothing`, and sends it none either. Where the cycle's
+order names a kill, the cell runs `kill` of the crash exercise, which releases as `stop` does. That is a
+killed owner: on a host with no IOMMU the device stays bound under the stop mark of its boot until the proof
+of a quiet controller or the host's next boot, and an order that asks a boot is met by a boot alone.
 
 The setting is the unit's own word. systemd's manual gives a drop-in precedence over a unit's own file, a
 drop-in for every service and one for units of the run's name among them. `stop` reads the unit's
-`SendSIGKILL` back and no other setting. On a host whose drop-ins set `SendSIGKILL` or
-`TimeoutStopFailureMode`, a stop timeout can still end in a kill or an abort signal, and `stop` claims
-nothing of signals where `SendSIGKILL` reads otherwise: keep such drop-ins off a cell's host.
+`SendSIGKILL` back and no other setting of its stop: keep drop-ins that set `SendSIGKILL` or
+`TimeoutStopFailureMode` off a cell's host.
 
 ## The two words
 
@@ -1414,8 +1418,8 @@ the piece's length. A `-write` state then keeps the
 write from the device. A `-landed` state passes it on behind its `write` line, picks its completion and
 withholds it from the cache where it states a whole transfer. Once the hold stands the wrapper appends the
 `held` line, publishes `cell-trip` as a record whose publish is confirmed, and parks: the owner's
-unit stays at the hold until the interruption ends it. A `stop` does not end it: a parked owner does not
-answer the stop signal, its unit's launch keeps the service manager from a kill, and the `stop` exits 1 as
+unit stays at the hold until the interruption ends it. The parked owner takes no step at a stop request,
+and a `stop` of its unit then exits 1 as
 "The stop at its limit" states. The publish is three steps in their
 order. The wrapper makes the entry `cell-trip-pending` durable, its file and its directory's entry: one
 line that states the tenure as the trip record does, installed only where no entry stands at its name. It
@@ -1936,11 +1940,10 @@ road reads. A road that reads behind the gate pass and ahead of the cache's firs
 Further limits of the reading. Where the attached driver takes a read and never reports its completion, the
 read holds the owner, and nothing in the owner ends it. The start that launched the owner waits
 `KESTRIKE_CELL_LIMIT_S` for the owner's open record and then stops the owner's unit. That stop asks the
-service manager to stop the unit, the manager sends the owner its stop signal, and the unit's launch keeps
-the manager from a kill when the unit's stop timeout, half the limit, runs out. So the start's limit bounds
-the start's wait, and nothing of the cell ends the read: the start names the unit, releases nothing and
-exits 1, and the owner stays, under `stop` as well, until the read returns or a `kill` that the cycle's
-order names ends it. The reader holds a record of up to 256 MiB
+service manager to stop the unit, and the unit carries `SendSIGKILL=no`. So the start's limit bounds
+the start's wait, and the cell ends the read by no command but a `kill` that the cycle's order names: the
+start names the unit, releases nothing and exits 1, and a `stop` behind it exits 1 as "The stop at its
+limit" states. The reader holds a record of up to 256 MiB
 as its decoded lines, inside the replay's budget of write lines, of their pieces and of attaches. The record, the report and the start
 and tenure records are the cell's own files in a state directory of mode 0700 that the command's user owns:
 the reading and the check hold them to each other, and claim nothing against an actor who writes that
@@ -2850,13 +2853,12 @@ readiness step that failed.
 A connect that leaves a controller attached parks its thread inside the cache's connect and does not
 return. The owner then writes no open record. The start waits `KESTRIKE_CELL_LIMIT_S`, seconds of
 `CLOCK_MONOTONIC` that it counts from its launch of the owner's unit, ends as a failed start and stops the
-unit. The parked owner does not answer the stop signal and its unit's launch keeps the service manager from
-a kill, so the start names the unit, releases nothing and exits 1, and the owner keeps the device and the
-owner lock for as long as it runs. A `kill` that the cycle's order names reaches it while the units' listing
-shows its unit. With
-no IOMMU the device then stays bound under the stop mark of its boot, as behind every `kill` on such a
+unit. The parked owner takes no step at the stop request, so the start names the unit, releases nothing and
+exits 1, and the release stays refused while the owner lock is held. Behind a `kill` that the cycle's order
+names, with
+no IOMMU the device stays bound under the stop mark of its boot, as behind every `kill` on such a
 host; with one, `kill` releases it behind the unit's end. "The stop at its limit" states what the cell
-then does.
+reads and does then.
 
 **The shape's check.** The rig keeps the fixture gate, which the test build alone compiles, and runs the
 cache's public check itself: behind either connect it calls `AttachShape::admit_granted` over the tenure's
@@ -3512,9 +3514,8 @@ same names and bytes.
   with the next ordinal, the one its launch made: behind a launch that opened, it exits 1 where the
   directory's last start is another ordinal. It then reads `cell-successor.<ordinal>` beside the open
   record and exits 1 where the record does not read, is a restart's, states another tenure or open than the
-  open record, or the open is not `warm`. The owner runs on behind that exit until `stop` ends it. An owner
-  that does not end at the stop signal outlasts that stop, as "The stop at its limit" states, until it ends
-  by itself or a `kill` that the cycle's order names ends it.
+  open record, or the open is not `warm`. The unit stays active behind that exit until `stop` ends it; a
+  `stop` that runs into its limit exits 1 and says what it read, as "The stop at its limit" states.
 - **`successor_owner`** admits the carried store, plays the zone loop's acts and takes the volume over.
   Ahead of its first store call it reads every entry of the carried `soak-store` and keeps each file's name
   and SHA-256, which the record states as `carried`: the digests of the files that the start listed there,
