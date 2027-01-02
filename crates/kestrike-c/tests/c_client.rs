@@ -21,7 +21,11 @@
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the
-//! service, in a child of this executable. The scripted owner is no
+//! service, in a child of this executable. The child's case holds that
+//! child's line over a state directory with no service, the whole run's
+//! case runs the exercise's case once more under a variable that no case
+//! reads, and the tenure's case ends a `serve` at an act of the scripted
+//! owner that would state a tenure no owner states. The scripted owner is no
 //! runtime: the request driver, a session's opening and the threaded step
 //! over more than one thread are shown against a started runtime alone,
 //! on the lab's host pair.
@@ -56,7 +60,7 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, Command, Output, Stdio};
+use std::process::{self, Child, Command, ExitStatus, Output, Stdio};
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
@@ -99,18 +103,24 @@ fn reload() -> &'static Path {
     BUILT.get_or_init(|| built("c_reload", &["-ldl"]))
 }
 
-/// The variable under which this test executable is started as the hosted
-/// client's `check requests`, a process apart: its value is that step's
-/// words behind its two names, a line feed apart. [`asked`] starts such a
-/// child for a line that opens with `?`, as the one case [`CHECKER`] alone,
-/// and that case's body is the check where the variable stands. The check
-/// is the cache crate's own, `run_client`, which the program
-/// `kestrike-client` calls and nothing else: the function the exercise runs
-/// against this service, at no build of that program.
-const CHECKING: &str = "KESTRIKE_C_CLIENT_CHECKS";
+/// The word under which this test executable is started as the hosted
+/// client's `check requests`, a process apart: a free argument of the
+/// harness that opens with these letters, behind which stand that step's
+/// words after its two names, a line feed apart. The harness takes the
+/// argument as a filter, and it names no case. [`check_child`] starts such a
+/// child, as the one case [`CHECKER`] alone, and that case's body is the
+/// check where the word stands among the arguments. The check is the cache
+/// crate's own, `run_client`, which the program `kestrike-client` calls and
+/// nothing else: the function the exercise runs against this service, at no
+/// build of that program. No variable of the environment chooses the check,
+/// and no other case reads its arguments.
+const CHECKING: &str = "hosted-check:";
 
 /// The case whose body is the hosted check in a child of [`CHECKING`].
-const CHECKER: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both";
+const CHECKER: &str = "program::the_hosted_check_runs_in_a_child_that_its_word_starts";
+
+/// The exercise's case, which asks the hosted check a verdict of each status.
+const EXERCISE: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both";
 
 /// The words of the hosted program's `check requests` behind its state
 /// directory, for the exercise's case: the case's seed and cycle and the
@@ -118,16 +128,32 @@ const CHECKER: &str = "program::the_exercise_s_steps_put_again_behind_a_restart_
 const CHECK: &str = "--seed 7 --cycle 2 --threads 1 --gets 4";
 
 /// Runs the hosted program's `check requests` with the words of
-/// [`CHECKING`] and ends the process with its status, where the variable
-/// stands; returns where it does not.
+/// [`CHECKING`] and ends the process with its status, where that word
+/// stands among the arguments; returns where it does not.
 fn checked() {
-    let Some(words) = env::var_os(CHECKING) else {
+    let word = |word: OsString| Some(word.to_str()?.strip_prefix(CHECKING)?.to_owned());
+    let Some(words) = env::args_os().find_map(word) else {
         return;
     };
-    let words = words.into_string().expect("the words are text");
     let step = ["check", "requests"].into_iter().chain(words.lines());
     let status = kestrike::native::hosted::run_client(step.map(OsString::from), None);
     process::exit(status.into());
+}
+
+/// Starts this executable as the hosted program's `check requests` of the
+/// state directory `state`, a process apart that asks the service there its
+/// `status`: a child that runs the one case [`CHECKER`] under the word of
+/// [`CHECKING`], with [`CHECK`] and the words of `arm`. Returns what the
+/// child printed and how it ended.
+fn check_child(state: &Path, arm: &str) -> io::Result<Output> {
+    let state = state.to_str().expect("the path is text");
+    let words = ["--state", state].into_iter().chain(CHECK.split(' '));
+    let words: Vec<&str> = words.chain(arm.split_whitespace()).collect();
+    let mut check = Command::new(env::current_exe()?);
+    check.args(["--exact", CHECKER, "--test-threads=1", "--nocapture"]);
+    check
+        .arg(format!("{CHECKING}{}", words.join("\n")))
+        .output()
 }
 
 /// What `program` did with `words`, started with an empty environment, so
@@ -438,8 +464,8 @@ fn held(scene: &Scene, service: &Path, stop: &str) -> Vec<String> {
 /// the start of the next step, and its reply is the empty line. A line that opens with `?` is
 /// the hosted program's `check requests` of the state directory, a process
 /// apart that asks the service its `status`: a child of this executable
-/// under [`CHECKING`], with [`CHECK`] and the words behind the mark, as an
-/// arm. Its reply is the `RESULT` line that process printed, where it
+/// under the word of [`CHECKING`], with [`CHECK`] and the words behind the
+/// mark, as an arm ([`check_child`]). Its reply is the `RESULT` line that process printed, where it
 /// printed one and ended at 0, and else everything it printed.
 /// It then stops the service and
 /// waits for its end, which
@@ -460,6 +486,36 @@ fn asked(
     scripts: &[(&str, &str)],
     lines: &[&str],
 ) -> (Vec<String>, String) {
+    let (replies, status, err) = lined(scene, words, service, scripts, lines);
+    let exited = status.code().is_some();
+    assert!(
+        exited,
+        "a signal ended the service: {status:?}, which said {err:?}"
+    );
+    let whole = |(reply, line): (io::Result<String>, &&str)| match reply {
+        Ok(reply) if reply.ends_with('\n') => reply[..reply.len() - 1].to_owned(),
+        reply => panic!("`{line}` got no whole reply: {reply:?}, and the service said {err:?}"),
+    };
+    (replies.into_iter().zip(lines).map(whole).collect(), err)
+}
+
+/// The run of [`asked`] up to the service's end, for a case that holds how
+/// a service ended: each line's reply as it was read, a reply that is not
+/// whole among them, the status the service ended at, an exit's or a
+/// signal's, and its error stream.
+///
+/// # Panics
+///
+/// Panics where the service ends ahead of its first datagram, or is still
+/// silent at [`LIMIT`], and where it is still up at [`LIMIT`] behind its
+/// stop.
+fn lined(
+    scene: &Scene,
+    words: &[String],
+    service: &Path,
+    scripts: &[(&str, &str)],
+    lines: &[&str],
+) -> (Vec<io::Result<String>>, ExitStatus, String) {
     // The pipe of the service's standard output stays open to its end: its two lines are left unread.
     let (mut unit, manager, _out) = unit(words, service, scripts);
     let waited = |unit: &mut Child, began: Instant, step: &str| {
@@ -485,12 +541,7 @@ fn asked(
             return fs::write(scene.acts(), act).map(|()| "\n".to_owned());
         }
         if let Some(arm) = line.strip_prefix('?') {
-            let state = scene.state.to_str().expect("the path is text");
-            let words = ["--state", state].into_iter().chain(CHECK.split(' '));
-            let words: Vec<&str> = words.chain(arm.split_whitespace()).collect();
-            let mut check = Command::new(env::current_exe()?);
-            check.args(["--exact", CHECKER, "--test-threads=1", "--nocapture"]);
-            let run = check.env(CHECKING, words.join("\n")).output()?;
+            let run = check_child(&scene.state, arm)?;
             let printed = String::from_utf8_lossy(&run.stdout);
             // The harness prints the case's name ahead of its body, on the line the check prints.
             let result = printed.find("RESULT ").map(|at| &printed[at..]);
@@ -519,16 +570,7 @@ fn asked(
     let mut stream = unit.stderr.take().expect("the error stream's pipe");
     let read = stream.read_to_string(&mut err);
     read.expect("the service's error stream is read");
-    let exited = status.code().is_some();
-    assert!(
-        exited,
-        "a signal ended the service: {status:?}, which said {err:?}"
-    );
-    let whole = |(reply, line): (io::Result<String>, &&str)| match reply {
-        Ok(reply) if reply.ends_with('\n') => reply[..reply.len() - 1].to_owned(),
-        reply => panic!("`{line}` got no whole reply: {reply:?}, and the service said {err:?}"),
-    };
-    (replies.into_iter().zip(lines).map(whole).collect(), err)
+    (replies, status, err)
 }
 
 /// A whole command line of `serve`, with a scene's three paths for `STATE`,
@@ -735,6 +777,7 @@ bind/local_fs.rs :: libc::OVERLAYFS_SUPER_MAGIC, :: c_words.h :: OVERLAYFS_SUPER
 native/hosted/words.rs :: pub(crate) const ENTRIES: u32 = 8; :: c_words.h :: #define ENTRIES 8
 native/hosted/words.rs :: pub(crate) const METADATA: u32 = 48; :: c_words.h :: #define METADATA 48
 native/hosted/words.rs :: pub(crate) const BODY_CAP: u32 = 1 << 18; :: c_words.h :: #define BODY_CAP (1 << 18)
+native/hosted/words.rs :: pub(crate) const PEERS: usize = 2; :: c_words.h :: #define PEERS 2
 native/hosted.rs :: retry_us: FetchConfig::DEFAULT_RETRY_US, :: c_words.h :: client->fetch_retry_us = KESTRIKE_FETCH_RETRY_US_DEFAULT;
 native/hosted.rs :: attempts: FetchConfig::DEFAULT_ATTEMPTS, :: c_words.h :: client->fetch_attempts = KESTRIKE_FETCH_ATTEMPTS_DEFAULT;
 native/hosted.rs :: boxes: self.slots.saturating_mul(GET_WINDOW), :: c_words.h :: client->fetch_boxes = (uint32_t)read[SLOTS] * WINDOW;
@@ -818,6 +861,7 @@ fn probed(own: &Path, text: &str) -> PathBuf {
 /// The cases stand in a module of their own, so the test inventory names
 /// them as cases the target must hold.
 mod program {
+    use std::env;
     use std::fs;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::PermissionsExt;
@@ -828,9 +872,10 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink, valued,
+        CHECK, CHECKER, EXERCISE, HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED,
+        Scene, Served, WRITE_SIGNALS, asked, bound, check_child, checked, client, complete,
+        entries, filled, held, idle, keyed, lined, nonce, probed, ran, reload, replied, scripted,
+        served, serving, sessionless, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1397,8 +1442,9 @@ mod program {
     /// the stand-in, whose rows' call answers as its script says, and each
     /// run asks one `status`. Under a count of two the answer holds the
     /// stand-in's two rows, written here by hand from the members that
-    /// `c_client/scripted.c` names: the first row's numbers are 11 to 20 in
-    /// the header's order, and the second's are the largest of 64 bits, the
+    /// `c_client/scripted.c` names: the first row's numbers are 11 to 19 and
+    /// then 21 in the header's order, so its epoch, the last of them, is
+    /// odd, and the second's are the largest of 64 bits, the
     /// first past 32 bits and then the eight largest of 32 bits, downwards.
     /// That run first asks a `miss`, which fails over the stand-in and
     /// leaves its fact, so the answer shows the rows behind a fact of a
@@ -1408,7 +1454,7 @@ mod program {
     /// line names, at either call, each read `failed code=check:peers`.
     ///
     /// The case rejects an answer that exchanges two members or two rows,
-    /// cuts a member to 32 bits, prints a byte without its leading zero or
+    /// cuts a member to 32 bits, clears the lowest bit of an epoch, prints a byte without its leading zero or
     /// a byte above 127 as more than two digits, prints two rows whatever
     /// the count, puts the fact ahead of a step's fact, and reads rows that
     /// a refused call or a count above its array left unwritten.
@@ -1423,7 +1469,7 @@ mod program {
             assert_eq!(err, "", "the error stream under {script:?}");
             replies.pop().expect("the reply of the last line")
         };
-        let first = "11:12:13:14:15:16:17:18:19:20:000102030405060708090a0b0c0d0e0f:00102030405060708090a0b0c0d0e0f0";
+        let first = "11:12:13:14:15:16:17:18:19:21:000102030405060708090a0b0c0d0e0f:00102030405060708090a0b0c0d0e0f0";
         let second = "18446744073709551615:4294967296:4294967295:4294967294:4294967293:4294967292:4294967291:4294967290:4294967289:4294967288:fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0:808182838485868788898a8b8c8d8e8f";
         let behind = answered(Some("2"), &["miss --seed 1 --limit-ms 1000", "status"]);
         assert_eq!(behind, format!("ok miss=255.1:Gone peers={first},{second}"));
@@ -1485,8 +1531,6 @@ mod program {
     /// pair that the hosted check does not read.
     #[test]
     fn the_exercise_s_steps_put_again_behind_a_restart_and_a_takeover_and_status_states_both() {
-        // In a child of `CHECKING` the body is the hosted check, which ends the process.
-        checked();
         let scene = Scene::made();
         let line = |step: &str| format!("{step} --seed 7 --limit-ms 1000");
         let put = |place: u8| format!("put --seed 7 --cycle 2 --place {place} --limit-ms 1000");
@@ -1558,6 +1602,107 @@ mod program {
             said("?--arm takeover", result(None, "cold", Some(14))),
         ];
         replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The hosted program's `check requests` as the exercise's case asks it:
+    /// a process apart, which the word of [`CHECKING`] starts. In such a
+    /// child this case's body is that check, which ends the process with
+    /// its status. Started with no such word, as a run of this target starts
+    /// it, the case is the parent of one: it starts the child over a state
+    /// directory in which no service listens and holds what the child
+    /// printed. The check answers a status that was not read, `check:status`,
+    /// and ends at 0, and the harness's name of the case stands ahead of
+    /// that line and no line of the harness behind it, since the check ended
+    /// the process.
+    ///
+    /// The case rejects a child whose body is not the check, which prints
+    /// the harness's result line and no `RESULT`, and one that reads its
+    /// words from somewhere else than its word, which answers for another
+    /// state directory or none.
+    #[test]
+    fn the_hosted_check_runs_in_a_child_that_its_word_starts() {
+        checked();
+        let scene = Scene::made();
+        let run = check_child(&scene.state, "--arm takeover").expect("the child is started");
+        let printed = String::from_utf8_lossy(&run.stdout);
+        let unread = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:status\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
+        let expected = format!("\nrunning 1 test\ntest {CHECKER} ... {unread}");
+        assert_eq!(
+            printed,
+            expected,
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert_eq!(run.status.code(), Some(0));
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The exercise's case runs whole whatever its environment holds: its
+    /// body reads no variable, and the hosted check is a child of a word of
+    /// its own ([`CHECKING`]). The case runs here once more, in a child of
+    /// this executable whose environment holds `KESTRIKE_C_CLIENT_CHECKS`,
+    /// the variable under which that case's body once was the hosted check,
+    /// with that check's words for a state directory in which no service
+    /// listens. The child ends at 0, the harness's line of its run reads
+    /// `1 passed`, and it printed no `RESULT` line.
+    ///
+    /// The case rejects a body that takes the variable for the check: such
+    /// a child prints the check's line and ends ahead of the harness's
+    /// line. It does not reject a body that returns early under the
+    /// variable.
+    #[test]
+    fn the_exercise_s_case_runs_whole_where_its_environment_holds_the_words_of_a_check() {
+        let scene = Scene::made();
+        let state = scene.state.to_str().expect("the path is text");
+        let words = format!("--state\n{state}\n{}", CHECK.replace(' ', "\n"));
+        let mut exercise = Command::new(env::current_exe().expect("this executable's path"));
+        exercise.args(["--exact", EXERCISE, "--test-threads=1", "--nocapture"]);
+        let run = exercise.env("KESTRIKE_C_CLIENT_CHECKS", words).output();
+        let run = run.expect("the child is started");
+        let printed = String::from_utf8_lossy(&run.stdout);
+        let said = format!("{printed}{}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(run.status.code(), Some(0), "{said}");
+        let passed = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured;";
+        assert!(printed.contains(passed), "{said}");
+        assert!(!printed.contains("RESULT "), "{said}");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// The scripted owner states no tenure that no owner states: an act that
+    /// would activate a session at one ends the stand-in's process behind a
+    /// word on the error stream. The act `spent` leaves the serving
+    /// endpoint's row with no session, whose members read zero, and the act
+    /// `reopened` behind it would activate a session there at generation 0.
+    /// The service reads the acts at its next step, a `status`, which so
+    /// gets no reply: the abort's signal ends the service, and its error
+    /// stream holds the stand-in's word and nothing else.
+    ///
+    /// The case rejects a stand-in that opens such a row again at the tenure
+    /// `0.2`, which no READY names and which the hosted program's check reads
+    /// as no owner's.
+    #[test]
+    fn an_act_that_would_activate_a_tenure_no_owner_states_ends_the_scripted_owner() {
+        use std::os::unix::process::ExitStatusExt;
+        let scene = Scene::made();
+        let service = scripted(&scene.own);
+        let second = ["--peer", "10.0.2.8:9000", "--endpoint", "2"].map(str::to_owned);
+        let words = [&scene.words(&scene.key)[..], &second[..]].concat();
+        let acts = scene.acts();
+        let owner = [(
+            "KESTRIKE_SCRIPT_OWNER",
+            acts.to_str().expect("the path is text"),
+        )];
+        let lines = ["!spent reopened", "status"];
+        let (replies, status, err) = lined(&scene, &words, &service, &owner, &lines);
+        // The signal of `abort`, which is 6 on Linux.
+        assert_eq!(status.signal(), Some(6), "{status:?}, which said {err:?}");
+        assert_eq!(
+            err,
+            "scripted: an act activates a tenure that no owner states\n"
+        );
+        let answered = matches!(&replies[1], Ok(reply) if !reply.is_empty());
+        assert!(!answered, "the status was answered: {:?}", replies[1]);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

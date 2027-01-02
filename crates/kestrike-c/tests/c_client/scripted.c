@@ -61,7 +61,10 @@
  * Each tenure the owner's rows hold is one that a READY can name, since the
  * hosted program's `check requests` reads no other: an activated epoch is
  * even, so an act that moves the epoch raises it by two, and the first epoch
- * of a generation is 2.
+ * of a generation is 2. An act that would activate a session at another
+ * tenure ends the process behind a word on the error stream: one that moves
+ * on from a row whose tenure was cleared, whose members read zero, and one
+ * that moves past the last epoch or the last generation.
  * A case writes the words of one act or more into the acts' file between two
  * request lines; the stand-in reads the file where the next step first reads
  * the clock, removes it and takes the acts, and a word that is none ends the
@@ -257,14 +260,27 @@ static void owner_ended(const char *word)
 }
 
 /*
+ * The last tenure a READY can name: a session is activated at a generation of
+ * 1 to OWNER_GENERATION_LAST and at an even epoch of 2 to OWNER_EPOCH_LAST.
+ */
+#define OWNER_GENERATION_LAST UINT64_C(4294967294)
+#define OWNER_EPOCH_LAST UINT32_C(4294967292)
+
+/*
  * Activates a session at endpoint `at`: one activation more, an owner boot
  * nonce whose last two bytes are the endpoint and `boot` behind a zero byte,
  * a byte below 16 and two above 127, and the tenure `generation`.`epoch`.
+ * This is the one place that activates, and it ends the process at a tenure
+ * that no READY names, so no row states one: a generation of zero or past
+ * the last, and an epoch that is zero, odd or past the last.
  */
 static void owner_session(uint32_t at, uint8_t boot, uint64_t generation, uint32_t epoch)
 {
 	kestrike_peer_row *row = &owner.row[at];
 
+	if (generation < 1 || generation > OWNER_GENERATION_LAST || epoch < 2 ||
+	    epoch % 2 != 0 || epoch > OWNER_EPOCH_LAST)
+		owner_ended("an act activates a tenure that no owner states");
 	row->activations++;
 	row->admitted = KESTRIKE_PEER_ADMITTED;
 	row->state = KESTRIKE_SESSION_ACTIVE;
@@ -516,7 +532,10 @@ int32_t kestrike_now_us(kestrike_handle_token handle, uint64_t *now_us)
 /*
  * The rows a script's count gives. Each member of a row holds another number
  * than every other, so an answer that exchanges two members or two rows
- * differs. The first row's members of 16 bytes open with a zero byte. The
+ * differs. The first row's epoch is odd, so an answer that clears an epoch's
+ * lowest bit differs: the rows are the answer's raw members, and no session
+ * of a status states them. The first row's members of 16 bytes open with a
+ * zero byte. The
  * second row's numbers are the largest of 64 bits, the first past 32 bits and
  * the eight largest of 32 bits, and its bytes stand above 127.
  */
@@ -531,7 +550,7 @@ static const kestrike_peer_row ROWS[2] = {
 		.state = 17,
 		.active_present = 18,
 		.shard = 19,
-		.tenure_epoch = 20,
+		.tenure_epoch = 21,
 		.owner_nonce = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a,
 				 0x0b, 0x0c, 0x0d, 0x0e, 0x0f },
 		.tenure_host = { 0x00, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0,
