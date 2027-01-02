@@ -257,16 +257,43 @@ fn host_tmp_takes_a_scratch_tree() -> Result<(), &'static str> {
     }
 }
 
+/// `own_trees_in_tmp` lists the entries of the host's `/tmp` that are named as the replay names its
+/// scratch tree and that the effective user owns, in name order. It is `None` where `/tmp` or one
+/// of its entries does not list.
+fn own_trees_in_tmp() -> Option<Vec<PathBuf>> {
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    let mut found = Vec::new();
+    for entry in fs::read_dir("/tmp").ok()? {
+        let path = entry.ok()?.path();
+        let named = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("chaos-replay-"));
+        if named && fs::symlink_metadata(&path).is_ok_and(|status| status.uid() == user) {
+            found.push(path);
+        }
+    }
+    found.sort();
+    Some(found)
+}
+
 /// With `TMPDIR` unset or empty the replay makes its scratch tree under `/tmp`. Where
 /// `host_tmp_takes_a_scratch_tree` reads that the replay's rule refuses that `/tmp`, each round
 /// holds the replay to the refusal: exit 1, nothing on standard output, the one line with the rule's
-/// reason on standard error, no mark of a judge that was entered, and no scratch tree in the
-/// fixture's own scratch parent. On every other `/tmp` the replay has to place its scratch tree
-/// there and remove it. The judge's stand-in writes the mark `.entered` as its first act, ahead of
-/// the checks of its place.
+/// reason on standard error, no mark of a judge's start, no scratch tree in the fixture's own
+/// scratch parent, and no scratch tree of the effective user's in `/tmp` that did not stand there
+/// ahead of the round. That last look is not made where `/tmp` does not list. The placement cannot
+/// run on such a host, so the arm fails where `KESTRIKE_REQUIRE_BODY` is set. On every other
+/// `/tmp` the replay has to place its scratch tree there and remove it. The starter and the judge's
+/// stand-in each write the mark `.entered` as their first act, the starter ahead of its test of its
+/// first word and the stand-in ahead of the checks of its place.
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(&format!(": > \"$MARK.entered\"\n{COPY}"));
+    tree.starter(
+        "#!/bin/sh\n: > \"$MARK.entered\"\nif [ \"$1\" != . ]; then exit 9; fi\nshift\nexec /bin/sh \"$@\"\n",
+    );
     let taken = host_tmp_takes_a_scratch_tree();
     for set in [false, true] {
         let mut command = tree.command();
@@ -276,6 +303,7 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
         } else {
             command.env_remove("TMPDIR");
         }
+        let stood = taken.err().and_then(|_| own_trees_in_tmp());
         let run = finished(started(&mut command));
         if let Err(reason) = taken {
             let refusal = format!(
@@ -288,9 +316,19 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
             );
             assert!(
                 !tree.marked(".entered").exists(),
-                "{set}: a judge was entered"
+                "{set}: a judge was started"
             );
             assert!(tree.left().is_empty(), "{set}: {:?}", tree.left());
+            if let (Some(stood), Some(stand)) = (stood, own_trees_in_tmp()) {
+                let made: Vec<&PathBuf> =
+                    stand.iter().filter(|tree| !stood.contains(tree)).collect();
+                assert!(made.is_empty(), "{set}: the replay left {made:?}");
+            }
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "{set}: a case whose body cannot run on the host gives no verdict under \
+                 KESTRIKE_REQUIRE_BODY: the replay has to refuse this host's /tmp, since {reason}"
+            );
             continue;
         }
         assert_eq!(

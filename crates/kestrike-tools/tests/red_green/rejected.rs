@@ -157,7 +157,8 @@ pub(super) fn names(stderr: &str, found: &(Vec<String>, Vec<String>), shown: &st
 /// nothing the tool reports of `/` for that user ID, the row `build-directory-owned` expects the
 /// refusal of the build directory. Where it finds a path, the run ends at its temporary directory,
 /// ahead of the build directory, and the row `temporary-directory-reported-ahead-of-the-build` holds
-/// it to that rejection by [`names`].
+/// it to that rejection by [`names`]. The refusal of the build directory cannot run on such a host,
+/// so that row fails where `KESTRIKE_REQUIRE_BODY` is set.
 #[test]
 fn rejected_input_starts_no_worktree_and_no_build() {
     let mut fx = Fixture::new();
@@ -455,6 +456,12 @@ fn rejected_input_starts_no_worktree_and_no_build() {
         let mut call = Call::default();
         owned_call(&mut call);
         names(&rejected(&fx, name, &call), &above_root, name);
+        assert!(
+            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+            "{name}: a case whose body cannot run on the host gives no verdict under \
+             KESTRIKE_REQUIRE_BODY: no run reaches the build directory where the tool reports \
+             {above_root:?} of /"
+        );
     }
     let tree = fx.git_os(&words(&["mktree"]), Some(""));
     let orphan = fx.git(&["commit-tree", &tree, "-m", "orphan"]);

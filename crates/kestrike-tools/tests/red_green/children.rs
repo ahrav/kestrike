@@ -326,7 +326,8 @@ fn the_attempt_number_names_each_leg_directory() {
 /// is sure to report of the resolved `/tmp` for the test's user, as a directory of the way that its
 /// group or other users can write or that neither root nor the test's user owns, the run is
 /// rejected with nothing on standard output and the one line that [`names`] holds to the found
-/// paths. Every other `/tmp` is used.
+/// paths. The run under `/tmp` cannot be made on such a host, so the arm fails where
+/// `KESTRIKE_REQUIRE_BODY` is set. Every other `/tmp` is used.
 #[test]
 fn an_unset_or_empty_temporary_directory_is_tmp() {
     let reported = reported_for(Path::new("/tmp"), me());
@@ -355,6 +356,11 @@ fn an_unset_or_empty_temporary_directory_is_tmp() {
                 done.shown()
             );
             names(&done.stderr, &reported, "/tmp");
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "a case whose body cannot run on the host gives no verdict under \
+                 KESTRIKE_REQUIRE_BODY: the tool reports {reported:?} of /tmp"
+            );
         }
     }
 }

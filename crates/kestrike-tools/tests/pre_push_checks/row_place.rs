@@ -295,7 +295,8 @@ fn host_tmp_refusal() -> Option<String> {
 /// selects. Where [`host_tmp_refusal`] reads that the tool has to refuse the host's `/tmp`, each
 /// round holds the tool to that refusal: exit 2, nothing on standard output, that one line on
 /// standard error, no line in the execution logs, and the checkout and the list of worktrees as
-/// they stood ahead of the push. On every other `/tmp` the tool has to run the row under the
+/// they stood ahead of the push. The row cannot run on such a host, so the arm fails where
+/// `KESTRIKE_REQUIRE_BODY` is set. On every other `/tmp` the tool has to run the row under the
 /// checkout.
 #[test]
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
@@ -321,6 +322,11 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
             assert_eq!(logs, Vec::<String>::new(), "{value:?}");
             assert_eq!(changed(before, &stood()), Vec::<String>::new(), "{value:?}");
             assert_eq!(fx.worktrees(), 1, "{value:?}");
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "{value:?}: a case whose body cannot run on the host gives no verdict under \
+                 KESTRIKE_REQUIRE_BODY: the tool has to refuse this host's /tmp: {line}"
+            );
             continue;
         }
         assert_eq!(run.code, Some(0), "{value:?}: {}", run.stderr);

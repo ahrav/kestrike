@@ -37,9 +37,12 @@ same where the group or other users can write `/tmp` and it has no sticky
 bit. The second does not: the pre-push checks refuse such a `/tmp` by its
 mode or, under a map in which they do not take its owner for root's or
 the user's, by its owner, and the status does not say which. The first
-reads a mark that the judge's stand-in writes as its first act, and the
-second reads the execution logs, the checkout and the list of worktrees
-as they stood ahead of the push. On every other `/tmp` the cases ask for
+reads a mark that the starter and the judge's stand-in each write as
+their first act, and looks into `/tmp` for a scratch tree of the test's
+user that did not stand there ahead of the round; where `/tmp` does not
+list, that one look is not made. The second reads the execution logs,
+the checkout and the list of worktrees as they stood ahead of the push.
+On every other `/tmp` the cases ask for
 the scratch tree's and the row's placement, as before. Where a tool
 refuses `/tmp` for a reason the case does not read, as a mount on the way,
 the case fails, as before. The second case does not use
@@ -68,6 +71,11 @@ it.
 `red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
 the mode of `/tmp` and not its owner, and now reads the path as the row
 does.
+
+A case that stands in an arm of a refusal fails where
+`KESTRIKE_REQUIRE_BODY` is set, the case of
+`red_green::children` among them: its body cannot run on that host, so a
+rerun that asks for the body gets no verdict from it.
 
 What it costs: on a host whose `/tmp` the tools refuse, the two cases of
 `/tmp` show the refusal and not the placement of a scratch tree, and on a
