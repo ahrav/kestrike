@@ -471,19 +471,36 @@ at its deadline or by a cancel, is judged as
 the driver's: the checker makes up no outcome for it and holds the bytes
 its steps took to a prefix of one upload. It counts so only where the
 cancel is the one its issuer asked for and the deadline is the one it was
-submitted with; a terminal whose cause does not stand ends the run
+submitted with, where its terminal names no endpoint, since no reply of an
+owner decided it, and where the clients took that terminal ahead of the
+deadline for a cancel and at or behind it for the deadline's ending; a
+terminal whose cause does not stand ends the run
 unsuccessful under `a GET's terminal names an ending whose cause does not
 stand`. That text is no rule of the cache and names none broken: a sweep
 counts such a run under `uncredited`, and its operator reports it with its
 seed as a fault of a driver or of the harness, and reads it neither as a
-pass nor as a violation. A GET that no endpoint admitted is held apart: it took
+pass nor as a violation, where no rule failed ahead of it and no audit
+failed: the bytes of such a GET are held to the rules all the same, and
+where they break one the run fails for that rule and is a violation. A GET
+that no endpoint admitted is held apart: it took
 nothing, so a byte or a take under it fails the run, and so does such a
-terminal that holds an admission time or names an endpoint. A GET that took a fragment, did
-not end complete and left no record of the bytes it took fails the run. A
+terminal that holds an admission time, names an endpoint or was taken at
+or behind the GET's deadline. A GET that took a fragment, did
+not end complete and left no record of the bytes it took fails the run,
+and so does one whose record holds bytes under no mark of a take. A
 complete read, a publication or an acknowledged INVALIDATE that another
 owner than the key's
 routing contract names decided, or whose terminal names no owner, fails the
-routing rule where it is collected, and raises no floor and earns no count.
+routing rule where it is collected, and raises no floor and earns no count;
+a complete read is held so to the endpoint whose engine handed it its
+fragments as well, by the driver's mark of its takes. A publication counts
+only under a terminal that holds its admission and carries no status, and
+an acknowledgment only under one that holds its admission, the turn in
+which a transport took the INVALIDATE. A terminal that reads `Published`
+or `Acknowledged` without them earns nothing and ends the run unsuccessful
+under `a put's or an invalidate's terminal names an ending that its record
+does not show`, which an operator reads as the text above: no rule of the
+cache, a fault of a driver or of the harness.
 A healthy phase's probe of an owner passes once the drivers' word is that
 every collected GET, upload and invalidate left its table and each
 client's engine at that owner holds no request and no receive reservation,

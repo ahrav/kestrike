@@ -90,7 +90,11 @@
 //! Each endpoint is read at its full width: a number that no owner of the
 //! run has names no owner, and a GET whose terminal names another
 //! endpoint than the one whose engine handed it bytes, by the driver's
-//! record of its own takes, is judged under no owner. Such a GET could
+//! mark of its own takes, is judged under no owner. So is a complete
+//! read of an object that holds a byte where no mark of a take names
+//! the one endpoint that handed it its fragments, whatever endpoint its
+//! terminal names: the mark stands with the record of the fragments'
+//! bytes and without it. Such a GET could
 //! read no upload, and where it ended complete it fails the routing
 //! rule. The turn's record holds the endpoint as the terminal gives it,
 //! and names no owner where a complete read or a publication names none.
@@ -98,7 +102,13 @@
 //! acknowledged INVALIDATE that another owner than the contract names for
 //! its key decided, or whose terminal names no owner of the run, fails the
 //! routing rule where its terminal is collected, and raises no floor and
-//! earns no count. A complete read and a publication are held to the
+//! earns no count. A publication counts only under a terminal that holds
+//! its admission and carries no status, which a failed put's alone does,
+//! and an acknowledgment only under one that holds its admission, the
+//! turn in which a transport took the INVALIDATE: a terminal that reads
+//! either without them, and an invalidate's terminal that reads an ending
+//! a driver writes for no invalidate, earns nothing and ends the run
+//! unsuccessful under [`UNSHOWN`]. A complete read and a publication are held to the
 //! contract's owner by two comparisons in one order: the owner the upload
 //! was sent to, as the checker recorded it, first, and the endpoint the
 //! terminal names second. A publication whose upload the checker holds
@@ -164,11 +174,19 @@
 //! out. Each of these endings, and the driver's refusal of an object an
 //! engine completed, counts only where its cause stands: the cancel is
 //! the one the GET's issuer asked for, the deadline is the one the GET
-//! was submitted with, a GET that no endpoint admitted has no admission
+//! was submitted with, neither terminal names an endpoint, since no
+//! reply of an owner decided it, a GET that no endpoint admitted has no
+//! admission
 //! time and names no endpoint, and the refused object's manifest named
 //! allocation zero, by one more fact of the driver's test record. A
+//! cancel and a refusal at admission end a GET ahead of its deadline,
+//! and the deadline ends it at or behind it: the time is the time of
+//! the clients' turn that took the terminal from its driver, and not the
+//! time the terminal states. A
 //! terminal whose cause does not stand contradicts that record or the
-//! issuer, and ends the run unsuccessful under [`UNCAUSED`]. The bytes the
+//! issuer, and ends the run unsuccessful under [`UNCAUSED`], unless the
+//! bytes of its GET break a rule of the cache, which then fails the run
+//! first. The bytes the
 //! checker judges have these two sources: a complete GET's are its
 //! terminal's, and every other GET's are the record of the fragments its
 //! steps took. Where the driver's mark says a step took a fragment of a
@@ -176,7 +194,8 @@
 //! an entry with no byte, the
 //! read fails as an incomplete GET that exposed none, or, where no
 //! endpoint admitted the GET, under the rule of an outcome that hands
-//! none out. A turn's
+//! none out; and where the record holds bytes of such a GET under no
+//! mark of a take, the read fails under that second rule. A turn's
 //! observation has no variant for such a GET and keeps the layout
 //! [`laid_out`] states; the checker reads no outcome of the observation.
 //!
@@ -2090,10 +2109,10 @@ impl Checker {
         // A complete read is held to the contract's owner twice: by the
         // owner its upload was sent to, and by the endpoint its terminal
         // names, unnarrowed, with no other owner in a missing one's place.
-        // Where the driver's record of its own takes names the endpoint
+        // Where the driver's mark of its own takes names the endpoint
         // whose engine handed the read its bytes, that endpoint is held to
         // the same owner: the read is judged under no owner where the two
-        // differ.
+        // differ, and where no mark names one endpoint.
         if upload.owner != self.route(key) {
             self.unrouted(Comparison::Recorded, Judgment::Read);
             return None;
@@ -2156,7 +2175,9 @@ impl From<Fetched> for Ended {
 /// bytes or, with neither, the partition that tracks it. It is `None`
 /// where the terminal names a number that no owner of the run has, and
 /// where the terminal names another endpoint than the one whose engine
-/// handed the GET its bytes, by the driver's record of its own takes: no
+/// handed the GET its bytes, by the driver's mark of its own takes, and
+/// for a complete read of an object that holds a byte where no mark
+/// names the one endpoint that handed it its fragments: no
 /// owner served such a GET as its terminal says.
 #[derive(Clone, Copy, Debug)]
 struct Judged {
@@ -2857,7 +2878,10 @@ impl<'s, 'm> Part<'s, 'm> {
     /// with no byte, fails as an
     /// incomplete GET that exposed no bytes, and a GET that no endpoint
     /// admitted fails under such a mark as it does under a byte. The mark
-    /// names no outcome and checks no prefix.
+    /// names no outcome and checks no prefix. It names the endpoint whose
+    /// engine handed the fragments out, which is the handing endpoint the
+    /// judgment reads, and bytes that the record holds under no mark fail
+    /// as bytes do under an ending that hands none out.
     /// The buffer the terminal returns says nothing of the bytes handed: a
     /// driver lends an engine the buffer for the fragments that arrive, in
     /// any order, and clears what it lent where the get fails, though no

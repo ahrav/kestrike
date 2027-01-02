@@ -42,7 +42,17 @@ engine gave a GET whose terminal that outcome supplied is judged as the
 engine gave it, a healed probe passes only where each engine at the
 probed owner holds no live request and no receive reservation, and a GET that did not complete with the mark of a take and
 no record of its bytes fails the rule on an incomplete GET that exposed
-none.
+none. So do the judgments that hold a terminal to what the run's own
+records show of it: an ending of a GET that its driver alone gives counts
+only with its cause, under no endpoint and by the time its terminal was
+taken; bytes that the record holds under no mark of a take fail; a
+complete read is held to the endpoint that the mark of its takes names;
+a publication and an acknowledgment count only under a terminal that
+holds its admission, and a publication's carries no status; and while
+the kept-lease plant's own GET stands, everything else that its owner
+keeps is judged. A right driver's run meets none of them with another
+result, so no draw and no candidate of a root moves, and the version
+stays 7.
 
 **Reason.** The version tells a reader of a bundle which generator drew it.
 The worker refuses a bundle of the other version by the executable its
