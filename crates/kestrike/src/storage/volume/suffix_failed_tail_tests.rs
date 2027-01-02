@@ -46,6 +46,7 @@ use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
 use super::warm_sim::predecessor_session;
 
+mod completed_block;
 mod pair_histories;
 mod run_of_16;
 
