@@ -278,7 +278,7 @@ const LINES: [&str; 7] = [
     r#"MEASURE {"target": "io2.fill-throughput", "value": 31073886, "low": 22721330, "high": 41351490}"#,
 ];
 
-/// The seven lines of the fixture files as the tool prints them.
+/// The seven lines that the derivation gives of the fixture files, each with its line feed.
 pub(crate) fn printed() -> String {
     LINES.map(|line| format!("{line}\n")).concat()
 }

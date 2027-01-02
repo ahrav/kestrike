@@ -8,18 +8,20 @@
 //!
 //! Three cases run `lines` on a made pair of samples files in a child with SIGXFSZ unblocked at its default
 //! action, each once over the pair whose volume's file holds both readings of the statistics page at every
-//! part and once over the pair whose volume's file holds no page line, which gives the same lines, each
-//! with the mark `no_page_lines`, and one sentence more on standard error. In the first, standard error is a
+//! part and once over the pair whose volume's file holds no page line. In the first, standard error is a
 //! file at a soft file size limit: the tool's entry
 //! has caught SIGXFSZ, so each note's write returns `EFBIG` and is passed over, and the command exits 0 with
-//! its seven lines. In the second the limit is fewer bytes than the record holds: the record's write returns
-//! `EFBIG`, and the command exits 3 with no line. In the third both streams are one file: under a limit that
+//! the seven lines of a run of the same words whose standard error takes its notes, twelve for the first
+//! pair and thirteen for the second, each of whose seven lines carries the mark `no_page_lines`. In the
+//! second the limit is fewer bytes than the record holds: the record's write returns
+//! `EFBIG`, and the command exits 3 with no line and the record's first bytes up to the limit. In the third
+//! both streams are one file: under a limit that
 //! holds the notes ahead of the lines and the lines, the file holds the seven lines whole, and with one open
 //! for each stream the notes, the lines and the observations stand in turn, also where the child may open
 //! three descriptors more and no further one. A fourth case hands the lines that the built tool prints of
 //! each pair to the built tool `measure-compare`, for a workload of the kind `io2` and for one of the kind
-//! `io2-served`: the comparison judges the lines of the pair with its page lines and turns away the lines
-//! of the pair without them, by the mark.
+//! `io2-served`: the comparison judges the lines of the pair with its page lines, at exit 1, and turns
+//! away the lines of the pair without them, by the mark.
 
 use std::fs;
 use std::io;
@@ -508,16 +510,29 @@ fn notes_past_the_file_size_limit_are_passed_over_and_the_seven_lines_are_writte
 
 /// Under a soft file size limit of `LIMIT` bytes in the child, fewer than the record holds, the record's
 /// write stops at the limit: the tool has caught SIGXFSZ, so the write returns `EFBIG`, and the binary exits
-/// 3 with standard output empty and, behind its notes on standard error, three or, for the pair whose
-/// volume's file holds no page line, four, the sentence that the record
-/// is not written whole with the system's text for `EFBIG`, with the nine observations behind it. The record
-/// stands in part, with no byte past the
-/// limit. The child runs with SIGXFSZ unblocked at its default action and both streams on pipes, and the case
+/// 3 with standard output empty. The control is a run of the same words over the same pair under the test
+/// process's own limit, which exits 0 with the whole record: standard error of the limited run is the
+/// control's sentences ahead of the record, three or, for the pair whose volume's file holds no page line,
+/// four, then the sentence that the record is not written whole with the system's text for `EFBIG`, then
+/// the control's nine observations, each line by its text. The record stands in part: its bytes are the
+/// first `LIMIT` bytes of the control's record, so a writer that leaves an empty file, or another text
+/// than the record's beginning, fails the case.
+/// The child runs with SIGXFSZ unblocked at its default action and both streams on pipes, and the case
 /// fails and names the signal where one ends the run.
 #[test]
 fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
     for (paged, sentences) in FORMS {
         let scratch = planted(PAIR_WORKLOAD, paged);
+        let whole = scratch.0.join("whole.json");
+        let mut control = lines(&scratch.0, Some(&whole));
+        started(&mut control, libc::SIG_DFL, None);
+        let control = bounded(control, WITHIN);
+        assert_eq!(control.status.code(), Some(0), "{}", control.status);
+        let whole = fs::read(&whole).expect("the control's record stands");
+        let limit = usize::try_from(LIMIT).expect("a length");
+        assert!(whole.len() > limit, "the record holds more than the limit");
+        let said = String::from_utf8(control.stderr).expect("the sentences are UTF-8");
+        assert_eq!(said.lines().count(), sentences + 9, "{said}");
         let record = scratch.0.join("record.json");
         let mut command = lines(&scratch.0, Some(&record));
         started(&mut command, libc::SIG_DFL, Some(LIMIT));
@@ -533,13 +548,16 @@ fn a_record_past_the_file_size_limit_exits_3_with_no_line() {
         let unwritten = format!(
             "measure-raw-pair: {record:?}: the record is not written whole: File too large (os error 27)"
         );
+        let ahead = said.lines().take(sentences);
+        let behind = said.lines().skip(sentences);
+        let expected: Vec<&str> = ahead.chain([unwritten.as_str()]).chain(behind).collect();
+        assert_eq!(notes.lines().collect::<Vec<_>>(), expected, "{notes}");
+        let kept = fs::read(&record).expect("the record stands in part");
         assert_eq!(
-            (notes.lines().nth(sentences), notes.lines().count()),
-            (Some(unwritten.as_str()), sentences + 10),
-            "{notes}"
+            kept,
+            whole[..limit],
+            "the record's first bytes up to the limit"
         );
-        let kept = fs::metadata(&record).expect("the record stands in part");
-        assert!(kept.len() <= LIMIT, "{} bytes", kept.len());
     }
 }
 
@@ -660,27 +678,51 @@ fn one_file_under_both_streams_holds_the_seven_lines_whole_and_the_observations_
 /// of its tape.
 ///
 /// The pair whose volume's file holds both readings of the statistics page at every part gives seven lines
-/// of its kind, none with `members`. The comparison judges them: it prints a `COMPARE` line with a value
-/// for each of the record's two rows and its closing line, and notes the five lines whose target the
-/// record lacks. The pair whose volume's file holds no page line gives the same seven lines, each with the
+/// of its kind, none with `members`. The comparison judges them: it prints a `COMPARE` line for each of the
+/// record's two rows, `hit-latency-p50` and `hit-throughput`, with the value that the pair's line of that
+/// target states and the word `worse`, since the made pair's figures stand further from the fixture
+/// record's than its noise floors; its closing line counts two rows, both `worse`; it notes the five lines
+/// whose target the record lacks, each by its target; and it exits 1. The pair whose volume's file holds
+/// no page line gives the same seven lines, each with the
 /// mark as its one member and no other byte changed, and the comparison turns their file away at its first
 /// line, by the mark: status 1, standard output empty and one sentence that names the file.
 ///
-/// Lines that end inside a line pass no comparison either. The tool writes the lines of the pair without
+/// The comparison turns an input away for the member on one line alone. The unmarked lines
+/// with the mark on the second line alone, whose target the record lacks, are turned away at line 2, and
+/// the same lines with a member of the mark's name at the number 0 on the first line at line 1.
+///
+/// It turns away lines that end inside a line as well. The tool writes the lines of the pair without
 /// page lines once more, into a file, under a soft file size limit in the child that ends ten bytes into
 /// the second line and under one that ends ten bytes into the first: it exits 3, and the file holds the
 /// lines' first bytes up to the limit. The comparison turns the first file away at its whole first line,
 /// by the mark, and the second at line 1 as no `MEASURE` line.
 ///
-/// The case rejects a tool that marks no line of such a file, one that marks the lines of the kind `io2`
-/// alone, a comparison whose refused marks are the pair program's two alone, and a comparison that
-/// passes over a line it cannot read.
+/// The case holds the tool's answer to its seven targets in their order and to the test process's soft
+/// file size limit ahead of writing it into a file of its own. It rejects a tool that marks no line of
+/// such a file, one that marks the lines of the kind `io2`
+/// alone, a comparison whose refused marks are the pair program's two alone, a comparison that
+/// passes over a line it cannot read, one that reads a mark on the lines of the record's targets alone,
+/// one that reads a member at the number 0 as no member, and one that exits 0 behind a report whose rows
+/// read `worse`.
 #[test]
 fn the_comparison_turns_away_the_lines_of_a_volume_s_file_with_no_page_line() {
     let served = PAIR_WORKLOAD.replacen(PAIR_KIND, r#"{"kind":"io2-served","#, 1);
     assert_ne!(served, PAIR_WORKLOAD, "the workload under its second kind");
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/measure_compare");
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the stream is UTF-8");
+    // The kind's seven targets in the order of the lines, and the two among them that the comparison's
+    // fixture record holds, each with its direction.
+    let targets = [
+        "hit-latency-p50",
+        "hit-latency-p90",
+        "hit-latency-p99",
+        "hit-latency-large-p99",
+        "fill-latency-p99",
+        "hit-throughput",
+        "fill-throughput",
+    ];
+    let recorded = [("hit-latency-p50", "below"), ("hit-throughput", "above")];
+    let carried = |line: usize| format!("line {line}: carries the mark no_page_lines");
     for (kind, made) in [("io2", PAIR_WORKLOAD), ("io2-served", served.as_str())] {
         let mut unmarked = String::new();
         for paged in [true, false] {
@@ -688,6 +730,18 @@ fn the_comparison_turns_away_the_lines_of_a_volume_s_file_with_no_page_line() {
             let printed = bounded(lines(&scratch.0, None), WITHIN);
             assert_eq!(printed.status.code(), Some(0), "{kind}, {paged}");
             let printed = text(printed.stdout);
+            let opening =
+                |target: &str| format!("MEASURE {{\"target\": \"{kind}.{target}\", \"value\": ");
+            assert!(
+                printed.lines().count() == 7
+                    && printed.ends_with('\n')
+                    && printed
+                        .lines()
+                        .zip(targets)
+                        .all(|(line, target)| line.starts_with(&opening(target))),
+                "{printed}"
+            );
+            soft_file_size_at_least(u64::try_from(printed.len()).expect("a length"));
             let file = scratch.0.join("lines");
             fs::write(&file, &printed).expect("the lines are written");
             // The comparison's fixtures are of the kind `io2-served`, which stands in them as that text.
@@ -719,32 +773,74 @@ fn the_comparison_turns_away_the_lines_of_a_volume_s_file_with_no_page_line() {
             };
             let (status, out, err) = compared(&file);
             if paged {
-                let opening = format!("MEASURE {{\"target\": \"{kind}.");
-                let plain = |line: &str| line.starts_with(&opening) && !line.contains("members");
-                assert!(
-                    printed.lines().count() == 7 && printed.lines().all(plain),
-                    "{printed}"
-                );
+                assert!(!printed.contains("members"), "{printed}");
+                // The value that the printed line of `target` states, as its token.
+                let value = |target: &str| {
+                    let opening = opening(target);
+                    let line = printed.lines().find(|line| line.starts_with(&opening));
+                    let rest = &line.expect("the target's line")[opening.len()..];
+                    let (value, _) = rest.split_once(',').expect("a value ahead of its low");
+                    value.to_owned()
+                };
                 let rows: Vec<&str> = out.lines().collect();
                 let [first, second, closing] = rows[..] else {
                     panic!(
                         "{kind}: the comparison prints two rows and its closing line: {out}{err}"
                     );
                 };
-                for row in [first, second] {
-                    assert!(row.starts_with("COMPARE {") && !row.contains("\"value\": null"));
+                for (row, (target, direction)) in [first, second].into_iter().zip(recorded) {
+                    let judged = format!(
+                        "COMPARE {{\"target\": \"{kind}.{target}\", \"direction\": \"{direction}\", \
+                         \"value\": {}, ",
+                        value(target)
+                    );
+                    assert!(
+                        row.starts_with(&judged) && row.ends_with(", \"word\": \"worse\"}"),
+                        "{row}"
+                    );
                 }
-                assert!(
-                    closing.starts_with("COMPARED {\"rows\": 2, ")
-                        && closing.contains("\"no_line\": 0"),
-                    "{closing}"
+                assert_eq!(
+                    closing,
+                    "COMPARED {\"rows\": 2, \"clear\": 0, \"worse\": 2, \"no_line\": 0, \
+                     \"no_target\": 0, \"head_lead\": 0}"
                 );
-                let note = format!("measure-compare: note: the record holds no row for {kind}.");
-                assert!(
-                    err.lines().count() == 5 && err.lines().all(|line| line.starts_with(&note)),
-                    "{err}"
+                let extra = targets
+                    .iter()
+                    .filter(|target| recorded.iter().all(|(held, _)| held != *target));
+                let notes: String = extra
+                    .map(|target| {
+                        format!(
+                            "measure-compare: note: the record holds no row for {kind}.{target}\n"
+                        )
+                    })
+                    .collect();
+                assert_eq!(notes.lines().count(), 5);
+                assert_eq!(err, notes, "{kind}: the five targets that the record lacks");
+                assert_eq!(
+                    status,
+                    Some(1),
+                    "{kind}: both rows of the record read worse"
                 );
-                assert!(matches!(status, Some(0 | 1)), "{status:?}");
+                // The member on one line of these seven: at the number 1 on the second line alone, whose
+                // target the record lacks, and at the number 0 on the first line.
+                for (line, number) in [(2, 1), (1, 0)] {
+                    let named = printed.lines().enumerate().map(|(at, text)| {
+                        let body = text.strip_suffix('}').expect("a line ends its object");
+                        match at + 1 == line {
+                            true => {
+                                format!("{body}, \"members\": {{\"no_page_lines\": {number}}}}}\n")
+                            }
+                            false => format!("{text}\n"),
+                        }
+                    });
+                    let file = scratch.0.join(format!("named-{line}"));
+                    fs::write(&file, named.collect::<String>()).expect("the lines are written");
+                    assert_eq!(
+                        compared(&file),
+                        refused(&file, &carried(line)),
+                        "{kind}, line {line}"
+                    );
+                }
                 unmarked = printed;
             } else {
                 let marked = |line: &str| {
@@ -753,7 +849,8 @@ fn the_comparison_turns_away_the_lines_of_a_volume_s_file_with_no_page_line() {
                 };
                 let expected: String = unmarked.lines().map(marked).collect();
                 assert_eq!(printed, expected, "{kind}: each line with the mark alone");
-                let marked = "line 1: carries the mark no_page_lines";
+                let marked = carried(1);
+                let marked = marked.as_str();
                 assert_eq!((status, out, err), refused(&file, marked), "{kind}");
                 let first = printed.lines().next().expect("a line").len() + 1;
                 for (bytes, reason) in [(first + 10, marked), (10, "line 1: is no MEASURE line")] {
