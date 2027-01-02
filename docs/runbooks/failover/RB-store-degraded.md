@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -1273,6 +1273,14 @@ start that refuses it writes nothing to it (`reload` in `storage/store/watermark
 file again: restart nothing for a log that does not load, and escalate as
 [step L2](#step-l2-repair-the-hosts-watermark-log) states. The alarm shows a fault of the host's own log. It shows
 no change of the store, so it is no ground for the steps of [a store restore](#store-restore).
+A log can also hold a raised mark at neither value and load. Where another writer renamed a file over the log's
+name or removed that name while a raise wrote the whole file, the write fails: it refuses because the name does
+not link the file it wrote (`kept` in `storage/store/watermark.rs`), or it returns a directory sync's error ahead
+of that look. The name then holds the other writer's file or nothing, neither the file from before the raise nor
+the raised one. Such a file can be a log that loads, with marks below those the client acknowledged before the
+failed write, and the next start then opens a client over those marks; a name that holds nothing is
+[a lost watermark file](#a-lost-watermark-file). A log that loads behind this alarm is therefore no proof that it
+holds what the client raised: read step L1's evidence, escalate as step L2 states, and reset nothing.
 
 ### Step L1: Read the withdrawal
 
@@ -1346,6 +1354,8 @@ no change of the store, so it is no ground for the steps of [a store restore](#s
   against ([a lost watermark file](#a-lost-watermark-file)).
 - **Expected invariant:** the log holds every mark the client raised. Until the repair shows that, a rerun opens
   a client where the log reloads, over a log that can lack the raise the failed write did not record.
+  Where another writer took the log's name during that write, the rerun opens over that writer's file, which can
+  also lack marks the client acknowledged before it.
 - **Timeout:** none.
 - **Deviation:** none.
 - **Retry or reconcile:** none.
