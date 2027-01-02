@@ -727,13 +727,69 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
     });
 }
 
-/// The least lookup work start admits over a fill table funds exactly the
-/// least join over it. Under 256 records at an index depth of one that work
-/// is 256 + 14 + 15 * 2 = 300: with the key's upload in flight, a GET under
-/// one step less ends `Missing` and is counted, and a GET under 300 parks
-/// and reads the published version. The storage's hash keys are fixed, so
-/// the object the scene's owner starts over is never a candidate of the
-/// looked-up key's search, and each lookup pays the least miss.
+/// A join that runs out of the lookup work over free fill records alone
+/// leaves the GET at the lookup's `Missing`, reaches no follower cap and is
+/// counted: the scan pays a visit for each record of the table, a free one
+/// too. The shard's fill table holds 256 records and no upload is open, so
+/// every record is free. The owner starts under the standard lookup work,
+/// and the test then lowers it to 260, which start refuses: behind the
+/// miss, whose cost a lookup of the absent key measures, 260 funds fewer
+/// steps than the table has records. A scan that paid no visit for a free
+/// record would end the join within its work, at no fill, which leaves
+/// `Missing` as well and counts nothing.
+#[test]
+fn a_join_short_of_lookup_work_over_free_records_is_counted() {
+    use crate::storage::{LookupError, WorkBudget};
+    const WORK: usize = 260;
+    let storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    let miss = {
+        let mut reader = storage.register().unwrap();
+        let mut budget = WorkBudget::new(1 << 12);
+        let refused = reader
+            .lookup(&key(NAME), OWNER.lookup_retries, &mut budget)
+            .map(|lease| lease.id());
+        assert!(matches!(refused, Err(LookupError::Missing)), "{refused:?}");
+        (1 << 12) - budget.remaining()
+    };
+    assert!(
+        miss < WORK && WORK - miss < TABLE,
+        "a miss of {miss} steps leaves the scan short"
+    );
+    super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.set_lookup_work(WORK);
+        let before = scene.owner.report().parked;
+        let id = get(&mut scene, 1, 30_000_000);
+        let (outcome, _) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Missing));
+        let report = scene.owner.report().parked;
+        assert_eq!(report.joined, 0);
+        assert_eq!(
+            [
+                report.total_saturated - before.total_saturated,
+                report.peer_saturated - before.peer_saturated,
+                report.fill_saturated - before.fill_saturated,
+            ],
+            [0; 3],
+            "the join met no follower cap"
+        );
+        assert_eq!(
+            report.work_exhausted - before.work_exhausted,
+            1,
+            "the join that ran out over free records is counted"
+        );
+    });
+}
+
+/// The least lookup work start admits over a fill table funds the least
+/// join over it, from the value start stored. Under 256 records at an index
+/// depth of one that work is 256 + 14 + 15 * 2 = 300: the owner starts at
+/// 300, which the test never sets again, and with the key's upload in
+/// flight a GET parks and reads the published version, joined once, with no
+/// join out of work. An owner that kept one step less than its
+/// configuration gave it would leave the GET at `Missing`. The storage's
+/// hash keys are fixed, so the object the scene's owner starts over is never
+/// a candidate of the looked-up key's search, and the lookup pays the least
+/// miss.
 #[test]
 fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     const LEAST: usize = TABLE + 14 + 15 * 2;
@@ -745,19 +801,72 @@ fn the_least_lookup_work_start_admits_funds_one_join_exactly() {
     };
     super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
         let (put, object) = open_upload(&mut scene);
-        scene.owner.set_lookup_work(LEAST - 1);
-        let short = get(&mut scene, 1, 30_000_000);
-        let (outcome, _) = collect(&mut scene, 1, short);
-        assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
-        assert_eq!(scene.owner.report().parked.work_exhausted, 1);
-        // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
-        assert!(scene.clients[1].retire(short), "a decided GET retires");
-        scene.owner.set_lookup_work(LEAST);
         let id = get(&mut scene, 1, 30_000_000);
         drive(&mut scene, 10);
         assert_eq!(parked(&scene), 1, "the least admitted work funds the join");
         finish_upload(&mut scene, put, &object);
         let (outcome, bytes) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Complete));
+        assert_eq!(bytes, object);
+        let report = scene.owner.report().parked;
+        assert_eq!((report.joined, report.work_exhausted), (1, 0));
+    });
+}
+
+/// One step below the least lookup work start admits funds no join over the
+/// fill table, and the join that ran out leaves the upload joinable. The
+/// owner starts at 300 over 256 records at an index depth of one and the
+/// key's upload opens under that work, which the PUT core keeps. The test
+/// then lowers the GETs' work to 299, which start refuses: a GET of the key
+/// under upload ends `Missing`, joins nothing, and its join that ran out is
+/// counted. Behind the least miss the join pays its gate try, a visit for
+/// each record, the comparison for the key's own upload and the update of
+/// the observer count, so a join that left one of those steps unpaid would
+/// park the GET. With the work back at 300 the next GET parks behind the
+/// same open upload as its one follower and reads the published version,
+/// one join beside the one that ran out: a join that ran out at its last
+/// debit and left the upload's record closed to followers would keep that
+/// GET from parking, and one that kept a follower's place on the record
+/// would leave the upload two followers. The storage's hash keys are fixed,
+/// so the object the scene's owner starts over is never a candidate of the
+/// looked-up key's search, and each lookup pays the least miss.
+#[test]
+fn one_step_below_the_least_lookup_work_funds_no_join() {
+    const LEAST: usize = TABLE + 14 + 15 * 2;
+    let mut storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    storage.install_hasher(crate::index::KeyHasher::with_key_pair(0x4B45, 0x5354));
+    let config = OwnerConfig {
+        lookup_work: LEAST,
+        ..OWNER
+    };
+    super::put_tests::scene_over(storage, config, &PRINCIPALS, |mut scene| {
+        let (put, object) = open_upload(&mut scene);
+        scene.owner.set_lookup_work(LEAST - 1);
+        let id = get(&mut scene, 1, 30_000_000);
+        let (outcome, _) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Missing), "one step below the least");
+        let report = scene.owner.report().parked;
+        assert_eq!((report.joined, report.work_exhausted), (0, 1));
+        // The decided GET leaves the reader's table, whose two wire slots it shared with the scene's own GET.
+        assert!(scene.clients[1].retire(id), "a decided GET retires");
+        scene.owner.set_lookup_work(LEAST);
+        let next = get(&mut scene, 1, 30_000_000);
+        drive(&mut scene, 10);
+        assert_eq!(
+            parked(&scene),
+            1,
+            "the join that ran out left the upload joinable"
+        );
+        let followers: Vec<u64> = (scene.owner.parked_view().entries.iter())
+            .map(|(_, _, observers)| *observers)
+            .collect();
+        assert_eq!(
+            followers,
+            [1],
+            "the upload counts the parked GET alone as its follower"
+        );
+        finish_upload(&mut scene, put, &object);
+        let (outcome, bytes) = collect(&mut scene, 1, next);
         assert_eq!(outcome, Some(Outcome::Complete));
         assert_eq!(bytes, object);
         let report = scene.owner.report().parked;
