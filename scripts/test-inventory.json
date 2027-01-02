@@ -5344,6 +5344,7 @@
             "host::incarnation::tests::relaid::a_restart_parked_on_its_request_over_another_layout_leaves_its_host_healthy_past_the_grace",
             "host::incarnation::tests::relaid::a_restart_turned_down_over_another_layout_parks_on_the_entry_of_its_request_and_pages_once",
             "host::incarnation::tests::relaid::control_a_restart_s_request_on_an_observed_report_keeps_the_handover_and_publishes_no_entry",
+            "host::incarnation::tests::relaid::the_entry_leaves_the_reports_behind_the_park_s_end_and_the_page_fires_no_second_time",
             "host::incarnation::tests::relaid::two_starts_in_a_row_each_page_at_the_first_report_of_their_park",
             "host::incarnation::tests::serving_inputs_refused_from_the_inputs_alone_start_no_incarnation_of_a_restart_role",
             "host::incarnation::tests::serving_periods_that_pass_the_window_of_the_inputs_bounds_start_no_incarnation",

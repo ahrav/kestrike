@@ -312,3 +312,60 @@ fn a_restart_parked_on_its_request_over_another_layout_leaves_its_host_healthy_p
         "the health bit behind each turn: the park on a status, and the control's park on none"
     );
 }
+
+/// The entry is told while its park lives and no longer: a parked status is no latch. The restart is turned down
+/// over the layout and parks for eight periods, in which each report seals the entry; the park then ends at its
+/// stop request, and the agent turns eight periods more with no status to take. The agent's last receipt stays
+/// fresh for its staleness bound, so the reports of the first periods behind the park still seal the entry, and
+/// every later report omits it. The page fired once, at the first report, and fires no second time. Behind the
+/// entry's leaving the host still owns the shard and produces no entry for it, which `producer-missing` tickets
+/// at the third such report: the ticket follows the page and never stands on one report with it.
+#[test]
+fn the_entry_leaves_the_reports_behind_the_park_s_end_and_the_page_fires_no_second_time() {
+    let world = World::warm(false);
+    let link: &'static Link = Box::leak(Box::default());
+    let holder = *inputs().holder();
+    let (turn, turns) = unheld_park::watched(holder.host, &world.store, link);
+    let turn = Rc::new(RefCell::new(turn));
+    let mut park = {
+        let turn = Rc::clone(&turn);
+        move || (turn.borrow_mut())()
+    };
+    let writer = world.store.clone();
+    let drive = Drive {
+        connecting: Box::new(move || relay(&writer, 1)),
+        park: &mut park,
+        park_calls: 4,
+        ..Drive::plain()
+    };
+    let ran = incarnation(&world, link, drive);
+    let ending = ran.ending.expect("a restart role runs its sequence");
+    assert_eq!(
+        ending.left,
+        Some(Exit::Stopped),
+        "the park ends at its stop"
+    );
+    for _ in 0..8 {
+        (turn.borrow_mut())();
+    }
+    let sealed = unheld_park::sealed(&turns);
+    let carried: Vec<bool> = (sealed.iter())
+        .map(|entries| entries == &[relaid_entry()])
+        .collect();
+    let stale = usize::try_from(STALE_US / STATUS_US).expect("the staleness bound in periods");
+    let expected: Vec<bool> = (0..16).map(|at| at < 8 + stale).collect();
+    assert_eq!(
+        carried, expected,
+        "each report of the park and of the staleness bound behind it holds the entry, and no later one"
+    );
+    let omitted = u64::try_from(8 + stale + 3).expect("a turn's number");
+    // The firings stand in the catalog's order of rows, in which the ticket's row stands ahead of the page's.
+    assert_eq!(
+        unheld_park::firings(&turns),
+        [
+            ("producer-missing".to_owned(), "ticket", omitted),
+            (ROW.to_owned(), "page", 1)
+        ],
+        "the page at the first report, and the ticket at the third report that omits the entry"
+    );
+}
