@@ -1267,8 +1267,8 @@ fn adapter_present(
 /// on the way down is moved aside by the case's reader is held through it to the floor's two lines, so a
 /// function whose floor walks again, and takes a look that fails for a floor that passed, fails. A second
 /// such tree, whose root stands under a test file's name with no row, is held through it to the floor's
-/// one line on the row, so a function whose floor walks again, and takes a look that fails for an empty
-/// directory, fails. A tree
+/// one line on the row, so a function whose floor walks again behind the move, and takes a look that fails
+/// for an empty directory, fails. A tree
 /// that is refused on the way down is asked twice. Its manifest parses at the first call, so a function
 /// whose walk follows a link there gives no line and fails. Its manifest does not parse at the second, so a
 /// function that reads and parses the manifest ahead of the walk's answer ends that case in the parser's
@@ -1282,6 +1282,14 @@ fn adapter_present(
 /// hands the comparison only the rows that stand, or the entries of the directory's own depth alone, or
 /// the list without the rows of test files, or an empty text in the place of the one that its reader
 /// gave, fails.
+///
+/// Three shapes more are asked through it beside the comparison, each beside a manifest that names a
+/// listed file of the tree as the root. A listed file that is not the root holds the text `fixture`, so a
+/// function that hands the comparison the root's text and an empty one for each other file fails. A row
+/// names a file that does not stand where a standing file's name opens the row's, and a file stands with
+/// no row where a row's name opens the file's, so a function that takes such a row out of the list, or
+/// such a file out of the entries, fails. Links and a socket stand below the directory, with a row and
+/// without one, so a function that hands the comparison the regular files alone fails.
 fn adapter_refusals(
     top: &Path,
     listed: &BTreeSet<String>,
@@ -1356,13 +1364,13 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
     rows.collect()
 }
 
-/// Writes the manifest of `tree` so that it names `mod.rs` of the adapter's directory as the root of the
-/// end-to-end program. Where that file stands with a row, the floor gives the tree no line, and the
+/// Writes the manifest of `tree` so that it names `root`, a file of the adapter's directory, as the root
+/// of the end-to-end program. Where that file stands with a row, the floor gives the tree no line, and the
 /// joined function's answer is the comparison's.
-fn rooted_at_mod_rs(tree: &Scratch) {
-    let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
-                    path = \"benches/end_to_end/mod.rs\"\n";
-    written(tree, "crates/kestrike/Cargo.toml", manifest);
+fn rooted_at(tree: &Scratch, root: &str) {
+    let manifest =
+        format!("[[bin]]\nname = \"kestrike-end-to-end\"\npath = \"benches/end_to_end/{root}\"\n");
+    written(tree, "crates/kestrike/Cargo.toml", &manifest);
 }
 
 /// Each regular file that stands under the adapter's directory of the checkout, at any depth, and is no
@@ -1409,7 +1417,7 @@ fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_an
         "deeper_tests/page.rs",
     ];
     let tree = planted(&files.map(|file| (file, "")));
-    rooted_at_mod_rs(&tree);
+    rooted_at(&tree, "mod.rs");
     let lacked = [
         "deeper/fixture/plan",
         "deeper/page.rs",
@@ -1435,7 +1443,7 @@ fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_an
 #[test]
 fn a_row_whose_file_is_gone_is_refused_where_the_two_counts_agree() {
     let tree = planted(&[("mod.rs", ""), ("page.rs", "")]);
-    rooted_at_mod_rs(&tree);
+    rooted_at(&tree, "mod.rs");
     assert_eq!(
         adapter_held(
             &tree.0,
@@ -1465,7 +1473,7 @@ fn a_row_whose_file_is_gone_is_refused_where_the_two_counts_agree() {
 fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
     let files = ["mod.rs", "mod_tests.rs", "fixture/plan"];
     let tree = planted(&files.map(|file| (file, "")));
-    rooted_at_mod_rs(&tree);
+    rooted_at(&tree, "mod.rs");
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&files), plain),
         [
@@ -1487,12 +1495,17 @@ fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
 /// passes the file and the fixture it reads passes as a test file. The joined function gives the tree the
 /// same three lines beside a manifest that names the listed `mod.rs` as the root, where a join that asks
 /// its reader for the file and hands the comparison an empty text gives none.
+///
+/// In a second tree the text stands in a listed file that is not the root, on the first line of `page.rs`,
+/// beside the listed root `mod.rs`, which is empty. The comparison and the joined function give the one
+/// line on `page.rs`, where a join that hands the comparison the root's text and an empty one for each
+/// other listed file gives none.
 #[test]
 fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
     let text = "const PLAN: &str = include_str!(\"fixture/plan\");\nmod page;\n\
                 // The tape of the cases is fixture/tape.\nmod fixture;\n";
     let tree = planted(&[("mod.rs", text), ("fixture/plan", "")]);
-    rooted_at_mod_rs(&tree);
+    rooted_at(&tree, "mod.rs");
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["mod.rs"]), plain),
         [1, 3, 4].map(|line| format!("{ADAPTER}/mod.rs: line {line} holds the text fixture"))
@@ -1501,6 +1514,16 @@ fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
         adapter_refusals(&tree.0, &rows(&["mod.rs"]), plain),
         [1, 3, 4].map(|line| format!("{ADAPTER}/mod.rs: line {line} holds the text fixture"))
     );
+
+    let tree = planted(&[("mod.rs", ""), ("page.rs", "// fixture\n")]);
+    rooted_at(&tree, "mod.rs");
+    let listed = rows(&["mod.rs", "page.rs"]);
+    let line = ["crates/kestrike/benches/end_to_end/page.rs: line 1 holds the text fixture"];
+    assert_eq!(
+        adapter_held(&tree.0, &walked(&tree.0), &listed, plain),
+        line
+    );
+    assert_eq!(adapter_refusals(&tree.0, &listed, plain), line);
 }
 
 /// The listed `mod.rs` is refused at each line that holds the text `_tests` and stands directly behind no
@@ -1520,7 +1543,7 @@ fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
         ("hosted_tests.rs", ""),
     ];
     let tree = planted(&files);
-    rooted_at_mod_rs(&tree);
+    rooted_at(&tree, "mod.rs");
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["mod.rs"]), plain),
         [3, 5].map(|line| {
@@ -1562,8 +1585,13 @@ fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
 /// and throws the text away gives the same lines and asks the reader for the link's path. The reader is
 /// not asked for the socket.
 ///
+/// The joined function is asked beside the comparison at each of the three steps, beside a manifest that
+/// names the listed `mod.rs` as the root, with the same reader, and gives the same lines: a join that
+/// hands the comparison the regular files alone gives a link with no row, and the socket, no line, and a
+/// link with a row the line of a file that does not stand.
+///
 /// The notes hold the paths that the comparison asks its reader for, and no open. The case watches
-/// `fixture/plan` itself, by its inode, for events of opens across the helper's three calls and counts
+/// `fixture/plan` itself, by its inode, for events of opens across the six calls and counts
 /// none, where a helper that opens a listed link by a read of its own and throws the text away gives the
 /// same lines and the same notes. It then reads the file once itself and counts one event, so a watch
 /// that sees nothing does not pass. Two opens with no other event between them can read as one event, and
@@ -1581,6 +1609,7 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader
         ("page.rs", ""),
         ("fixture/plan", "fixture\n"),
     ]);
+    rooted_at(&tree, "mod.rs");
     for (link, target) in [
         ("linked.rs", "page.rs"),
         ("loose.rs", "page.rs"),
@@ -1641,6 +1670,21 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader
         ]
         .map(refused)
     );
+    assert_eq!(
+        adapter_refusals(
+            &tree.0,
+            &rows(&["mod.rs", "page.rs", "linked.rs", "watched.rs"]),
+            &mut noting
+        ),
+        [
+            "deeper",
+            "linked.rs",
+            "linked_tests.rs",
+            "loose.rs",
+            "watched.rs"
+        ]
+        .map(refused)
+    );
     linked(&tree, "gone.rs", "absent.rs");
     let listed = rows(&["mod.rs", "page.rs", "linked.rs", "gone.rs", "watched.rs"]);
     let links = [
@@ -1655,6 +1699,10 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader
         adapter_held(&tree.0, &walked(&tree.0), &listed, &mut noting),
         links.map(refused)
     );
+    assert_eq!(
+        adapter_refusals(&tree.0, &listed, &mut noting),
+        links.map(refused)
+    );
     socketed(&tree, "socket_tests.rs");
     let entries = [
         "deeper",
@@ -1667,6 +1715,10 @@ fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_no_reader
     ];
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &listed, &mut noting),
+        entries.map(refused)
+    );
+    assert_eq!(
+        adapter_refusals(&tree.0, &listed, &mut noting),
         entries.map(refused)
     );
     #[cfg(all(
@@ -1709,10 +1761,11 @@ const CHILD: std::time::Duration = std::time::Duration::from_secs(60);
 /// ends the case in the panic of that bound. Ahead of the start the case puts a token of [`crate::restart`]
 /// at the top of its tree, which is no entry of the adapter's directory. The started process that takes
 /// the token is the child: it holds the tree that [`FIFO_TREE`] names to the FIFO's one line and prints
-/// [`FIFO_REFUSED`] behind that assertion. A process that takes no token, whatever its variable names,
-/// plants a tree of its own and runs the whole case. The pass is the child's own assertion: the child
-/// exits with success and prints [`FIFO_REFUSED`] behind it. A child that ends quietly, one that runs no
-/// case among them, prints no such line.
+/// [`FIFO_REFUSED`] behind that assertion. A process whose variable names no directory, or a directory in
+/// which it finds no token that its parent wrote, plants a tree of its own and runs the whole case; a
+/// token's place that it cannot read ends its case in a panic. The pass is the child's own assertion: the
+/// child exits with success and prints [`FIFO_REFUSED`] behind it. A child that ends quietly, one that
+/// runs no case among them, prints no such line.
 #[test]
 fn a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_a_bounded_child() {
     if let Some(top) = crate::restart::started_again(FIFO_TREE) {
@@ -1820,8 +1873,8 @@ fn a_link_on_the_way_down_to_the_adapter_s_directory_is_refused_by_its_own_name_
 /// In a second tree the manifest names a root that stands under a test file's name, `root_tests.rs`, with
 /// no row, beside the listed file, and the reader moves the same place aside. The entries of the walk that
 /// was made ahead of the move hold the root, so the floor gives its one line on the row, where a floor
-/// that walks again and takes the look that fails for an empty directory gives its line on the file as
-/// well.
+/// that walks again behind the move and takes the look that fails for an empty directory gives its line on
+/// the file as well. A floor that walks again ahead of the reader's first request passes both trees.
 #[test]
 fn the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error() {
     let manifest = "[[bin]]\nname = \"kestrike-end-to-end\"\n\
@@ -1996,10 +2049,13 @@ fn the_joined_function_asks_the_floor_under_a_list_of_another_row_and_is_silent_
 /// row whose name the name of a standing file opens is refused as a file that does not stand. A helper
 /// that takes a row for the directory's by the directory's name, with no `/` behind it, refuses the first
 /// as a file that does not stand, and a helper that takes a row as standing where a standing file's path
-/// opens it passes the second.
+/// opens it passes the second. The joined function gives the tree the same one line beside a manifest
+/// that names the listed `mod.rs` as the root, where a join that takes out of the comparison's list a row
+/// whose path a standing file's path opens gives none.
 #[test]
 fn a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused() {
     let tree = planted(&[("mod.rs", ""), ("page.rs", "")]);
+    rooted_at(&tree, "mod.rs");
     let listed = [
         "crates/kestrike/benches/end_to_end/mod.rs",
         "crates/kestrike/benches/end_to_end/page.rs",
@@ -2017,16 +2073,29 @@ fn a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_
             "crates/kestrike/benches/end_to_end/page.rs.old: the list names the file, which does not stand"
         ]
     );
+    assert_eq!(
+        adapter_refusals(&tree.0, &listed.map(str::to_owned).into(), plain),
+        [
+            "crates/kestrike/benches/end_to_end/page.rs.old: the list names the file, which does not stand"
+        ]
+    );
 }
 
 /// A file that stands under the adapter's directory with no row is refused where its name opens with the
 /// name of a file that has one: `page.rs.old` beside the listed `page.rs`. A helper that takes a standing
-/// file as listed where a row's path opens its path passes the second file.
+/// file as listed where a row's path opens its path passes the second file. The joined function gives the
+/// tree the same one line beside a manifest that names the listed `page.rs` as the root, where a join that
+/// takes out of the comparison's entries a file whose path a row's path opens gives none.
 #[test]
 fn a_standing_file_whose_name_a_row_s_name_opens_is_refused_as_a_file_that_the_list_lacks() {
     let tree = planted(&[("page.rs", ""), ("page.rs.old", "")]);
+    rooted_at(&tree, "page.rs");
     assert_eq!(
         adapter_held(&tree.0, &walked(&tree.0), &rows(&["page.rs"]), plain),
+        ["crates/kestrike/benches/end_to_end/page.rs.old: the list lacks the file"]
+    );
+    assert_eq!(
+        adapter_refusals(&tree.0, &rows(&["page.rs"]), plain),
         ["crates/kestrike/benches/end_to_end/page.rs.old: the list lacks the file"]
     );
 }

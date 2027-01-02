@@ -31,8 +31,9 @@ comparison and, behind them, those of the floor.
   has no end, so that case asks the comparison in a child process, which it starts under a bound
   of 60 seconds, and passes on the line that the child prints behind its own assertion; a child
   that ends quietly is no pass. The child is the started process that takes the token which the
-  case put at the top of its tree; a process that takes no token runs the whole case on a tree
-  of its own. The three lines that make the FIFO are copied from the function
+  case put at the top of its tree; a process that finds no token of its parent's in the
+  directory that its variable names runs the whole case on a tree of its own. The three lines
+  that make the FIFO are copied from the function
   `fifo` of `crates/kestrike-tools/tests/measure/mod.rs`, which is private to the cases of the
   measuring tools.
   The case reads an entry's kind as the directory gives it and does not walk a linked
@@ -124,6 +125,15 @@ comparison and, behind them, those of the floor.
   takes the rows of test files out of the list loses the lines on them; and one that asks its
   reader for a listed file and hands the comparison an empty text loses each line of the third
   rule.
+  Three shapes more are asked through the function beside the comparison, in the cases that
+  hold them, each beside a manifest that names a listed file of the tree as the root: a listed
+  file that is not the root with the text `fixture` on its first line; a row for a file that
+  does not stand where a standing file's name opens the row's, and a file with no row where a
+  row's name opens the file's; and, at each of the three steps of the link's case, the links
+  and the socket below the directory, with a row and without one. Reason: a join that hands the
+  comparison the root's text and an empty one for each other file loses the first; a join that
+  takes such a row out of the list, or such a file out of the entries, loses the second; and a
+  join that hands the comparison the regular files alone gives a link with no row no line.
 
 ## What counts as a test file
 
@@ -244,7 +254,8 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   listed link where its target has a row as well, the walk that turns links alone away, the
   walk that takes a socket for a regular file, the helper that reads a listed link through
   its reader and throws the text away, and, where the host gives a watch, the helper that opens
-  a listed link by a read of its own and throws the text away;
+  the file that the one watched link names, by a read of its own, and throws the text away;
+  through the joined function, the join that hands the comparison the regular files alone;
 - `a_fifo_with_no_writer_under_a_test_file_s_name_is_refused_by_its_own_name_in_a_bounded_child`
   the walk that knows a link and a socket and no other entry that is neither a file nor a
   directory, and, by its bound, the helper whose read of such an entry does not end;
@@ -256,7 +267,8 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   function that reads and parses the manifest ahead of the walk's answer;
 - `the_joined_function_walks_once_and_names_a_place_that_does_not_stand_with_the_system_s_error`
   the floor that walks again behind the move and takes a look that fails for a floor that
-  passed, or for an empty directory, the walk
+  passed, or for an empty directory, where a second walk ahead of the reader's first request
+  passes both trees, the walk
   that gives a place that does not stand the words of a link, and the function that reads and
   parses the manifest ahead of the walk's answer;
 - `a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names`
@@ -295,9 +307,11 @@ The cases of that file that plant a tree hold each rule to a wrong form:
   table of the name, or the last;
 - `a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused`
   a matcher that takes the directory's name with no `/` behind it, or a standing file's name for
-  each row that it opens;
+  each row that it opens; through the joined function, the join that takes such a row out of
+  the comparison's list;
 - `a_standing_file_whose_name_a_row_s_name_opens_is_refused_as_a_file_that_the_list_lacks` a
-  matcher that takes a row's name for each standing file that it opens;
+  matcher that takes a row's name for each standing file that it opens; through the joined
+  function, the join that takes such a file out of the comparison's entries;
 - `a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file` the third
   rule with the tool directories' reading of `cfg(all(test, ..))`, with a look further up than
   one line, or with a read of code alone;
