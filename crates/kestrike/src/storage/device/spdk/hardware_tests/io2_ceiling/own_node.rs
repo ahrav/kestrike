@@ -111,6 +111,13 @@ impl OwnNode {
         };
         state_rule(&held.join("."), owner).map_err(|why| stated(&why))?;
         binding::state_held(lock, state).map_err(|why| stated(&why))?;
+        // `fio-run` refuses a device name with one of these behind the mark, with an exit that is not told from a fio left running.
+        let untaken = |one: &char| matches!(one, ';' | '#') || one.is_ascii_control();
+        if let Some(one) = state.to_string_lossy().chars().find(untaken) {
+            return Err(stated(&format!(
+                "its path holds {one:?}: fio-run is handed the run's own node below it as its device, and takes no name with ';', '#' or a control character"
+            )));
+        }
         let at = held.join(OWN_NODE);
         match std::fs::symlink_metadata(&at) {
             Err(error) if error.kind() == ErrorKind::NotFound => {}

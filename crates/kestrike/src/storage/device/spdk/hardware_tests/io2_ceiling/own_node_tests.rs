@@ -114,6 +114,32 @@ fn a_directory_that_is_not_the_run_s_own_or_holds_the_name_gets_no_node() {
     assert_eq!(asked(Some(&lock), own), elsewhere);
 }
 
+/// `fio-run` takes no device name that holds a semicolon, a hash sign or a control character, and its refusal lies behind the mark, where it reads as a writer whose end is not proven. So a state path that holds one is refused by the state's variable, with the character named and no node made. A colon and a space inside the path pass, as `fio-run` takes both.
+#[test]
+fn a_state_path_that_fio_run_takes_no_device_below_gets_no_node() {
+    let dir = Dir::new();
+    for (name, named) in [
+        ("a;b", Some("';'")),
+        ("a#b", Some("'#'")),
+        ("a\tb", Some(r"'\t'")),
+        ("a:b c", None),
+    ] {
+        let state = dir.path().join(name);
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, Permissions::from_mode(0o700)).unwrap();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let make = |at: &Path, rdev: u64| {
+            assert_eq!(named, None, "a node is made below {name:?}");
+            reading(whole())(at, rdev)
+        };
+        let asked = OwnNode::made_by(&make, (&state, Some(&lock)), own_euid(), 66_305).map(drop);
+        let expected = named.map_or(Ok(()), |one| {
+            Err(format!("KESTRIKE_CELL_STATE: its path holds {one}: fio-run is handed the run's own node below it as its device, and takes no name with ';', '#' or a control character"))
+        });
+        assert_eq!(asked, expected, "{name:?}");
+    }
+}
+
 /// A state directory on a mount that opens no device node is refused in words of its own, ahead of the node's making. The mount of the case is the first such directory in the process's mount list.
 #[test]
 fn a_mount_that_opens_no_device_node_is_refused_ahead_of_the_making() {
