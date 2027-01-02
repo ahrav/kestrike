@@ -41686,6 +41686,50 @@
         }
       ],
       "reference": "the authored reply pages under crates/kestrike-aws/src/ec2/fixtures, three of DescribeVolumes and two of DescribeVolumeStatus, which the cases rename, cut and replay through the adapter's scripted wire: the case of the authored pages writes their view out row by row, the two cases that expect a view compare with the adapter's read of the authored pages, and each request count and sighting is written out from the pages, as is the place of the refused row in the three cases that read the refusal the adapter holds (Volumes::refused), which the reconciler's verdict command prints behind an incomplete read and its service counts among a tick's failed reads, in cases of their own crate; crates/kestrike-aws/src/ec2/pages.rs ZoneListing::check_row for the check and crates/kestrike-aws/src/ec2/volumes.rs Volumes::zone_listing for its place behind the sighting; failover/zone_loop/plan.rs lists_attached and Debt::absent for the loop's reading, which the control runs over the zone double: a whole listing with no row of a debt's volume, read twice, the second time a settle time behind the survey that follows the first, ends the debt, and a failed listing starts no such pair and completes none, so the control shows what a whole listing in the place of the refusal ends, and it passes with the adapter's check and without it; on the tree without the check the six cases of a row of another zone fail where they read the verdict, the first of them on a whole view of five volumes without the sixth, and the case of a row with no zone field and the case of the authored pages pass on both trees; LIMITS: no reply of another zone's rows is on record and no case runs against EC2; the check reads the rows a reply holds, so a reply that omits a volume and holds no row of another zone lists whole, and the loop's rule of two listings a settle time apart is what stands behind such a reply; for as long as a reply holds a row of another zone the zone has no listing, as when the control plane is unavailable; the instance listing, Instances, holds its rows to the zone by the same check, under a record of its own; the control runs on the zone double and the cases on the adapter, and no case joins the two crates"
+    },
+    {
+      "id": "zone-word-judgment-says-yes-only-where-every-listed-host-gave-its-word",
+      "property": "ZONE-WHOLE; WORD-SEALED; WORD-FORM; YES-NAMES-VOLUMES; WORD-ENDS-WITH-ITS-ENTRY",
+      "transition": "failover::report::zone_word::judge over the bytes of the words that three listed hosts sealed, each under the report key of its own host key for the instance, the volume and the zone of an assignment that verifies under that key: the whole set; the set with one host's word left out; with one host's word sealed under another listed host's key, stating the instance that stood under its number before, stating the neighbouring zone, replaced by that host's sealed report, replaced by its own body under the report's label, of version 2 under a seal that holds, a byte longer, a byte shorter, and holding a text outside the codec's rule under a seal that holds; beside a word of an unlisted host and bytes that name no host; with two words of one host; over a directory that lists no host and over one that no longer lists one of the three; and the bytes of one word laid out by hand from the form",
+      "invariant": "the zone's answer is yes only where the directory lists a host and every listed host has a word that holds: at least one word names it, and each word that names it is of version 1 and of the word's length, verifies as HMAC-SHA256 under the report key the directory lists for it over the label ebs-zone-word-01 and the bytes ahead of the seal, and states the instance the directory lists for it and the zone's configured name; a listed host without such a word reads its reason, None, Seal, Instance, Zone or Bytes, its first failing word's in the order given; a word of a host the directory does not list, and bytes that name no host, give no volume and change no answer; behind a yes the answer names exactly the volumes that the words of the listed hosts state, and behind a no it names none; a sealed report holds as no word, and the report reader refuses a word at its magic",
+      "job": "workspace",
+      "tests": [
+        "failover::report::zone_word::tests::the_words_of_every_listed_host_hold_and_the_zone_s_answer_is_yes",
+        "failover::report::zone_word::tests::a_word_s_bytes_are_the_form_s_as_written_out_by_hand",
+        "failover::report::zone_word::tests::another_version_a_byte_too_many_and_a_byte_too_few_are_each_turned_down",
+        "failover::report::zone_word::tests::a_text_outside_its_rule_reads_bytes_behind_a_seal_that_holds",
+        "failover::report::zone_word::tests::a_word_of_an_unlisted_host_gives_nothing_and_breaks_nothing",
+        "failover::report::zone_word::tests::a_host_with_two_disks_gives_a_word_for_each_and_each_has_to_hold",
+        "failover::report::zone_word::tests::a_directory_that_lists_no_host_gives_no_yes",
+        "failover::report::zone_word::tests::a_word_whose_host_left_the_directory_names_no_volume"
+      ],
+      "controls": [
+        {
+          "test": "failover::report::zone_word::tests::one_word_missing_of_three_hosts_is_a_no_that_names_no_volume",
+          "violation": "one word missing of three hosts"
+        },
+        {
+          "test": "failover::report::zone_word::tests::a_word_sealed_under_another_host_s_key_reads_seal",
+          "violation": "a word sealed under another host's key"
+        },
+        {
+          "test": "failover::report::zone_word::tests::a_word_of_the_instance_that_stood_there_before_reads_instance",
+          "violation": "a word of the instance that stood there before"
+        },
+        {
+          "test": "failover::report::zone_word::tests::a_word_of_another_zone_reads_zone",
+          "violation": "a word of another zone"
+        },
+        {
+          "test": "failover::report::zone_word::tests::a_report_s_bytes_given_as_a_word_hold_for_no_host",
+          "violation": "a report's bytes given as a word"
+        },
+        {
+          "test": "failover::report::zone_word::tests::a_volume_that_no_word_names_is_not_named_behind_a_yes",
+          "violation": "a volume that no word names"
+        }
+      ],
+      "reference": "the bytes of one word laid out by hand from the form: the magic, version 1, host 7 and the three texts of the kernel crate's sample assignment, each with zero bytes to the end of its field, under a seal that openssl computed as HMAC-SHA256 over the label and those bytes with the report key, itself openssl's HMAC-SHA256 of ebs-host-report-key under a host key of 32 bytes 0x42; the seal of each changed body comes from failover::assignment::hmac, the reference the report's tag is held to; each control gives the judgment one set that breaks one rule and requires the no with its reason; LIMITS: the cases hand the function its listing and its zone's name and read no directory file and no service configuration; a word holds with no age while the directory lists its host under its instance, so taking a word back is the directory's; the cases run in the test build, and the word's maker, which the lab cfg alone compiles, is held by the owner binary's lab cases"
     }
   ]
 }

@@ -3950,3 +3950,5 @@ mod sha256_tests;
 pub mod status;
 #[cfg(test)]
 pub(crate) mod tests;
+#[cfg(any(test, kestrike_lab))]
+pub mod zone_word;

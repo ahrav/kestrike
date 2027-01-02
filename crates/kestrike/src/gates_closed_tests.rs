@@ -107,7 +107,9 @@
 //!    the fixture clock's module once, out of line, under
 //!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute, and `bind/mod.rs` declares the
 //!    supervisor's shell once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute, so a build
-//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process. What a build with neither
+//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process, and `failover/report.rs`
+//!    declares the zone word's module once, out of line, under the same attribute, so such a build compiles no
+//!    code that makes or judges a zone word; the word's maker is a lab item of that module. What a build with neither
 //!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
@@ -394,7 +396,7 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 36] = [
+const LAB_SOURCES: [&str; 38] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
@@ -403,6 +405,8 @@ const LAB_SOURCES: [&str; 36] = [
     "crates/kestrike/src/bind/owners_root.rs",
     ASSIGNMENT,
     RECONCILE,
+    REPORT,
+    ZONE_WORD,
     RULE,
     CONFIG,
     GATE,
@@ -452,19 +456,24 @@ const HELD: &str = "crates/kestrike/src/storage/device/spdk/held.rs";
 const SPDK_MOD: &str = "crates/kestrike/src/storage/device/spdk/mod.rs";
 const DEVICE_MOD: &str = "crates/kestrike/src/storage/device/mod.rs";
 const DISK: &str = "crates/kestrike/src/storage/device/spdk/disk.rs";
+/// The report's file, which declares the zone word's module, and that module's file, which declares the word's
+/// maker.
+const REPORT: &str = "crates/kestrike/src/failover/report.rs";
+const ZONE_WORD: &str = "crates/kestrike/src/failover/report/zone_word.rs";
 
 /// The lab items the owner binary reaches beside the gates' lab constructors, each by its name and the library
 /// file that declares it under the lab cfg: the file store's client, the
 /// configured listing, the provision with the value it admits, whose methods are the provision's writes and
 /// the reset of a cycle's start, the guard of the process's SIGTERM, the lab
 /// clock with its provider, and the withheld attach of the storage controller with the handle it returns, what
-/// an end hands back for its stop and the stopped controller. A file's items stand in the order the clause
+/// an end hands back for its stop and the stopped controller, and the maker of the host's zone word. A file's
+/// items stand in the order the clause
 /// reports them: the first one a build
 /// without the cfg compiles. The lab clock stands ahead of its provider because its body names the provider,
 /// and the provision ahead of the value it returns for the same reason, so an opened `lab_clock` or
 /// `lab_provision` is reported as itself and the planted rows keep one finding each; the withheld attach stands
 /// ahead of its handle for the same reason.
-const LAB_ITEMS: [(&str, &str); 13] = [
+const LAB_ITEMS: [(&str, &str); 14] = [
     ("lab_client", STORE),
     ("LabListing", CONFIG),
     ("lab_provision", PROVISION),
@@ -478,6 +487,7 @@ const LAB_ITEMS: [(&str, &str); 13] = [
     ("LabStopped", WITHHELD),
     ("LabHeldDrive", HELD),
     ("LabRangesStore", STORE),
+    ("lab_zone_word", ZONE_WORD),
 ];
 
 /// The lab clock's provider, which is private to its file.
@@ -497,7 +507,7 @@ const UNEXPORTED: [&str; 2] = [PROVIDER, "LabProvision"];
 /// The withheld attach's three types are
 /// aliases of types its module compiles for tests as well, so they take a row each as a `type` and no `impl`
 /// is theirs alone.
-const LAB_DECLARED: [(&str, &str, &str); 18] = [
+const LAB_DECLARED: [(&str, &str, &str); 19] = [
     (STORE, "fn", "lab_client"),
     (CONFIG, "struct", "LabListing"),
     (CONFIG, "fn", "listing"),
@@ -516,6 +526,7 @@ const LAB_DECLARED: [(&str, &str, &str); 18] = [
     (WITHHELD, "type", "LabStopped"),
     (HELD, "type", "LabHeldDrive"),
     (STORE, "type", "LabRangesStore"),
+    (ZONE_WORD, "fn", "lab_zone_word"),
 ];
 
 /// The lab door, the one library file beside the declaring files that names a lab item, and its declaration in
@@ -539,6 +550,10 @@ const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 /// The declaration of the supervisor's shell in [`BIND_MOD`]: the module compiles for tests and under the lab
 /// cfg alone.
 const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
+
+/// The declaration of the zone word's module in [`REPORT`]: a build with neither `test` nor the lab cfg compiles
+/// no code that makes or judges a zone word.
+const WORD_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod zone_word;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -2867,6 +2882,11 @@ fn item_findings(files: &Reading) -> Vec<String> {
             "clause 7: {BIND_MOD} declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
         ));
     }
+    if !once(REPORT, WORD_DECLARED, "zone_word") {
+        found.push(format!(
+            "clause 7: {REPORT} declares the zone word's module otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+        ));
+    }
     let fixture = || {
         let mut found = Vec::new();
         let untested = without(&map[SCRIPTED], excludes_non_test);
@@ -3199,6 +3219,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const SHELL_FINDING: &str = "clause 7: crates/kestrike/src/bind/mod.rs declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
+    const WORD_FINDING: &str = "clause 7: crates/kestrike/src/failover/report.rs declares the zone word's module otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
@@ -3217,7 +3238,25 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let plants: [(&str, &str, &str, &str); 174] = [
+        (
+            ZONE_WORD,
+            "#[cfg(kestrike_lab)]\npub fn lab_zone_word(",
+            "#[cfg(any(test, kestrike_lab))]\npub fn lab_zone_word(",
+            "clause 7: crates/kestrike/src/failover/report/zone_word.rs: a build without kestrike_lab compiles lab_zone_word",
+        ),
+        (
+            REPORT,
+            WORD_DECLARED,
+            "#[cfg(any(test, kestrike_lab))]\npub mod zone_word;\n#[cfg(not(any(test, kestrike_lab)))]\nmod zone_word {}",
+            WORD_FINDING,
+        ),
+        (
+            REPORT,
+            WORD_DECLARED,
+            "#[cfg(any(test, kestrike_lab, fuzzing))]\npub mod zone_word;",
+            WORD_FINDING,
+        ),
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",

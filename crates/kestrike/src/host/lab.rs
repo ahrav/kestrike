@@ -62,6 +62,11 @@
 //!   none refuses as not verified, whatever the registration's own state.
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
+//! - [`lab_zone_word`]: the word a lab host gives its zone's service, that it is a lab host of that zone: the
+//!   host's number in the zone's directory with the instance, the volume and the zone of the locked state
+//!   directory's verified assignment, sealed under the report key of the host key that assignment verified
+//!   under. It returns the word's bytes alone, so neither the key nor the assignment reaches its caller, and
+//!   it writes nothing and constructs no gate.
 //!
 //! In the tree as it stands the door is the one path to the client, the stop guard, the lab clock and the
 //! withheld attach with its three types, whose
@@ -135,6 +140,7 @@
 
 pub use super::config::LabListing;
 pub use super::provision::lab_provision;
+pub use crate::failover::report::zone_word::lab_zone_word;
 pub use crate::net::serving::LabStop;
 pub use crate::soak::store::LabRangesStore;
 pub use crate::soak::store::lab_client;

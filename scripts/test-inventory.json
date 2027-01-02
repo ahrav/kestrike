@@ -6198,7 +6198,21 @@
             "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
             "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
             "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head",
-            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error"
+            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error",
+            "failover::report::zone_word::tests::the_words_of_every_listed_host_hold_and_the_zone_s_answer_is_yes",
+            "failover::report::zone_word::tests::a_word_s_bytes_are_the_form_s_as_written_out_by_hand",
+            "failover::report::zone_word::tests::another_version_a_byte_too_many_and_a_byte_too_few_are_each_turned_down",
+            "failover::report::zone_word::tests::a_text_outside_its_rule_reads_bytes_behind_a_seal_that_holds",
+            "failover::report::zone_word::tests::a_word_of_an_unlisted_host_gives_nothing_and_breaks_nothing",
+            "failover::report::zone_word::tests::a_host_with_two_disks_gives_a_word_for_each_and_each_has_to_hold",
+            "failover::report::zone_word::tests::a_directory_that_lists_no_host_gives_no_yes",
+            "failover::report::zone_word::tests::a_word_whose_host_left_the_directory_names_no_volume",
+            "failover::report::zone_word::tests::one_word_missing_of_three_hosts_is_a_no_that_names_no_volume",
+            "failover::report::zone_word::tests::a_word_sealed_under_another_host_s_key_reads_seal",
+            "failover::report::zone_word::tests::a_word_of_the_instance_that_stood_there_before_reads_instance",
+            "failover::report::zone_word::tests::a_word_of_another_zone_reads_zone",
+            "failover::report::zone_word::tests::a_report_s_bytes_given_as_a_word_hold_for_no_host",
+            "failover::report::zone_word::tests::a_volume_that_no_word_names_is_not_named_behind_a_yes"
           ]
         },
         "inspect_cli": {
