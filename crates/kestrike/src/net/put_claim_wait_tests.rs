@@ -10,7 +10,7 @@ use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
 use super::parked_tests::drive;
 use super::put::{PutConfig, PutReport, take_progress_visits};
 use super::put_tests::{
-    Scene, error, escrow, fragmentable_storage, one_extent, pin_holes, prepare, request,
+    Scene, cancel, error, escrow, fragmentable_storage, one_extent, pin_holes, prepare, request,
     run_wait_scene, scene_over, three_extents,
 };
 use super::put_waiter_bound_tests::settle;
@@ -1406,8 +1406,8 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         assert_eq!(
             wait.to_string(),
             format!(
-                "fills: 1 uploads wait for room, the first since {since} us; the storage reports a retired slot \
-                 that is not free yet"
+                "fills: 1 uploads wait for room, and at every moment since {since} us at least one has waited; \
+                 the storage reports a retired slot that is not free yet"
             )
         );
         take_progress_visits();
@@ -1452,6 +1452,59 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
             ),
             (None, None),
             "no upload waits behind the PUT's end"
+        );
+        drop(pins);
+    });
+}
+
+/// Two uploads wait for room and the older one is cancelled. The owner's line then still names the older one's time,
+/// behind which the younger one began, so a line that gave the time to an upload that waits now would be false. What
+/// the line says holds: each poll from that time on ends with an upload that waits.
+#[test]
+fn the_line_on_waiting_uploads_stays_true_once_the_older_of_two_is_cancelled() {
+    full_table(four_puts(OWNER.put.run_wait_us), true, |mut scene, pins| {
+        let mut waited = Vec::new();
+        let mut polled = |scene: &mut Scene<'_, '_>| {
+            let at_us = scene.turn * 100;
+            scene.polls(1);
+            waited.push((at_us, scene.owner.fills_waiting().is_some()));
+        };
+        let older = scene.begin(1, request(1, 1), 11);
+        let empty = prepare(older, 0, 60_000);
+        let header = scene.frame(1, Kind::PutPrepare, request(1, 1), 11, empty);
+        scene.inject(1, &header);
+        polled(&mut scene);
+        let (_, since) = (scene.owner.fills_waiting()).expect("premise: the older upload waits");
+        prepare_empty(&mut scene, 0, request(1, 1), 12);
+        let younger = scene.turn * 100;
+        for _ in 0..2 {
+            polled(&mut scene);
+        }
+        assert!(
+            scene.owner.put_report().room_waiters == 2 && since < younger,
+            "premise: two uploads wait, one since {since} us and one from {younger} us on"
+        );
+        let header = scene.frame(1, Kind::PutCancel, request(1, 1), 11, cancel(older));
+        scene.inject(1, &header);
+        for _ in 0..3 {
+            polled(&mut scene);
+        }
+        assert_eq!(
+            (answers(&mut scene, 1), answers(&mut scene, 0)),
+            (vec![(Kind::PutError, Some(Status::Cancelled))], vec![]),
+            "premise: the older upload ended and the younger one waits on"
+        );
+        let wait = crate::host::serve::fills_wait(&scene.owner).expect("what the fills wait for");
+        assert_eq!(
+            wait.to_string(),
+            format!(
+                "fills: 1 uploads wait for room, and at every moment since {since} us at least one has waited; \
+                 the storage reports a retired slot that is not free yet"
+            )
+        );
+        assert!(
+            waited.iter().all(|(at_us, waits)| *at_us < since || *waits),
+            "an upload waited behind each poll since {since} us: {waited:?}"
         );
         drop(pins);
     });

@@ -2289,8 +2289,9 @@ fn two_runs_wanted_over_a_window_that_rests_cost_the_low_mark_s_lack_once() {
     drop(leases);
 }
 
-/// Two uploads wait for runs of four units, each round the journal takes one block and certifies it, and a reader in
-/// grace holds the slots of each eviction. The runs named for the uploads stay on their way until the reader leaves.
+/// Two uploads wait for runs of four units, each round sets the durable prefix and the certain end one past its block,
+/// as a modeled certification, and a reader in grace holds the slots of each eviction. The runs named for the uploads
+/// stay on their way until the reader leaves.
 #[test]
 fn runs_named_for_two_uploads_stand_as_out_while_a_reader_in_grace_holds_their_slots() {
     let storage = storage_capped(

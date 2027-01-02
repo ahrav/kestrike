@@ -282,9 +282,9 @@ fn a_slot_removed_under_an_open_suffix_returns_only_behind_a_certified_end_past_
     check("replacement", &replaced);
 }
 
-/// The certified end rises at the owner's View, with no block written and no other input of a maintenance call
-/// moved. A word that compares the durable prefix alone answers `Settled` through that rise, and the owner keeps
-/// the slot until some other input moves.
+/// The case raises the certified end by hand, as a modeled certification, with no block written and no other input of
+/// a maintenance call moved. A word that compares the durable prefix alone answers `Settled` through that rise, and
+/// the owner keeps the slot until some other input moves.
 #[test]
 fn a_certified_end_that_rises_alone_makes_the_next_maintenance_call_due_and_that_call_returns_the_slot()
  {

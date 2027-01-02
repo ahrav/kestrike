@@ -1547,8 +1547,9 @@ impl Walk<'_, '_> {
             panic!("a slot's flag on a free or quarantined record");
         };
         // A retired slot's position is `NO_RECORD` or the suffix position its
-        // retirement waits for, so its extents return once no right remains
-        // and that position is durable; a parked slot waits on no block.
+        // retirement waits for, so while admission is open its extents return
+        // once no right remains and that position's block lies below both the
+        // durable prefix and the certain end; a parked slot waits on no block.
         let position = if pass == Pass::Retired {
             self.tables.journal().position(slot)
         } else {

@@ -10524,7 +10524,7 @@ fn answer_late(round: &Round<'_, '_>, late_us: u64) {
 }
 
 /// `Waits` checks that the outstanding slot count covers all victims whose REMOVE ranges start at or above the
-/// certain end, even after those ranges become durable.
+/// certain end of the store's record, even after those ranges become durable.
 #[derive(Debug, Default)]
 struct Waits {
     head: Option<u64>,
@@ -10558,8 +10558,8 @@ impl Waits {
         }
         assert!(
             out >= waiting,
-            "{waiting} slots whose REMOVE lies at or above the certain end {certified} and {out} \
-             removed slots out: a slot came back behind the durable block {durable} alone"
+            "{waiting} slots whose REMOVE lies at or above the certain end {certified} of the store's record and \
+             {out} removed slots out: a slot came back behind the durable block {durable} alone"
         );
         self.behind_flush = self.behind_flush.max(flushed);
     }
@@ -10725,10 +10725,10 @@ fn two_clients_that_put_back_to_back_on_a_full_cache_find_a_slot_while_evictions
     assert!(
         (out.iter()).all(|(out, flushed)| (2 * puts..=moving).contains(out) && *flushed >= puts),
         "{out:?}: of {spare} spare slots those out at once, and the most of them whose REMOVE stood in a durable \
-         block at or above the certain end. The storage rests 10 slots and asks for a certified end once 5 \
-         wait, so the 4 victims of one round of PUTs wait behind their flushed block for the step that the next \
-         round's victims ask for: 4 PUTs fill a slot each beside those 4, and their own 4 victims make 12. A slot \
-         that came back behind the flush alone fails the reading of its round"
+         block at or above the certain end of the store's record. The storage rests 10 slots and asks for a \
+         certified end once 5 wait, so the 4 victims of one round of PUTs wait behind their flushed block for the \
+         step that the next round's victims ask for: 4 PUTs fill a slot each beside those 4, and their own 4 \
+         victims make 12. A slot that came back behind the flush alone fails the reading of its round"
     );
 }
 

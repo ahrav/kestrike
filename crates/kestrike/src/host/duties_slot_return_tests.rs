@@ -54,7 +54,7 @@ fn churned() -> Churned {
                 let above = removals.iter().filter(|block| **block >= certified).count();
                 assert!(
                     slots().retired >= above,
-                    "{above} removals lie at or above the certain end {certified} and {:?} holds fewer \
+                    "{above} removals lie at or above the store's certified end {certified} and {:?} holds fewer \
                      removed slots: one was handed out again behind the flush alone",
                     slots()
                 );
@@ -67,7 +67,7 @@ fn churned() -> Churned {
                     if let Some(from) = waited.take() {
                         assert!(
                             certified > from,
-                            "a FILL went on at the certain end {certified}, which does not cover the \
+                            "a FILL went on at the store's certified end {certified}, which does not cover the \
                              oldest removal it waited for, in block {from}"
                         );
                         went_on += 1;

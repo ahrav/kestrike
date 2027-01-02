@@ -29,9 +29,13 @@ shard, and every shard of the host moves once its heartbeats stop.
 
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
 its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
-tenure's first Publish, `until-log-opens` with the store's next acknowledged write of the shard record, and an upload
-that waits for room once a removed object's slot comes free or another upload gives its room back, or with a refusal at
-the end of its wait.
+tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
+acknowledged write of the shard record. Not kept today for the upload: that write can free the room it waits for and
+does not have to, and one slot that comes back leaves the other uploads waiting, as the case
+`puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visits_none_that_cannot_move` of
+`crates/kestrike/src/net/put_claim_wait_tests.rs` shows; a change that keeps it or gives a second bound is open. An
+upload's wait ends at its next try once there is room, or with the PUT itself. A slot that comes back wakes the uploads
+that wait and gives one of them the room.
 
 An owner that starts to serve under a hold writes one line to the same standard error,
 `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:

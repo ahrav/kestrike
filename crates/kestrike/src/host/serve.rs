@@ -1768,7 +1768,8 @@ impl std::fmt::Display for FillsWait {
             };
             write!(
                 f,
-                "{separator} {waiting} uploads wait for room, the first since {began_us} us{retired}"
+                "{separator} {waiting} uploads wait for room, and at every moment since {began_us} us at least one \
+                 has waited{retired}"
             )?;
         }
         Ok(())

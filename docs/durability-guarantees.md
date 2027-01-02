@@ -1098,7 +1098,8 @@ UNRECORDED-INVALIDATE bounds the decision after a crash or a host loss.
       block that names the removal
       lies below both the durable prefix and the certain end, the larger of the adopted record's cut and the
       certified end of the tenure's own first suffix in that record, so behind a hole
-      classed as the tail that slot is still held. In a journal that a build ahead of the second bound wrote,
+      classed as the tail, which lies at or above the certified end and at or above the cut, below which the
+      replay reads no block, that slot is still held. In a journal that a build ahead of the second bound wrote,
       the slot may already be returned and reused, since such a build returned it once the block lay inside
       the durable prefix. A read of the entry
       that the recovery restores over a reused unit ends at a header or chunk mismatch if one is found; if the

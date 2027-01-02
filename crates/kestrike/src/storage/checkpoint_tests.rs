@@ -3987,9 +3987,9 @@ fn suffix(session: u64, start: u64, certified: u64, end: u64) -> crate::failover
 }
 
 /// A publish writes the proof's cut and keeps every suffix ending above it; once the publish settles the set, the
-/// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. For a fresh stage, a
-/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses, and equality with the
-/// larger of the two passes this comparison.
+/// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. A proof cut below the
+/// publishing tenure's first suffix LSN refuses. So does one below the record's cut, and equality with the larger of
+/// the two passes this comparison. A retry of a checkpoint that the record already names compares no cut.
 #[test]
 fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let (store, mut host, own) = tenure(1, &[]);

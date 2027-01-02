@@ -2377,11 +2377,20 @@ its shard.
 
 An owner also writes the shard record. Once its suffix is open, a step is
 due each view period, and sooner once 1,024 blocks stand uncertified, once
-the head comes within 1,024 blocks of the reserved end, or while the storage
-asks for a certification and the log can be certified
-(`Duties::needed` in `crates/kestrike/src/host/duties.rs`). For a PUT that
-waits for room it asks only where a retired slot stands as well, so such a
-PUT makes no step due by itself.
+the head comes within 1,024 blocks of the reserved end, or while a PUT
+that found no room waits for the certified end that returns a removed
+object's place (`Duties::needed` in `crates/kestrike/src/host/duties.rs`).
+Not kept today: the step comes early only where the log holds a durable
+block above its certified end, only for an ask that serves a claim while a
+coverage page is due, and not before the next period behind an early step
+that wrote nothing, as `Duties::needed`, `Duties::ask_counts` and
+`Duties::stepped` show; a change that keeps it or gives a second bound is
+open. The storage also asks for a certification with no PUT waiting, and
+that ask makes a step due on the same terms. An extension of the reserved
+end needs no durable block, and it is due ahead of those 1,024 blocks as
+well where the uploads at hand need more blocks than stand reserved
+(`SuffixLog::extension_at` in
+`crates/kestrike/src/storage/recovery/suffix.rs`).
 A step sends at most
 one write, which raises the certified end, the reserved end or both: the
 certified end to the suffix's durable prefix, where that prefix passed it,
@@ -2404,6 +2413,12 @@ one a view period and one for each 1,024 blocks of growth, which is 1.05 a
 view period where the journal grows by 50 blocks in it,
 and come to about one for each 1,024 blocks under a faster load,
 beside the writes of its checkpoints, its purges, its rolls and its starts.
+Not kept today: the storage also asks for a certification with no PUT
+waiting, once removed objects hold half of the units or slots that it lets
+them hold or while its pool is short of room, and each such ask can add a
+write inside the view period, as `Storage::publish_waits` in
+`crates/kestrike/src/storage/release.rs` shows; a change that keeps it or
+gives a second bound is open.
 These counts are those of a delta region of 8,192 blocks or more, a
 `keys_max` of 2,048 or more. In a smaller region of 1,024 blocks or more
 each 1,024 here reads 128 and the 2,048 reads 256 (`SUFFIX`), and in one of
@@ -2616,7 +2631,11 @@ things:
 - **The certified ends.** They are the steps' writes of the shard record,
   as stated above, one write unit each. At 1,000 journal blocks a second
   and a `view_us` of 50,000 an owner asks at most 21 a second where no PUT
-  waits for room, and one write more for each checkpoint.
+  waits for room, and one write more for each checkpoint. Not kept today:
+  the storage also asks for a certification with no PUT waiting, as above,
+  and those asks can add writes to that count, as `Storage::publish_waits` in
+  `crates/kestrike/src/storage/release.rs` shows; a change that keeps it or
+  gives a second bound is open.
 - **The pages.** A purge that no page the owner committed already fences
   takes a write of its key's whole page, shared with the purges that the
   owner then holds for that page: 400 write units on a page of 400 KB.
