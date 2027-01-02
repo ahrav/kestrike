@@ -47,7 +47,7 @@ pub(super) const UNNAMED: &str = "KESTRIKE_CELL_ADMITTED_SERIAL: this entry writ
 /// A node's device number, and whether it is a block device.
 type Node = (u64, bool);
 
-/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. The crate is built for gnu targets alone: on musl the standard library takes `O_PATH` out of the flags. A link at the name is read as the link, which is no block device. A mount of the device, another process's exclusive open and a policy that refuses an open for data are not looked for here: `fio-run` refuses each, behind the run's mark.
+/// The attributes of the entry at `path` itself, through one descriptor that opens nothing for data (`O_PATH`), so no open of a device's driver runs and none is waited on. The crate is built for gnu targets alone: on musl the standard library takes `O_PATH` out of the flags. A link at the name is read as the link, which is no block device. A policy that refuses an open for data is not looked for here: the admission's own open, [`node_kept`], refuses it. Nor are a mount of the device and another process's exclusive open: `fio-run` refuses each, behind the run's mark.
 pub(super) fn node_opened(path: &Path) -> Option<Node> {
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let mut options = std::fs::OpenOptions::new();
