@@ -19,6 +19,11 @@
 //! With nothing staged the writes take the metadata slot too:
 //! `volume_tests::a_full_write_room_refuses_a_write_with_its_buffer_back` holds that case.
 //!
+//! `a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_command_its_place`:
+//! A staged command keeps its place in a tick as well as its slot. On an `hdd` volume whose attach facts hold the
+//! shares of a short queue, a fill run that the driver holds back ends the flush alone, and the same poll submits
+//! the staged unit read (SHARE-HELD, the `write` module).
+//!
 //! The history copies what it saw into plain values and lets the volume, the arena and the storage go
 //! before the test asserts. A history whose staged-phase write is admitted ends there, because the later
 //! phases would write the same unit of the same set again.
@@ -303,4 +308,130 @@ fn each_cell_staged_dropped_or_ended_between_two_readings_moves_the_write_room()
     });
     assert!(matches!(ended, Some(UnitDone::Read { .. })), "{ended:?}");
     assert_eq!(volume.write_room(), idle, "ended");
+}
+
+/// What one poll of the held-back volume did at the device.
+#[derive(Debug, PartialEq, Eq)]
+struct Polled {
+    /// Submits that the device refused.
+    refused: usize,
+    /// The fill runs that the device accepted, by the place of each among the volume's two, in the order of the submits.
+    fills: Vec<usize>,
+    /// Unit reads submitted.
+    unit_reads: u64,
+}
+
+/// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, with two fill runs
+/// open and one unit read staged, while the device answers its next `refusals` submits with `QueueFull`: the
+/// driver's word for a fill that the shares hold back and for a command that finds the queue full. Returns what
+/// each poll did, and whether each run's unit holds its own bytes once every command has ended.
+fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
+    use super::super::device::DeviceAcceptance;
+    use super::super::device::identify_fixture::HDD_8061;
+    use super::super::volume_fixture::{device_byte, facts_modelled, settle};
+    use super::volume_tests::{
+        CAPACITY, attach_over, device_reporting, queue_full, storage_changed,
+    };
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    use crate::bind::DeviceKind;
+    let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
+    let arena = arena_with(2, 9);
+    let facts = facts_modelled(HDD_8061.model, CAPACITY, BUFFER);
+    let (address, model) = (String::new(), String::new());
+    let (mut facts, _) = DeviceAcceptance::form_over(
+        DeviceKind::Hdd,
+        address,
+        model,
+        (0x1d0f, 0x8061),
+        facts,
+        true,
+    );
+    (facts.identify).share(crate::storage::AttachShape::shares(DeviceKind::Hdd, 48));
+    assert!(
+        facts.identify.shares().is_some(),
+        "premise: a queue of 48 commands is short for the kind, so the attach facts hold shares"
+    );
+    let layout = default_prefix_layout();
+    let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
+    let device = device_reporting(7, facts);
+    let (mut volume, control) = attach_over(&storage, &arena, TICK, authority, device);
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        layout,
+        None,
+    );
+    assert!(
+        volume.stage_unit_read(&possible, (0, 0)).is_ok(),
+        "premise: a unit read stages"
+    );
+    let sets = adjacent(&storage, &mut volume, &[1, 1, 1]);
+    let runs = [0, 2];
+    for index in runs {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(volume.waiting_runs(), 2, "premise: two runs wait");
+    let start = |index: usize| device_byte(&storage, sets[index].0.locator());
+    for _ in 0..refusals {
+        control.refuse_next(queue_full());
+    }
+    let mut out = Vec::with_capacity(16);
+    let polls = [(); 2].map(|()| {
+        let refused = super::volume_tests::refused(&control);
+        let writes = accepted_writes(&control).len();
+        let unit_reads = volume.report().metadata_submitted;
+        let _ = volume.poll_storage(0, &mut out);
+        let fills = accepted_writes(&control)[writes..]
+            .iter()
+            .map(|&(at, _)| {
+                (runs.iter().position(|&index| start(index) as u64 == at))
+                    .expect("each write the device accepted is one of the two runs")
+            })
+            .collect();
+        Polled {
+            refused: super::volume_tests::refused(&control) - refused,
+            fills,
+            unit_reads: volume.report().metadata_submitted - unit_reads,
+        }
+    });
+    settle(&mut volume, &control);
+    let whole = runs.iter().all(|&index| {
+        let unit = control.device(start(index), IO_UNIT);
+        unit.iter().all(|&byte| byte == paint(index))
+            && (volume.write_progress(sets[index].1)).is_some_and(|progress| progress.is_ready())
+    });
+    drop(out);
+    drop(volume);
+    drop(sets);
+    (polls, whole)
+}
+
+/// A fill that the shares of a short queue hold back leaves the tick's other commands their places. The driver
+/// refuses such a fill with `QueueFull` while it keeps commands free for the journal and a checkpoint pass, so the
+/// poll that meets one refusal at its first run still submits the staged unit read, which leaves by the metadata
+/// step as a journal write and a pass's command do. The refused run stands first again with its bytes: the next
+/// poll submits it ahead of the run behind it. With no refusal, the control, one poll submits both runs and the
+/// unit read. Where the queue is full, the unit read's own submit is refused next and the poll submits nothing.
+#[test]
+fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_command_its_place() {
+    let sent = |refused, fills: &[usize], unit_reads| Polled {
+        refused,
+        fills: fills.to_vec(),
+        unit_reads,
+    };
+    // The refusals the device holds, and what the first and the second poll do.
+    let rows = [
+        (0, [sent(0, &[0, 1], 1), sent(0, &[], 0)]),
+        (1, [sent(1, &[], 1), sent(0, &[0, 1], 0)]),
+        (2, [sent(2, &[], 0), sent(0, &[0, 1], 1)]),
+    ];
+    for (refusals, polls) in rows {
+        assert_eq!(
+            held_back_polls(refusals),
+            (polls, true),
+            "{refusals} refusals: the polls, and each run's unit whole at the end"
+        );
+    }
 }

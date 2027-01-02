@@ -40,7 +40,7 @@ fn full_joined_storage(join: u32) -> Storage<TestPlatform> {
     .expect("valid")
 }
 
-fn adjacent<'s, D: Disk>(
+pub(super) fn adjacent<'s, D: Disk>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut Volume<'s, '_, TestPlatform, D>,
     units: &[u32],
@@ -59,11 +59,11 @@ fn adjacent<'s, D: Disk>(
     sets
 }
 
-fn paint(index: usize) -> u8 {
+pub(super) fn paint(index: usize) -> u8 {
     0x11 * (index as u8 + 1)
 }
 
-fn segment<'a, D: Disk>(
+pub(super) fn segment<'a, D: Disk>(
     volume: &mut Volume<'_, 'a, TestPlatform, D>,
     arena: &'a crate::storage::BufferArena<TestPlatform>,
     set: WriteSet,
@@ -95,7 +95,7 @@ fn last_unit<'a>(
         .map_err(|(_, refusal)| refusal)
 }
 
-fn accepted_writes(control: &SimControl) -> Vec<(u64, u32)> {
+pub(super) fn accepted_writes(control: &SimControl) -> Vec<(u64, u32)> {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
     (capture.events.iter())
