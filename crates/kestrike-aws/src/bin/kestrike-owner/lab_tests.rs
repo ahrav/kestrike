@@ -9,8 +9,8 @@
 //! cases of `init` and `reset` drive the lab module's two subcommands over a temporary host: a directory with a
 //! configuration, and a state directory with mappings. The two cases behind them hold the pair that ends the
 //! lab line to its form and to the two digests the kernel crate's `native` module states, and the last case
-//! holds the word `format-set` to its dispatch and to the text the kernel crate writes for a digest; it reads
-//! no digest through the word and starts no lab binary.
+//! holds the word `format-set` through the binary's entry, in a child of the test executable, to its status,
+//! the lab line and the set under the digest of that executable's file; it starts no lab binary.
 
 use std::ffi::OsString;
 use std::fs::{DirBuilder, File};
@@ -2239,45 +2239,76 @@ fn the_pair_reads_null_for_an_install_that_gave_no_digest_beside_the_commit_s_di
     );
 }
 
-/// The word `format-set` answers with what its word returns, called once: [`DONE`] for a word that printed
-/// its set and [`REFUSED`] for one that printed none. The text the kernel crate writes for the SHA-256 of
-/// this process's executable, computed here from the bytes of the file the kernel names, opens with the form
-/// line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one set,
-/// as that digest and the set the build declares. With a word behind `format-set` the word answers nothing
-/// and prints nothing, so the binary refuses that invocation as it refuses every other.
+/// The case whose child calls the binary's entry with the one word `format-set`, a pipe of its own in the
+/// place of each of the two output streams.
+const FORMAT_SET_CASE: &str = "lab_tests::format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it";
+
+/// The binary's entry answers the one word `format-set` with status 0: it writes the lab line, and no other
+/// line, to standard error, and to standard output the set of this build under the SHA-256 of this process's
+/// executable, which the case computes from the bytes of the file the kernel names. The set opens with the
+/// form line and that digest's line ahead of 26 rows and reads back, through the kernel crate's reader of one
+/// set, as that digest and the set the build declares. The entry runs in a child of the test executable,
+/// whose two output streams the child replaces by pipes of its own for the call, so the word's own read of
+/// the executable and its own write run here, and no lab binary is started. An entry that handed the word to
+/// no module, answered another status, wrote a second line or printed a set under another digest fails the
+/// case.
 ///
-/// The case checks the dispatch and the serialization: the word it hands over is a callback of its own, which
-/// writes the text for a digest the case computed, so no production read of the executable's digest runs
-/// here and no lab binary is started. The cases of the four programs that print through the kernel crate's
-/// word hold that read, each over its built program.
+/// The lab module's dispatch answers with what its word returns, called once: [`DONE`] for a word that
+/// printed its set and [`REFUSED`] for one that printed none. With a word behind `format-set` it answers
+/// nothing and calls no word, so the binary refuses that invocation as it refuses every other.
 #[test]
 fn format_set_prints_this_build_s_digest_and_declared_set_and_answers_no_word_behind_it() {
+    let deadline = Duration::from_secs(60);
+    child::run_through(
+        crate::run::tests::alone,
+        FORMAT_SET_CASE,
+        deadline,
+        format_set_through_the_entry,
+    );
+}
+
+/// The child of [`FORMAT_SET_CASE`]: the entry's answer to `format-set` over two pipes, and the lab module's
+/// dispatch of the word.
+fn format_set_through_the_entry() {
     use kestrike::failover::rollout::FormatSet;
-    use kestrike::version::{Declared, set_text};
+    use kestrike::version::Declared;
     use sha2::{Digest, Sha256};
+    use std::os::fd::AsFd;
+
+    use crate::run::tests::{heard, swapped, words};
 
     let executable = std::fs::read("/proc/self/exe").expect("this process's executable");
     let digest: [u8; 32] = Sha256::digest(&executable).into();
-    let mut printed = Vec::new();
+    let (printed, printing) = io::pipe().expect("a pipe");
+    let (said, saying) = io::pipe().expect("a pipe");
+    let answer = {
+        let _printed = swapped(printing.as_fd(), io::stdout().as_fd());
+        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+        crate::answered(&words(&["format-set"]))
+    };
+    drop((printing, saying));
+    let (set, lines) = (heard(printed), heard(said));
+    assert_eq!(answer, Some(DONE), "the entry's answer to the word");
+    let lab_line = format!("{}{}\n", crate::LAB, pair(kestrike::native::PATCHES));
+    assert_eq!(lines, lab_line, "standard error holds the lab line alone");
+    let hexadecimal: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut rows = set.lines();
+    assert_eq!(rows.next(), Some("format-set=1"));
+    assert_eq!(
+        rows.next(),
+        Some(format!("executable-sha256={hexadecimal}").as_str())
+    );
+    assert_eq!(rows.count(), 26);
+    let read = Declared::read(&set).map(|declared| (declared.digest, declared.set));
+    assert_eq!(read, Ok((digest, FormatSet::current())));
+    let mut calls = 0;
     let word = || {
-        printed.push(set_text(&digest));
+        calls += 1;
         DONE
     };
     assert_eq!(format_set(std::iter::empty(), word), Some(DONE));
+    assert_eq!(calls, 1, "the word is called once");
     assert_eq!(format_set(std::iter::empty(), || REFUSED), Some(REFUSED));
-    let [set] = printed.as_slice() else {
-        panic!("the word is called once: {printed:?}");
-    };
-    let hexadecimal: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    let mut lines = set.lines();
-    assert_eq!(lines.next(), Some("format-set=1"));
-    assert_eq!(
-        lines.next(),
-        Some(format!("executable-sha256={hexadecimal}").as_str())
-    );
-    assert_eq!(lines.count(), 26);
-    let set = Declared::read(set).map(|declared| (declared.digest, declared.set));
-    assert_eq!(set, Ok((digest, FormatSet::current())));
     let behind = [OsString::from("--config")].into_iter();
     let unanswered = format_set(behind, || panic!("a word behind format-set prints nothing"));
     assert_eq!(unanswered, None);
