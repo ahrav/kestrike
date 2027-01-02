@@ -1335,6 +1335,43 @@ fn a_standby_s_takeover_through_the_driver_waits_out_its_window_and_writes_its_l
     }
 }
 
+/// WINDOW-WAIT: the host reads the serving clock behind the `Ok` of a sequence's preempt and never ahead of it.
+/// The clock here reads 1 once the owner's registration has left the reservation table and 0 before, so a reading
+/// taken at the takeover's write, or anywhere ahead of the preempt, reads 0. A takeover that stops ahead of its
+/// preempt leaves no reading, and the attach gate then counts from its own.
+#[test]
+fn the_host_reads_the_serving_clock_behind_the_ok_of_a_displacing_preempt() {
+    use crate::failover::takeover::tests::{
+        Card, a_holds_c_registered, c_host, c_pair, fence_owner, stored_c, takeover_of, with_c,
+    };
+    let shard = crate::failover::takeover::tests::shard_record();
+    for stops in [false, true] {
+        let records = store(shard, with_c());
+        fence_owner(&records);
+        let reservation = a_holds_c_registered();
+        let read = || {
+            let held = reservation.borrow();
+            let displaced = !held.entries.iter().any(|entry| entry.pair == own());
+            Some(u64::from(displaced))
+        };
+        let mut card = Card::new(c_pair(), &reservation);
+        card.stop_at = stops.then_some(3);
+        let mut timed = crate::host::recover::Timed::over(&mut card, &read);
+        let mut client = crate::storage::store_tests::client(&records);
+        let taken = takeover_of(&records, c_host()).run(&mut client, &stored_c(), &mut timed);
+        match stops {
+            false => {
+                assert!(taken.expect("the takeover").displaced());
+                assert_eq!(timed.since, Some(Some(1)), "read behind the preempt");
+            }
+            true => {
+                assert!(taken.is_err(), "the takeover stopped ahead of its preempt");
+                assert_eq!(timed.since, None, "no preempt returned `Ok`");
+            }
+        }
+    }
+}
+
 const LEAKED: [u8; KEY_LEN] = [0x51; KEY_LEN];
 const ISSUED: [u8; KEY_LEN] = [0x52; KEY_LEN];
 
