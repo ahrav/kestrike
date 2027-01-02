@@ -463,10 +463,13 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         arenas,
         holder: 1,
         heap,
+        list: 1,
         free,
     } = refused(&locks, &four)
     else {
-        panic!("the arenas' pages alone leave none for the native environment's heap");
+        panic!(
+            "the arenas' pages alone leave none for the native environment's heap and the start's list"
+        );
     };
     assert_eq!((arenas, free), (pages, Some(pages + 1)));
     assert_eq!(
@@ -474,7 +477,8 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Vec::<String>::new(),
         "no refusal wrote an entry"
     );
-    let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
+    // The fixture's host runs VFIO in its no-IOMMU mode, so the start's list takes one page beside the heap's.
+    let locks = stated(host, memory, pages + 2 + heap.div_ceil(HUGEPAGE));
     let older = crate::native::unkept(false, spdk_sys::ENA_START_MARK).map_or(Ok(()), Err);
     let lacking = match two.admitted(host, &locks, &four, older, UNCONTAINED) {
         Err(unfit @ Unfit::Rings(_)) => unfit.to_string(),
@@ -505,7 +509,7 @@ fn a_process_that_the_host_s_memory_processors_or_hugepages_do_not_hold_is_refus
         Vec::<String>::new(),
         "the refusal wrote no entry"
     );
-    let locks = stated(host, memory, pages + 1 + heap.div_ceil(HUGEPAGE));
+    let locks = stated(host, memory, pages + 2 + heap.div_ceil(HUGEPAGE));
     let admitted = two.admitted(host, &locks, &four, Ok(()), UNCONTAINED).ok();
     assert_eq!(admitted.map(|admitted| admitted.cost()), Some(cost));
     assert_eq!(

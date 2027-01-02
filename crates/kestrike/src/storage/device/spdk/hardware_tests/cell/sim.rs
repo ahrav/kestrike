@@ -1,4 +1,9 @@
 //! Every driver from [`Sim`] attaches to the same medium.
+//!
+//! A driver of the rig states no reservation limits, where each driver of the cell's rig states those of `limits` in
+//! `device.rs`. That hides what a command table meets under them: the table's checks of its depth, of the
+//! reservation pool and of the Report's length, and the pool's buffers that the table keeps while it stands. So a
+//! table that the cell's rig refuses can stand here. A case that is to meet the limits sets [`Sim::limits`].
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -17,8 +22,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{TICK, config_for, facts_for};
 use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
 use crate::storage::{
-    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ServingAuthority, Storage, TickConfig,
-    Volume,
+    BufferArena, EngineBudget, IO_UNIT, PoolKind, ReadEvent, ReservationLimits, ServingAuthority,
+    Storage, TickConfig, Volume,
 };
 
 pub(crate) const SERIAL: &str = "vol0simulated";
@@ -55,6 +60,13 @@ pub(crate) struct Sim<'a> {
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
+    /// The reservation limits that each driver of [`CellRig::driver`] states, for a command table's account alone:
+    /// such a driver takes no reservation call ([`Capped::stated`]). A driver of an attach states none.
+    pub(crate) limits: Option<ReservationLimits>,
+    /// The fewest free buffers of the arena's reservation pool at a [`CellRig::service`] behind the last `None` that
+    /// a case set: a command table over a driver that states limits keeps one buffer of that pool for each command
+    /// of the limits while it stands.
+    pub(crate) reserve_low: Option<u32>,
     pub(crate) facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>,
     pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
@@ -135,6 +147,8 @@ impl<'a> Sim<'a> {
             quiesce: None,
             contained: 0,
             driver_refused: None,
+            limits: None,
+            reserve_low: None,
             facts: None,
             fault: None,
             budget: ENGINE_BUDGET,
@@ -363,10 +377,14 @@ impl<'a> CellRig<'a> for Sim<'a> {
         if let Some(refused) = self.driver_refused.clone() {
             return Err(refused);
         }
-        self.device()
+        let mut disk = self.device()?;
+        disk.stated = self.limits;
+        Ok(disk)
     }
 
     fn service(&mut self) {
+        let free = self.arena.report(PoolKind::Reservation).free;
+        self.reserve_low = Some(self.reserve_low.map_or(free, |low| low.min(free)));
         if let Some(control) = &self.control {
             if let Some(fault) = self.fault {
                 let stage = crate::storage::device::sim::Stage::Execute;

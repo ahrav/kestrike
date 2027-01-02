@@ -192,8 +192,14 @@ file as it finds it: the unit would read active, the record would stand and ever
 `Missing`. A daemon that ended between its write of the header and its write of the body leaves a header
 that the next daemon refuses. A whole file is kept, with its inode. Last, it asks chronyd for its own
 reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line
-that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
-second, no record stands and a reader trusts nothing. Its runtime directory `/run/kestrike-clock` has the mode
+that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line. Where that check
+fails, its sentence stands in the unit's journal, the unit fails and tries again each
+second, no record stands and a reader trusts nothing. Not kept today: on AArch64 a reader can go on with a trusted
+snapshot for less than 100 ms, with its checks. `chronyd -p` prints what chronyd's default files say, so the
+check does not see a chronyd that was started with `-f` and another file, with `-x` or with directives on its command
+line. Do not start chronyd so beside this daemon; step 5 below reads that command line.
+
+The unit's runtime directory `/run/kestrike-clock` has the mode
 0750 and the group `kestrike`, and is kept across restarts. Set `Group=` to the group that holds the users
 of the owners' processes and nobody else: `flock` needs no right to write, so a directory that everyone may
 enter would let any user hold the lock while the daemon is down and keep the daemon from starting.
@@ -207,6 +213,39 @@ file's last change. At 50 ppm half of a contract of 10 ms is filled in less than
 chronyd polls more seldom reads trusted and too wide for a part of each interval: its fills store no
 deadline, and a start waits. Each source that chronyd can select therefore has `maxpoll` 6 or less; the
 network's own source at 169.254.169.123 polls at 4.
+
+No line here limits how fast chronyd corrects the clock (`maxslewrate`). An owner counts an object's life on the
+host's steady clock, `CLOCK_MONOTONIC`. It relies on a bound that the clock contract states: that clock runs at most
+200 ppm too slow or too fast, with every correction by the time service included (`rate_error_ppb` of `CLOCK` in
+`crates/kestrike/src/host/plan.rs`). chronyd mostly corrects a wrong clock by letting it run slower or faster until
+it is right, and the steady clock goes with it. chronyd's default limit for that is one twelfth, about 83,333 ppm.
+Not kept today: an object that lives while chronyd corrects a clock that ran ahead is served past its end, by up to
+the amount that was corrected. With no such correction an object can still be served past its end. An
+owner that serves counts the end on the steady clock, rounds it down to a whole second and takes nothing off for that
+clock's error; it takes the contract's bound off only in the deadline that it stores for a later start. Inside the
+contract's bound `r`, an object with a life of `T` ends late by at most `T * r / (1 - r)`: about 17.3 s for a life of
+a day, from the clock's rate alone.
+
+Set no lower limit. At 100 ppm, half of the contract's bound, an error of 1 ms takes at least 10 s to correct and an
+error of 1 s at least 10,000 s, close to three hours, and a host's clock is commonly some tenths of a second off when
+the host boots. The bound that the daemon publishes holds what is still
+to be corrected. While that is more than 5 ms, a reading is wider than the 10 ms that the contract takes, so
+fills store no deadline, and a start waits; where entries of its volume may carry a deadline, it is then held and is
+started again until the error is small enough. So each boot would keep healthy volumes shut for most of an hour or
+longer.
+
+chronyd can also jump to the right time, at its first updates behind each start of its own (`makestep`). A jump
+moves the system clock and leaves `CLOCK_MONOTONIC` alone, so no object that an owner is serving lives longer for it.
+The `makestep` line of the distribution stands. Amazon Linux 2023 states `makestep 1.0 3` in `/etc/chrony.conf`:
+chronyd jumps where one of its first three updates finds an error above 1 s. It corrects a smaller error, and every
+error that it finds later, at its limit: a tenth of a second in about 1.2 s. A jump back can lengthen the life of an entry whose
+deadline is stored already, since an owner's next start counts the rest of it from the clock as it then reads.
+
+The line `maxclockerror 50` is a request to chronyd, and three things stay outside it. Root, or a second time service, can
+turn the clock by hand. No code of the owner measures the rate of its clock. And chronyd's own estimate of that
+rate can be wrong: while chronyd has no good one, as in the first updates of a chronyd with no drift file, the
+steady clock can run further off than the contract allows, with the line in place. The unit checks settings and no
+estimate; the reads of steps 5 and 10 below are an operator's.
 
 This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
 card as free of error, and the daemon adds that clock's own error only where it is started with
@@ -264,20 +303,31 @@ nothing to stop.
 5. Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run
    `systemctl restart chronyd`, ahead of the unit's first start: a running chronyd keeps the value it
    started with. The value equals the unit's `--max-drift-rate`. The directory `/etc/chrony.d` counts only
-   where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its last
-   `maxclockerror` line reads `maxclockerror 50`.
+   where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, and its
+   last `maxclockerror` line reads `maxclockerror 50`.
    The unit makes that read at its own start alone, and a daemon that runs stays up behind a chronyd that
    starts again with another configuration. So each later change of chronyd's configuration on a host whose
    daemon runs takes the read by hand, behind the change and ahead of chronyd's restart: the last
    `maxclockerror` line that `chronyd -p` prints reads `maxclockerror 50`, and it prints no line that opens
-   with `refclock PHC`. Where it prints otherwise, correct the configuration ahead of the restart, or stop
+   with `refclock PHC`. Where it prints otherwise, correct
+   the configuration ahead of the restart, or stop
    `kestrike-clock.service` ahead of it and start the unit behind a configuration that passes: a daemon left
    running beside such a chronyd publishes a bound that is too narrow, and a stopped one leaves each reader
-   trusting nothing. The unit is bound to no stop and no restart of chronyd (`PartOf=`). Each start of the
+   trusting nothing.
+   The unit is bound to no stop and no restart of chronyd (`PartOf=`). Each start of the
    daemon withdraws the writer's record and resets chronyd's sources, so behind every restart of chronyd each
    owner of the host would read untrusted until the record stands again, its publications of that time would
    carry no expiry pair, and a start of a volume in that time is held; and a stop of chronyd would stop the
-   daemon, which no start of chronyd brings back.
+   daemon, which no start of chronyd brings back. Not kept today for the start of a volume: it is held for the clock
+   only where entries of the volume may carry a deadline.
+   Behind the restart, and behind each one that follows a change of chronyd's unit or of its options, read as root
+   what chronyd was started with: first its process id, `systemctl show -p MainPID --value chronyd.service`, then
+   `ps -ww -o args= -p <id>`. A `0`, an empty line or an error stops this step. The read passes only where the line is,
+   whole and with nothing behind it, the one that the site expects: `/usr/sbin/chronyd -F 2` with the options that
+   Amazon Linux 2023 sets. The expected line holds no `-f`, no directive and no `-x`, which leaves the clock
+   uncorrected. On another line correct the unit or its options, run `systemctl daemon-reload` behind an edit of the
+   unit's file, restart chronyd and read again. `systemctl show -p ExecStart chronyd.service` prints the word
+   `$OPTIONS` and not its value.
 6. Lay `kestrike-clock.service` and `kestrike-clock-record.service` in `/etc/systemd/system`, run
    `systemctl daemon-reload` and `systemctl enable --now kestrike-clock.service`. The daemon's unit pulls
    the record's unit in.
@@ -304,6 +354,43 @@ nothing to stop.
    files of every service of the host, so it is not mounted for the record.
 9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.
+
+10. Ahead of the first start of an owner on this host, read `chronyc -n tracking` and `chronyc -n sources` twice, and
+    see an update of chronyd come between the two reads. Make the first read behind the last of these events: a start
+    of the daemon, which resets chronyd's sources, a restart of chronyd, a loss or change of the source, a loss of
+    chronyd's drift file and a step of the clock. Ahead of the first read take the daemon's run by two commands:
+    `systemctl show -p InvocationID --value kestrike-clock.service` has to print a word and no empty line, and
+    `systemctl is-active kestrike-clock.service` has to print `active`. Write the word down, and beside it the start's
+    time, which `systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service` prints. The word is
+    the sign and the time is not: each start of the daemon has a word of its own, and behind a clock that was turned
+    back a later start can print the same second. The first read need not pass; write down its `Ref time (UTC)`. Then
+    repeat both `chronyc` commands every few seconds until they show an update that came behind the first read:
+    `Ref time (UTC)` is another one than in the first read, and `LastRx` of the source that `chronyc -n sources` marks
+    with `*`, the time since that source's last good sample, has begun again and reads lower than at the reading
+    before. This is the second read. It passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`,
+    its `Reference ID` and the `*` of `chronyc -n sources` name one and the same source, that source is an approved
+    source of the network, one that the site's policy on leap seconds allows (`RB-activation` check 12.6), and behind
+    it the two commands of the daemon's run print `active` and the same word as ahead of the first read. A local
+    reference clock, which `chronyc -n sources` shows with `#`, can carry the `*` too and does not pass. Where the read
+    does not pass, wait for the next update in the same way.
+    Begin again with the first read behind each new one of these events, also where it comes between the two reads or
+    between the second read and the start of the owner. Directly ahead of the owner's start run the two commands of the
+    daemon's run once more: another word, an empty line or a unit that is not `active` begins the reads again, here and
+    behind the second read. Where you cannot show that order, keep the owner's starts off.
+    What counts is the order of your own acts. Compare no `Ref time (UTC)` with the time of an event: the host's clock
+    can be wrong and can be stepped, so the later of two times does not show the later update. Behind a loss of the
+    source chronyd goes on with its last update, and its fields can still read well.
+    A later start waits for none of these reads: a supervisor starts an owner by itself at the host's boot, behind an
+    end of the owner's process and, for a container, behind each start of the daemon (step 8).
+    `Skew` is chronyd's own estimate of its error in the clock's rate and no bound against true time; a chronyd that is
+    not synchronised can print it as 0. A source that smears a leap second does not announce it as `Insert second` or
+    `Delete second`. The `Reference ID` `7F7F0101` with no name is the host's own clock.
+    Against the contract's 200 ppm stand three parts, by chronyd's own estimate: less than 30 for `Skew`, 50 for the
+    clock's own drift between two updates, which `maxclockerror` assumes and does not enforce, and about 12 for a leap
+    second smeared over 24 hours. They leave out the correction of an offset, up to about 83,333 ppm, and a source
+    whose own rate is wrong. The evidence of the rate for `RB-activation` check 12.7 stays owed
+    where neither it nor that check's alternative is there, the recorded decision to accept late service under a stated
+    clock-fault budget; these reads replace neither.
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
 that reads it. The inspector that writes the record and each reader that takes it run in the daemon's time

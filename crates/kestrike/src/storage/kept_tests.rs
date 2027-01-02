@@ -10,6 +10,7 @@ use super::hit_tests::{drain, last_read, published};
 use super::kept::{KeptBytes, KeptTail, kept_len};
 use super::lease::ExtentLease;
 use super::lookup_tests::lookup;
+use super::maintain_tests::{generous, watermarks};
 use super::owner::Storage;
 use super::placed_claim_hint_tests::logged;
 use super::prepare_tests::place_lines;
@@ -406,7 +407,19 @@ fn a_hit_whose_chunk_the_checking_thread_sums_answers_over_its_kept_bytes_and_re
 
 #[test]
 fn a_flipped_bit_in_memory_costs_one_more_read_and_keeps_the_object() {
-    let storage = storage_keeping(8);
+    hits_over_a_flipped_bit(false);
+}
+
+#[test]
+fn a_flipped_bit_in_memory_on_a_volume_with_maintenance_keeps_the_object_behind_it() {
+    hits_over_a_flipped_bit(true);
+}
+
+fn hits_over_a_flipped_bit(maintained: bool) {
+    let mut config = wide_config(8, 128);
+    config.volume.maintenance = maintained.then(|| watermarks(64, 1));
+    config.volume.kept_tails = 8;
+    let storage = wide_from(2, &config);
     let buffers = arena();
     let mut dev = Device::new(&storage, &buffers);
     let payload = bytes(4_096, 3);
@@ -448,6 +461,18 @@ fn a_flipped_bit_in_memory_costs_one_more_read_and_keeps_the_object() {
     let (third, lens) = hit(&mut dev, &lease);
     assert_eq!((third.bytes == payload, lens), (true, vec![UNIT + 512]));
     assert_eq!(dev.volume.report().kept_refused, 1);
+    if !maintained {
+        return;
+    }
+    drop(lease);
+    for _ in 0..8 {
+        assert!(storage.maintain(&mut generous()).is_ok());
+        settle(&mut dev.volume, &dev.control);
+    }
+    assert!(
+        lookup(&mut reader, &k, RETRIES).is_ok(),
+        "no maintenance behind the failed check takes the object out"
+    );
 }
 
 #[test]

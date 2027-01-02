@@ -271,6 +271,16 @@ unsafe fn submitted_payload(arena: &BufferArena<TestPlatform>, len: usize) -> Ve
 
 #[test]
 fn connect_options_replace_the_process_default_with_the_persisted_exhid() {
+    super::connect_tests::isolated(
+        "storage::device::spdk::reservation_tests::connect_options_replace_the_process_default_with_the_persisted_exhid",
+        replaced_connect_options,
+    );
+}
+
+/// The body of `connect_options_replace_the_process_default_with_the_persisted_exhid`, run in that case's own child
+/// process: [`Spdk::connect_options`] calls the real driver, whose native layers write log text to the standard
+/// error of the process that calls them, and the child's two streams are pipes that the case holds.
+fn replaced_connect_options() {
     let persisted = Exhid::new(*b"persisted-exhid!").unwrap();
     let mut opts = spdk_sys::spdk_nvme_ctrlr_opts::default();
     // SAFETY: the options structure is writable and the fixture represents a persisted identity.
@@ -2690,6 +2700,15 @@ fn reservation_memory_gate_refuses_before_enable_and_checks_exact_length_and_are
 
 #[test]
 fn durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands() {
+    super::connect_tests::isolated(
+        "storage::device::spdk::reservation_tests::durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands",
+        assigned_pair_reaches_register,
+    );
+}
+
+/// The body of `durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands`, run in that case's
+/// own child process for its one call of [`Spdk::connect_options`], as [`replaced_connect_options`] runs.
+fn assigned_pair_reaches_register() {
     use crate::native::{Environment, registration_tests};
     use crate::storage::Disk;
     use crate::storage::device::disk::{CommandToken, CompletionSink};

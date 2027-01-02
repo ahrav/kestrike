@@ -21,7 +21,7 @@ use crate::index::{BucketView, PAIRS, ShardIndex, is_occupied};
 /// A deadline 100 seconds into the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
 
-/// Positions of the `ready` index: `B + A` physical buckets of three pairs.
+/// Positions of the `ready` index: `B + A` physical buckets of `PAIRS` pairs.
 fn positions(storage: &Storage<TestPlatform>) -> usize {
     let shard = storage.index_geometry().unwrap().shards()[0];
     (shard.base + shard.overflow) * PAIRS
