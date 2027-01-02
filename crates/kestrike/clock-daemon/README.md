@@ -356,12 +356,15 @@ nothing to stop.
 9. Run `kestrike-inspect clock-probe` as the owner's user, as `RB-activation` step 12 states it. Read 3
    ends in `writer=admitted` behind a record that the reader took.
 
-10. Ahead of the first start of an owner on this host, read `chronyc tracking`. The read passes only where its `Skew`
-    is below 30 ppm, its `Leap status` is `Normal`, its `Ref time (UTC)` is later than the daemon's last start
-    (`systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`) and its `Reference ID` names a
-    source of the network that the site's policy on leap seconds allows (`RB-activation` check 12.6). Make it again
-    behind each start of the daemon, which resets chronyd's sources, each restart of chronyd, each loss or change of
-    the source and each loss of chronyd's drift file.
+10. Ahead of the first start of an owner on this host, read `chronyc -n tracking` and `chronyc -n sources`. The read
+    passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` names a source of
+    the network that the site's policy on leap seconds allows (`RB-activation` check 12.6), `chronyc -n sources` marks
+    that source with `*`, and its `Ref time (UTC)` is later than the last of these events: a start of the daemon, which
+    resets chronyd's sources (`systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`), a
+    restart of chronyd, a loss or change of the source and a loss of chronyd's drift file. Make it again behind each of
+    them: behind a loss of the source chronyd goes on with its last update, and the other fields can still read well.
+    Write down the time of each event in UTC. Where you do not know it, read twice: the second read alone can
+    pass, and only where its `Ref time (UTC)` is later than the first one's.
     Each start of an owner waits until the read has passed. A supervisor starts an owner by itself at the host's boot,
     behind an end of the owner's process and, for a container, behind each start of the daemon (step 8): keep it off
     until then.
@@ -371,8 +374,9 @@ nothing to stop.
     Against the contract's 200 ppm stands a budget of four parts, by chronyd's own estimate: at most 100 for the
     correction of an offset, less than 30 for `Skew`, 50 for the clock's own drift between two updates, which
     `maxclockerror` assumes and does not enforce, and about 12 for a leap second smeared over 24 hours. The budget
-    leaves out a source whose own rate is wrong. The evidence of the rate for `RB-activation` check 12.7 stays owed:
-    these reads do not replace it.
+    leaves out a source whose own rate is wrong. The evidence of the rate for `RB-activation` check 12.7 stays owed
+    where neither it nor that check's alternative is there, the recorded decision to accept late service under a stated
+    clock-fault budget; these reads replace neither.
 
 The record binds a process by its start time, which the kernel prints in the time namespace of the process
 that reads it. The inspector that writes the record and each reader that takes it run in the daemon's time

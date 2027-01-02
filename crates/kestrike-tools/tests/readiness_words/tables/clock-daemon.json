@@ -122,12 +122,12 @@
     "The read passes only where the line is, whole and with nothing behind it, the one that the site expects",
     "The expected line holds no `-f`, no directive and no `-x`",
     "run `systemctl daemon-reload` behind an edit of the unit's file, restart chronyd and read again",
-    "The read passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Ref time (UTC)` is later than the daemon's last start (`systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`) and its `Reference ID` names a source of the network that the site's policy on leap seconds allows (`RB-activation` check 12.6)",
-    "Make it again behind each start of the daemon, which resets chronyd's sources, each restart of chronyd, each loss or change of the source and each loss of chronyd's drift file",
+    "The read passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` names a source of the network that the site's policy on leap seconds allows (`RB-activation` check 12.6), `chronyc -n sources` marks that source with `*`, and its `Ref time (UTC)` is later than the last of these events: a start of the daemon, which resets chronyd's sources (`systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`), a restart of chronyd, a loss or change of the source and a loss of chronyd's drift file. Make it again behind each of them",
+    "Write down the time of each event in UTC. Where you do not know it, read twice: the second read alone can pass, and only where its `Ref time (UTC)` is later than the first one's.",
     "Each start of an owner waits until the read has passed.",
     "keep it off until then",
     "The budget leaves out a source whose own rate is wrong.",
-    "The evidence of the rate for `RB-activation` check 12.7 stays owed: these reads do not replace it.",
+    "The evidence of the rate for `RB-activation` check 12.7 stays owed where neither it nor that check's alternative is there, the recorded decision to accept late service under a stated clock-fault budget; these reads replace neither.",
     "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
@@ -166,7 +166,7 @@
     "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
     "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
    ],
-   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`", "Read `/run/kestrike-clock-writer`", "read `chronyc tracking`"]
+   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`", "Read `/run/kestrike-clock-writer`", "read `chronyc -n tracking` and `chronyc -n sources`"]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
