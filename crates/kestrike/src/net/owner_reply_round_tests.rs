@@ -1216,7 +1216,7 @@ fn challenge_to(scene: &mut Scene<'_, '_>, peer: usize) -> (Kind, u64, u64) {
 }
 
 /// `calls_of_a_batch` runs one send batch at the scene's time and returns the transport's log of the batch's send calls.
-fn calls_of_a_batch(scene: &mut Scene<'_, '_>) -> Vec<Call> {
+pub(super) fn calls_of_a_batch(scene: &mut Scene<'_, '_>) -> Vec<Call> {
     scene.owner.transport.calls = Some(Vec::new());
     scene.owner.send_batch(scene.turn * 100);
     scene.owner.transport.calls.take().unwrap_or_default()
