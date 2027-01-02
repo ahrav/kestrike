@@ -453,7 +453,9 @@ pub fn matched(
 /// `(` and `)` behind it to nothing, unless the search inside the group ends there at a
 /// value that names the interpreter, a `=`, a literal for which `named` holds and a `;`:
 /// that reading stands, so that no constant passes which it refused, and the entry of
-/// that `;` is the end of the search behind the innermost such group, where a reader finds
+/// that `;` is the end of the search behind the innermost such group behind which that
+/// search ends at a `=`, and behind the outermost such group where it ends at a `=` behind
+/// none, where a reader finds
 /// the value that a compiler takes. The entry of that literal is the `(` of that group: a
 /// declaration whose name stands ahead of it holds the call in its type, and one behind it
 /// stands inside the call. Where no `)` closes
@@ -467,10 +469,13 @@ pub fn matched(
 /// the nearest such `)`, and the `(` of
 /// a call finds the end of the search inside its group among the `=` kept. So `named` is
 /// called once at the most for a piece, whatever groups stand around a value or between
-/// it and the `(` of a call, and `named` and `kind` are asked about no piece behind such a
-/// `)` or behind the last piece. `kind` is called once for each piece and, for a `{` and for
-/// a `(` that a `)` closes, for up to two pieces ahead of it as well, and for the second
-/// piece behind a `=` whose literal `named` holds for: three times the count of the
+/// it and the `(` of a call, `named` is asked about no piece behind such a `)`, and neither
+/// function about a piece behind the last. `kind` is called once for each piece and, for a
+/// `{` and for
+/// a `(` that a `)` closes, for up to two pieces ahead of it as well, for the second
+/// piece behind a `=` whose literal `named` holds for, and, for the `(` of a call around
+/// a group whose entries are set, for the piece at which the search that they name ends:
+/// four times the count of the
 /// pieces at the most.
 /// The list, the `=` kept
 /// and the `]`, `}` and `)` marks that wait for the piece that opens their group are
@@ -551,9 +556,13 @@ pub fn valued(
                         // For a reader that takes the value behind the group as well, the
                         // entry of that `;` is where the search behind the group ends, and
                         // the entry of the literal is the group's `(`. A group around this
-                        // one finds the entries set and leaves them.
+                        // one finds the entries set. It leaves them where the search they
+                        // name ends at a `=`, and takes them for its own where that search
+                        // ends at another piece or at none, inside this group among them:
+                        // the value that a compiler takes stands behind the outer call.
                         true => {
-                            if stops[next + 2] == next + 2 {
+                            let ended = stops[next + 2];
+                            if ended == next + 2 || !(ended < count && kind(ended) == b'=') {
                                 (stops[next + 1], stops[next + 2]) = (index, behind(&stops, close));
                             }
                             next
@@ -890,12 +899,16 @@ fn spells(held: &[u8]) -> (bool, bool) {
 /// readings end it at one `>` and it holds a `<` that the two close apart, the count alone
 /// reached that end by a miscount, and the call draws no line, as in
 /// `<fn() -> Command>::new::<{ 1 < 2 }, fn() -> u8>("python3")`, whose comparison the count
-/// alone closes at the arrow. A trait object is such a type also
+/// alone closes at the arrow. Inside the group of a macro's call, and inside a macro's own
+/// text, that call keeps its line: a macro that drops the `&` of
+/// `strip!(<&Command>::new::<{ 1 < 2 }, fn() -> u8>("python3"))` makes a start of pieces
+/// that the source spells in their order. A trait object is such a type also
 /// where its trait's path opens with `::`, as in `<dyn ::api::Command>`: the word `dyn` is
 /// read as the keyword it is from the 2018 edition on, so in a source of the 2015 edition,
 /// where a module may bear that name, a start behind `<dyn::api::Command>` passes where
 /// the `new` of a trait object does: ahead of a list that the two readings end apart, as
-/// one with an arrow, and ahead of one that the count alone ends by a miscount. An `exec`
+/// one with an arrow, and, outside a macro, ahead of one that the count alone ends by a
+/// miscount. An `exec`
 /// in a comment of a script's
 /// text is
 /// refused as one in its code is. A path
@@ -1210,8 +1223,13 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                             // A repetition that may stand more than once with no separator
                             // puts its first piece directly behind its last, so an `as`
                             // that opens it renames the words that its pieces leave here. A
-                            // char literal between the `)` and the mark is a separator.
-                            let joined = end == read + 1 && !mark(end, b'?') && !lettered(read);
+                            // char literal between the `)` and the mark is a separator, and
+                            // one directly ahead of the `)` is the repetition's last piece:
+                            // the `as` of the next turn casts it and renames nothing.
+                            let joined = end == read + 1
+                                && !mark(end, b'?')
+                                && !lettered(read)
+                                && !lettered(read - 1);
                             if let Some(to) = turn.filter(|_| joined) {
                                 for from in &ends[set..] {
                                     kept(&mut renamed, (*from, to), &mut room)?;
@@ -1344,7 +1362,10 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                 // value's `;` is where the search behind the group ends, and the reader
                 // reads the value there as well, where the call stands in the declaration's
                 // own type: the entry of the inner literal is the call's `(`, behind the
-                // name. A declaration inside the call's group takes no value behind the call.
+                // name. Where calls stand one inside another around the inner value, the
+                // two entries are those of the innermost behind which the search ends at a
+                // `=`, and of the outermost where it does so behind none. A declaration
+                // inside the call's group takes no value behind the call.
                 let crossed = python && (name + 1..value).contains(&ends[value]);
                 let outer = match crossed {
                     true => Some(ends[value + 1] + 1).filter(|outer| mark(outer - 1, b'=')),
@@ -1490,6 +1511,30 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
             part = ahead;
         }
     };
+    // Whether the bracket at `open` opens the group of a macro's call or of a macro's own
+    // text. The bracket of a call stands directly behind a `!` and a word that names the
+    // macro. A word of `OPERAND`, spelled plain, names none, and neither does a label: the
+    // `!` behind one negates the group. A macro's own text stands in the bracket behind
+    // `macro_rules!` and a name.
+    let expands = |open: usize| {
+        let word = |index: usize| matches!(at(index), Some(Piece::Word(_)));
+        if open < 2 || !matches!(at(open), Some(Piece::Mark(b'(' | b'[' | b'{'))) {
+            return false;
+        }
+        let operand = OPERAND.iter().any(|name| plainly(open - 2, name));
+        let label = open >= 3 && mark(open - 3, b'\'');
+        let called = mark(open - 1, b'!') && word(open - 2) && !operand && !label;
+        let ruled = open >= 3
+            && word(open - 1)
+            && mark(open - 2, b'!')
+            && at(open - 3) == Some(Piece::Word(b"macro_rules"));
+        called || ruled
+    };
+    // The index up to which the pieces were asked whether they open such a group, and the
+    // index behind the furthest such group among them: a start ahead of that index stands
+    // inside a macro's call or text. The starts are read in the source's order, so each
+    // piece is asked once and no list is held for it.
+    let (mut asked, mut inside) = (0_usize, 0_usize);
     for index in 0..pieces.len() {
         if at(index) != Some(Piece::Word(b"Command")) {
             continue;
@@ -1515,7 +1560,11 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
         // the comparison's `<` at the arrow's `>`. The call behind such a list draws no line
         // where the brackets open with `&`, with `*` and a plain `const` or `mut`, or with a
         // plain `dyn`, `impl` or `fn`: they hold a reference, a pointer, a trait object or a
-        // function pointer, whose `new` is another type's. Brackets in which the reader
+        // function pointer, whose `new` is another type's. That holds for the pieces that a
+        // compiler reads as they stand, and not inside the group of a macro's call or of a
+        // macro's own text: a macro that drops the `&` makes a start of the pieces that
+        // the source spells in their order, so the call keeps its line there. Brackets in
+        // which the reader
         // reads no path and no such opening keep the line: a macro's call can spell a path
         // in them, as in `<$d m::Command>`, where `$d` stands for the `$` of a macro that
         // the text defines, and as in `$($x)<* ::process::Command>`, where the `<`
@@ -1560,7 +1609,16 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
                     }
                     let counts = apart.as_deref().unwrap_or_default();
                     if counts[whole - 1] > counts[colons + 5] {
-                        continue;
+                        while asked < index {
+                            if expands(asked) {
+                                let behind = group(&mut groups, &mut room, asked, true)?;
+                                inside = inside.max(behind.unwrap_or(pieces.len()));
+                            }
+                            asked += 1;
+                        }
+                        if index >= inside {
+                            continue;
+                        }
                     }
                 }
                 whole = plain;
@@ -1624,6 +1682,14 @@ pub fn launches(held: &[u8], most: usize) -> Option<Vec<&[u8]>> {
     }
     Some(lines)
 }
+
+/// The keywords behind which an operand may stand, so that a `!` behind one of them negates
+/// what follows it: `if !(ready)` holds no call of a macro. Each is a keyword of every
+/// edition and so names no macro where a source spells it plain, which [`launches`] asks
+/// where it tells the group of a macro's call.
+const OPERAND: [&[u8]; 7] = [
+    b"break", b"if", b"in", b"match", b"mut", b"return", b"while",
+];
 
 /// The most bytes that the pieces of one Rust source and the lists read from them take
 /// together in each of its two readings, [`launches`] and [`invokes`], once the source is cut:

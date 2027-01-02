@@ -788,13 +788,17 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
 /// a reader that finds no value behind such a call passes it.
 ///
 /// Where the value inside the group names the interpreter, the value behind the group is
-/// read as well: a compiler takes that one. The constant of the next four sources holds
+/// read as well: a compiler takes that one. The constant of the next six sources holds
 /// the interpreter's absolute path behind a call whose group holds `python3`, `git`,
-/// `python3` with a word between its `;` and the group's `)`, and `python3` in a round
-/// group of its own ahead of `git`, and each draws the constant's
+/// `python3` with a word between its `;` and the group's `)`, `python3` in a round
+/// group of its own ahead of `git`, `python3` in a call of its own with a `;` and a word
+/// behind that call, and `python3` in a call inside such a call, and each draws the
+/// constant's
 /// own line. A reader that takes the value inside the group alone holds the bare name for
 /// the first constant and draws no line for it, and one that asks for the `)` directly
-/// behind that `;` draws none for the third. The source behind them holds the first declaration
+/// behind that `;` draws none for the third. A reader that ends its search for the outer
+/// value at the `;` behind the innermost call, inside the call around it, draws none for
+/// the last two. The source behind them holds the first declaration
 /// whole inside another call's round group, and draws the constant's line as well: a
 /// reader that takes the value behind the outer group for the constant's draws none.
 ///
@@ -802,7 +806,11 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_braces_spells
 /// in the next source the call spells the type of a `let`, and the constant inside it
 /// holds the bare name, so the path behind the group is the `let`'s and no line is drawn.
 /// A reader that gives the value behind a group to each constant whose value stands inside
-/// it draws the constant's line there. The last constant holds the path inside its call,
+/// it draws the constant's line there. In the source behind it the constant's type is a
+/// call of its own inside the `let`'s call, with a `;` behind it: the path behind the
+/// outer call is the `let`'s still, and a reader that gives the value behind the outermost
+/// call to each constant inside it draws the constant's line. The last constant holds the
+/// path inside its call,
 /// behind a round group of the call's own, and `git` behind the call: it draws no line.
 #[test]
 fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_square_brackets_spells()
@@ -839,17 +847,24 @@ fn a_constant_s_value_is_read_behind_a_type_that_a_macro_s_call_in_round_or_squa
         "ty!(= \"git\";)",
         "ty!(= \"python3\"; ignored)",
         "ty!((= \"python3\";) = \"git\";)",
+        "ty!(id!(= \"python3\";); ignored)",
+        "ty!(a!(b!(= \"python3\";); ignored); ignored)",
     ] {
         let held = format!("const P: {call} = \"/usr/bin/python3\";");
         assert_eq!(launched(&format!("{held}\n")), [held.as_str()], "{call}");
     }
     let held = "m!(const P: ty!(= \"python3\";) = \"/usr/bin/python3\";);";
     assert_eq!(launched(&format!("{held}\n")), [held]);
-    let inside = "let _: ty!(const P: &str = \"python3\";) = \"/usr/bin/python3\";";
-    assert_eq!(
-        launched(&format!("fn f() {{\n    {inside}\n}}\n")),
-        [] as [&str; 0]
-    );
+    for inside in [
+        "let _: ty!(const P: &str = \"python3\";) = \"/usr/bin/python3\";",
+        "let _: ty!(const P: id!(= \"python3\";); ignored) = \"/usr/bin/python3\";",
+    ] {
+        assert_eq!(
+            launched(&format!("fn f() {{\n    {inside}\n}}\n")),
+            [] as [&str; 0],
+            "{inside}"
+        );
+    }
     let behind = "const P: ty!((= \"python3\";) = \"/usr/bin/python3\";) = \"git\";\n";
     assert_eq!(launched(behind), [] as [&str; 0]);
 }
@@ -1930,11 +1945,20 @@ fn a_name_spelled_as_between_two_words_of_a_use_is_renamed_and_renames_nothing()
 /// quote behind ASCII white space alone misses it and refuses them. And the comment in the
 /// last import of the first list holds a quoted letter and no literal: the start draws its
 /// line, which a reader that takes a quote of a comment for a literal passes.
+///
+/// In the last three imports of the second list a char literal is the last piece of the
+/// repetition, directly ahead of its `)`, with the mark `+`, with `*`, and with a comment
+/// between the two: the `as` of the next turn stands behind the literal and casts it, so
+/// no turn brings `P` under the name, and no start draws a line. A reader that joins the
+/// turns on the word ahead of the literal takes `TOOL` for a name of `P` and refuses a
+/// source that starts nothing. The import beside them in the first list is the first of
+/// them without its literal, which keeps its line.
 #[test]
 fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
     for import in [
         "use crate::{G $($(as TOOL, $x)?, P)+};",
         "use crate::{G $(as TOOL, P)*};",
+        "use crate::{G $(as TOOL, P)+};",
         "use crate::{G $(as TOOL, P) /* 'a' */ *};",
     ] {
         let (source, start) = started("P", ["python3", "git"], import, "TOOL");
@@ -1953,6 +1977,9 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
         "use crate::{G $(as TOOL, $x, P) /* gap */ 'a'+};",
         "use crate::{G $(as TOOL, $x, P)\u{2028}'a'+};",
         "use crate::{G $(/* gap */ 'a' as TOOL, $x, P)+};",
+        "use crate::{G $(as TOOL, P 'a')+};",
+        "use crate::{G $(as TOOL, P 'a')*};",
+        "use crate::{G $(as TOOL, P /* gap */ 'a')+};",
     ] {
         let (source, _) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");
@@ -2450,11 +2477,27 @@ fn the_last_word_of_a_whole_qualified_path_names_the_constant() {
 /// that the count alone reads as the other reading does keeps its line behind the function
 /// pointer: a reader that draws no line behind any list of such a receiver passes it.
 ///
-/// The last row pins a limit and no goal. The reader reads a macro's call as the pieces
-/// the source holds, so the reference ahead of the miscounted list draws no line inside a
-/// call of `strip!` as outside one, though a macro of that name that drops the `&` makes a
-/// start of it. A reader that expands such a call draws that line, and the sentence that
-/// names the limit then goes with its row.
+/// The last eight rows stand inside a macro or beside one. A macro that drops the `&` makes
+/// a start of the reference ahead of the miscounted list, whose pieces the source spells in
+/// their order, so inside the group of a macro's call the call behind that list draws its
+/// line, as the count alone gives it: in a call's round group, in its square brackets, in
+/// a group of the call's own inside its braces, and behind a trait object in a call. A
+/// reader that draws no line behind such a receiver wherever it stands passes all four,
+/// and the reader expands no macro for them. The same call names `git` in the row behind
+/// them, a call of a macro whose text holds the same brackets and no start: it passes,
+/// where a reader that refuses each such list inside a call refuses it. The last three
+/// rows hold no call. A `!` behind the keyword `if` negates the group behind it, a `!`
+/// behind a label does so as well, and the start of the last row stands behind a call
+/// that closed: each stays undrawn, where a reader that takes each bracket behind a word
+/// and a `!` for a call's, or each piece behind a call's bracket for the call's, refuses
+/// a source that starts nothing.
+///
+/// A macro's own text is read as a call's group is: the text behind the rows holds the
+/// reference ahead of the miscounted list in the text of a `macro_rules!` and draws its
+/// line, written by hand, where a reader that reads a call's group alone passes it. The
+/// last source is a call whose bracket never closes,
+/// which holds every piece behind it: the start draws its line, where a reader that takes
+/// a group with no end for an empty one passes it.
 #[test]
 fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() {
     let compared = "::new::<{ 1 < 2 }, fn() -> u8>(\"python3\");";
@@ -2466,13 +2509,41 @@ fn a_list_ended_by_a_miscount_draws_no_line_behind_a_receiver_that_is_no_path() 
         ("$($x)<* ::process::Command>", compared, true),
         ("<fn() -> Command>", "::new::<u8>(\"python3\");", true),
         ("<fn() -> Command>", compared, false),
-        ("strip!(<&std::process::Command>", called, false),
+        ("strip!(<&std::process::Command>", called, true),
+        (
+            "strip![<&Command>",
+            "::new::<{ 1 < 2 }, fn() -> u8>(\"python3\")];",
+            true,
+        ),
+        (
+            "strip! { run(<*const Command>",
+            "::new::<{ 1 < 2 }, fn() -> u8>(\"python3\")) }",
+            true,
+        ),
+        ("strip!(<dyn Command>", called, true),
+        (
+            "strip!(<&std::process::Command>",
+            "::new::<{ 1 < 2 }, fn() -> u8>(\"git\"));",
+            false,
+        ),
+        (
+            "if !(<&Command>",
+            "::new::<{ 1 < 2 }, fn() -> u8>(\"python3\")) {}",
+            false,
+        ),
+        ("break 'run !(<&Command>", called, false),
+        ("strip!(<&Command>::new()); <&Command>", compared, false),
     ] {
         let start = format!("    {receiver}{list}");
         let expected: Vec<&str> = drawn.then_some(start.as_str()).into_iter().collect();
         let lines = launched(&format!("fn run() {{\n{start}\n}}\n"));
         assert_eq!(lines, expected, "{receiver}{list}");
     }
+    let start = format!("        <&Command>{compared}");
+    let text = format!("macro_rules! go {{\n    () => {{\n{start}\n    }};\n}}\n");
+    assert_eq!(launched(&text), [start.as_str()]);
+    let open = format!("strip!(<&Command>{compared}");
+    assert_eq!(launched(&format!("{open}\n")), [open.as_str()]);
 }
 
 /// The class passes five texts beside its forms, each written by hand. In the first two
@@ -2898,7 +2969,7 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 
 /// The search for a constant's value is recorded for every piece in one reading of the
 /// pieces: the index of the first `=`, `;` or `{` outside square brackets from there, and
-/// the count of the pieces where none follows. The eight lists are worked by hand. In the
+/// the count of the pieces where none follows. The nine lists are worked by hand. In the
 /// first a `;` inside square brackets ends the search from inside them and none from ahead
 /// of them, and a `]` that closes nothing is passed. In the second a `{` behind a word and a
 /// `!` is passed with its group, and a `{` behind a word alone ends the search. In the third
@@ -2909,25 +2980,36 @@ fn the_matching_of_brackets_asks_for_each_piece_a_bounded_number_of_times() {
 /// the group and the entry of the literal the group's `(`, also where a word stands between
 /// the `;` and the group's `)`, as the fifth
 /// list holds, and where another call's group stands around the declaration, as the sixth
-/// holds: the entries stay those of the inner group. In the seventh the `(` of a
+/// holds: the entries stay those of the inner group, behind which the search ends at a
+/// `=`. In the seventh the `(` of a
 /// macro's call never closes, since the inner `(` takes the one `)`, and the search reads on
 /// inside the call. In the eighth the outer `[` never closes, so the search from it and from
-/// ahead of it meets nothing.
+/// ahead of it meets nothing. In the ninth the call that holds the value stands inside
+/// another call, with a `;` and a word behind it: the search behind the inner group ends
+/// at that `;`, inside the outer group, so the entry of the value's `;` is the `=` behind
+/// the outer group and the entry of the literal the outer group's `(`. A reader that
+/// leaves the entries as the inner group set them gives the `;` inside the outer group
+/// and the inner `(`.
 ///
 /// The last list is 32 declarations whose square bracket never closes, each two words, a
 /// `:` and a `[`: 128 pieces and no end of a search. `valued` asks for a piece once, for up
-/// to two pieces ahead of a `{` and of a `(` that a `)` closes, and for the second piece
-/// behind a `=`: three times the pieces at the most, 384 calls here. A reader that
+/// to two pieces ahead of a `{` and of a `(` that a `)` closes, for the second piece
+/// behind a `=`, and once more at the `(` of a call around a group whose entries are set:
+/// four times the pieces at the most, and no more than 384 calls here, where no such call
+/// stands. A reader that
 /// walks the search anew from each piece asks for the 128 pieces behind
 /// the first, the 127 behind the second and so on, more than 8,000 calls.
 ///
 /// Whether a literal names the interpreter is asked once at the most for each piece, in
 /// every list. Three more lists are worked by hand for it. In the first 32 calls stand
 /// around one value, one inside the other: a reader that asks at the `(` of each call asks
-/// 32 times. In the second a call stands around the value twice, each with a group in
+/// 32 times. The search behind each of those calls meets nothing, so the entry of the
+/// literal is the `(` of the outermost. In the second a call stands around the value
+/// twice, each with a group in
 /// square brackets ahead that holds a call around a value of its own, so the search from
 /// each outer `(` ends at the inner value behind a question about another: a reader that
-/// remembers its last answer alone asks three times for the inner value. In the third the
+/// remembers its last answer alone asks three times for the inner value. The entry of
+/// the last literal is the `(` of the outermost call there as well. In the third the
 /// literal names no interpreter and two calls reach its `=`, the inner one over a `]` of
 /// the outer group. The `=` are kept in a list that the room pays for: a call around one
 /// value takes the room of three lists of 32 indexes and has no result with a byte less,
@@ -2975,19 +3057,22 @@ fn the_search_for_a_constant_s_value_asks_for_each_piece_a_bounded_number_of_tim
     assert_eq!(stops, [4, 4, 4, 4, 4, 6]);
     let (stops, ..) = valuing(b"[a[=]");
     assert_eq!(stops, [5, 5, 5, 3, 5]);
+    let (stops, ..) = valuing(b"a:a!(a!(=p;);a)=\0;");
+    let outer = [8, 8, 8, 8, 8, 8, 8, 8, 8, 4, 15, 12, 12, 15, 15, 15, 17, 17];
+    assert_eq!(stops, outer);
     let declared = b"aa:[".repeat(32);
     let (stops, calls, _) = valuing(&declared);
     assert_eq!(stops, [128; 128]);
     assert!(calls <= 3 * 128, "{calls} calls for 128 pieces");
     let around = [b"a!(".repeat(32), b"=p;".to_vec(), b")".repeat(32)].concat();
     let (stops, _, judged) = valuing(&around);
-    assert_eq!(stops, [vec![96; 97], vec![95, 131], vec![131; 32]].concat());
+    assert_eq!(stops, [vec![96; 97], vec![2, 131], vec![131; 32]].concat());
     assert_eq!(judged, 1);
     let (stops, _, judged) = valuing(b"a!([a!(=p;)]a!([a!(=p;)]a!(=p;)))");
     let turned = [
         [27, 27, 27, 27, 7, 7, 7, 7, 6, 27, 27, 27].as_slice(),
         &[27, 27, 27, 27, 19, 19, 19, 19, 18, 27, 27, 27],
-        &[27, 27, 27, 27, 26, 33, 33, 33, 33],
+        &[27, 27, 27, 27, 2, 33, 33, 33, 33],
     ];
     assert_eq!(stops, turned.concat());
     assert_eq!(judged, 3);
