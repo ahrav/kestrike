@@ -428,10 +428,7 @@
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}` where
   a branch made them, and,
-  where the unit runs, a tick's line for the store's failed reads or the record that none was found. A
-  `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...` line among the journal
-  lines that a stored reply of `systemctl status` prints goes into the record only as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry it.
+  where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
 
@@ -1107,7 +1104,7 @@ them.
 - **Evidence:** each unit's state before the stop, `systemctl status kestrike-reconciler`, the journal's last status line, the start time of each
   run the journal shows admitted on `{store_table}`, and the three fields with their read time. Take the
   status ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit. A
-  `configuration file: ...`, `configuration field ...` or `zone configuration refused: ...` line among the journal lines that the status prints goes into the record only
+  `configuration file: ...` line among the journal lines that the status prints goes into the record only
   as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry
   it. For every unit, the words of `is-enabled` and `is-active` and the rows of `list-jobs` read under the
   lock ahead of the run's `hold` line, with their read time, whether the rows showed a listed `start` or
