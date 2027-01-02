@@ -200,7 +200,7 @@ fn object(scene: &Scene<'_, '_>) -> Option<AllocationId> {
 /// the seat came free would answer it `Complete` with the replacement's bytes, and one that ended it with the
 /// status of a declined read would refuse a GET with status 7 under none of the line's counts.
 #[test]
-fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_missing_with_no_bytes_and_no_refusal_line()
+fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_request_pressure_with_no_bytes()
  {
     scene(&PRINCIPALS, |mut scene| {
         let waiting = waiting(&mut scene);
@@ -293,7 +293,7 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
 /// it. An owner that compared the waiting GET's identity by its slot alone would answer it `Complete` with the
 /// later object's bytes.
 #[test]
-fn a_joined_get_ends_missing_with_no_byte_of_a_later_object_in_the_slot_its_version_left() {
+fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
     scene(&PRINCIPALS, |mut scene| {
         let waiting = waiting(&mut scene);
         let joined = object(&scene).expect("premise: the joined version is the key's object");
