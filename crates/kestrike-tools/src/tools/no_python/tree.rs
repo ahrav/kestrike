@@ -159,9 +159,21 @@ fn sign<T>(taken: &Receiver<Sign<T>>, limit: Duration, name: &str) -> Result<Sig
     })
 }
 
+/// What [`stopped`] asks of a child that it stops, and the clock by which it waits for the
+/// child's exit behind its signal.
 trait Stoppable {
     fn status(&mut self) -> io::Result<Option<ExitStatus>>;
     fn signal(&mut self) -> io::Result<()>;
+
+    /// The reading of the clock.
+    fn now(&mut self) -> Instant {
+        Instant::now()
+    }
+
+    /// `pause` lets `span` pass on the clock.
+    fn pause(&mut self, span: Duration) {
+        thread::sleep(span);
+    }
 }
 
 impl Stoppable for Child {
@@ -175,8 +187,13 @@ impl Stoppable for Child {
 }
 
 /// `stopped` signals the child only when the initial status check returns `Ok(None)`: after
-/// a status error, the process ID may belong to another process. After signaling, `stopped`
-/// reports a timeout if a poll still finds the child running at or after `grace`.
+/// a status error, the process ID may belong to another process. Behind a signal that
+/// failed it asks for nothing more, no pause among it. Behind one that it sent it asks for
+/// the child's status and, while the child runs, pauses: 1 millisecond, then twice the
+/// pause before, 20 milliseconds at the most, and each pause cut to what the child's clock
+/// leaves of `grace` since the signal. It reports a timeout where a status finds the child
+/// running and the clock leaves nothing of `grace`, so the pauses it asks for are never
+/// longer than `grace` together.
 fn stopped(child: &mut impl Stoppable, grace: Duration) -> Option<String> {
     let unread =
         |error: io::Error| format!("Git's exit cannot be read, so it is not killed: {error}");
@@ -188,25 +205,26 @@ fn stopped(child: &mut impl Stoppable, grace: Duration) -> Option<String> {
     if let Err(error) = child.signal() {
         return Some(format!("Git cannot be killed: {error}"));
     }
-    let began = Instant::now();
+    let began = child.now();
     let mut pause = Duration::from_millis(1);
     loop {
         match child.status() {
             Ok(Some(_)) => return None,
-            Ok(None) if began.elapsed() < grace => {}
-            Ok(None) => {
-                return Some(format!(
-                    "Git did not exit within {} seconds of its kill",
-                    grace.as_secs_f64()
-                ));
-            }
+            Ok(None) => {}
             Err(error) => {
                 return Some(format!(
                     "Git was killed and its exit cannot be read: {error}"
                 ));
             }
         }
-        thread::sleep(pause);
+        let left = grace.saturating_sub(child.now().saturating_duration_since(began));
+        if left.is_zero() {
+            return Some(format!(
+                "Git did not exit within {} seconds of its kill",
+                grace.as_secs_f64()
+            ));
+        }
+        child.pause(pause.min(left));
         pause = (pause * 2).min(Duration::from_millis(20));
     }
 }
@@ -705,14 +723,19 @@ const FIRST: usize = 72;
 /// [`FIRST`] bytes and its line feed, the line `parent ` where a later line of the header
 /// opens with that word, and one line feed more where the empty line ends the header. A
 /// commit that ends ahead of that empty line is kept as its first line alone, with the line
-/// feed where it has one. `header` holds no more than those bytes, whatever the header's
-/// lines hold, a signature among them, and reads no byte behind the empty line.
+/// feed where it has one, and so is a commit whose first line is the empty one, which has
+/// no header. `header` holds no more than those bytes, whatever the header's
+/// lines hold, a signature among them, and reads no byte behind the empty line, which the
+/// first line can be as a later one.
 pub(super) fn header(stored: &mut impl BufRead) -> io::Result<Vec<u8>> {
     let mut kept = Vec::with_capacity(FIRST + 10);
     if !opened(stored, &mut kept, FIRST)? {
         return Ok(kept);
     }
     kept.push(b'\n');
+    if kept.len() == 1 {
+        return Ok(kept);
+    }
     let mut parent = false;
     loop {
         let mut word = Vec::with_capacity(7);
@@ -844,13 +867,17 @@ fn replied(
     Ok(held)
 }
 
-/// `last` holds the batch to its last reply: no byte follows it.
+/// `last` holds the batch to its last reply: no byte follows it. A read that a signal
+/// interrupts is made again, as every other read of the batch is.
 fn last(replies: &mut impl Read) -> Result<(), String> {
     let mut rest = [0];
-    match replies.read(&mut rest) {
-        Ok(0) => Ok(()),
-        Ok(_) => Err(format!("{BATCH}: bytes follow the last reply")),
-        Err(error) => Err(format!("{BATCH}: {error}")),
+    loop {
+        match replies.read(&mut rest) {
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(format!("{BATCH}: bytes follow the last reply")),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(format!("{BATCH}: {error}")),
+        }
     }
 }
 
@@ -1006,6 +1033,8 @@ pub fn entered_of(start: Start<'_>, tree: Tree<'_>, most: u64) -> Result<Vec<Ent
 /// - A file read whole, or a first line, exceeds [`WHOLE`] bytes, or its allocation fails.
 /// - The charges for the findings exceed [`FOUND`] bytes, or the allocator refuses the copy
 ///   of a line or the room for an entry's findings.
+/// - The pieces of a Rust source and the lists read from them exceed [`SCRATCH`] bytes, or
+///   the allocator refuses the memory for them.
 /// - The batch's reply for an id is not the line of that id, the type `blob` and a decimal
 ///   size, that many bytes and a line feed. The bytes are taken as Git gives them: no byte
 ///   of a blob is held to its id.
@@ -1303,23 +1332,31 @@ pub fn judged(start: Start<'_>, tree: Tree<'_>, room: &mut u64) -> Result<Vec<St
 
 #[cfg(test)]
 mod tests {
-    use std::io::{self, Cursor};
+    use std::io::{self, Cursor, Read};
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
-    use super::{Stoppable, Tree, entries, reply, stopped};
+    use super::{Stoppable, Tree, entries, headed, header, last, reply, stopped};
 
+    /// A child whose statuses and whose signal's result the case writes, with a clock of its
+    /// own: the clock reads `passed` behind `began`, each question about the status adds
+    /// `late` to it, and a pause is kept in `pauses` and added to it, with no sleep.
     struct Scripted {
         statuses: Vec<io::Result<Option<ExitStatus>>>,
         asked: usize,
         signal: Option<io::Error>,
         signals: usize,
+        began: Instant,
+        passed: Duration,
+        late: Duration,
+        pauses: Vec<Duration>,
     }
 
     impl Stoppable for Scripted {
         fn status(&mut self) -> io::Result<Option<ExitStatus>> {
             self.asked += 1;
+            self.passed += self.late;
             match self.statuses.len() {
                 0 => Ok(None),
                 _ => self.statuses.remove(0),
@@ -1330,6 +1367,15 @@ mod tests {
             self.signals += 1;
             self.signal.take().map_or(Ok(()), Err)
         }
+
+        fn now(&mut self) -> Instant {
+            self.began + self.passed
+        }
+
+        fn pause(&mut self, span: Duration) {
+            self.pauses.push(span);
+            self.passed += span;
+        }
     }
 
     fn scripted(statuses: Vec<io::Result<Option<ExitStatus>>>) -> Scripted {
@@ -1338,6 +1384,10 @@ mod tests {
             asked: 0,
             signal: None,
             signals: 0,
+            began: Instant::now(),
+            passed: Duration::ZERO,
+            late: Duration::ZERO,
+            pauses: Vec::new(),
         }
     }
 
@@ -1364,32 +1414,136 @@ mod tests {
         assert_eq!(child.signals, 1);
     }
 
-    /// A kill that fails is reported at once: the child is asked for its status once and
-    /// sent one signal, and no more. A `stopped` that waits out the grace behind a failed
-    /// kill asks the child again. A child that stays is reported at the grace: the pauses of
-    /// the poll are 1, 2, 4, 8, 16 and 20 milliseconds, 51 together, so a poll that ends at
-    /// a grace of 50 asks at most seven times behind the kill, eight with the first, however
-    /// late the thread runs. A `stopped` that polls on behind the grace asks more often.
-    /// A child that exits at the second question behind its kill is reported with no note,
-    /// by three questions and one signal: its grace cannot expire, so no thread that runs
-    /// late turns that exit into a timeout.
-    /// The counts are the scripted child's own, and no clock of the case bounds the run.
+    /// A kill that fails is reported at once: the child is asked for its status once, sent
+    /// one signal and asked for no pause. A `stopped` that waits out the grace behind a
+    /// failed kill asks the child again, or for a pause. The waits behind a kill that was
+    /// sent are read on the scripted child's own clock, which moves by the pauses it is
+    /// asked for and by nothing else in the second, fourth and fifth rows. A child that
+    /// stays is reported at the grace of 50 milliseconds behind pauses of 1, 2, 4, 8, 16 and
+    /// 19 milliseconds, which are the grace together, and behind eight questions, the first
+    /// among them. A `stopped` that asks for the doubled pause whole asks for 20 milliseconds
+    /// last and waits past the grace, one that sleeps the grace at once asks for one pause
+    /// of 50, and one that polls on behind the grace asks more often. On a clock that each
+    /// question moves by 5 milliseconds, as a thread that runs late does, the pauses are 1,
+    /// 2, 4, 8 and 10: the last is what the clock leaves of the grace, and a `stopped` that
+    /// counts its own pauses for the time asks for 16 there. Under a grace of 300
+    /// microseconds the one pause is that grace. A child that exits at the second question
+    /// behind its kill is reported with no note, by three questions, one signal and one
+    /// pause of a millisecond: its grace cannot expire.
     #[test]
     fn a_kill_that_fails_or_a_child_that_stays_is_reported_within_the_grace() {
+        let millis = |spans: &[u64]| -> Vec<Duration> {
+            spans.iter().copied().map(Duration::from_millis).collect()
+        };
         let mut child = scripted(vec![Ok(None)]);
         child.signal = Some(io::Error::from_raw_os_error(1));
         let note = stopped(&mut child, GRACE).expect("the failed kill is reported");
         assert!(note.starts_with("Git cannot be killed: "), "{note}");
         assert_eq!((child.asked, child.signals), (1, 1));
+        assert_eq!(child.pauses, []);
         let mut child = scripted(Vec::new());
         let note = stopped(&mut child, GRACE);
         let sentence = "Git did not exit within 0.05 seconds of its kill";
         assert_eq!(note.as_deref(), Some(sentence));
-        assert_eq!(child.signals, 1);
-        assert!((2..=8).contains(&child.asked), "{}", child.asked);
+        assert_eq!((child.asked, child.signals), (8, 1));
+        assert_eq!(child.pauses, millis(&[1, 2, 4, 8, 16, 19]));
+        let mut child = scripted(Vec::new());
+        child.late = Duration::from_millis(5);
+        assert_eq!(stopped(&mut child, GRACE).as_deref(), Some(sentence));
+        assert_eq!((child.asked, child.signals), (7, 1));
+        assert_eq!(child.pauses, millis(&[1, 2, 4, 8, 10]));
+        let mut child = scripted(Vec::new());
+        let short = Duration::from_micros(300);
+        let sentence = "Git did not exit within 0.0003 seconds of its kill";
+        assert_eq!(stopped(&mut child, short).as_deref(), Some(sentence));
+        assert_eq!(child.pauses, [short]);
         let mut child = scripted(vec![Ok(None), Ok(None), Ok(Some(ExitStatus::from_raw(9)))]);
         assert_eq!(stopped(&mut child, Duration::MAX), None);
         assert_eq!((child.asked, child.signals), (3, 1));
+        assert_eq!(child.pauses, millis(&[1]));
+    }
+
+    /// `header` reads a stored commit no further than the empty line that ends its header.
+    /// What it kept and what it left unread of each commit are written by hand. Behind a
+    /// whole header the message is left, its own empty line among it. Of a commit that
+    /// opens with an empty line, which has no header, the one line feed is kept and every
+    /// byte behind it is left: a reader that asks for the empty line from the second line
+    /// on reads the first line of the message as a header's, keeps a second line feed for
+    /// the empty line inside the message and leaves its last line alone.
+    #[test]
+    fn a_stored_commit_is_read_no_further_than_the_empty_line_that_ends_its_header() {
+        let id = "a".repeat(40);
+        let message = "a line of the message\n\nparent of none\n";
+        let read = |stored: String| {
+            let mut left = stored.as_bytes();
+            let kept = header(&mut left).expect("a slice reads");
+            (kept, String::from_utf8_lossy(left).into_owned())
+        };
+        let whole = format!("tree {id}\nauthor a <a@b> 1 +0000\n\n{message}");
+        let kept = format!("tree {id}\n\n").into_bytes();
+        assert_eq!(read(whole), (kept, message.to_owned()));
+        let headless = format!("\n{message}");
+        assert_eq!(read(headless), (b"\n".to_vec(), message.to_owned()));
+    }
+
+    /// The reads that a case writes for the end of a batch: each gives a byte or an error,
+    /// and the end of the stream follows the last.
+    struct Ending(Vec<io::Result<u8>>);
+
+    impl Read for Ending {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            match self.0.len() {
+                0 => Ok(0),
+                _ => self.0.remove(0).map(|byte| {
+                    bytes[0] = byte;
+                    1
+                }),
+            }
+        }
+    }
+
+    /// A read behind the last reply that a signal interrupts is made again. The stream that
+    /// is interrupted and then ends holds its last reply, where a `last` that takes each
+    /// error of that read for the batch's refuses it. The byte that follows an interrupted
+    /// read is the fault it is with no interruption, so a `last` that passes behind the
+    /// first interruption takes a batch with a byte behind its last reply. Another error of
+    /// the read stays the batch's error.
+    #[test]
+    fn an_interrupted_read_behind_the_last_reply_is_made_again() {
+        let interrupted = || Err(io::ErrorKind::Interrupted.into());
+        assert_eq!(last(&mut Ending(Vec::new())), Ok(()));
+        assert_eq!(last(&mut Ending(vec![interrupted()])), Ok(()));
+        let follow = Err("git cat-file --batch: bytes follow the last reply".to_owned());
+        assert_eq!(last(&mut Ending(vec![Ok(b'x')])), follow);
+        let twice = vec![interrupted(), interrupted(), Ok(b'x')];
+        assert_eq!(last(&mut Ending(twice)), follow);
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        let sentence = format!("git cat-file --batch: {reset}");
+        assert_eq!(last(&mut Ending(vec![Err(reset)])), Err(sentence));
+    }
+
+    /// The message of a stored commit is passed and never held. The two replies of the
+    /// batch here hold commits of one header, which names a parent, and messages of 100,000
+    /// and of 900,000 bytes, so that the first line of each reply, which names the commit's
+    /// size, has one length. Each reply is read to its end, what is kept of it is written
+    /// by hand, and the two reads ask the allocator for the same count of bytes, which
+    /// [`crate::heap::asked`] reads. A reader that holds a commit whole, or a part of its
+    /// message that grows with it, asks for more for the longer one. The cases on a commit
+    /// with a long message give a root and a child one message, and pass such a reader.
+    #[test]
+    fn the_bytes_asked_for_a_stored_commit_do_not_grow_with_its_message() {
+        let id = "a".repeat(40);
+        let header = format!("tree {id}\nparent {id}\nauthor a <a@b> 1 +0000\n\n");
+        let asked = |message: usize| {
+            let stored = format!("{header}{}", "m".repeat(message));
+            let batch = format!("{id} commit {}\n{stored}\n", stored.len());
+            let mut left = batch.as_bytes();
+            let (kept, asked) = crate::heap::asked(|| headed(&mut left, id.as_bytes()));
+            assert_eq!(kept, Ok(format!("tree {id}\nparent \n\n").into_bytes()));
+            assert_eq!(left, b"");
+            asked
+        };
+        assert_eq!(asked(100_000), asked(900_000));
     }
 
     const ID: &str = "0123456789012345678901234567890123456789";

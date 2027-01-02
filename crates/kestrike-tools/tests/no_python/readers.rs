@@ -1517,6 +1517,37 @@ fn a_commit_that_the_batch_gives_with_no_whole_header_is_no_root_of_a_range() {
     assert_eq!(listed(cut), Err(short));
 }
 
+/// A byte behind the last reply of a batch gives no verdict, for a batch of commits as for
+/// a batch of files. The commit here is a root, so `chain` reads its stored header from a
+/// `git cat-file --batch`, and the read of its tree takes each file from one. With Git
+/// itself the range lists the commit and the tree is read. The stand-in is Git for every
+/// question and writes one byte behind the replies of each batch: the range and the tree
+/// end with the line on the bytes that follow the last reply, where a reader that stops
+/// at its last reply lists the commit and reads the tree.
+#[test]
+fn a_byte_behind_the_last_reply_of_a_batch_of_commits_or_of_files_gives_no_verdict() {
+    let repo = passing("no-python-batch-end");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let tree = repo.git(&["rev-parse", "HEAD^{tree}"]);
+    let root = repo.git(&["commit-tree", "-m", "root", &tree]);
+    let started = Cell::new(0);
+    let git = r#"exec git "$@""#;
+    let more = r#"case "$1 $2" in
+        "cat-file --batch") git "$@"; printf x;;
+        *) exec git "$@";;
+    esac"#;
+    let listed = |script: &str| chain(&scripted(&repo, script, &started), &root, &head);
+    let held = |script: &str| {
+        let start = scripted(&repo, script, &started);
+        read_within(&start, Tree::Commit(&root), PROMPT)
+    };
+    assert_eq!(listed(git), Ok(vec![(root.clone(), None)]));
+    assert!(held(git).is_ok());
+    let follow = "git cat-file --batch: bytes follow the last reply";
+    assert_eq!(listed(more), Err(follow.to_owned()));
+    assert_eq!(held(more), Err(follow.to_owned()));
+}
+
 /// The fault lines of a range are charged to one room across its commits. Each of the two
 /// commits here holds the file `a.py`, so each draws one line of 40 bytes, which takes its
 /// bytes, the three words of its `String` and 32 bytes for the allocator's record. A room of
