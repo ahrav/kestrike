@@ -76,14 +76,15 @@
 //! stands under the lab cfg there.
 //!
 //! Limits every record of a run under these items states: which clock ran, by the line in which the owner's
-//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; which list of the
-//! volume's attachments ran, by the line in which the owner's start names it, the configured listing where its
-//! file holds no `region` line; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
+//! start names the clock source it loaded, `fixture` where its file holds no `clock` line; the listing is
+//! configured; a warm restart counts only with the filled keys covered by a published checkpoint. Under the
 //! fixture a lab owner's portable deadlines do not advance across a restart, and a volume written under it
 //! is wiped before any use outside the lab. No run under the fixture is evidence for a trusted clock or for
-//! expiry across a restart or a takeover, and no run under the configured listing is evidence for a control
-//! plane that reports the loss of an attachment. A run under a `region` shows what the provider's list held at
-//! the reads its lines name, and nothing of how long that list lags behind an attach or a detach.
+//! expiry across a restart or a takeover, and no run under these items is evidence for a control plane that
+//! reports the loss of an attachment.
+//! The configured listing is the one of these items that stands for a control plane, and an owner whose file
+//! names a `region` reads none of it. A run under a `region` shows what the provider's list held at the reads
+//! its lines name, and nothing of how long that list lags behind an attach or a detach.
 //!
 //! The wipe holds inside the lab as well, wherever the provider changes. A lab owner reads `SegmentV2` where
 //! the key `clock` of its configuration reads `segment`, the soak's bound run reads it in every build, and
