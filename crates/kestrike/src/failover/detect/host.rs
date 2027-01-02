@@ -31,9 +31,13 @@
 //!   [`Watch::revalidate`] accepts a nomination only while that cycle holds and the arbiter still accepts its votes.
 //! - SELF-SUSPICION: when at least `self_suspect` peers hold a suspicion, no veto, no fresh declared reading,
 //!   no recovery from a declared hold, no gray reading behind a healthy heartbeat of the last window and no return
-//!   from a silent suspicion at one tick, the observer suspects itself until a successful tick counts fewer at or
-//!   after the deadline that the last such tick set, the arbiter's dwell behind it. Until then it publishes
-//!   no nomination, refuses revalidation and reports the repair demand. A fresh declared reading rests on an
+//!   from a silent suspicion at one tick, the observer suspects itself until a successful tick neither counts as many
+//!   nor renews the demand, at or after the deadline that the last tick that did either set, the arbiter's dwell
+//!   behind it. Until then it publishes no nomination, refuses revalidation and reports the repair demand. A tick at
+//!   or before that deadline renews the demand where the count is one short of `self_suspect`, at least one peer is
+//!   out of it by that gray reading alone, and at least two of the counted suspects had an observed last close whose
+//!   window admitted nothing from them. The renewal rests on the tick that met the threshold and on the two silences
+//!   that go on, and not on the heard peer's progress. It begins no demand. A fresh declared reading rests on an
 //!   authenticated heartbeat that arrived, so it is no evidence that the observer is cut off. The gray reading of a
 //!   peer whose work stands still while its healthy heartbeats arrive rests on the same kind of heartbeat, so that
 //!   peer stays out of the count whatever its progress reads, and a silent owner beside such peers is nominated as it
@@ -328,6 +332,8 @@ struct Watched {
     vetoed: [Option<Host>; MAX_PROBERS],
     /// The last observed window close.
     observed_at: u64,
+    /// The last close was observed and its window admitted no heartbeat.
+    missed: bool,
     /// Healthy heartbeats of this boot sent with no outstanding work; each counts as progress.
     idle: u64,
     opening: Option<Opening>,
@@ -789,6 +795,7 @@ impl Watch {
                 floor: None,
                 vetoed: [None; MAX_PROBERS],
                 observed_at: now,
+                missed: false,
                 idle: 0,
                 opening: None,
                 received: None,
@@ -1245,6 +1252,7 @@ impl Watch {
                 p.returned_at = None;
             }
             p.returned &= peer.suspicion().is_some();
+            p.missed = observed && peer.empty() > 0;
             if observed {
                 p.observed_at = due;
             }
@@ -1271,8 +1279,9 @@ impl Watch {
                 Phase::Vetoed(n) => p.phase = Phase::Vetoed(n - 1),
             }
         }
-        let suspects = self.suspected();
-        if suspects >= self.bounds.self_suspect {
+        let (suspects, renews) = self.suspected();
+        let renewed = renews && self.suspect_until.is_some_and(|until| now <= until);
+        if suspects >= self.bounds.self_suspect || renewed {
             // Invariant: `fits(now)` above covers the dwell.
             self.suspect_until = Some(now + self.bounds.arbiter.dwell);
         }
@@ -1520,9 +1529,11 @@ impl Watch {
 
     /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading, no recovery from a
     /// declared hold, no gray reading behind a healthy heartbeat of the last window and no return from a silent
-    /// suspicion, the count SELF-SUSPICION compares with `self_suspect`.
-    fn suspected(&self) -> usize {
+    /// suspicion, the count SELF-SUSPICION compares with `self_suspect`; and whether that count renews a demand that
+    /// stands.
+    fn suspected(&self) -> (usize, bool) {
         let (mut counted, mut heard, mut returned) = (0, 0, 0);
+        let (mut stalled, mut missed) = (false, 0);
         for p in &self.peers {
             let peer = peer_of(&self.detector, p.slot);
             let (declares, recovers) = (peer.declares(), peer.recovers());
@@ -1538,18 +1549,23 @@ impl Watch {
             // A suspicion that is neither silent nor freshly declared reads gray. Behind a heartbeat that arrived it
             // says that the peer's work stands still, and nothing of the observer's own link.
             if !silent && self.heard_in_last_window(p) {
+                stalled = true;
                 continue;
             }
             returned += usize::from(silent && p.returned);
             match silent && self.heard_within_return(p) {
                 true => heard += 1,
-                false => counted += 1,
+                false => {
+                    counted += 1;
+                    missed += usize::from(p.missed);
+                }
             }
         }
-        match returned >= self.bounds.self_suspect {
-            true => counted + heard,
-            false => counted,
+        if returned >= self.bounds.self_suspect {
+            counted += heard;
         }
+        let renews = stalled && missed >= 2 && counted + 1 == self.bounds.self_suspect;
+        (counted, renews)
     }
 
     /// A `true` result means a nomination at `now` accepts `clock`.
@@ -1561,7 +1577,7 @@ impl Watch {
     pub fn census(&self) -> WatchCensus {
         WatchCensus {
             tracked: self.peers.len(),
-            suspected: self.suspected(),
+            suspected: self.suspected().0,
             suspect_left: self.last_tick.map(|tick| {
                 self.suspect_until
                     .map_or(0, |until| until.saturating_sub(tick))

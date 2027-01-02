@@ -17,15 +17,24 @@ admitted a heartbeat from it, its newest heartbeat reports it unhealthy, or its 
 In the third the observer may have heard the peer, and the count takes it in all the same, on the side that
 nominates nobody.
 
+A demand that stands does not end on one such peer alone. A tick at or before the demand's deadline renews
+it, with the same dwell as at the threshold, where the count is one short of the threshold, at least one
+peer is out of it by this rule alone, and at least two of the counted suspects had an observed last close
+whose window admitted nothing from them. Reason: the tick that met the threshold and the two silences that
+go on are the evidence of a cut, and the progress of the peer that is heard is no part of it. A renewal
+begins no demand, and with one silent suspect the demand ends at its deadline.
+
 Three limits stand beside the rule; each ran on the detector's own fixture, with a window of 10, a
 threshold of 3 and a dwell of 20. The count goes by the time at which the detector admits a heartbeat: one
 that was received ahead of a close and admitted behind it counts for the later window, so a silent owner
-can be nominated in a window in which nothing arrived. Behind windows of silence, one peer that is heard at
-a time lets the demand end, so a silent owner can be nominated on partial hearing. And a count at the
-threshold at the demand's deadline renews the demand: with three peers that report themselves unhealthy and
-healthy in turn, a silent owner beside them was nominated at no tick of the run, with this rule and without
-it. A nomination moves no shard by itself: the arbiter asks for a quorum of votes ahead of it, and the
-takeover behind it checks the fence ahead of its conditional write of the shard record.
+can be nominated in a window in which nothing arrived. Behind windows of silence, partial hearing can still
+end a demand: a peer that is suspected for its silence leaves the count when it returns, by the rule of a
+return from silence, which this decision leaves as it was. With such peers heard one at a time, a silent
+owner was nominated at the demand's deadline. And a count at the threshold at the demand's deadline renews
+the demand: with three peers that report themselves unhealthy and healthy in turn, a silent owner beside
+them was nominated at no tick of the run, with this rule and without it. A nomination moves no shard by
+itself: the arbiter asks for a quorum of votes ahead of it, and the takeover behind it checks the fence
+ahead of its conditional write of the shard record.
 
 A time of receipt alone does not end the first limit. Where a close is due, a turn of the host agent closes
 the window first and admits the turn's heartbeats behind it, all at the turn's own time, since its input

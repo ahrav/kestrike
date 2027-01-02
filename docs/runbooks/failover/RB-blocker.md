@@ -5821,8 +5821,11 @@ the blocker and every attach stays.
 ## A host that suspects itself
 
 `self-suspect-host` (page, from the network guide): at least `self_suspect` peers held a suspicion at one tick with
-no veto, no fresh declared reading, no recovery from a declared hold on healthy heartbeats that progress, no gray suspicion whose last close was observed and did not read the peer silent and whose newest heartbeat reported it healthy and was admitted in the window which that close ended or in the open one, and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host suspects itself until a successful tick counts fewer at or after the deadline that the last such tick set, the arbiter's dwell behind it. Until then it publishes no
-nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). The
+no veto, no fresh declared reading, no recovery from a declared hold on healthy heartbeats that progress, no gray suspicion whose last close was observed and did not read the peer silent and whose newest heartbeat reported it healthy and was admitted in the window which that close ended or in the open one, and no return from a silent suspicion (a healthy heartbeat with fewer than two empty windows behind it, or as many as the heartbeat's delivery bound spans; a returned suspect counts all the same while `self_suspect` or more silent suspects have been heard healthy since their suspicion began), so the host suspects itself until a successful tick neither counts as many nor renews the demand, at or after the deadline that the last tick that did either set, the arbiter's dwell behind it. Until then it publishes no
+nomination, refuses revalidation and reports its repair demand (SELF-SUSPICION in `failover/detect/host.rs`). A
+tick at or before that deadline renews the demand where the count is one short of `self_suspect`, at least one peer
+is out of it by that gray suspicion alone and at least two of the counted peers had an observed last close whose
+window admitted nothing from them. The
 shards it stands by for keep their owners, but for a shard whose takeover fence has started: the loop goes on with
 a fence that ended the owner's attach, and this host's process takes that shard over once the fence has marked
 every displaced host, which reads no detector (`stand_by` in `host/recover.rs`). A failed owner whose fence has not started gets no takeover
@@ -5841,7 +5844,8 @@ The peers are the distinct hosts, other than the observer, named as owner or sta
 its last accepted sync. A host lost earlier can count alongside one lost later: at the same tick both must
 hold a suspicion without an ALIVE veto, a fresh declared reading or recovery from a declared hold, and a silent
 suspect that returned counts only as the paragraph above states. Each tick
-that counts at least `self_suspect` such peers starts the arbiter's dwell again.
+that counts at least `self_suspect` such peers, and each tick that renews the demand, starts the arbiter's dwell
+again.
 
 ### Step N1: Read the suspicion and its reach
 
@@ -5867,10 +5871,11 @@ that counts at least `self_suspect` such peers starts the arbiter's dwell again.
   read role reads `TBD - BLOCKS EXECUTION`, since the directory file is unreadable to it (step Q1): say in the
   escalation that the partition was not read.
   The count can fall below the threshold when a lost peer returns and its suspicion clears, or when an accepted
-  sync no longer names a counted peer on any shard. If the count stays below the threshold, the reading clears
-  on the first successful tick at or after the deadline set by the last tick that met the threshold. While the last
-  accepted sync leaves `detector.peers` at 0 of 0, the agent has no detector deadline; do not wait for its reported
-  dwell to fall. A row outlasting the dwell does not diagnose a network fault. If `verdicts.lost` is positive, or
+  sync no longer names a counted peer on any shard. If the count stays below the threshold and no tick renews the
+  demand, the reading clears on the first successful tick at or after the deadline set by the last tick that met the
+  threshold or renewed the demand. While the last accepted sync leaves `detector.peers` at 0 of 0, the agent has no
+  detector deadline; do not wait for its reported dwell to fall. A row outlasting the dwell does not diagnose a
+  network fault. If `verdicts.lost` is positive, or
   nothing read shows a network fault, include that zone count and send the escalation to `{escalation_owner}` as well.
   It does not identify this host's counted peers.
 - **Retry or reconcile:** none.
