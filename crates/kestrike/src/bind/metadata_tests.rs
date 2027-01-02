@@ -441,6 +441,59 @@ fn silence_and_a_failed_exchange_alone_of_the_untyped_errors_read_as_no_answer()
     }
 }
 
+/// What the service does on the connection, and the class of the request that met it. Each row goes through a socket:
+/// the classes alone that [`MetadataFault::may_pass`] takes end a bind at the status of a retry.
+#[test]
+fn a_connection_closed_with_no_byte_or_a_503_outside_the_framing_is_no_request_that_may_pass() {
+    use super::metadata::fault;
+    use crate::failover::admission::IoCause::Kind;
+    use crate::failover::admission::MetadataFault::{NoAnswer, NotUnderstood, Status};
+    let limits = Limits {
+        io: Duration::from_millis(200),
+        total: Duration::from_secs(5),
+        bytes: LIMITS.bytes,
+    };
+    let invalid = NotUnderstood(Kind(io::ErrorKind::InvalidData));
+    let whole = |text: &str| Answer::Whole(text.as_bytes().to_vec());
+    for (name, answer, class, may_pass) in [
+        ("closed with no byte", whole(""), invalid, false),
+        (
+            "silent past the wait",
+            Answer::Silent(Duration::from_secs(1)),
+            NoAnswer(Kind(io::ErrorKind::TimedOut)),
+            true,
+        ),
+        (
+            "503 in the framing",
+            whole("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n"),
+            Status(503),
+            true,
+        ),
+        (
+            "503 in chunks",
+            whole(
+                "HTTP/1.1 503 Service Unavailable\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            ),
+            invalid,
+            false,
+        ),
+        (
+            "503 cut in its head",
+            whole("HTTP/1.1 503 Service Unavailable\r\n"),
+            invalid,
+            false,
+        ),
+    ] {
+        let error = session(serve(answer), limits).get("x").unwrap_err();
+        let read = fault(&error);
+        assert_eq!(
+            (read, read.may_pass()),
+            (class, may_pass),
+            "{name}: {error}"
+        );
+    }
+}
+
 /// The admitted grammar written over bytes alone, for the generated cases:
 /// the version, one space, three digits and a space or the line's end; then
 /// CRLF-ended header lines up to the first blank line, each `name:value`

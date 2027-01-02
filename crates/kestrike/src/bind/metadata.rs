@@ -339,7 +339,9 @@ fn status_code(line: &str) -> Option<u16> {
 }
 
 /// The class of a failed request of [`Metadata`], by which a caller tells a request that may pass later
-/// ([`MetadataFault::may_pass`]) from one that stands.
+/// ([`MetadataFault::may_pass`]) from one that stands. It says how the request ended for this process and not what
+/// stood on the wire: an error that the process met ahead of its first byte is `NoAnswer`, and a connection that the
+/// service closed with no byte sent is `NotUnderstood`, as is a 500 or 503 outside the framing that the read admits.
 pub fn fault(error: &io::Error) -> MetadataFault {
     use io::ErrorKind::{FileTooLarge, InvalidData, NotFound, TimedOut, WriteZero};
     match (Answered::of(error), error.kind(), error.raw_os_error()) {
