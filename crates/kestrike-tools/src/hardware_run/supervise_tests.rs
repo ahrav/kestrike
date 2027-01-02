@@ -2676,20 +2676,18 @@ fn a_readiness_line_on_standard_error_is_noted() {
 }
 
 /// `readiness` starts the role in `mode` under a role that declares `READY` and a kill of 0.1
-/// seconds, with a deadline of half a second, on a clock that steps 0.05 seconds a turn and holds
-/// its first turn until `gate` holds. It returns three readings: the count of the role's `ready`
+/// seconds, with a deadline of half a second, on `clocks`, which its caller steps 0.05 seconds a
+/// turn. It returns three readings: the count of the role's `ready`
 /// events, whether a role under `after` starts behind them, which is what [`Lane::wait_after`]
 /// of a second lane over the same log returns, that lane's custody standing in `beside`, and how
 /// the case ended.
 fn readiness(
     (place, beside): (&Place, &Place),
     mode: &str,
-    gate: impl Fn() -> bool + 'static,
+    clocks: Hooked<'_>,
 ) -> (usize, bool, Ended) {
     let interrupt = Interrupt::new();
     let run = Run::new(place, mode);
-    let mut clocks = stepped(place, 50_000_000);
-    gated(&mut clocks, gate);
     let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
     let mut lane = live(place, &place.observer, declared, &interrupt, clocks);
     let mut entry = entry();
@@ -2717,11 +2715,44 @@ fn readiness(
 fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
     let place = Place::new("run-ready-made");
     let beside = Place::new("run-ready-made-after");
-    let gate = printed(place.stdout(), "READY");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
     assert_eq!(
-        readiness((&place, &beside), "made-forwarded", gate),
+        readiness((&place, &beside), "made-forwarded", clocks),
         (0, false, Ended::Stopped(Text::from("deadline"))),
         "(the ready events, a start under `after`, the case's end)"
+    );
+}
+
+/// A file that a turn found rules its case for good, also where it is gone ahead of any word.
+/// The role prints nothing and makes no file. The case's hand makes the file, with no byte in
+/// it, ahead of the start, so the first turn finds it; it removes the file behind that turn,
+/// and behind the next it writes the line `READY` to standard output. No `ready` event is
+/// appended, a role under `after` does not start, and the `kill` is not counted: the case runs
+/// to its deadline. A search that looks the file up anew at each turn, and reads the streams on
+/// the turn that finds no entry, gives one event, the start and the kill.
+#[test]
+fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counting() {
+    let place = Place::new("run-ready-gone");
+    let beside = Place::new("run-ready-gone-after");
+    fs::write(place.ready(), "").expect("the file is made");
+    let mut clocks = stepped(&place, 50_000_000);
+    clocks.on_sleep = Box::new(|slept| match slept {
+        0 => fs::remove_file(place.ready()).expect("the file is removed"),
+        1 => {
+            let stream = fs::OpenOptions::new().append(true).open(place.stdout());
+            wrote(stream.expect("the stream opens"), "READY\n");
+        }
+        _ => {}
+    });
+    assert_eq!(
+        readiness((&place, &beside), "wait", clocks),
+        (0, false, Ended::Stopped(Text::from("deadline"))),
+        "(the ready events, a start under `after`, the case's end)"
+    );
+    assert!(
+        printed(place.stdout(), "READY")(),
+        "the line stands in the stream"
     );
 }
 
@@ -2732,9 +2763,10 @@ fn a_case_that_made_its_file_is_not_ready_by_a_line_of_its_streams() {
 fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
     let place = Place::new("run-ready-line");
     let beside = Place::new("run-ready-line-after");
-    let gate = printed(place.ready(), "READY\n");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.ready(), "READY\n"));
     assert_eq!(
-        readiness((&place, &beside), "made-line", gate),
+        readiness((&place, &beside), "made-line", clocks),
         (1, true, Ended::Kill),
         "(the ready events, a start under `after`, the case's end)"
     );
@@ -2749,9 +2781,10 @@ fn a_line_in_the_file_a_case_made_gives_its_readiness_once() {
 fn a_link_at_the_file_s_path_gives_no_readiness_and_the_streams_give_none() {
     let place = Place::new("run-ready-link");
     let beside = Place::new("run-ready-link-after");
-    let gate = printed(place.stdout(), "READY");
+    let mut clocks = stepped(&place, 50_000_000);
+    gated(&mut clocks, printed(place.stdout(), "READY"));
     assert_eq!(
-        readiness((&place, &beside), "made-link", gate),
+        readiness((&place, &beside), "made-link", clocks),
         (0, false, Ended::Stopped(Text::from("deadline"))),
         "(the ready events, a start under `after`, the case's end)"
     );
