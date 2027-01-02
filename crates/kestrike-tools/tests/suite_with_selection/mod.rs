@@ -2946,11 +2946,14 @@ fn a_listing_s_call_that_ends_inside_a_line_ahead_of_the_next_call_leaves_the_ru
 /// - The last call of each listing lost the line feeds behind its last footer and nothing else.
 /// - The last target of the listing's last call listed ten tests. Nine names, the `0` of the count and the
 ///   line feeds are lost, and what is left lists one test: the nine are asked for by nothing.
+/// - The last call of the last stream lost the line feeds behind its summary and nothing else.
 /// - The last call of the last stream wrote `Terminated` as a line behind its last summary, and the first
 ///   letter is left: no line of what is left is a cancel marker.
 ///
 /// The tool ends 4, writes no report and names each such call, its stream or listing and the file. It runs
-/// every call, and standard output holds the calls' bytes with the line feed behind a stream's text.
+/// every call. Standard output holds the calls' bytes with the line feed behind a stream's text, and the
+/// text that the tool holds for the judge, which the first listing call copies for the case, holds the
+/// streams' bytes as standard output has them.
 #[test]
 fn a_chain_s_last_call_that_ends_inside_a_line_leaves_the_run_unjudged() {
     let mut sound = passing();
@@ -2992,6 +2995,11 @@ fn a_chain_s_last_call_that_ends_inside_a_line_leaves_the_run_unjudged() {
             vec![(2, "listing", "list.txt")],
         ),
         (
+            "the line feeds alone, behind the last call of the last stream",
+            vec![left("others-doc", &doc)],
+            vec![(2, "stream others", "others.txt")],
+        ),
+        (
             "a cancel marker of which a letter is left, in the last call of the last stream",
             vec![(
                 "others-doc",
@@ -3003,6 +3011,8 @@ fn a_chain_s_last_call_that_ends_inside_a_line_leaves_the_run_unjudged() {
     for (row, texts, open) in rows {
         let case = Case::new();
         let mut planned = sound.clone();
+        let kept = case.dir.join("judged");
+        planned.step("list-tools").keep = Some(kept.clone());
         for (step, text) in texts {
             planned.step(step).chunks = vec![out(text)];
         }
@@ -3019,10 +3029,16 @@ fn a_chain_s_last_call_that_ends_inside_a_line_leaves_the_run_unjudged() {
             .map(|(call, chain, file)| torn(call, chain, &work, file))
             .collect();
         assert_eq!(ended.err, said + &unjudged(4, [0, 0, 0]), "{row}");
+        let printed = planned.printed();
         assert!(
-            ended.out == planned.printed(),
+            ended.out == printed,
             "{row}: standard output holds another byte than the calls wrote and the line feed behind a \
              stream's text"
+        );
+        let held = fs::read_to_string(kept).expect("the listing call copied the judge's text");
+        assert!(
+            planned.text(&BUILD) + &held == printed,
+            "{row}: the text for the judge holds another byte than standard output"
         );
         assert_eq!(sorted_steps(&ended.records), whole(), "{row}");
     }

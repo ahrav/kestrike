@@ -50,11 +50,16 @@ Rejected:
   for a failed test in it.
 
 What is given up: a sound run whose call lost its last line feed and nothing else
-is refused, and has to run again.
+is refused, and has to run again. So is a run of a test program that ends its own
+text inside a line. No target of this workspace does so: libtest and rustdoc end
+their text at a line feed, and so do the four targets with a harness of their own,
+`sim_launch`, `custody`, `sim_worker` and `host`, in a run and in both listings.
 
 The limit: a process that an ended call left running, and that holds the file,
-can write behind the tool's look at the last byte. And a loss that leaves a line
-feed at the end is seen by nothing here.
+can write behind the tool's look at the last byte. A loss that leaves a line
+feed at the end is seen by nothing here. And behind a call that left a line open,
+a next call that writes nothing is named too, since the file still ends inside
+that line.
 
 The cases, in `crates/kestrike-tools/tests/suite_with_selection/mod.rs`:
 `a_stream_s_call_that_ends_inside_a_line_ahead_of_the_next_call_leaves_the_run_unjudged`,
