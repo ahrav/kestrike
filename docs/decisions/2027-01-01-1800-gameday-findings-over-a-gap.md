@@ -23,9 +23,10 @@ what the library writes; the recording keeps its bytes.
 **Limits.** For an activation with no owner, one-owner-per-tenure weighs a missing version only from
 the earlier of the two windows' starts on: where the only version that names its host owner of that
 tenure lies before that start and was not collected, a finding can stand that the missing row would
-undo. The origin rule withholds an excess over each baseline window that its file does not cover
-whole, also one that no missing request could undo. Where each completion contradicts a rule but one
-of them by an added row alone, the rule reads unobserved. A version inside the file's span and within
-the clock error of the stop counts as behind it where the read behind the stop names a version that
-can only precede the file's span, while the judge over the fuller file compares stamps alone and can
-read unobserved.
+undo. The origin rule withholds an excess where its file can lack a request of the baseline window
+ahead of the end of observation, also one that no missing request could undo. Where a file ends at the
+last stamp of the version that a late read names, the judge can withhold a finding that stands
+wherever that version lies. Where each completion contradicts a rule but one of them by an added row
+alone, the rule reads unobserved. A version inside the file's span and within the clock error of the
+stop counts as behind it where the read behind the stop names a version that can only precede the
+file's span, while the judge over the fuller file compares stamps alone and can read unobserved.

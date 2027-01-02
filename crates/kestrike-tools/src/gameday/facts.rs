@@ -8,13 +8,14 @@
 //! the reach.
 //!
 //! A collected file can start late or end early. This module owns the invariant that the rules keep a
-//! finding over such a file exactly where no completion of the evidence undoes it: a completion adds
-//! rows that a file's span leaves out ([`Observed::lacks`]) and changes no mark. [`history`] holds the
-//! version rules to it, and each rule over a window asks [`Observed::lacks`] for the stamps at which a row
-//! undoes its finding. The invariant is conditional on the reach: the judge reads the reach from the
-//! evidence as collected, and no rule weighs a completion that would turn it. `one_owner_per_tenure`
-//! compares the versions and activations from [`Observed::opening`] on, so a file collected from there is
-//! whole for it.
+//! finding over such a file only where no completion that its rule weighs undoes it, but for the late read
+//! that the history behind a stop states: a completion adds rows that a file's span leaves out
+//! ([`Observed::lacks`]) and changes no mark. [`history`] holds the version rules to it, and each rule over
+//! a window asks [`Observed::lacks`] for the stamps at which a row undoes its finding. The invariant is
+//! conditional on the reach: the judge reads the reach from the evidence as collected, and no rule weighs a
+//! completion that would turn it. `one_owner_per_tenure` weighs a missing version from
+//! [`Observed::opening`] on alone for an activation with no owner; for two owners of a tenure it weighs an
+//! earlier one too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Bound, RangeBounds};

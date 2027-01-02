@@ -4896,6 +4896,7 @@ stands in DIR, which the judge names by its last component and opens following n
                              one-owner-per-tenure, are needed from the clock error before that stamp when that
                              precedes the span above. What the collected rows contradict stands over a collection
                              that starts late or ends early only where no row that its rule weighs as missing undoes it,
+                             but for a late read that names a version which can only precede the file's span,
                              under the reach the judge reads from the evidence as collected. A file can lack a
                              row at each stamp that a file can state before its `from` or at or after its `to`, and
                              any number of them; a row that stands in the file counts wherever it is stamped, and no
@@ -5029,10 +5030,10 @@ the read and versions of it precede the one the read names, a version the file l
 those versions may follow the read; and behind a late read the judge takes each place of the stop and of the named
 version that commit order, the clock error and the gaps allow. What the read names is the shard's state at the read.
 no-generation-change names each later version that differs by its stamp and both generations, and compares one with the
-state at the stop only where every place supports it; changes-hands-once gives the fewest owner changes that any place
-leaves, with "at least" where the shard's file can lack a version from the earlier of the two windows' starts on. The
-stop may still follow a version before the span, or one the file lacks, so what holds at each place the file gives need
-not hold at every place of the stop: a shard whose role
+state at the stop only where every place supports it; changes-hands-once gives the fewest owner changes over the places
+that it tries, with "at least" where the shard's file can lack a version from the earlier of the two windows' starts
+on. The stop may still follow a version before the span, or one the file lacks, so what holds at each place the file
+gives need not hold at every place of the stop: a shard whose role
 on the target at the stop stays uncertain meets
 the guardrail of others-keep-owner at no place, and it is not refused for a missing witness key. The same holds for
 a shard whose late read names no version of its file where the file can lack a version behind the stop that the read
@@ -5116,8 +5117,9 @@ one.
                          that hold. For an activation with no owner the rule weighs no version from before the earlier
                          of the two windows' starts as missing: a finding that only such a row would undo stands, and a
                          row that a file holds from there is read as every other. For two owners of a tenure it weighs
-                         each version that the file can lack from the last collected one ahead of the roles read on,
-                         also where that one lies before that start.
+                         each version that the file can lack up to the last stamp of the version that the roles read
+                         names, and where a collected one lies surely ahead of that read, from it on, also where it
+                         lies before that start.
   standby-again          clause 4: each shard the target owned or stood by for has, within the drain and before the run
                          window's end, a version naming a standby other than the target and the version's owner, or a
                          line of `blockers.jsonl`, a stamp of another writer than the drain's start counting only
