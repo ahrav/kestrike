@@ -2,7 +2,7 @@
 name = "kestrike-reconciler"
 version = "0.1.0"
 edition = "2024"
-description = "Kestrike's zone reconciler service: reads one zone through the store and EC2 read clients, plans with the zone loop's survey and publishes its status, and writes no store record."
+description = "Kestrike's zone reconciler service: reads one zone through the store and EC2 read clients, plans with the zone loop's survey and publishes its status, and in a build without the lab cfg writes no store record; a lab build whose configuration holds lab_acts carries the survey's plan out."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/ahrav/kestrike"
 publish = false
@@ -19,3 +19,9 @@ serde_json = "1.0.140"
 [[bin]]
 name = "kestrike-reconciler"
 test = false
+
+# `src/act/mod.rs`, `src/act/start.rs` and the test target `tests/acts.rs` name
+# the lab cfg. This row declares the name to the compiler's cfg check and sets
+# nothing.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kestrike_lab)"] }

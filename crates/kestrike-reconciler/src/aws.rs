@@ -26,7 +26,7 @@ impl Refused for ZoneVolumes {
     }
 }
 
-fn client(config: &Config) -> Client<Https, SystemClock> {
+pub(crate) fn client(config: &Config) -> Client<Https, SystemClock> {
     Client::new(config.clone(), Https::new(), Role::instance(), SystemClock)
 }
 

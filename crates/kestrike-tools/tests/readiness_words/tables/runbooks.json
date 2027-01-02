@@ -1435,7 +1435,7 @@
    "document": "crates/kestrike-reconciler/src/main.rs",
    "region": [{"after": "fn run(service: &Service) -> u8 {"}, {"flat": true}],
    "in": ["let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));",
-          "let exit = run::serve( service, table, instances, volumes, signal::boot_us, run::wall_us, );"]},
+          "let exit = act::serve( service, table, instances, volumes, signal::boot_us, run::wall_us, );"]},
   {"case": "the_committed_store_runbook_reads_the_step_of_a_lost_store_call_before_it_escalates_to_the_store",
    "document": "crates/kestrike-aws/src/client.rs",
    "region": [{"after": "impl fmt::Debug for Fault {"}, {"before": "impl fmt::Display for Fault {"}, {"flat": true}],

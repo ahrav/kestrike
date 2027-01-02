@@ -1052,3 +1052,35 @@ fn a_tick_of_999_microseconds_is_refused_and_one_of_1000_loads() {
     );
     assert_eq!(loaded(1_000), Ok(1_000));
 }
+
+/// ACT-SETTING: a build without the lab cfg refuses a configuration that holds `lab_acts`, by the member's
+/// name and with no value of the file, at both loaders, and a lab build takes the member at both. A
+/// configuration without the member holds none in every build. A loader that took the member in a default
+/// build, and one that refused it as any unknown field, with the parser's words, each fail here.
+#[test]
+fn a_build_without_the_lab_cfg_refuses_the_setting_by_name_and_a_lab_build_takes_it() {
+    let scratch = Scratch::new("lab-acts");
+    assert!(load(&scratch.config(|_| {})).unwrap().lab_acts().is_none());
+    let files = json!({ "assignment": "/zq7-marked-by-the-case/assignment", "host_key": "/etc/kestrike/host.key" });
+    let path = scratch.config(|config| config["lab_acts"] = files.clone());
+    if crate::act::LAB {
+        let service = load(&path).unwrap();
+        let held = service.lab_acts().unwrap();
+        assert_eq!(
+            held.assignment,
+            Path::new("/zq7-marked-by-the-case/assignment")
+        );
+        assert!(target(&path).is_ok());
+        return;
+    }
+    let words = "configuration field \"lab_acts\": this build carries out no plan and reads the member in no \
+                 word; a lab build alone takes it, and a service without it plans only";
+    for error in refusals(&path) {
+        assert!(matches!(error, ConfigError::LabActs), "{error:?}");
+        assert_eq!(error.to_string(), words);
+    }
+    let unguarded = super::load_unguarded(&path)
+        .err()
+        .expect("the configuration is refused");
+    assert_eq!(unguarded.to_string(), words);
+}

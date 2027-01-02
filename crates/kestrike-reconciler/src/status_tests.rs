@@ -1503,11 +1503,15 @@ fn the_gate_renders_each_reading_of_its_tick_and_null_without_one() {
     }
 }
 
-/// The service's sources and the `verdict` command's open no deploy phase and call no actuation step: the binary
+/// The service's sources and the `verdict` command's open no deploy phase, and the one source that calls an
+/// actuation is the acting start of a lab build, `act/lab.rs`, which `act/mod.rs` declares behind the lab cfg
+/// and which holds one call of it: a build without that cfg compiles no call of an actuation, so its binary
 /// surveys and reads only.
 #[test]
 fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
-    let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let acting = source.join("act/lab.rs");
+    let mut directories = vec![source.clone()];
     let mut calls = Vec::new();
     while let Some(directory) = directories.pop() {
         for entry in fs::read_dir(&directory).unwrap() {
@@ -1523,6 +1527,9 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
             }
             let text = fs::read_to_string(&path).unwrap();
             for call in ["actuate", "open_deploy", "rebuild_deploy", "command"] {
+                if call == "actuate" && path == acting {
+                    continue;
+                }
                 for form in [format!(".{call}"), format!("::{call}")] {
                     let names = text.match_indices(&form).any(|(at, found)| {
                         let rest = &text[at + found.len()..];
@@ -1539,7 +1546,8 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
     assert!(
         calls.is_empty(),
         "{calls:?}: each source of the service that opens or rebuilds a deploy phase, queues a command of the \
-         deploy gate or calls an actuation, with the call. A service that makes one of these calls holds three \
+         deploy gate or, outside the acting start of a lab build, calls an actuation, with the call. A service \
+         that makes one of these calls holds three \
          parts, which the entry of docs/DECISIONS.md under \"Failover rollout\" on the first shipped service \
          that opens a deploy phase states, and which docs/agents/deploy-controller.md takes up under its \
          conditions 1 and 2. First, each admitted action stands in the store ahead of its send, where a \
@@ -1548,5 +1556,27 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
          start than its own sends nothing (condition 1). Third, the fleet harness runs two reconcilers of one \
          zone and holds two histories as cases that fail without the first two parts: two gates of one zone, \
          and a successor whose log is short of an action whose copy left."
+    );
+    let lab = fs::read_to_string(&acting).unwrap();
+    assert_eq!(
+        lab.matches(".actuate(").count(),
+        1,
+        "the acting start holds one call of an actuation"
+    );
+    let module = fs::read_to_string(source.join("act/mod.rs")).unwrap();
+    assert_eq!(
+        module.matches("mod lab;").count(),
+        1,
+        "the module of the acting start is declared once"
+    );
+    // The closed-gates rule of the kernel crate lets the lab cfg's name stand in no file of this crate but
+    // those of its acting start, so this case reads the attribute's form and not its name.
+    let ahead = module.split("pub mod lab;\n").next().unwrap();
+    let attribute = ahead.lines().last().unwrap_or_default();
+    let guards = attribute.starts_with("#[cfg(") && attribute.ends_with(")]");
+    assert!(
+        guards && !attribute.contains("not(") && !attribute.contains("any("),
+        "the acting start is declared behind one cfg attribute, so no other build compiles its call of an \
+         actuation: {attribute}"
     );
 }

@@ -1565,11 +1565,17 @@ mod init {
 
         use kestrike::failover::rollout::Family;
         use kestrike_reconciler::status;
+        // The four record families a loop writes where it acts read as written in a lab build alone.
+        let lab = kestrike_reconciler::act::LAB;
+        let record = |family: Family| match lab {
+            true => version::both(family),
+            false => version::reads(family),
+        };
         let formats = [
-            version::reads(Family::ShardRecord),
-            version::reads(Family::VolumeRecord),
-            version::reads(Family::Census),
-            version::reads(Family::Receipt),
+            record(Family::ShardRecord),
+            record(Family::VolumeRecord),
+            record(Family::Census),
+            record(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
             "family=Report reads=9-16".to_owned(),
@@ -7280,3 +7286,6 @@ mod undecoded_lookups;
 
 #[path = "service/running_file.rs"]
 mod running_file;
+
+#[path = "service/setting.rs"]
+mod setting;

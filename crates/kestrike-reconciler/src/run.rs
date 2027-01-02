@@ -11,6 +11,10 @@
 //! SURVEY-WRITES-NOTHING: each tick calls `ZoneLoop::tick`, whose survey makes store reads and source reads only.
 //! The survey accesses its sources through the three read traits.
 //!
+//! ACT-BEHIND-SURVEY (`act`): behind its survey each tick hands the survey to the run's `Acts`, once. The
+//! planner's run ([`serve`]) is given `act::Plans`, which carries nothing out, so its ticks make the survey's
+//! reads alone.
+//!
 //! READ-FAULT: behind each tick's publish, and ahead of its status line, the loop names on standard error each
 //! source whose reads failed in the tick, one line a source, so the tick's files are in place before a line waits
 //! on that stream; a tick that ends at a failed clock read names them ahead of its return. A line holds the store
@@ -51,11 +55,14 @@ use kestrike::failover::zone_loop::config::CapBelowShards;
 use kestrike::failover::zone_loop::directory::{Directory, ReconcilerProjection};
 use kestrike::failover::zone_loop::evidence::{LISTING_GAP_TICKS, gap_origin};
 use kestrike::failover::zone_loop::observe::{RefusedReports, Source, UndecodedLookups};
-use kestrike::failover::zone_loop::sources::{InstanceSource, Unreachable, VolumeSource};
+use kestrike::failover::zone_loop::sources::{
+    InstanceSource, ReportSource, Unreachable, VolumeSource,
+};
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, text};
 use kestrike::storage::store::{Client, Key};
 use kestrike_aws::CallFaults;
 
+use crate::act::{Acts, Plans, Round};
 use crate::change::{self, Keyed};
 use crate::config::{ConfigError, GuardError, Service, Target};
 use crate::directory::SUCCESSION;
@@ -261,10 +268,8 @@ fn loop_us(clock: &mut impl FnMut() -> io::Result<u64>, origin: u64) -> Result<u
         .map_err(|error| Exit::Open(format!("the boot clock: {error}")))
 }
 
-/// Runs the zone `service` configures. It installs the stop handlers, opens and locks `service`'s state directory,
-/// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
-/// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
-/// clock in microseconds; the binary passes [`signal::boot_us`].
+/// Runs the zone `service` configures as a planner: [`served`] with the report source that answers no host
+/// ([`NoReports`]), the pause of [`signal::wait_until`] and rounds that carry nothing out ([`Plans`]).
 pub fn serve<X, F, I, V>(
     service: &Service,
     table: impl FnOnce() -> Result<(X, F), String>,
@@ -278,6 +283,35 @@ where
     F: FnMut() -> Option<CallFaults>,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
+{
+    let pause =
+        |until_us, clock: &mut dyn FnMut() -> io::Result<u64>| signal::wait_until(until_us, clock);
+    let sources = (NoReports, instances, volumes);
+    served(service, table, sources, clock, wall, pause, Plans)
+}
+
+/// Runs the zone `service` configures. It installs the stop handlers, opens and locks `service`'s state directory,
+/// takes its watermark log and loads the watermark, then calls `table` for the store exchange, so a refused state
+/// directory or a watermark that fails to load ends the run before any store request. `clock` reads the loop's
+/// clock in microseconds; the binary passes [`signal::boot_us`]. `pause` waits until that clock reads the
+/// microsecond it is given or a stop request arrives, which it answers `true`; the binary passes
+/// [`signal::wait_until`]. `acts` is what each round does behind its survey (ACT-BEHIND-SURVEY in `act`).
+pub(crate) fn served<X, F, R, I, V, A>(
+    service: &Service,
+    table: impl FnOnce() -> Result<(X, F), String>,
+    (reports, instances, volumes): (R, I, V),
+    clock: impl FnMut() -> io::Result<u64>,
+    wall: impl FnMut() -> u64,
+    pause: impl FnMut(u64, &mut dyn FnMut() -> io::Result<u64>) -> io::Result<bool>,
+    acts: A,
+) -> Exit
+where
+    X: Exchange,
+    F: FnMut() -> Option<CallFaults>,
+    R: ReportSource,
+    I: InstanceSource + Refused,
+    V: VolumeSource + Refused,
+    A: Acts,
 {
     if let Err(error) = signal::install().and_then(|()| kestrike::soak::limits_as_errors()) {
         return Exit::Open(format!("signal handlers: {error}"));
@@ -316,21 +350,26 @@ where
     let (failures, marks) = (Failures::default(), Marks::new(clock));
     let exchange = Noted::new(exchange, &failures, &marks);
     let mut sources = Sources {
-        reports: NoReports,
+        reports,
         instances,
         volumes,
         failures,
         marks,
         late_us: late_us(service.bounds.config().tick_us),
     };
-    run(
+    let mut acts = acts;
+    let sinks = (pause, &mut acts);
+    let exit = run(
         service,
         &directory,
         log,
         (exchange, faults),
         &mut sources,
         wall,
-    )
+        sinks,
+    );
+    acts.ended();
+    exit
 }
 
 /// The store client uses `log` for its watermark. The loop publishes each tick's status to the state directory
@@ -341,21 +380,29 @@ where
 /// zone loop unless two of the tick's clock readings stand that far apart. The loop checks each reread against the directory it last admitted, so a refused file that stays
 /// unchanged fails the same check on every tick. A tick refused by succession ends its observation before the
 /// store reads. Behind each tick's reads the loop takes `sources.failures`, and behind the tick's publish it
-/// reports one line for each source in it (READ-FAULT).
-fn run<X, F, I, V, C>(
+/// reports one line for each source in it (READ-FAULT). Behind each tick's survey the loop hands the survey to
+/// `acts`, ahead of the tick's seal and publish (ACT-BEHIND-SURVEY in `act`), and it waits for its next tick in
+/// `pause`.
+fn run<X, F, R, I, V, C, A>(
     service: &Service,
     state: &HeldDirectory,
     log: Watermarks,
     (exchange, mut faults): (X, F),
-    sources: &mut Sources<NoReports, I, V, C>,
+    sources: &mut Sources<R, I, V, C>,
     mut wall: impl FnMut() -> u64,
+    (mut pause, acts): (
+        impl FnMut(u64, &mut dyn FnMut() -> io::Result<u64>) -> io::Result<bool>,
+        &mut A,
+    ),
 ) -> Exit
 where
     X: Exchange,
     F: FnMut() -> Option<CallFaults>,
+    R: ReportSource,
     I: InstanceSource + Refused,
     V: VolumeSource + Refused,
     C: FnMut() -> io::Result<u64>,
+    A: Acts,
 {
     let marks = Rc::clone(&sources.marks);
     let mut clock = || marks.mark();
@@ -448,6 +495,8 @@ where
         };
         let version = read.as_ref().ok().map(Directory::version);
         let mut tick = zone_loop.tick(read, sources, now_us);
+        let round = Round::new(&marks, origin, (now_us, tick_us));
+        acts.act(&mut zone_loop, &tick.survey, round);
         if let Some(before) = refused_before {
             before.count(&mut tick.part);
         }
@@ -672,7 +721,7 @@ where
         let deadline = zone_loop
             .deadline()
             .unwrap_or(now_us.saturating_add(tick_us));
-        match signal::wait_until(origin.saturating_add(deadline), &mut clock) {
+        match pause(origin.saturating_add(deadline), &mut clock) {
             Ok(true) => return Exit::Stopped,
             Ok(false) => {}
             Err(error) => return Exit::Open(format!("the boot clock: {error}")),

@@ -11433,6 +11433,7 @@
     },
     "kestrike-reconciler": {
       "targets": [
+        "acts",
         "doc:kestrike_reconciler",
         "kestrike_reconciler",
         "refusal_words",
@@ -11441,6 +11442,7 @@
       "required": {
         "kestrike_reconciler": {
           "modules": [
+            "act::premises::tests",
             "cli::tests",
             "config::tests",
             "file::tests",
@@ -11470,7 +11472,10 @@
             "running_file::tests::the_manager_s_command_is_systemctl_by_its_absolute_path_with_the_unit_s_four_properties",
             "running_file::tests::the_manager_s_program_gets_an_empty_environment_and_no_standard_input",
             "running_file::tests::a_manager_that_does_not_start_that_fails_or_that_prints_no_utf_8_gives_its_cause_and_no_reply",
-            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone"
+            "running_file::tests::the_module_s_text_names_one_command_and_manager_starts_it_for_the_constant_alone",
+            "act::premises::tests::a_start_acts_with_all_four_premises_and_names_every_missing_one",
+            "config::tests::a_build_without_the_lab_cfg_refuses_the_setting_by_name_and_a_lab_build_takes_it",
+            "status::tests::the_service_opens_no_deploy_phase_and_calls_no_actuation"
           ]
         },
         "service": {
@@ -11480,6 +11485,7 @@
             "long_ticks",
             "running_file",
             "runs",
+            "setting",
             "unjudged_volumes",
             "unread_shards",
             "verdicts",
@@ -11532,7 +11538,8 @@
             "running_file::the_word_ends_0_with_its_lines_and_1_where_standard_output_refuses_them",
             "running_file::a_refused_command_line_ends_2_with_the_usage_and_nothing_on_standard_output",
             "running_file::a_process_that_ends_at_the_second_ask_keeps_its_digest_on_the_running_line",
-            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file"
+            "running_file::an_active_unit_with_no_process_id_or_no_invocation_of_32_digits_binds_no_running_file",
+            "setting::a_program_without_the_lab_cfg_refuses_lab_acts_at_each_word_and_makes_no_state_directory"
           ]
         }
       }

@@ -28,12 +28,13 @@
 //!    two types hold the functions [`METHODS`] lists and no other, none with `mut` in its signature, so no
 //!    method of either type changes a value behind its construction.
 //! 3. Among the Rust sources the rule reads, the lab cfg's name stands only in those [`LAB_SOURCES`] lists by
-//!    path: library files of `crates/kestrike`, and in `crates/kestrike-aws` sources of the owner binary alone. A
-//!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
+//!    path: library files of `crates/kestrike`, in `crates/kestrike-aws` sources of the owner binary alone, and in
+//!    `crates/kestrike-reconciler` the files of its acting start ([`ACTING`]) alone. A
+//!    listed file that does not name the cfg, or that is none of the three, fails the clause. Each source that a manifest
 //!    of the two packages gives a target by a `path` key is a file the rule reads. A Rust file that can set a cfg
 //!    for a build ([`sets_cfgs`]) is clause 4's.
 //! 4. No file the rule reads sets the cfg, apart from a test [`TEXT_CASES`] lists, which the clause passes
-//!    whole. The two manifests [`DECLARING`] lists hold the name once each, in the
+//!    whole. The three manifests [`DECLARING`] lists hold the name once each, in the
 //!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. The
 //!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
 //!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
@@ -127,7 +128,7 @@
 //! The rule reads [`tree`]: the manifests and `src/` trees the closed-clients guard reads, and beside them the
 //! build scripts of the two packages and the Rust files under their `tests`, `examples` and `benches`
 //! directories, the kernel crate's fuzz package, the Rust files under the tests of `crates/sim-host`, of
-//! `crates/kestrike-tools` and of `crates/kestrike-c`, each file
+//! `crates/kestrike-tools`, of `crates/kestrike-c` and of `crates/kestrike-reconciler`, each file
 //! of a `.cargo` directory at the root, in `crates` or in
 //! a crate, each file under `.github`, under `.githooks` and under `scripts`, and each systemd unit file
 //! directly in a crate's directory. The list is
@@ -394,8 +395,11 @@ const METHODS: [(&str, &str, &[&str]); 2] = [
 /// The Rust sources that may hold the lab cfg's name: library files of `crates/kestrike` and sources of the owner
 /// binary. This file and the reach guard's cases hold the name as text. A test [`TEXT_CASES`] lists holds it
 /// as well and is clause 4's.
-const LAB_SOURCES: [&str; 36] = [
+const LAB_SOURCES: [&str; 39] = [
     "crates/kestrike-aws/src/bin/kestrike-owner/main.rs",
+    "crates/kestrike-reconciler/src/act/mod.rs",
+    "crates/kestrike-reconciler/src/act/start.rs",
+    "crates/kestrike-reconciler/tests/acts.rs",
     BIND_MOD,
     "crates/kestrike/src/bind/binder.rs",
     "crates/kestrike/src/bind/boot_mark.rs",
@@ -541,9 +545,17 @@ const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
-const DECLARING: [&str; 2] = [
+const DECLARING: [&str; 3] = [
     "crates/kestrike-aws/Cargo.toml",
+    "crates/kestrike-reconciler/Cargo.toml",
     "crates/kestrike/Cargo.toml",
+];
+
+/// The files of the reconciler service's acting start: the directory of the library's module `act`, whose lab
+/// files a lab build alone compiles, and the test target of its cases, which holds no case in another build.
+const ACTING: [&str; 2] = [
+    "crates/kestrike-reconciler/src/act/",
+    "crates/kestrike-reconciler/tests/acts.rs",
 ];
 
 /// The lane script, the one file of the tree that sets the lab cfg, and the text that opens the assignment of
@@ -831,7 +843,7 @@ fn sourced(root: &Path, dir: &Path, found: &mut Vec<(String, String)>) {
 /// The files the rule reads, keyed as [`workspace`] keys them: its manifests and `src/` trees; each build script
 /// and each Rust file under `tests`, `examples` and `benches` of [`PACKAGES`]; the manifest, the Cargo
 /// configuration and the targets of the kernel crate's fuzz package; each Rust file under the tests of
-/// `crates/sim-host`, of `crates/kestrike-tools` and of `crates/kestrike-c`; each file of a `.cargo` directory at the
+/// `crates/sim-host`, of `crates/kestrike-tools`, of `crates/kestrike-c` and of `crates/kestrike-reconciler`; each file of a `.cargo` directory at the
 /// root, in `crates` or in a crate; each file under `.github`, under `.githooks` and under `scripts`; and each
 /// unit file directly in a crate's
 /// directory. The first call of a test process reads the files, and every call returns that one read.
@@ -983,6 +995,11 @@ fn beside(root: &Path, files: &mut Files) {
     sourced(root, &root.join("crates/sim-host/tests"), &mut found);
     sourced(root, &root.join("crates/kestrike-tools/tests"), &mut found);
     sourced(root, &root.join("crates/kestrike-c/tests"), &mut found);
+    sourced(
+        root,
+        &root.join("crates/kestrike-reconciler/tests"),
+        &mut found,
+    );
     for (name, text) in found {
         entered(files, name, text);
     }
@@ -2081,8 +2098,9 @@ fn manifest_form(path: &str, manifest: &str) -> Option<String> {
 }
 
 /// The findings of clause 3 over `files`: a Rust source outside [`LAB_SOURCES`] that holds the lab cfg's name, and
-/// a listed source that does not hold it or that is neither a library file of `crates/kestrike` nor a source of
-/// the owner binary; and a source that a manifest of [`PACKAGES`] gives a target by a `path` key outside the
+/// a listed source that does not hold it or that is neither a library file of `crates/kestrike`, a source of
+/// the owner binary nor a file of the reconciler service's acting start ([`ACTING`]); and a source that a
+/// manifest of [`PACKAGES`] gives a target by a `path` key outside the
 /// files the rule reads. A file
 /// [`sets_cfgs`] names is clause 4's.
 fn naming_findings(files: &Reading) -> Vec<String> {
@@ -2120,9 +2138,10 @@ fn naming_findings(files: &Reading) -> Vec<String> {
         }
         let binary = reached.contains(path);
         let library = path.starts_with("crates/kestrike/src/") && !binary;
-        if !library && !(path.starts_with(OWNER) && binary) {
+        let acting = ACTING.iter().any(|file| path.starts_with(file));
+        if !library && !(path.starts_with(OWNER) && binary) && !acting {
             found.push(format!(
-                "clause 3: LAB_SOURCES lists {path}, which is neither a library file of crates/kestrike nor a source of the owner binary"
+                "clause 3: LAB_SOURCES lists {path}, which is neither a library file of crates/kestrike, a source of the owner binary nor a file of the reconciler service's acting start"
             ));
         }
     }
@@ -3048,6 +3067,7 @@ fn the_walk_reads_each_kind_of_file_beside_the_guards_sources() {
         "crates/kestrike-aws/build.rs",
         "crates/kestrike-aws/owner.service",
         "crates/kestrike-c/tests/shipped/mod.rs",
+        "crates/kestrike-reconciler/tests/acts.rs",
         "crates/kestrike-tools/tests/lane/text.rs",
         "crates/kestrike/benches/timed.rs",
         "crates/kestrike/examples/shown.rs",
@@ -3217,7 +3237,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let plants: [(&str, &str, &str, &str); 172] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -3943,7 +3963,13 @@ fn each_planted_opening_fails_its_own_clause() {
             "crates/kestrike/Cargo.toml",
             "",
             "[[bin]]\nname = \"opened\"\npath = \"src/host/gate.rs\"\n\n",
-            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/gate.rs, which is neither a library file of crates/kestrike nor a source of the owner binary",
+            "clause 3: LAB_SOURCES lists crates/kestrike/src/host/gate.rs, which is neither a library file of crates/kestrike, a source of the owner binary nor a file of the reconciler service's acting start",
+        ),
+        (
+            "crates/kestrike-reconciler/src/run.rs",
+            "use crate::act::{Acts, Plans, Round};\n",
+            "#[cfg(kestrike_lab)]\nuse crate::act::lab;\nuse crate::act::{Acts, Plans, Round};\n",
+            "clause 3: crates/kestrike-reconciler/src/run.rs names kestrike_lab, and LAB_SOURCES does not list the file",
         ),
         (
             ".cargo/config.toml",
@@ -6172,13 +6198,14 @@ fn the_withheld_module_and_the_driver_s_withheld_functions_compile_for_tests_and
     );
 }
 
-/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`.
+/// The supervisor's agent and simulated cases have exclusive use of `BuiltHere::no_device`, the cases of the
+/// reconciler service's acting start among them, which run that start over stand-ins and open no device.
 #[test]
 fn the_statement_of_no_device_stands_with_the_supervisor_s_agent_and_with_cases_alone() {
     let calls: Vec<(&str, usize)> = (tree().iter())
         .filter(|(path, _)| path.ends_with(".rs") && !path.ends_with("tests.rs"))
         .map(|(path, text)| (path.as_str(), text.matches("::no_device").count()))
-        .filter(|(path, calls)| *calls > 0 && *path != BUILT)
+        .filter(|(path, calls)| *calls > 0 && *path != BUILT && *path != ACTING[1])
         .collect();
     assert_eq!(calls, [(BIND_MOD, 1)]);
 }

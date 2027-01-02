@@ -2,8 +2,10 @@
 //! codes.
 //!
 //! `run` constructs the store table and the EC2 zone listings from `kestrike_aws` ([`aws`]) and hands them to
-//! `run::serve`. The run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
-//! `DescribeInstanceStatus`.
+//! `act::serve`, which is `run::serve`, the planner, in a build without the lab cfg and for a configuration
+//! without `lab_acts`. That run sends only `DescribeTable`, `GetItem`, `DescribeVolumes`, `DescribeVolumeStatus` and
+//! `DescribeInstanceStatus`. The acting start of a lab build (`act::lab`), for a configuration that holds
+//! `lab_acts` and a start whose premises hold, sends `PutItem`, `AttachVolume` and `DetachVolume` as well.
 //!
 //! `verdict` loads its configuration with `config::load_unguarded`, constructs the zone listings, which sends no
 //! request, and hands `process::verdict` the zone's bounds and the volume listing, and nothing else; that function runs the command over the boot clock and standard
@@ -32,6 +34,7 @@ use kestrike::failover::report::status::SCHEMA;
 use kestrike::failover::rollout::{Family, Versions, print};
 use kestrike::storage::store::{UnreadFormat, Watermark};
 use kestrike::version::{self, Access, Format};
+use kestrike_reconciler::act;
 use kestrike_reconciler::aws;
 use kestrike_reconciler::check::{self, Refused, Words};
 use kestrike_reconciler::cli::{self, Command};
@@ -46,11 +49,19 @@ use kestrike_reconciler::{base, directory, running_file, status, viewers};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
+/// The access of the four record families that a loop writes where it acts: a lab build's acting start writes
+/// them (`act::lab`), and every other build reads them alone.
+const RECORDS: Access = if act::LAB {
+    Access::Both
+} else {
+    Access::Reads
+};
+
 const FORMATS: [Format; 11] = [
-    Format::Family(Family::ShardRecord, Access::Reads),
-    Format::Family(Family::VolumeRecord, Access::Reads),
-    Format::Family(Family::Census, Access::Reads),
-    Format::Family(Family::Receipt, Access::Reads),
+    Format::Family(Family::ShardRecord, RECORDS),
+    Format::Family(Family::VolumeRecord, RECORDS),
+    Format::Family(Family::Census, RECORDS),
+    Format::Family(Family::Receipt, RECORDS),
     Format::Family(Family::Watermark, Access::Both),
     Format::Family(Family::AttachmentEra, Access::Reads),
     Format::Family(Family::Report, Access::Reads),
@@ -301,7 +312,7 @@ fn run(service: &Service) -> u8 {
     let (instances, volumes) =
         aws::listings(service).expect("config::load accepted the zone's listings");
     let table = || aws::table(service).map(|(table, faults)| (table, move || faults.take()));
-    let exit = run::serve(
+    let exit = act::serve(
         service,
         table,
         instances,

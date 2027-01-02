@@ -11,6 +11,11 @@
 //! keeps the writer and the status key, which `sealed` verifies a status under, and the directory file's path,
 //! which `report` reads again for a host's report key, since a `Service` keeps no key of the directory.
 //!
+//! One optional member beside those, `lab_acts`, asks the service to carry its plans out (ACT-SETTING in `act`).
+//! A build without the lab cfg refuses a file that holds it, at every loader of this module, with
+//! [`ConfigError::LabActs`], which names the member and no value of it. A lab build takes its two absolute paths
+//! into the [`Service`] and reads neither file at the load.
+//!
 //! NO-FILE-VALUE: three refusals of the configuration file print no value that the file gives. A parse error
 //! reads as `file::shape`'s text: the kind of a fault with its line and column, or the parser's text for a
 //! syntax error and for a field it names. A `format` other than [`FORMAT`] reads as one of two fixed
@@ -37,6 +42,7 @@ use kestrike::failover::zone_loop::config::{
 };
 use serde::Deserialize;
 
+use crate::act::{LAB, SETTING};
 use crate::change::Keyed;
 use crate::directory::{self, DirectoryError, Object};
 use crate::file::{self, Access, FileError};
@@ -68,6 +74,8 @@ pub struct Service {
     pub(crate) shards: u64,
     pub(crate) capped: bool,
     pub(crate) inputs: [Input; 3],
+    /// The files the member `lab_acts` names, `None` for a configuration without it (ACT-SETTING in `act`).
+    pub(crate) lab_acts: Option<LabActs>,
 }
 
 pub(crate) struct Input {
@@ -86,6 +94,11 @@ impl Service {
     /// The state directory, an absolute path.
     pub fn state(&self) -> &Path {
         &self.state
+    }
+
+    /// The files the member `lab_acts` names, `None` for a configuration without it.
+    pub fn lab_acts(&self) -> Option<&LabActs> {
+        self.lab_acts.as_ref()
     }
 
     /// The validated zone configuration.
@@ -252,6 +265,8 @@ pub enum ConfigError {
     /// The walk of an input's path failed behind the state directory's lock. It displays as the binary prints
     /// a refusal of the load: the configuration file's path, then the error the load gives for that input.
     Lookup(PathBuf, Box<ConfigError>),
+    /// The file holds `lab_acts` and this build is no lab build (ACT-SETTING in `act`).
+    LabActs,
 }
 
 #[derive(Debug)]
@@ -340,6 +355,11 @@ impl fmt::Display for ConfigError {
                 "the service holds no walk of its inputs from its load: load the configuration again",
             ),
             Self::Lookup(config, error) => write!(f, "{}: {error}", config.display()),
+            Self::LabActs => write!(
+                f,
+                "configuration field {SETTING:?}: this build carries out no plan and reads the member in no \
+                 word; a lab build alone takes it, and a service without it plans only"
+            ),
         }
     }
 }
@@ -399,6 +419,21 @@ struct FractionFile {
     denominator: u32,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LabActsFile {
+    assignment: PathBuf,
+    host_key: PathBuf,
+}
+
+/// What the member `lab_acts` holds. Its two files, each an absolute path, are a lab host's signed assignment and
+/// the host key it verifies under, which `kestrike-owner init` writes as `assignment` and `host.key`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabActs {
+    pub assignment: PathBuf,
+    pub host_key: PathBuf,
+}
+
 /// A present optional field: its value decoded as `T`, so an explicit `null` is refused like any other value outside
 /// `T`. An absent field takes `#[serde(default)]`'s `None`.
 pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
@@ -433,6 +468,8 @@ macro_rules! config_file {
             $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
             #[serde(default, deserialize_with = "present")]
             host_hold: Option<Object<FractionFile>>,
+            #[serde(default, deserialize_with = "present")]
+            lab_acts: Option<Object<LabActsFile>>,
         }
 
         impl ConfigFile {
@@ -520,7 +557,12 @@ fn parse(bytes: &[u8]) -> Result<ConfigFile, ConfigError> {
     if format != FORMAT {
         return Err(ConfigError::Format(format));
     }
-    serde_json::from_slice(bytes).map_err(syntax)
+    let parsed: ConfigFile = serde_json::from_slice(bytes).map_err(syntax)?;
+    // ACT-SETTING: every word that parses the file refuses the member in a build that cannot act.
+    match parsed.lab_acts.is_some() && !LAB {
+        true => Err(ConfigError::LabActs),
+        false => Ok(parsed),
+    }
 }
 
 #[derive(Debug)]
@@ -588,7 +630,8 @@ pub(crate) fn listed(path: &Path, bytes: &[u8], zone: Zone) -> Result<Keyed, Con
 ///
 /// The first failed check, in order: the file read ([`ConfigError::File`]), the `format` field, read alone
 /// ([`ConfigError::Format`], or [`ConfigError::Syntax`] without one), the JSON shape ([`ConfigError::Syntax`]), the
-/// `region`, `table`, `state`, `writer`, `directory` and `status_key` values ([`ConfigError::Value`]), the directory
+/// member `lab_acts` in a build without the lab cfg ([`ConfigError::LabActs`]), the
+/// `region`, `table`, `state`, `writer`, `directory`, `status_key` and `lab_acts` values ([`ConfigError::Value`]), the directory
 /// file ([`ConfigError::Directory`]), its zone ([`ConfigError::DirectoryZone`]), `ZoneConfig::validate`
 /// ([`ConfigError::Zone`]), the status key file ([`ConfigError::StatusKey`], [`ConfigError::StatusKeyDigits`]),
 /// then the zone listings, which refuse a zone `name` that does not extend the region's name in the shape of an AWS
@@ -631,6 +674,21 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
     let writer = Host::new(parsed.writer).ok_or(ConfigError::Value("writer"))?;
     printable("directory", &parsed.directory)?;
     printable("status_key", &parsed.status_key)?;
+    let lab_acts = match &parsed.lab_acts {
+        None => None,
+        Some(Object(files)) => {
+            for path in [&files.assignment, &files.host_key] {
+                printable(SETTING, path)?;
+                if !path.is_absolute() {
+                    return Err(ConfigError::Value(SETTING));
+                }
+            }
+            Some(LabActs {
+                assignment: files.assignment.clone(),
+                host_key: files.host_key.clone(),
+            })
+        }
+    };
     let directory_file: fn(&Path, FileError) -> ConfigError =
         |path, error| ConfigError::Directory(path.to_owned(), DirectoryError::File(error));
     let (bytes, directory_passed) = read(&parsed.directory, directory::LIMIT, Access::Private)
@@ -701,6 +759,7 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
         shards,
         capped: parsed.population_cap.is_some(),
         inputs,
+        lab_acts,
     };
     crate::aws::listings(&service).ok_or(ConfigError::Value("name"))?;
     Ok(service)
