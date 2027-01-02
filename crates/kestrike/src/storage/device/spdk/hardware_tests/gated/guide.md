@@ -4153,7 +4153,10 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   A's open record, or none beside an open record that names one, is no end of A: `handoff` waits behind it while any unit
   of the run's cycle runs on A. Once none does it exits 1 and says whose it is. The limit can come first. `handoff` then
   says it where its last listing of the units and its last read of the end come through ahead of the limit. Where neither
-  record names a launch, `handoff` knows the end by its number alone.
+  record names a launch, `handoff` knows the end by its number alone. It knows A's launch by the open record that stands
+  at its first look, which it reads once, and holds that record to no other: no record of this cycle names a start
+  record beside a launch. So where an open record and an end record of one other launch stand at A's two names ahead of
+  that look, as a hand that restored both leaves them, the two agree, and `handoff` takes that end for A's.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that

@@ -210,7 +210,7 @@ fn unlocked(read: Result<ShardRecord, String>) -> Result<Stored, String> {
 
 /// Puts `end` at the name of the end record of `cycle`, or takes that record away, and the owner's record of the handoff
 /// back to one that states no end of it.
-fn unended(cycle: &Cycle, end: Option<&str>) {
+pub(super) fn unended(cycle: &Cycle, end: Option<&str>) {
     let name = record_name("end", 1);
     match end {
         Some(end) => state::publish(cycle.dir(), &name, end.as_bytes()).unwrap(),
@@ -367,18 +367,24 @@ pub(super) fn ends_by_launch(
 }
 
 /// `handoff` asked once more, with each fetch of the end answered from a list: none, another launch's failed end, and the
-/// owner's own clean one, at whose turn the unit is gone. It returns the exit with whether it printed, the turns of the
-/// wait, and the fetches. A wait that fetched twice in a turn would meet the later answer a turn early.
-fn by_snapshots(
+/// owner's own, at whose turn the unit is gone. Under no fault the owner's own is the clean one, and under `fault` the one
+/// of that fault's cause, which the other launch's end states as well. It returns the exit with whether it printed, the
+/// turns of the wait, and the fetches. A wait that fetched twice in a turn would meet the later answer a turn early.
+pub(super) fn by_snapshots(
     cycle: &Cycle,
+    fault: Option<Instant>,
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> ((i32, bool), usize, usize) {
     std::fs::remove_file(cycle.dir().join(record_name(ASK, 1))).unwrap();
-    let another = Some("Exit::Rerun(Unwound)".to_owned());
+    let cause = fault.map_or("Exit::Rerun(Unwound)", |fault| fault.cause());
+    let own = match fault {
+        None => (0, true, None, None),
+        Some(_) => (1, false, Some(cause.to_owned()), None),
+    };
     let ends = [
         None,
-        Some((1, false, another, Some("b".repeat(32)))),
-        Some((0, true, None, None)),
+        Some((1, false, Some(cause.to_owned()), Some("b".repeat(32)))),
+        Some(own),
     ];
     let (turns, fetches, gone) = (Cell::new(0), Cell::new(0), AtomicBool::new(false));
     let looked = |record: Option<bool>| {
@@ -398,12 +404,47 @@ fn by_snapshots(
     let mut out = Vec::new();
     let exit = transfer(
         &cycle.exercise,
-        (own_euid(), STANDBY, None),
+        (own_euid(), STANDBY, fault),
         seams,
         timing,
         &mut out,
     );
     ((exit, !out.is_empty()), turns.get(), fetches.get())
+}
+
+/// `handoff` asked once more beside an open record of the launch `a` and the clean end of the launch `ended`, with the open
+/// record replaced by one of the launch `b` behind the command's acceptance of it: its exit, and whether it printed. The
+/// unit is gone, so every record is final. A command that looked at the open record once more for its launch would hold
+/// the end to `b`.
+fn reopened(
+    cycle: &Cycle,
+    ended: &str,
+    store: &dyn Fn(&Path) -> Result<Stored, String>,
+) -> (i32, bool) {
+    let open = cycle.dir().join(record_name("open", 1));
+    let kept = std::fs::read_to_string(&open).unwrap();
+    let named = |id: &str| {
+        let mut named: Value = serde_json::from_str(&kept).unwrap();
+        named["launch"] = id.repeat(32).into();
+        format!("{named}\n")
+    };
+    let under = Base {
+        launch: Some(Launch {
+            id: ended.repeat(32),
+            state: (1, 1),
+        }),
+        ..cycle.base().clone()
+    };
+    unended(cycle, Some(&end_record(&under, 1, Ended::Clean)));
+    std::fs::write(&open, named("a")).unwrap();
+    let replaces = || std::fs::write(&open, named("b")).unwrap();
+    let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
+    let by: Asked<'_> = (None, &AtomicBool::new(true), &replaces);
+    let ran = asked_by(cycle, by, store, timing);
+    let stands = std::fs::read_to_string(&open).unwrap();
+    assert_eq!(stands, named("b"), "premise: the other open record stands");
+    std::fs::write(open, kept).unwrap();
+    ran
 }
 
 /// `handoff` asked once more, with the start record replaced by another start's behind the open that the command accepted:
@@ -639,8 +680,14 @@ fn a_landed_handoff_ends_the_former_and_the_second_host_serves_exactly_the_membe
         let left = |_: &Path| unlocked(Ok(handed));
         ends_by_launch(&former.cycle, None, &left);
         unended(&former.cycle, Some(&clean));
-        let ran = by_snapshots(&former.cycle, &left);
+        let ran = by_snapshots(&former.cycle, None, &left);
         assert_eq!(ran, ((0, true), 3, 3), "the run, its turns and its fetches");
+        let ran = ["a", "b"].map(|ended| reopened(&former.cycle, ended, &left));
+        assert_eq!(
+            ran,
+            [(0, true), (1, false)],
+            "the end is held to the launch of the open record that was accepted"
+        );
         unended(&former.cycle, Some(&clean));
         let asked = Of::own(base, 1, session).unwrap();
         let ran = restarted(&former.cycle, &left);

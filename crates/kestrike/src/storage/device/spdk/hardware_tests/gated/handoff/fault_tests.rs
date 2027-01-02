@@ -31,7 +31,8 @@ use super::check::remote;
 use super::commands::{Stored, stored};
 use super::faults::{Instant, TAKEN, Taken, planted};
 use super::pair_tests::{
-    self, BOOT, again, carried, checked, ends_by_launch, handed_over, repeated, succeeded,
+    self, BOOT, again, by_snapshots, carried, checked, ends_by_launch, handed_over, repeated,
+    succeeded, unended,
 };
 use super::records::{ASK, File, HANDOFF, Handoff, Left, Of, files};
 use super::resolve::{RESOLVED, Start, judged, made, resolved, returned, role, ruled};
@@ -146,7 +147,9 @@ fn altered<T>(
 /// `handoff` asked again over the records that it passed under `fault`, one of them at a time another: a cause, an end of
 /// another launch than the open record's ([`ends_by_launch`]), a clean end that is final or pending, no record of the fault or
 /// the other fault's, a device that was not returned, a mark of an unproven stop, and a shard record of the other form or of
-/// a third host. Each exits 1 with no line, and the records as they stood pass once more.
+/// a third host. Each exits 1 with no line, and the records as they stood pass once more. Under the fault too the command
+/// fetches the end once a turn ([`by_snapshots`]), beside another launch's end of the fault's own cause: a second look in a
+/// turn, as one for the launch behind the cause, is a fetch more than the turns.
 fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord) {
     let (base, dir) = (cycle.base(), cycle.dir());
     let end = std::fs::read_to_string(dir.join(record_name("end", 1))).unwrap();
@@ -163,7 +166,11 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
     let another = |text: &str| Some(text.replace(fault.word(), other.word()));
     assert!(altered(&taken, |_| None, || refused(&end)));
     assert!(altered(&taken, another, || refused(&end)));
-    ends_by_launch(cycle, Some(fault), &|_| Ok((record, Box::new(()))));
+    let handed = |_: &Path| -> Result<Stored, String> { Ok((record, Box::new(()))) };
+    ends_by_launch(cycle, Some(fault), &handed);
+    unended(cycle, Some(&end));
+    let ran = by_snapshots(cycle, Some(fault), &handed);
+    assert_eq!(ran, ((0, true), 3, 3), "the run, its turns and its fetches");
 
     // The command holds the owner lock until its record states what the owner left.
     struct Held(Base, Rc<Cell<bool>>);
