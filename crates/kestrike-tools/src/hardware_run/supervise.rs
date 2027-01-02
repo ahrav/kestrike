@@ -300,6 +300,14 @@ impl<C: Clocks> Lane<'_, C> {
                 "'s entry already holds readiness before its start"
             )));
         }
+        // An acknowledgement that stands in the entry ahead of the start is no answer to a
+        // request of this case: the containment reads it from the entry at its return.
+        if entry.get("containment").is_some() {
+            return Err(Error::refused(text!(
+                &case.id,
+                "'s entry already holds a containment before its start"
+            )));
+        }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
         // A file that holds the host at the fence's own name is that of an earlier start of

@@ -1333,3 +1333,42 @@ fn a_start_leaves_a_file_that_stands_at_its_fence_s_name_in_this_boot_and_is_ref
         crate::hardware_run::sweep::tests::fenced_at(root, None);
     }
 }
+
+/// An entry that holds a containment ahead of its case's start is refused, as one that holds
+/// a readiness is: the containment reads its acknowledgement from the entry at its return,
+/// and an acknowledgement that stood there ahead of the start answers no request of this
+/// case. The start writes no fence and starts no process.
+///
+/// The case rejects a start that takes the entry as it is given: a containment that then
+/// ends with an error ahead of its own answer reads the old acknowledgement, and the
+/// ending step lifts the fence for it.
+#[test]
+fn an_entry_that_holds_a_containment_ahead_of_its_start_is_refused() {
+    let place = Place::new("kill-old-containment");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(&place, &interrupt);
+    let mut entry = entry();
+    let old = r#"{"requested": null, "acknowledged": true, "answer": "exit 0: contained the::case"}"#;
+    entry.insert("containment", Value::Object(parsed(old)));
+    let (argv, environ) = (shell("exit 0"), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    match lane.supervise(&the_case("20"), &mut entry, &start) {
+        Ok(mut supervised) => {
+            let ended = lane.end(&mut supervised, &mut entry);
+            panic!("the start is refused, and did not end with {ended:?}");
+        }
+        Err(crate::hardware_run::Error::Refused { reason, .. }) => {
+            let reason = reason.to_string();
+            assert!(reason.contains("already holds a containment"), "{reason}");
+        }
+        Err(other) => panic!("the start is refused for the entry, not {other}"),
+    }
+    assert!(place.markers().is_empty(), "{:?}", place.markers());
+}
