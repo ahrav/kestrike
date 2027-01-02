@@ -189,6 +189,9 @@ impl LossWord {
     }
 }
 
+/// The name a volume gives its following read through [`Disk::write_lane`]. No other command of its table has it: every other name starts with an index into a list of write runs or of slots, and none of those lists has `u32::MAX` entries.
+pub(crate) const FOLLOWING: (u32, u64) = (u32::MAX, 0);
+
 /// A storage device driver.
 ///
 /// # Safety
@@ -459,7 +462,8 @@ pub unsafe trait Disk {
     }
 
     /// Names the commands submitted until the next call; `None` ends the name. The staging-backed implementation passes the `lane` of a write to `accept_write`.
-    /// A named read is a warm start's read of its checkpoint or its journal: an `hdd` driver with a whole queue sends it in the parts of a write, where a hit leaves in shorter ones.
+    /// A read named `FOLLOWING` is a volume's following read: an `hdd` driver whose queue grant fits the parts of its whole table sends it as one command, and one with a shorter grant cuts it as any other read.
+    /// A read of another name is a warm start's read of its checkpoint or its journal: an `hdd` driver of the larger grant sends it in the base parts of a write, where an uncrowded large hit leaves in shorter ones.
     fn write_lane(&mut self, _lane: Option<(u32, u64)>) {}
 }
 

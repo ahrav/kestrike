@@ -35,8 +35,8 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, ample_io, arena_with, read_back};
 use super::{
     AllocationId, ExtentLease, FillEnd, FillFailure, FillFollower, FillPublishError, JoinError,
-    JoinedReadError, JoinedVersion, ObserveError, Observed, ReadStatus, SlotIndex, SlotState,
-    WorkCounters,
+    JoinedReadError, JoinedVersion, ObserveError, Observed, ReadStatus, ReceiveError, SlotIndex,
+    SlotState, WorkCounters, WritableFill,
 };
 use crate::index::{HASH_CHARGE, Key, ShardIndex, TERMINAL};
 
@@ -664,6 +664,88 @@ fn a_join_past_the_follower_limit_refuses() {
     assert_eq!(error, JoinedReadError::Failed(FillFailure::TimedOut));
     drop((second, third));
     assert_eq!(service(&storage).released, 1);
+}
+
+#[test]
+fn a_failure_named_behind_a_refused_publication_leaves_followers_the_end_that_it_named() {
+    let storage = ready();
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let mut fill = reserved(&storage, &key(1), &[1; 20]).unwrap();
+    let follower = join(&storage, &key(1));
+    refuse_incomplete(&mut fill, &mut dev);
+    fill.fail(FillFailure::TimedOut);
+    assert_eq!(ended(&follower), FillEnd::Failed(FillFailure::DeviceError));
+}
+
+#[test]
+fn a_failure_named_behind_a_refused_publication_reaches_no_later_upload_that_took_the_record() {
+    let storage = ready();
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let (fill, later) = ended_and_later(&storage, &mut dev);
+    let follower = join(&storage, &key(2));
+    fill.fail(FillFailure::TimedOut);
+    later.abort();
+    assert_eq!(
+        ended(&follower),
+        FillEnd::Missing,
+        "an abort names no failure"
+    );
+}
+
+#[test]
+fn a_receive_on_an_ended_fill_answers_closed_where_the_later_upload_of_its_record_is_revoked() {
+    let storage = ready();
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let (mut fill, mut later) = ended_and_later(&storage, &mut dev);
+    let revoked = invalidate(&storage, &key(2)).unwrap().revoked;
+    assert_eq!(revoked, Some(later.serial()), "premise");
+    let answers =
+        [&mut later, &mut fill].map(|fill| fill.receive(&mut dev.volume, &[3], &mut ample_io()));
+    assert_eq!(
+        answers,
+        [Err(ReceiveError::Revoked), Err(ReceiveError::Closed)],
+        "the later upload, which holds the record, and the ended fill"
+    );
+}
+
+/// A fill of `key(1)` that a refused publication ended, and the upload of `key(2)` that took its record.
+fn ended_and_later<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+) -> (
+    WritableFill<'s, 'a, TestPlatform>,
+    WritableFill<'s, 'a, TestPlatform>,
+) {
+    let mut fill = reserved(storage, &key(1), &[1; 20]).unwrap();
+    refuse_incomplete(&mut fill, dev);
+    assert_eq!(service(storage).released, 1, "premise: the record is free");
+    let later = reserved(storage, &key(2), &[2; 20]).unwrap();
+    let Record::Occupied { serial, .. } = storage.fill_row(SHARD, 0).record else {
+        panic!("premise: the later upload took the record");
+    };
+    assert_eq!(serial.get(), later.serial(), "premise");
+    (fill, later)
+}
+
+fn refuse_incomplete<'s, 'a>(
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+) {
+    let refused = fill.publish_keeping(
+        &mut dev.volume,
+        (DEADLINE, None),
+        TRIES,
+        &mut budget(),
+        &mut super::publication::Kept::Nothing,
+    );
+    assert_eq!(
+        refused.err(),
+        Some(FillPublishError::Incomplete),
+        "premise: the refusal ends the fill"
+    );
 }
 
 /// A row whose terminal no writer forms ends the service pass as corrupt
