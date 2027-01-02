@@ -902,7 +902,7 @@ const UNCONFIRMED: &str = "kestrike-soak: this run's receipt is not confirmed as
                            whose rename had begun, holds them itself\n";
 
 const KEPT: &str = "kestrike-soak: Bytes { key: 3, generation: 7 }\n\
-                    kestrike-soak: cause: a complete read of key 3 returned bytes other than the content of \
+                    kestrike-soak: cause: a read of key 3 returned bytes other than the content of \
                     generation 7, which the soak published under that key\n\
                     kestrike-soak: remedy: keep the receipt, the file of its name with .partial behind it where \
                     one stands, and the volume as they stand until someone has read them: start no run, \

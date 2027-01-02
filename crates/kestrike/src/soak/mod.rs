@@ -258,7 +258,8 @@ pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
 /// Why a soak failed; the first failure ends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SoakFailure {
-    /// A complete read of key `key` returned bytes other than its generation's content.
+    /// A complete read of key `key` returned bytes other than its generation's content, or a read of it that ended
+    /// `Quiesced`, or that the soak's own cancel ended, held bytes that are no first part of that content.
     Bytes {
         key: u8,
         generation: u32,
@@ -927,9 +928,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     ///
     /// [`gather`](Self::gather) takes it behind a poll's events, whose chunks it grants, and services the open fill
     /// there if the sample read closed or the fill was paused already. [`collect_ready`](Self::collect_ready) takes
-    /// it behind its takes where it attempted a held grant or the open fill holds a write that the volume refused:
-    /// such a grant, or the take that applied that write, can be the first call to meet the window's end, and the
-    /// next turn's shard read can reopen the window, so the closure is counted ahead of that read.
+    /// it behind its takes where it attempted a held grant or one of its takes ended a write of the open fill that
+    /// the volume refused: such a grant, or the take that applied that write, can be the first call to meet the
+    /// window's end, and the next turn's shard read can reopen the window, so the closure is counted ahead of that
+    /// read.
     fn observe(&mut self) -> bool {
         (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause()
     }
@@ -1568,7 +1570,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
     /// waits for a grant or for a command slot, one whose command the poll wrote and the driver deferred, and
     /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
-    /// due is cancelled there with its bytes unchecked, which records no failure. The
+    /// due is cancelled there: the bytes it was given are compared where it ends, a completion it left at the
+    /// device is not asked for, and the cancelled read itself records no failure. The
     /// soak holds no time of a completion's arrival: a completion the device hands over while the soak takes is
     /// credited whenever it arrived, and one that first stands ready behind the last take is not asked for. A
     /// driver whose reaping pick takes no entry from its device while a completion waits, as the default of
@@ -1579,10 +1582,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// submit a command for the close to abandon.
     ///
     /// The collection samples the record window behind the grants ([`observe`](Self::observe)) in two cases: it
-    /// attempted a held grant, or an open fill that is not paused holds a write that the volume refused with no
-    /// device failure, as a take applies one behind the window's end. At a sample that reads closed it pauses an
-    /// open fill that is not paused yet, as the poll does; a fill paused ahead of that sample is serviced at the
-    /// poll alone. A call with neither case takes no such sample, and the close's collection takes none.
+    /// attempted a held grant, or one of its takes ended a write of an open fill that is not paused with no success
+    /// and no device failure, as a take does that applies a write behind the window's end. It reads the second
+    /// case from the fill's counts ahead of its first take and behind its last: units that left the outstanding
+    /// ones and did not join the completed ones. The fill's progress alone does not tell it, since it reads failed
+    /// wherever the window admits no fill at the volume's latest sample, also for a fill whose every write
+    /// succeeded. At a sample that reads closed the collection pauses an open fill that is not paused yet, as the
+    /// poll does; a fill paused ahead of that sample is serviced at the poll alone. A call with neither case takes
+    /// no such sample, and the close's collection takes none.
     fn collect_ready(
         &mut self,
         records: Option<&mut Renewal<'_>>,
@@ -1598,6 +1605,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             return;
         }
         let table = self.volume.table_report();
+        // The counts of an open fill that is not paused, ahead of the takes.
+        let ahead = (self.filling.as_ref())
+            .filter(|filling| !filling.paused)
+            .map(|filling| filling.fill.progress(&self.volume));
         let mut ungranted = Vec::new();
         for _ in 0..=table.pending + table.abandoned {
             if self.reads.is_empty() {
@@ -1621,13 +1632,16 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     attempted = true;
                 }
             }
-            // A take can apply a write behind the window's end, which the volume refuses with no device failure.
-            // Left unpaused, the fill would have that refusal read on a window that the next turn's shard read
-            // reopened, as a failed write.
-            let refused = (self.filling.as_ref()).is_some_and(|filling| {
-                !filling.paused
-                    && filling.fill.progress(&self.volume).failed
-                    && !filling.fill.terminal_failed(&self.volume)
+            // A take can apply a write behind the window's end, which the volume refuses with no device failure:
+            // the write's units leave the outstanding ones and do not join the completed ones. Left unpaused, the
+            // fill would have that refusal read on a window that the next turn's shard read reopened, as a failed
+            // write. A write that succeeded moves its units from the one count to the other, whatever the window
+            // reads behind it, and no take submits a write.
+            let refused = (ahead.zip(self.filling.as_ref())).is_some_and(|(ahead, filling)| {
+                let behind = filling.fill.progress(&self.volume);
+                let ended = (ahead.outstanding_units).saturating_sub(behind.outstanding_units);
+                let written = (behind.completed_units).saturating_sub(ahead.completed_units);
+                ended > written && !filling.fill.terminal_failed(&self.volume)
             });
             if (attempted || refused)
                 && self.observe()
@@ -1757,6 +1771,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             ReadStatus::Complete => self.fail(SoakFailure::Bytes { key, generation }),
+            // The bytes a read was given are compared whatever ends it: they are the first bytes of the content,
+            // and no more of them than the record holds. That stands ahead of any ground that makes a `Quiesced`
+            // end the pause's and where the soak's own cancel ended the read. A read that was given no byte has
+            // nothing to compare.
+            ReadStatus::Quiesced | ReadStatus::Cancelled
+                if !content(key, generation, read.len).starts_with(&read.bytes) =>
+            {
+                self.fail(SoakFailure::Bytes { key, generation });
+            }
             ReadStatus::Cancelled => {}
             ReadStatus::Quiesced
                 if self.volume.authority_withdrawal().is_none()
@@ -2064,7 +2087,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// `close` releases every held lease, reads back, and cuts the window when a step ran or an entry settled since the last cut.
-    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, the ledger holds no read or the takes reach their bound, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes the poll or a take took is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds, one whose completion stood posted where the taking ended at its bound among them, whose bytes stay unchecked. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
+    /// Before it requests read cancellation, `close` polls, takes what the device hands over until a take is idle, the ledger holds no read or the takes reach their bound, and judges the reads at the clock it reads behind the last take ([`collect_ready`](Self::collect_ready)): a read whose bytes the poll or a take took is compared and not cancelled, a read past its deadline at that reading ends Stalled, and the cancels then go to every read the ledger still holds, one whose completion stood posted where the taking ended at its bound among them, whose bytes stay unchecked; the bytes a cancelled read was given are compared where it ends. Live reads and the open fill share one `patience` window to drain. The volume gets a separate `patience` window to quiesce.
     ///
     /// The drain polls while a read is live or the open fill has write
     /// commands outstanding, up to the drain's `patience`.

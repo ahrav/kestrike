@@ -78,7 +78,7 @@ impl fmt::Display for SoakFailure {
         match self {
             Self::Bytes { key, generation } => write!(
                 f,
-                "a complete read of key {key} returned bytes other than the content of generation {generation}, which the soak published under that key"
+                "a read of key {key} returned bytes other than the content of generation {generation}, which the soak published under that key"
             ),
             Self::Cancelled { id, .. } => write!(
                 f,
