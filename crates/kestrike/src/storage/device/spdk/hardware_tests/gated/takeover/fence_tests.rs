@@ -27,7 +27,7 @@ use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
 use super::checks_tests::{OTHER, restated, untried};
-use super::commands::{overwrite, pending, readback, successor};
+use super::commands::{overwrite, pending, readback, succeeding, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
@@ -35,7 +35,7 @@ use super::disk_tests::{
     lacking, passed, picked, roomy, served, stepped, turn, turned,
 };
 use super::fence::{Command, Fence, Issuer, Kind};
-use super::form::{Form, lodged};
+use super::form::{Form, Taker, lodged};
 use super::form_tests::{accepted, enters};
 use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback, Reread};
 use super::verdict::{Taken, Taking};
@@ -760,6 +760,25 @@ fn succeeded(exercise: &Exercise) -> Run {
     ran(|timing, out| successor(exercise, (own_euid(), Form::Own), issued(), timing, out))
 }
 
+/// What a form that is added later answers on its taking start until its own change names it: it runs on no second
+/// host, and it may not open cold.
+const LATER: Taker = Taker {
+    second: false,
+    cold: false,
+};
+
+/// The open record `text` as an owner that opened cold states it.
+fn cold(text: &str) -> Option<String> {
+    let mut record: Value = serde_json::from_str(text).unwrap();
+    (record["open"], record["reason_code"]) = ("cold".into(), "opened cold".into());
+    for member in ["load", "warm_reads_peak"] {
+        if record.get(member).is_some() {
+            record[member] = Value::Null;
+        }
+    }
+    Some(format!("{record}\n"))
+}
+
 /// `reread` runs `overwrite` and then `readback`, with no wait, on the serving tenure of the form `self`, and returns
 /// the two exits.
 fn reread(exercise: &Exercise) -> [i32; 2] {
@@ -1002,6 +1021,17 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             (2, Value::Null, false),
             "a lost form record"
         );
+        // A form that is added later answers neither question on its taking start, so that start is held to a warm open
+        // ahead of the choice of the fence's road: over a restart whose open record says cold its `successor` asks the disk
+        // for nothing. One that chose the road first would take the restart's road here and print the fence.
+        let by_later = |timing: Timing<'_>, out: &mut Vec<u8>| {
+            let by = ((own_euid(), Form::Own), LATER);
+            succeeding(exercise, by, issued(), timing, out)
+        };
+        let unasked = without(dir, ("open", 2), &cold, || ran(by_later));
+        assert_eq!(unasked, (1, String::new()), "a later form's cold open");
+        let asked = [ASK, "fence"].map(|kind| standing(dir, kind, 2));
+        assert_eq!(asked, [None, None], "no ask and no fence");
         let first = succeeded(exercise);
         assert_eq!(first.0, 0, "{first:?} {:?}", standing(dir, "fence", 2));
         std::fs::remove_file(dir.join(record_name(ASK, 2))).unwrap();
@@ -1190,6 +1220,32 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         }
         let warm = || ruled(Arm::Event, true, "opened warm");
         assert_eq!(warm(), Ok(json!("opened warm")));
+        // The check puts the same question ahead of the fence's road. A later form behind a cold open has its verdict
+        // withheld, and behind the warm one that stands it is judged as `self` is; `self` may open cold, and no rule here asks
+        // how it opened.
+        let judged_as = |taker: Taker| {
+            let mut exercise = exercise.clone();
+            exercise.arm = Arm::Event;
+            let result = json!({"ok": true, "reason_code": "opened warm"});
+            let report = json!({"result": result});
+            let taken = Taken::by(&exercise, 2, (given_by(Form::Own), taker), None);
+            let (_, verdict) = taken.ruled(report, Ok((result, "{}".to_owned())));
+            verdict.map(|(result, _)| result["ok"].clone())
+        };
+        assert_eq!(
+            judged_as(LATER),
+            Ok(json!(true)),
+            "a later form's warm open"
+        );
+        let cold_judged = without(dir, ("open", 2), &cold, || {
+            [LATER, Form::Own.taker()].map(judged_as)
+        });
+        let why = "the open record of start 2 says cold: the start that takes the volume over in this form opens warm";
+        assert_eq!(
+            cold_judged,
+            [Err(why.to_owned()), Ok(json!(true))],
+            "a later form and `self` behind a cold open"
+        );
         for change in [&unread as Change<'_>, &gone] {
             let unstarted = without(dir, ("start", 2), change, warm);
             let why = "cell-fence.2 does not state the start record that stands at its ordinal";

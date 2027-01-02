@@ -21,7 +21,7 @@ use super::super::commands_tests::{FIRST_BOOT, Lingering, based, custody};
 use super::super::instants::{Armed, Given, Instant};
 use super::super::owner_tests::shape;
 use super::super::{check, crash, hold, successor};
-use super::form::{Form, UNIT, lodged, matched, next, same, shortened};
+use super::form::{Form, Taker, UNIT, lodged, matched, next, same, shortened};
 use crate::bind::authority_tests::{Placement, owner_setup};
 
 /// The words of the three forms are the ticks of the gate command's variable: an unset and an empty variable arm
@@ -895,4 +895,27 @@ fn the_tenure_runs_over_the_shorter_shape_under_the_owner_s_own_byte_bound() {
         [1, 1, 1, 1, 0],
         "the disk's form and the rig's cap"
     );
+}
+
+/// Each form of today may have its taking start open cold, so no record of one is asked more than it was, and the forms of
+/// a made mark alone take the volume over on the second host. A form that answers neither question, as one that is added
+/// later does until its own change names it, is refused a cold open and no other: a rule that held such a form to nothing
+/// would pass the cold open of its taking start unasked.
+#[test]
+fn each_form_of_today_may_open_cold_and_a_form_that_is_not_named_opens_warm() {
+    let today = [Form::Own, Form::Foreign, Form::Refused].map(Form::taker);
+    let taker = |second: bool, cold: bool| Taker { second, cold };
+    assert_eq!(
+        today,
+        [taker(false, true), taker(true, true), taker(true, true)]
+    );
+    for open in [Opened::Cold, Opened::Warm, Opened::Refused] {
+        for named in today {
+            assert_eq!(named.warm(2, open), Ok(()), "{named:?} {open:?}");
+        }
+        for second in [false, true] {
+            let refused = taker(second, false).warm(2, open).is_err();
+            assert_eq!(refused, open == Opened::Cold, "{second} {open:?}");
+        }
+    }
 }

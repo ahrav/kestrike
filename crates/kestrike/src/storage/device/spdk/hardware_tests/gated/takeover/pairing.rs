@@ -35,7 +35,7 @@ use super::super::instants::line;
 use super::super::successor as overtaking;
 use super::commands::{issuing, overtaken};
 use super::fence::{Fence, Issuer};
-use super::form::{EXTENTS, Form};
+use super::form::{EXTENTS, Form, Taker};
 use super::records::{Answer, Of, Pending, Reread};
 
 /// The rule that a boundary of another start than the pair's former fails by.
@@ -221,11 +221,11 @@ impl Carried {
 
 impl Pairing {
     /// `of` reads the former's records beside `marked`, the boundary record as the standing check read it: the verdict of that
-    /// check, the rules here and the report rest on one reading of it.
+    /// check, the rules here and the report rest on one reading of it. `taker` is what the form answers of its taking start.
     pub(super) fn of(
         exercise: &Exercise,
         ordinal: u64,
-        form: Form,
+        (form, taker): (Form, Taker),
         marked: Option<Record>,
     ) -> Self {
         let (base, own) = (&exercise.base, issuing(form));
@@ -233,7 +233,7 @@ impl Pairing {
             open.ok_or_else(|| format!("{} does not stand", record_name("open", ordinal)))
         });
         let overtaken = open.and_then(|(open, _)| {
-            overtaken((&base.state, ordinal, &open), form, own).map_err(|(_, why)| why)
+            overtaken((&base.state, ordinal, &open), (form, taker), own).map_err(|(_, why)| why)
         });
         Self {
             form,

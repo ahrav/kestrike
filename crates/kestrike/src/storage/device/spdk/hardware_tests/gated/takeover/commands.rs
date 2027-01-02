@@ -43,7 +43,7 @@ use super::super::successor as overtaking;
 use super::block::{Ranges, ranges};
 use super::desk::PATIENCE_US;
 use super::fence::{Fence, Issuer};
-use super::form::{Form, TAKEOVER, matched};
+use super::form::{Form, TAKEOVER, Taker, matched};
 use super::late::Late;
 use super::pairing::own_ledger;
 use super::records::{ASK, Act, Answer, Ask, Of, Overwrite, Pending, Readback};
@@ -374,7 +374,8 @@ fn unprinted(error: &std::io::Error) -> Cut {
 /// `overtaken` is the former that the start `ordinal` of `dir` took the volume over from, by its pair and with the whole
 /// record: the start's successor record states it behind an accepted takeover on a made mark by `own`, this host's pair.
 /// `open` is that start's open. A second host of the forms `foreign` and `refused` that opened cold took the volume over all
-/// the same, so its fence is asked for and the check judges it. Every other form is held to a warm open here.
+/// the same, so its fence is asked for and the check judges it. Every form that `taker` does not state as one that may
+/// open cold ([`Form::cold`]) is held to a warm open here.
 ///
 /// # Errors
 ///
@@ -383,7 +384,7 @@ fn unprinted(error: &std::io::Error) -> Cut {
 /// a played mark, that names another pair as the successor's, or that states no pair of the former.
 pub(super) fn overtaken(
     (dir, ordinal, open): (&Path, u64, &Opening),
-    form: Form,
+    (form, taker): (Form, Taker),
     own: Pair,
 ) -> Result<(Issuer, overtaking::Record), Cut> {
     let name = overtaking::record_name(ordinal);
@@ -391,7 +392,7 @@ pub(super) fn overtaken(
     let text = state::read(dir, &name).map_err(|error| named(format!("{:?}", error.kind())))?;
     let text = text.ok_or_else(|| (2, elsewhere(form)))?;
     let record = overtaking::Record::parse(&text).map_err(named)?;
-    let held = if matches!(form, Form::Foreign | Form::Refused) {
+    let held = if taker.cold {
         overtaking::Record::held_beside
     } else {
         overtaking::Record::held_to
@@ -470,15 +471,29 @@ pub(super) fn successor(
     timing: Timing<'_>,
     out: &mut impl Write,
 ) -> i32 {
+    succeeding(exercise, (by, by.1.taker()), own, timing, out)
+}
+
+/// `succeeding` is [`successor`] for a form that answers as `taker` states. The question for a warm open stands ahead of
+/// the choice of the fence's road: where the form is none that may open cold ([`Form::cold`]), a taking start that opened
+/// cold is refused ahead of any ask, on the second host's road and on the restart's alike.
+pub(super) fn succeeding(
+    exercise: &Exercise,
+    (by, taker): ((u32, Form), Taker),
+    own: Pair,
+    timing: Timing<'_>,
+    out: &mut impl Write,
+) -> i32 {
     let asked = Asked::of(exercise, by, RESERVE).and_then(|asked| {
-        let overtaken = match by.1.made() {
+        taker.warm(asked.ordinal, asked.open.open).map_err(unmet)?;
+        let overtaken = match taker.second {
             true => {
                 let of = (
                     asked.exercise.base.state.as_path(),
                     asked.ordinal,
                     &asked.open,
                 );
-                Some(overtaken(of, by.1, own)?)
+                Some(overtaken(of, (by.1, taker), own)?)
             }
             false => {
                 former(&asked.exercise.base, asked.ordinal).map_err(unmet)?;

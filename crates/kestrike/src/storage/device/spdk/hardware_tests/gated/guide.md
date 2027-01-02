@@ -716,7 +716,11 @@ command that did not succeed. It is exit 1 as well where the record does not rea
 is of another start, states a played mark, states no pair of the former or states another pair than this host's as the
 successor's. A second host that opened cold gets exit 1 with no line too, behind its fence: the disk has published
 `cell-fence.<start>` by then, so `check` judges the cold open: as `check:3` where that host missed no filled key of the
-former, and by the row of a missed fill, `check:missed-fill` or `check:6`, where it missed one that no rule excuses. Where no such record stands it exits 2: the
+former, and by the row of a missed fill, `check:missed-fill` or `check:6`, where it missed one that no rule excuses.
+Each of the three forms is named as one whose taking start may open cold: in `self` that is the restart, whose open the
+crash exercise's rules judge. A form that is added later is held to a warm open until its own change names it there:
+`successor` refuses a cold open of its taking start ahead of any ask, and `check` gives no result, whichever road its
+fence is read by. Where no such record stands it exits 2: the
 former's host took nothing over. `overwrite` and `readback` run on the second host as they run behind a restart.
 
 A former that the preempt deposed ends by itself. Its stream ends with the first status that deposes it, its next Report
@@ -868,14 +872,14 @@ refuses a later `mark`: one that ran ahead of the stream's end is asked again be
   start's open record. An end that names no launch is taken by its number;
 - the pending record is of a further stream of its tenure. A `pending` behind an `overwrite` begins one with a reading of
   its own, and the second host's start waited on the first one's line;
-- the ledger does not open with the reading that the pending record states, or holds inside it no key whose last row is
-  a fill, for which `probe` could ask.
-
-It decides the rules on the start itself ahead of its wait. A start that began behind the wait is exit 2, also one that
 - the pending record states another launch than the start's open record. That record holds the digest of its start's
   record beside the launch of the disk that wrote it, so a `mark` that went on would join that digest with another
   launch's open record and end record. A pending record that states no launch, as a disk of an earlier build wrote it,
   is held to none, and `check` then says `not-compared`;
+- the ledger does not open with the reading that the pending record states, or holds inside it no key whose last row is
+  a fill, for which `probe` could ask.
+
+It decides the rules on the start itself ahead of its wait. A start that began behind the wait is exit 2, also one that
 repeats the number behind a `wipe`. So is a ledger with bytes behind its last line feed: the act of that row may have
 been acknowledged. `mark` and `probe` read the ledger under its lock and write nothing there. They leave those bytes as
 they stand and give no result over them, a second time too.
@@ -1014,10 +1018,6 @@ that refilled its extents four times ahead of the preempt never gets it, and on 
 a write on its way shows as `aborted` or not at all. A conflict shows a refused write and does not show that the write
 was on its way. A cycle of `not-shown` is not cited for one that was.
 
-A pass says this: behind the fence that the device granted, no acknowledgment of the former stands in the ledger, and an
-ask of the former got none. The order comes from the exercise's own steps and from the device's Reports: no time of the
-two hosts is compared. The exercise made the mark with no detach, so the cycle shows what the device answers to a
-preemption of a live registrant's key and nothing of the takeover's fence.
 **Whether the former's launch was compared.** Beside `at_preempt`, `RESULT` and the report's `takeover` hold
 `former_launch`, which is told and judges nothing too. `compared`: the carried pending record and the boundary each state
 a launch, and the check held the two to one another, so the start whose digest the boundary states is the one whose
@@ -1026,6 +1026,10 @@ it. The boundary's launch is then held to the peer's open record alone, and an o
 launch of that ordinal and session, laid beside the former's start record and pending record, are not told. The word is
 absent or null where the pending record does not read.
 
+A pass says this: behind the fence that the device granted, no acknowledgment of the former stands in the ledger, and an
+ask of the former got none. The order comes from the exercise's own steps and from the device's Reports: no time of the
+two hosts is compared. The exercise made the mark with no detach, so the cycle shows what the device answers to a
+preemption of a live registrant's key and nothing of the takeover's fence.
 
 No run on the io2 cell takes over on a second host from an owner that a crash ended at a held instant: in the forms `foreign` and `refused` the former owner is alive and answers at the preempt, and in the form `self` the former ends by a kill or by the cell's interruption and the restart runs on the same host behind that host's reboot. No run on the cell fences twice in a row. A takeover behind a kill of the owner with a device write outstanding is exercised by the simulated takeover histories alone, over the simulated device and the simulated store; their result is a simulation result and no result of a real device.
 

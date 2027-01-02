@@ -55,7 +55,7 @@ use super::super::successor as overtaking;
 use super::block::ranges;
 use super::commands::former;
 use super::fence::Fence;
-use super::form::Form;
+use super::form::{Form, Taker};
 use super::pairing::Pairing;
 use super::records::{Answer, Of, Overwrite, Pending, Readback, Reread};
 use crate::failover::evidence::Pair;
@@ -78,6 +78,7 @@ pub(crate) struct Taking {
 /// The records of one cycle's takeover as the check of the start `ordinal` reads them. `fence` is that start's own, and
 /// `former` the start that it took over on its own host. `pairing` holds the former of the other host, in the forms that
 /// have one, and is `None` for the arm `control` of another event than `successor`: that is the check of one tenure.
+/// `warm` is the refusal of a cold open of that start in a form that may not open cold ([`Taker::warm`]).
 pub(crate) struct Taken {
     taking: Taking,
     arm: Arm,
@@ -88,6 +89,7 @@ pub(crate) struct Taken {
     pending: Listed<Pending>,
     overwrite: Listed<Overwrite>,
     readback: Listed<Readback>,
+    warm: Result<(), String>,
 }
 
 /// `taken` reads the record of `T`'s kind that stands for the start `ordinal`, as evidence of that start's tenure. The
@@ -163,6 +165,17 @@ impl Taken {
         taking: Taking,
         marked: Option<Record>,
     ) -> Self {
+        Self::by(exercise, ordinal, (taking, taking.form.taker()), marked)
+    }
+
+    /// `by` is [`of`](Self::of) for a form that answers as `taker` states. Only a form that may not open cold has the
+    /// judged start's open read for it ([`Taker::warm`]), so no record of a form that may is asked more.
+    pub(super) fn by(
+        exercise: &Exercise,
+        ordinal: u64,
+        (taking, taker): (Taking, Taker),
+        marked: Option<Record>,
+    ) -> Self {
         let (base, bound) = (&exercise.base, taking.bound);
         // A start that took the volume over from another host left a record of its takeover, also one that does not read, and
         // a fence that preempts another key than its own. No word of its check makes it the one tenure of a control.
@@ -170,17 +183,25 @@ impl Taken {
         let fence: Result<Option<Fence>, String> = taken(base, ordinal, bound);
         let displaced = matches!(&fence, Ok(Some(fence)) if fence.displaces());
         let alone = exercise.arm == Arm::Control && exercise.event != Event::Successor;
-        let paired = taking.form.made() && !(alone && matches!(took, Ok(None)) && !displaced);
+        let paired = taker.second && !(alone && matches!(took, Ok(None)) && !displaced);
+        let unopened = || format!("{} does not stand", record_name("open", ordinal));
+        let warm = match taker.cold {
+            true => Ok(()),
+            false => opening(&base.state, ordinal, base)
+                .and_then(|open| open.ok_or_else(unopened))
+                .and_then(|(open, _)| taker.warm(ordinal, open.open)),
+        };
         Self {
             taking,
             arm: exercise.arm,
             ordinal,
             former: former(base, ordinal),
-            pairing: paired.then(|| Pairing::of(exercise, ordinal, taking.form, marked)),
+            pairing: paired.then(|| Pairing::of(exercise, ordinal, (taking.form, taker), marked)),
             fence,
             pending: listed(base, ordinal, bound),
             overwrite: listed(base, ordinal, bound),
             readback: listed(base, ordinal, bound),
+            warm,
         }
     }
 
@@ -296,9 +317,11 @@ impl Taken {
     ///
     /// # Errors
     ///
-    /// The refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that does not stand,
-    /// and [`former`]'s error.
+    /// The refusal of a cold open in a form that may not open cold ([`Taker::warm`]), which stands ahead of the choice of
+    /// the fence's road; the refusal of the fence or of a pending record, [`Fence::preempted`]'s error, the record that
+    /// does not stand, and [`former`]'s error.
     fn placed(&self) -> Result<(), String> {
+        self.warm.clone()?;
         let ordinal = self.ordinal;
         let fence = self.fence.as_ref().map_err(String::clone)?;
         let fence = fence

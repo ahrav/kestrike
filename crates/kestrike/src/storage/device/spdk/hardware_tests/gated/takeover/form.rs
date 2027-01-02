@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::super::super::cell::commands::Var;
 use super::super::super::cell::exercise::{DISK, entered, last_start, record_name};
 use super::super::super::cell::inputs::{Base, Reader};
-use super::super::super::cell::owner::{FORM, Shape};
+use super::super::super::cell::owner::{FORM, Opened, Shape};
 use super::super::hold::tenures;
 use super::super::instants::{lodged_once, recorded};
 use super::super::reading::launched;
@@ -49,6 +49,23 @@ impl Form {
         matches!(self, Self::Foreign | Self::Refused)
     }
 
+    /// Whether the start of this form that takes the volume over may have opened cold: the forms that are named here, and
+    /// no other. In `self` that start is the former's own host's restart, whose open the crash exercise's rules judge. In
+    /// `foreign` and `refused` it is the second host's, whose fence is asked for whichever way it opened, so that the check
+    /// tells a cold open by a finding. A form that is added later is held to a warm open, ahead of the choice of the
+    /// fence's road, until its own change names it here.
+    pub(crate) fn cold(self) -> bool {
+        matches!(self, Self::Own | Self::Foreign | Self::Refused)
+    }
+
+    /// What `successor` and the check ask of this form's taking start ([`Taker`]).
+    pub(crate) fn taker(self) -> Taker {
+        Taker {
+            second: self.made(),
+            cold: self.cold(),
+        }
+    }
+
     /// `read` takes the form that `var` names. An unset and an empty variable arm nothing.
     ///
     /// # Errors
@@ -63,6 +80,35 @@ impl Form {
         let words = Self::ALL.map(Self::word).join(", ");
         form.map(Some)
             .ok_or_else(|| Reader::refused(TAKEOVER, &word, &format!("one of {words}")))
+    }
+}
+
+/// The two answers of a form on the start that takes the volume over: whether it is the second host's (`second`,
+/// [`Form::made`]), which chooses the road by which its fence is read, and whether it may have opened cold (`cold`,
+/// [`Form::cold`]). `successor` and the check take them as a value, and put the question for a warm open ahead of that
+/// choice ([`Taker::warm`]). A form that answers neither, as one that is added later does until it is named, is so held to
+/// a warm open on either road.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Taker {
+    pub(crate) second: bool,
+    pub(crate) cold: bool,
+}
+
+impl Taker {
+    /// `warm` refuses a cold open of the taking start `ordinal`, which opened as `open` states, for a form that may not
+    /// open cold.
+    ///
+    /// # Errors
+    ///
+    /// The open record's word, for such a form and a cold open.
+    pub(crate) fn warm(self, ordinal: u64, open: Opened) -> Result<(), String> {
+        match (self.cold, open) {
+            (false, Opened::Cold) => Err(format!(
+                "the open record of start {ordinal} says {}: the start that takes the volume over in this form opens warm",
+                open.word()
+            )),
+            _ => Ok(()),
+        }
     }
 }
 

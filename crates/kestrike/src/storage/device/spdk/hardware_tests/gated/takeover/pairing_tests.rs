@@ -1261,7 +1261,7 @@ fn a_silence_beside_records_that_the_pairing_does_not_read_is_no_finding() {
     let exercise = crossing.lays(&crossing.carried());
     let marked = boundary::read(&exercise).unwrap();
     std::fs::remove_file(&exercise.peer.as_ref().unwrap().1).unwrap();
-    let pairing = Pairing::of(&exercise, 1, crossing.form, marked);
+    let pairing = Pairing::of(&exercise, 1, (crossing.form, crossing.form.taker()), marked);
     let mut report = json!({});
     pairing.stated(&mut report);
     assert_eq!(report["boundary"], crossing.boundary().unwrap());
@@ -1288,7 +1288,7 @@ fn another_start_of_the_former_hides_no_failure_of_the_second_host_s_own() {
     carried.pending["started"] = digits("0").into();
     let exercise = crossing.lays(&carried);
     let marked = boundary::read(&exercise).unwrap();
-    let pairing = Pairing::of(&exercise, 1, crossing.form, marked);
+    let pairing = Pairing::of(&exercise, 1, (crossing.form, crossing.form.taker()), marked);
     for (missed, expected) in [(json!([]), "check:3"), (json!([0]), "check:former")] {
         let inherited = json!({"missed": missed, "excused": []});
         let mut result = json!({"ok": false, "reason_code": "check:3", "inherited": inherited});
