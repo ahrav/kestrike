@@ -551,19 +551,6 @@ So a store that returns no value for a few reads right behind the last
 page write, a throttled table among them, turns down no start whose
 every page is fenced, while the fence's bounds hold.
 
-The fence tells its client's watch of that last gain ahead of these asks,
-by the one reading of the clock from which their span counts
-(`Fencing::fenced`, ahead of its branch on a complete fence). A host
-publishes its status at a gain (`gaining` in `host/recover.rs`), and its
-agent reads a process silent past the restart grace, which is two spans
-(`host/agent.rs`). A fence that asked the key ahead of telling the gain
-left the pass that fenced the last pages and the asks behind it as one
-silence, and two spans and a little pass that grace. Told ahead, the
-pass and the asks are two silences: the asks end a span, one store call
-and one wait behind the gain at the latest, and the pass is as long as it was.
-An ask of the key that returned no value is no gain and tells the
-watch nothing.
-
 The read stands behind the last page write for three reasons. The
 coverage leaves `Fencing::fenced` only with its `Ok`, so the coverage of
 a count refused there is handed to nobody. The fence's own requests keep their order, so

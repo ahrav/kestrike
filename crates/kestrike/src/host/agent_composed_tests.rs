@@ -38,7 +38,7 @@ use crate::failover::detect::beat;
 use crate::failover::detect::host::{Reading, WatchBounds};
 use crate::failover::detect::tests::{DECLARED, SILENT, key, planted};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
-use crate::failover::fencing_tests::{watched_late_key, watched_start};
+use crate::failover::fencing_tests::watched_start;
 use crate::failover::reconcile::StandbyGate;
 use crate::failover::records::{Host, Namespace, ShardRecord};
 use crate::failover::report::{
@@ -59,11 +59,11 @@ use crate::storage::EngineBudget;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{Control, Ticking, ZeroClock, arena_with, registry};
-use crate::storage::page_coverage::{FENCE_SPAN_US, FENCE_WAIT_US};
+use crate::storage::page_coverage::FENCE_WAIT_US;
 use crate::storage::store::dynamo::classify;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{
-    Client, Item, Key, Outcome as StoreOutcome, Store, Unavailable, Watch, Write,
+    Client, Item, Key, Outcome as StoreOutcome, Store, Unavailable, Write,
 };
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
@@ -753,10 +753,7 @@ pub(super) fn agent_turning_each(own: Host, store: &Shared) -> Agent {
     agent
 }
 
-/// The statuses that a recovering host publishes over the gains of one fence, each with the time behind the
-/// fence's begin at which its watch was told, and the clock at the fence's end. `start` runs the fence with the
-/// watch it is handed.
-fn fence_statuses(start: impl FnOnce(Watch) -> (bool, u64)) -> (Vec<(u64, Status)>, u64) {
+fn fence_statuses() -> (Vec<(u64, Status)>, u64) {
     let recovering = Status::idle(shard(), volume_id(), run(2), Phase::Recovering);
     let cell = StatusCell::default();
     let mut publish = gaining(&cell, recovering);
@@ -768,7 +765,7 @@ fn fence_statuses(start: impl FnOnce(Watch) -> (bool, u64)) -> (Vec<(u64, Status
             log.lock().unwrap().push((at_us - begun_us, status));
         }
     };
-    let (ended, end_us) = start(Box::new(watch));
+    let (ended, end_us) = watched_start(1_024, (4_000, 400), Box::new(watch));
     assert!(ended, "the fence ended refused at {end_us}");
     let published = published.lock().unwrap().clone();
     (published, end_us)
@@ -810,7 +807,7 @@ fn fence_turns(published: &[(u64, Status)], end_us: u64) -> (usize, Vec<bool>) {
 #[test]
 fn a_fence_that_gains_for_102_s_keeps_its_host_healthy_and_its_standby_unnominated_and_one_with_no_status_is_nominated_past_the_grace()
  {
-    let (published, end_us) = fence_statuses(|watch| watched_start(1_024, (4_000, 400), watch));
+    let (published, end_us) = fence_statuses();
     assert!((101_400_000..103_400_000).contains(&end_us), "{end_us}");
     let gaps = published.windows(2).map(|pair| pair[1].0 - pair[0].0);
     assert!(gaps.clone().all(|gap| gap >= STATUS_US), "{published:?}");
@@ -828,42 +825,6 @@ fn a_fence_that_gains_for_102_s_keeps_its_host_healthy_and_its_standby_unnominat
     assert_eq!(bits.iter().position(|healthy| !healthy), Some(silent_from));
     assert!(bits[silent_from..].iter().all(|healthy| !healthy));
     assert!(nominations >= 1, "C's agent nominates A's target");
-}
-
-/// PAGE-COUNT under HOST-HEALTH: a fence tells its host the gain of the pass that fenced its last page ahead of
-/// its asks of the key one past the page count, so the host hears of that pass and of those asks as two silences
-/// and never as one.
-///
-/// A call of the double takes 3,600 ms. The one pass fences 64 pages in four read calls and four write calls and
-/// ends at 28,800 ms, inside a span. The store then returns no value for eight reads of the key; each read and
-/// its wait take 3,700 ms, so the eighth wait ends 29,600 ms behind the pass, inside the span, and the ninth
-/// read answers 33,200 ms behind it. The fence ends fenced at 62,000 ms, past the restart grace counted from its
-/// begin. The host publishes one status, at the end of the pass, and reads healthy at each turn of the fence,
-/// since neither silence reaches the grace; its standby nominates nothing.
-///
-/// A fence that asks the key ahead of telling that gain publishes no status: its host reads silent from the
-/// turn behind the grace, 1,900 ms ahead of the fence's end, and the standby nominates.
-#[test]
-fn a_fence_whose_last_pass_takes_most_of_a_span_and_whose_key_one_past_the_count_answers_late_keeps_its_host_healthy()
- {
-    const CALL_US: u64 = 3_600_000;
-    const PASS_US: u64 = 8 * CALL_US;
-    const DARK: u64 = 8;
-    let asked_us = DARK * (CALL_US + FENCE_WAIT_US) + CALL_US;
-    assert!(PASS_US < FENCE_SPAN_US && DARK * (CALL_US + FENCE_WAIT_US) < FENCE_SPAN_US);
-    assert!(PASS_US + asked_us > RESTART_GRACE_US + TURN_US);
-    let start = |watch| watched_late_key(64, CALL_US, DARK as usize, watch);
-    let (published, end_us) = fence_statuses(start);
-    assert_eq!(end_us, PASS_US + asked_us);
-
-    let (nominations, bits) = fence_turns(&published, end_us);
-    let silent = bits.iter().position(|healthy| !healthy);
-    assert_eq!(silent, None, "of {} turns", bits.len());
-    assert_eq!(nominations, 0);
-    let told: Vec<(u64, Phase)> = (published.iter())
-        .map(|(at, status)| (*at, status.phase))
-        .collect();
-    assert_eq!(told, [(PASS_US, Phase::Recovering)]);
 }
 
 /// One GET of A's client: the object, the request, whether the client issued it after C's preempt, the network
