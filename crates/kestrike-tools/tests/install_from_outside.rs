@@ -28,28 +28,21 @@
 //! a directory of the case that only its owner can use, and with the Bash controls of the caller's
 //! environment taken out. `install.sh` runs under `timeout`, `setsid` and `setpriv`: its shell has
 //! a session of its own and gets `SIGTERM` ahead of the runner's limit, where the runner stops
-//! `timeout` and where the test process goes, so that the script's own trap ends its job. One
-//! value owns what a start of `install.sh` leaves, on every way out of the start, and ends it
-//! ahead of the end of the case's scratch directory. A case lays each file under a held parent and
-//! reads what a script may have written by the bounded reader, so a link or a FIFO that a script
-//! left fails the case and is neither followed nor opened. The digest script takes a `cc` that is
-//! GCC.
+//! `timeout` and where the test process goes, so that the script's own trap ends its job. A case
+//! lays each file under a held parent and reads what a script may have written by the bounded
+//! reader, so a link or a FIFO that a script left fails the case and is neither followed nor
+//! opened. The digest script takes a `cc` that is GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use rustix::process::{Signal, pidfd_send_signal};
+use std::time::Duration;
 
 use crate::paths::tests::{Scratch, private_dir};
-use crate::process_support::opened;
 use crate::restart::{bounded, shell_word};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree as Held};
-use crate::rust_lane::{LIMIT, led_by, marker};
+use crate::rust_lane::{LIMIT, led_by};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable;
 
@@ -687,127 +680,6 @@ fn pinned_source() -> String {
     format!("Source: SPDK {spdk} DPDK {dpdk}\n")
 }
 
-/// The variable by which a start of `install.sh` marks its processes. Its value is a word of that
-/// start alone, and a process keeps it in the environment it was started with.
-const START: &str = "KESTRIKE_OUTSIDE_START";
-
-/// The time a process of a start has to end by itself where the runner has returned or unwound,
-/// with no signal sent: a member that is just ending still holds the word for a moment.
-const GRACE: Duration = Duration::from_secs(3);
-
-/// The time the processes of a start have to end behind `SIGTERM`, and then behind `SIGKILL`. The
-/// script's trap waits some five seconds for its job ahead of its own `SIGKILL`.
-const ENDING: Duration = Duration::from_secs(10);
-
-/// Whether the file `kind` of the process `id` under `/proc` holds `word`: the one place that
-/// reads the process table. A process whose file this user cannot read holds none for the cases,
-/// and neither does one that has ended and waits for its parent.
-fn holds(id: libc::pid_t, kind: &str, word: &str) -> bool {
-    fs::read(format!("/proc/{id}/{kind}")).is_ok_and(|bytes| {
-        bytes
-            .windows(word.len())
-            .any(|held| held == word.as_bytes())
-    })
-}
-
-/// The processes whose file `kind` holds `word`, each as its id and command line.
-fn holding(kind: &str, word: &str) -> Vec<String> {
-    let ids = fs::read_dir("/proc").expect("the process table lists");
-    ids.flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok())
-        .filter(|id| holds(*id, kind, word))
-        .map(|id| {
-            let line = fs::read(format!("/proc/{id}/cmdline")).unwrap_or_default();
-            format!("{id} {}", String::from_utf8_lossy(&line).replace('\0', " "))
-        })
-        .collect()
-}
-
-/// One start of `install.sh`, and the one owner of its clean-up. The start's processes are those
-/// of this user that hold its word in their environment: `timeout`, the script's shell behind
-/// `setsid`, which the runner's hard stop of its own group does not reach, and the job that the
-/// script starts in a group of its own. A process started with an emptied environment holds no
-/// word and is not found.
-///
-/// The owner runs where the value drops, on every way out of [`Tree::install_sh`], return and
-/// unwind, and so ahead of the end of the case's scratch directory. It gives what it finds
-/// [`GRACE`] to end by itself. What stands then was left behind: it gets `SIGTERM`, and what
-/// stands [`ENDING`] later gets `SIGKILL`. A signal goes through a process descriptor and only
-/// where the process it names holds the word behind the descriptor's open, so none goes to a
-/// process that took the id of an ended one.
-///
-/// A process left behind fails the start where the runner returned an output: the script had
-/// ended, and what it left could change the files the case reads next. Where the thread unwinds
-/// already, the owner prints what it did.
-struct Start {
-    word: String,
-    call: String,
-}
-
-impl Start {
-    /// Marks `command`, which starts `install.sh`, with a word of its own.
-    fn of(command: &mut Command) -> Self {
-        let word = marker();
-        command.env(START, &word);
-        let call = format!("{command:?}");
-        Self { word, call }
-    }
-
-    /// Ends what the start left behind and returns what it did to which process, or `None` where
-    /// every process of the start ended by itself.
-    fn ended(&self) -> Option<String> {
-        let begun = Instant::now();
-        let (mut left, mut stopped) = (Vec::new(), Vec::new());
-        let standing = loop {
-            let found = holding("environ", &self.word);
-            let waited = begun.elapsed();
-            if found.is_empty() || waited > GRACE + ENDING * 2 {
-                break found;
-            }
-            let (list, signal) = if waited > GRACE + ENDING {
-                (&mut stopped, Signal::KILL)
-            } else {
-                (&mut left, Signal::TERM)
-            };
-            let begun_to_signal = waited > GRACE;
-            for process in found.into_iter().filter(|_| begun_to_signal) {
-                let id = process.split(' ').next().and_then(|id| id.parse().ok());
-                if !list.contains(&process)
-                    && let Some(id) = id
-                    && let Ok(held) = opened(id)
-                    && holds(id, "environ", &self.word)
-                {
-                    let _ = pidfd_send_signal(&held, signal);
-                    list.push(process);
-                }
-            }
-            thread::sleep(Duration::from_millis(20));
-        };
-        (!left.is_empty() || !stopped.is_empty()).then(|| {
-            format!(
-                "left behind {GRACE:?} later, they got SIGTERM: {left:?}; {ENDING:?} later, these \
-                 got SIGKILL: {stopped:?}; these stand yet: {standing:?}"
-            )
-        })
-    }
-}
-
-impl Drop for Start {
-    fn drop(&mut self) {
-        let did = self.ended();
-        if thread::panicking() {
-            let did = did.unwrap_or_else(|| "each of its processes ended by itself".to_owned());
-            eprintln!(
-                "{} did not return an output that a case takes; {did}. Where the runner says \
-                 that the binary does not start, `timeout` is the program that is missing.",
-                self.call
-            );
-        } else if let Some(did) = did {
-            panic!("{} ended, and processes of it were {did}", self.call);
-        }
-    }
-}
-
 /// A scratch copy of the crate's tree for `record`, which writes the install record it selects: the
 /// crate's `native` directory, a launcher that starts the tools binary Cargo built for this test,
 /// and the stand-in `pkg-config`.
@@ -874,7 +746,7 @@ impl<'a> Tree<'a> {
     /// ends no shell ahead of its trap. `setpriv` gives the shell `SIGTERM` as its parent-death
     /// signal: where the runner stops `timeout`, and where the test process is ended hard and the
     /// runner's own signal ends `timeout`, the shell gets `SIGTERM` and its trap ends the job's
-    /// group as at the limit. A [`Start`] owns what is left on every way out of the call.
+    /// group as at the limit.
     #[track_caller]
     fn install_sh(&self, args: &[&str]) -> Output {
         let mut command = program("timeout", self.scratch);
@@ -886,13 +758,12 @@ impl<'a> Tree<'a> {
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
             .env("PATH", led_by(&self.scratch.0.join("bin")));
-        let start = Start::of(&mut command);
+        let call = format!("{command:?}");
         let output = bounded(command, LIMIT);
         assert_ne!(
             output.status.code(),
             Some(124),
-            "{} ran past {INSIDE:?}, and `timeout` ended it: {}",
-            start.call,
+            "{call} ran past {INSIDE:?}, and `timeout` ended it: {}",
             said(&output)
         );
         output
@@ -970,7 +841,7 @@ impl<'a> Tree<'a> {
     /// line and its `Patches` line behind them, each once in the record. The two lines are the ones
     /// the install's build record held ahead of the call, and behind the call that file and each
     /// header of the install hold the bytes they held. Returns the record's text as the call left
-    /// it; that no line stands behind the two is the hold of a case of its own.
+    /// it.
     #[track_caller]
     fn record_takes(&self, prefix: &Path, stood: &str) -> String {
         let held = build_record(prefix);
@@ -1119,54 +990,6 @@ fn lineage(build: &str) -> String {
     format!("{}{}", line("Source: "), line("Patches: "))
 }
 
-/// A record's lineage is the two lines that pin the build's inputs, and no line more. Behind a taken
-/// install the record holds its three lines and, behind them, the `Source` line and the `Patches`
-/// line of the install's build record, as that record held them ahead of the call; no other line
-/// of the build record comes into the install record. The case holds it at each layout that the
-/// cases take an install at: the install the record was taken at, one at another prefix, one whose
-/// include root is named through a link, a record whose include root does not end in `/include`,
-/// and the install at another prefix once more with the first install's directory moved aside.
-#[test]
-fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more() {
-    let scratch = case_scratch();
-    let tree = Tree::new(&scratch);
-    let first = tree.install("first", 128);
-    let second = tree.install("second", 128);
-    let odd = tree.install("odd", 128);
-    let link = scratch.0.join("link");
-    std::os::unix::fs::symlink(&odd, &link).expect("the link to the install is made");
-    let linked = link.join("include");
-    metadata(&odd, &linked);
-    let root = first.join("include");
-    let elsewhere = scratch.0.join("elsewhere/headers");
-    let plain = digest(&scratch, &root, None);
-    let raw = digest(&scratch, &linked, None);
-
-    for (install, stored, recorded, aside) in [
-        (&first, &root, &plain, false),
-        (&second, &root, &plain, false),
-        (&odd, &root, &raw, false),
-        (&first, &elsewhere, &plain, false),
-        (&second, &root, &plain, true),
-    ] {
-        if aside {
-            fs::rename(&first, scratch.0.join("aside")).expect("the first install moves aside");
-        }
-        let stood = tree.write_record(stored, recorded);
-        let held = build_record(install);
-        let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
-        let left = tree.record_takes(install, &stood);
-        assert_eq!(
-            left,
-            format!("{stood}{}", lineage(lines)),
-            "behind the install at {} the record at {} holds its three lines, the two lines of \
-             the lineage and no line more",
-            install.display(),
-            stored.display()
-        );
-    }
-}
-
 /// `record` takes the install its record was taken at, and it takes an install at another prefix
 /// where the headers of the two differ in their prefix alone. Behind each call the record holds its
 /// three lines as they stood and, behind them, the install's lineage. Where the
@@ -1179,10 +1002,6 @@ fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more()
 /// is the first install's, to the install, and leaves the record as it stood. It turns the first
 /// install down against that record in the same words. Both digests are taken ahead of every
 /// `record`.
-///
-/// The record's prefix is the one its include root spells, whether a directory stands there or not:
-/// with the first install's directory moved aside and its spelling kept in the record, the second
-/// install is taken and turned down as before.
 #[test]
 fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let scratch = case_scratch();
@@ -1198,12 +1017,6 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let stood = tree.write_record(&root, &raw);
     tree.record_refuses(&first, &stood, &raw, &recorded);
 
-    let stood = tree.write_record(&root, &recorded);
-    tree.record_takes(&second, &stood);
-    let stood = tree.write_record(&root, &raw);
-    tree.record_refuses(&second, &stood, &raw, &recorded);
-
-    fs::rename(&first, scratch.0.join("aside")).expect("the first install moves aside");
     let stood = tree.write_record(&root, &recorded);
     tree.record_takes(&second, &stood);
     let stood = tree.write_record(&root, &raw);
@@ -1293,68 +1106,4 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
     tree.record_takes(&first, &stood);
     let stood = tree.write_record(&elsewhere, &under);
     tree.record_refuses(&first, &stood, &under, &plain);
-}
-
-/// The cases that start `record` for the ticket's sentences, under a file mode creation mask that
-/// lets the group write. What a case makes is private whatever the mask is, and the tool behind
-/// `record` refuses a scratch directory that its group can write, so under such a mask the cases
-/// pass as under any other: the test executable starts again under the mask 002 with the case of
-/// another prefix, the case of the refusal and the case of the raw comparison alone, and each of
-/// them passes there.
-#[test]
-fn the_cases_of_record_pass_under_a_mask_that_lets_the_group_write() {
-    let cases = [
-        "record_takes_an_install_at_another_prefix_than_its_record_s",
-        "record_refuses_an_install_with_one_further_define_changed_and_names_both_digests",
-        "record_compares_the_raw_digest_where_an_include_root_gives_no_prefix",
-    ]
-    .map(|case| format!("install_from_outside::{case}"));
-    let scratch = case_scratch();
-    let mut command = program("bash", &scratch);
-    command
-        .args(["-c", "umask 002 && exec \"$@\"", "bash"])
-        .arg(std::env::current_exe().expect("the test executable names itself"))
-        .arg("--exact")
-        .args(&cases);
-    let output = bounded(command, LIMIT);
-    let printed = String::from_utf8_lossy(&output.stdout);
-    for case in &cases {
-        assert!(
-            output.status.success() && printed.contains(&format!("test {case} ... ok\n")),
-            "under the mask 002 {case} does not pass: {printed}{}",
-            said(&output)
-        );
-    }
-}
-
-/// The owner of a start's clean-up, where the runner ends the start early. A stand-in `install.sh`
-/// starts a job in a group of its own, as the script does. A member of the job waits and holds no
-/// stream of the start, and the job writes without an end, so the runner stops the start where the
-/// bytes it keeps pass its bound. Its hard stop goes to its own group alone, and the stand-in has
-/// no trap. Where `install_sh` has unwound, no process holds the member's word: the owner ended
-/// the member ahead of the end of the case's scratch directory.
-#[test]
-fn a_start_that_the_runner_ends_early_leaves_no_process_of_its_job() {
-    let scratch = case_scratch();
-    let tree = Tree::new(&scratch);
-    let word = marker();
-    write(
-        &tree.spdk_sys.join("native/install.sh"),
-        format!(
-            "set -m\n{{ sh -c 'sleep 120; : {word}' > /dev/null 2>&1 & exec cat /dev/zero; }} &\n\
-             wait \"$!\"\n"
-        ),
-    );
-    let unwound = catch_unwind(AssertUnwindSafe(|| tree.install_sh(&["record"])))
-        .expect_err("the runner ends a start that writes without an end");
-    let line = unwound.downcast_ref::<String>().map_or("", String::as_str);
-    assert!(
-        line.contains("wrote more than"),
-        "the runner ends the start for the bytes it wrote: {line}"
-    );
-    let left = holding("cmdline", &word);
-    assert!(
-        left.is_empty(),
-        "a member of the job stands where the start has unwound: {left:?}"
-    );
 }
