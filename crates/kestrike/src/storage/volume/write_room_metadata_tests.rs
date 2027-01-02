@@ -321,21 +321,17 @@ struct Polled {
     unit_reads: u64,
 }
 
-/// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, with two fill runs
-/// open and one unit read staged, while the device answers its next `refusals` submits with `QueueFull`: the
-/// driver's word for a fill that the shares hold back and for a command that finds the queue full. Returns what
-/// each poll did, and whether each run's unit holds its own bytes once every command has ended.
-fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
+/// An `hdd` volume whose attach facts hold the shares of a queue of 48 commands, polled under `tick`.
+fn attach_with_shares<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    tick: super::TickConfig,
+) -> (TestVolume<'s, 'a>, SimControl) {
     use super::super::device::DeviceAcceptance;
     use super::super::device::identify_fixture::HDD_8061;
-    use super::super::volume_fixture::{device_byte, facts_modelled, settle};
-    use super::volume_tests::{
-        CAPACITY, attach_over, device_reporting, queue_full, storage_changed,
-    };
-    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    use super::super::volume_fixture::facts_modelled;
+    use super::volume_tests::{CAPACITY, attach_over, device_reporting};
     use crate::bind::DeviceKind;
-    let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
-    let arena = arena_with(2, 9);
     let facts = facts_modelled(HDD_8061.model, CAPACITY, BUFFER);
     let (address, model) = (String::new(), String::new());
     let (mut facts, _) = DeviceAcceptance::form_over(
@@ -353,11 +349,23 @@ fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
     );
     let layout = default_prefix_layout();
     let authority = crate::storage::ServingAuthority::fixture().laid_out(layout);
-    let device = device_reporting(7, facts);
-    let (mut volume, control) = attach_over(&storage, &arena, TICK, authority, device);
+    attach_over(storage, arena, tick, authority, device_reporting(7, facts))
+}
+
+/// Two polls of an `hdd` volume whose attach facts hold the shares of a queue of 48 commands, with two fill runs
+/// open and one unit read staged, while the device answers its next `refusals` submits with `QueueFull`: the
+/// driver's word for a fill that the shares hold back and for a command that finds the queue full. Returns what
+/// each poll did, and whether each run's unit holds its own bytes once every command has ended.
+fn held_back_polls(refusals: usize) -> ([Polled; 2], bool) {
+    use super::super::volume_fixture::{device_byte, settle};
+    use super::volume_tests::{queue_full, storage_changed};
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    let storage = storage_changed(READS, |config| config.write_join = BUFFER).expect("valid");
+    let arena = arena_with(2, 9);
+    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
     let possible = PossiblyNamed::new(
         (crate::net::ownership::Shard::new(7).unwrap(), 2),
-        layout,
+        default_prefix_layout(),
         None,
     );
     assert!(
@@ -432,6 +440,115 @@ fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_co
             held_back_polls(refusals),
             (polls, true),
             "{refusals} refusals: the polls, and each run's unit whole at the end"
+        );
+    }
+}
+
+/// What one step of the refused-run history did at the device: the submits that the device refused, and the
+/// sets whose commands it accepted, by their place among the volume's four sets, in the order of the submits.
+type Step = (usize, Vec<usize>);
+
+/// Two runs of one unit wait on an `hdd` volume with shares: the run of set 2 opened first, the run of set 0
+/// behind it and below it by place. A segment of three units, the whole of set 3 and longer than the join of two,
+/// is offered while the device answers its next `refusals` submits with `QueueFull`; the volume is polled; the
+/// segment, where its first offer came back, is offered again; the volume is polled again. Returns what the first
+/// offer returned, what each of the four steps did at the device, and whether each of the three written sets
+/// holds its own bytes, ready, once every command has ended.
+fn refused_ahead_of_a_longer_segment(refusals: usize) -> (Result<(), Refusal>, [Step; 4], bool) {
+    use super::super::volume_fixture::{device_byte, settle};
+    use super::volume_tests::{queue_full, storage_changed};
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    let unit = IO_UNIT as u32;
+    let storage = storage_changed(READS, |config| config.write_join = 2 * unit).expect("valid");
+    let arena = arena_with(2, 9);
+    let (mut volume, control) = attach_with_shares(&storage, &arena, TICK);
+    let units = [1, 1, 1, 3];
+    let sets = adjacent(&storage, &mut volume, &units);
+    for index in [2, 0] {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[index].1, index, 1),
+            Ok(())
+        );
+    }
+    assert_eq!(volume.waiting_runs(), 2, "premise: two runs wait");
+    let start = |index: usize| device_byte(&storage, sets[index].0.locator()) as u64;
+    let mut seen = (super::volume_tests::refused(&control), 0);
+    let mut step = |control: &SimControl| {
+        let (refused, writes) = seen;
+        let accepted = accepted_writes(control);
+        seen = (super::volume_tests::refused(control), accepted.len());
+        let sent = accepted[writes..]
+            .iter()
+            .map(|&(at, len)| {
+                let index = (0..sets.len())
+                    .find(|&index| start(index) == at)
+                    .expect("each write the device accepted starts one of the four sets");
+                assert_eq!(len, units[index] * unit, "set {index} leaves whole");
+                index
+            })
+            .collect();
+        (seen.0 - refused, sent)
+    };
+    step(&control);
+    for _ in 0..refusals {
+        control.refuse_next(queue_full());
+    }
+    let offered = segment(&mut volume, &arena, sets[3].1, 3, 3);
+    let first = step(&control);
+    let mut out = Vec::with_capacity(16);
+    let _ = volume.poll_storage(0, &mut out);
+    let second = step(&control);
+    if offered.is_err() {
+        assert_eq!(
+            segment(&mut volume, &arena, sets[3].1, 3, 3),
+            Ok(()),
+            "premise: with no run waiting the longer segment leaves as its own command"
+        );
+    }
+    let third = step(&control);
+    let _ = volume.poll_storage(0, &mut out);
+    let fourth = step(&control);
+    settle(&mut volume, &control);
+    let whole = [0, 2, 3].into_iter().all(|index| {
+        let bytes = control.device(start(index) as usize, (units[index] * unit) as usize);
+        bytes.iter().all(|&byte| byte == paint(index))
+            && (volume.write_progress(sets[index].1)).is_some_and(|progress| progress.is_ready())
+    });
+    drop(out);
+    drop(volume);
+    drop(sets);
+    (offered, [first, second, third, fourth], whole)
+}
+
+/// A run that the device queue refuses in the flush ahead of a longer segment keeps its bytes and goes out once,
+/// at the next poll, in the order of its place. That flush seals every waiting run and tries them as they opened:
+/// with no refusal, the control, it sends the run of set 2, the run of set 0 and the segment. Where the queue
+/// refuses the run of set 2, the segment comes back `TableFull`, and the poll's flush takes its sealed runs in
+/// the order of their places, so the run of set 0 leaves ahead of the run of set 2. The segment then leaves as
+/// its own command, and no step sends a run a second time.
+#[test]
+fn a_run_refused_ahead_of_a_longer_segment_goes_out_once_at_the_next_poll_in_the_order_of_its_place()
+ {
+    let full = Err(Refusal::TableFull { abandoned: 0 });
+    // The refusals the device holds, what the first offer of the segment returns, and what the device takes at
+    // that offer, at the poll behind it, at the second offer and at the second poll.
+    let rows = [
+        (
+            0,
+            Ok(()),
+            [(0, vec![2, 0, 3]), (0, vec![]), (0, vec![]), (0, vec![])],
+        ),
+        (
+            1,
+            full,
+            [(1, vec![]), (0, vec![0, 2]), (0, vec![3]), (0, vec![])],
+        ),
+    ];
+    for (refusals, offered, steps) in rows {
+        assert_eq!(
+            refused_ahead_of_a_longer_segment(refusals),
+            (offered, steps, true),
+            "{refusals} refusals: the first offer, the four steps, and each written set whole at the end"
         );
     }
 }
