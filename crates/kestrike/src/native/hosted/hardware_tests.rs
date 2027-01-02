@@ -486,7 +486,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 hugepage_dir: dataplane.hugepage_dir,
                 allowed: &allowed,
             };
-            // THE BOOT IS MARKED AHEAD OF THE ENVIRONMENT: the initialization is the first step that turns the function's bus mastering on, so every step ahead of it ends with no mark. A mark that is laid and not lifted refuses the directory's next start in the boot.
+            // THE BOOT IS MARKED AHEAD OF THE ENVIRONMENT: the initialization is the first step that turns the function's bus mastering on, so every step ahead of it ends with no mark. A mark that is laid and not lifted refuses the directory's next start in the boot. The arena is mapped by here, so a run that ends between the arena's map and this lay leaves no mark, and nothing of this case refuses a second start over the directory in that boot: the case shows the order of its own steps and interrupts no interval between them.
             let mark = lock.lay_boot_mark(boot);
             let mark = mark.expect("the case lays its mark of the boot ahead of its environment");
             laid.set(Some(mark));
@@ -559,7 +559,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
                 );
                 ahead = Some(free);
             }
-            // The driver's stop and the pools' release may return pages of the library's heap to the host, so the count at `Proven` may stand above the count ahead of the stop.
+            // The driver's stop and the pools' release may return pages of the library's heap to the host, so the count at `Proven` may stand above the count ahead of the stop. The two counts that the case compares at `Held` are this one and the first: it does not hold the count at `Held` to the count ahead of the stop, so a rise between that read and this one passes, and only a rise behind this read fails.
             At::Proven => {
                 // The port's stop has proved, so the function writes no memory and the directory's next start may be admitted.
                 let laid = laid.take().expect("the case laid its mark once");
@@ -695,7 +695,7 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
     });
 }
 
-/// The recorded ENA port establishes control of the claimed function. `raised_or_held` parks the thread behind the registration's refusal in both rows: where the command register takes the claim's clear, and where it takes no write. A helper that propagated the refusal behind the clear would end the first row's thread.
+/// The recorded ENA port establishes control of the claimed function. `raised_or_held` parks the thread behind the registration's refusal in both rows: where the command register takes the claim's clear, and where it takes no write. A helper that propagated the refusal behind the clear would end the first row's thread. Each row also shows the stage that refused, by what the closure returned: the closure tells the step of the refusal it is about to return, and the row holds it to the SPDK registration beside the park and the register. A closure that unwinds tells no step, and one that refuses at another stage tells another, where the park and the register read the same.
 #[test]
 fn a_refused_stage_of_the_bring_up_parks_its_thread_whatever_the_claim_s_stop_returned() {
     let (host, root) = dataplane_tests::host();
@@ -707,6 +707,7 @@ fn a_refused_stage_of_the_bring_up_parks_its_thread_whatever_the_claim_s_stop_re
     for writable in [true, false] {
         let function = Dir::new(PROBED, Some(false));
         let (told, heard) = mpsc::channel();
+        let (staged, stages) = mpsc::channel();
         let (host, inventory) = (host.clone(), inventory.clone());
         let path = function.path().to_owned();
         let stage = thread::spawn(move || {
@@ -726,7 +727,9 @@ fn a_refused_stage_of_the_bring_up_parks_its_thread_whatever_the_claim_s_stop_re
             let left = catch_unwind(AssertUnwindSafe(|| {
                 raised_or_held(&custody, || {
                     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-                    Err::<(), _>(registration_tests::refused(&env, &arena, false).step)
+                    let step = registration_tests::refused(&env, &arena, false).step;
+                    let _ = staged.send(step);
+                    Err::<(), _>(step)
                 })
             }));
             // Only a helper that goes on behind the refusal reaches this line.
@@ -738,9 +741,15 @@ fn a_refused_stage_of_the_bring_up_parks_its_thread_whatever_the_claim_s_stop_re
             true => STOPPED,
             false => PROBED,
         };
+        // The closure told its step ahead of its return, on the thread that then told its end.
+        let refused = stages.try_recv().ok();
         assert_eq!(
-            (ended, function.command()),
-            (Err(HELD_IN_REACH.to_owned()), cleared),
+            (refused, ended, function.command()),
+            (
+                Some(RegistrationStep::SpdkRegister),
+                Err(HELD_IN_REACH.to_owned()),
+                cleared
+            ),
             "a command register that takes a write: {writable}"
         );
         // Joining `stage` would block, since the thread parks.
