@@ -1,0 +1,25 @@
+{
+  "id": "escape-a-second-asker-of-a-containment-enters-the-given-supervisor-ahead-of-the-notice",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/native/hosted/handle.rs",
+    "function": "Shell::contain"
+  },
+  "defect": "Shell::contain took the list of the start's completed stages under the list's lock, released that lock and told the notice behind it. A second asker that called in that gap found the list taken, told nothing and returned, and its caller, the shell's supervisor, went on to the supervisor the start was given with no notice told.",
+  "property": {
+    "text": "No caller of Shell::contain goes on to its supervisor ahead of the notice: a later call, on whichever thread and however close behind the first, returns behind the table's containment and behind the notice the first call told.",
+    "place": "documentation",
+    "pointer": "crates/kestrike/src/native/hosted/handle.rs, documentation of Shell::contain"
+  },
+  "fix": {
+    "state": "merged",
+    "regression": {
+      "path": "crates/kestrike/src/native/hosted/contained_tests.rs",
+      "tests": [
+        "native::hosted::contained_tests::a_second_asker_enters_the_given_supervisor_behind_the_first_asker_s_notice"
+      ]
+    }
+  },
+  "note": "The fault was read from the code. No run of a runtime showed it: this row cites none, and the commit that cured it names none. That commit, e63df62c96de, `hosted: a containment's notice is told inside the section of the list's lock`, keeps the guard of the list's lock to the end of the send, so the take of the list and the one notice are one section of that lock, and the supervisor's call stays outside it. Its message states that the regression fails with the lock released ahead of the send, where the first entry of the given supervisor finds no notice, and that the Loom kernel native::hosted::lock::hosted_model::a_second_asker_enters_the_given_supervisor_behind_the_one_notice finds the schedule in which the second asker enters ahead of the notice; neither was run again for this row. The row names no cause, no catch and no exclusion, and stays open."
+}
