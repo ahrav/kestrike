@@ -1775,7 +1775,10 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// the unit: behind the loss run's count of readings, its row of each survey under no hold reads `Replacing` at
 /// `Open` with no blocker. A new loop's first statuses stand
 /// under the warm-up hold and move the row's run neither way, so the row fires on the status under no hold that
-/// fills its window and on none before. The clean twin is one run of the loop, which withdraws the attempt once
+/// fills its window and on none before. Each loop that started anew stands under warm-up on its first round; a
+/// round under warm-up plans no replace step, and its status counts the receipt as a status under no hold does,
+/// on each round that read its store, so the monitor and not the builder leaves it out of the run. The clean twin
+/// is one run of the loop, which withdraws the attempt once
 /// the stage has stood its bound (`ZoneLoop::withdraws`): as many statuses count the receipt as the bound holds
 /// ticks, the receipt then reads open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
 /// unheld, which stands behind every later round to the history's end under the request that shard 2's opening
@@ -1843,6 +1846,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         let rounds = if rebuilt { 3 * window } else { window };
         let mut boots = vec![Vec::new()];
         let (mut freed, mut started) = (None, None);
+        let mut held = 0;
         for round in 0..rounds {
             if rebuilt && round > 0 && round % (stage / 2) == 0 {
                 cell.restart();
@@ -1860,6 +1864,20 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
                 let steps = replaced_shards(tick.survey.plan());
                 let waits = steps.is_empty() && !evaluated(&tick.part);
                 assert!(steps == [1] || waits, "round {round}: {steps:?}");
+                let warming = tick.part.flags.warm_up;
+                let anew = round > 0 && round % (stage / 2) == 0;
+                assert!(
+                    !anew || warming,
+                    "round {round}: a loop that started anew stands under warm-up"
+                );
+                assert!(
+                    !warming || steps.is_empty(),
+                    "round {round}: {steps:?} under warm-up"
+                );
+                if tick.part.flags.store {
+                    assert_eq!(tick.part.receipts[created_at], 1, "round {round}");
+                }
+                held += usize::from(warming && tick.part.flags.store);
                 assert_eq!(receipt(&cell, 2), None, "round {round}");
                 if evaluated(&tick.part) && round + 1 >= needed {
                     let waiting = (ShardState::Replacing { phase: Phase::Open }, None);
@@ -1881,6 +1899,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         let kept = receipt(&cell, 1).unwrap();
         let kept = (kept.attempt, kept.phase, kept.held, kept.released);
         cell.clean();
+        assert!(!rebuilt || held >= boots.len() - 1, "{held}");
         (boots, kept, (freed, started), (made, stage, needed))
     };
     let first = |boots: &[Vec<ZonePart>], runs: usize| {
