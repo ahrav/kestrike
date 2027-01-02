@@ -1,9 +1,10 @@
 use kestrike_tools::json::Value;
 use kestrike_tools::links::Outcome;
 
+use super::actions::unrecorded;
 use super::support::{
-    MODEL, MODEL_PROBES, OUTSIDE, Tree, abstraction_row, ended, lines, models_of, object, rows,
-    string,
+    MODEL, MODEL_PROBES, OUTSIDE, Tree, abstraction_row, anchors, ended, lines, models_of, object,
+    own_anchor, rows, string,
 };
 
 #[test]
@@ -156,6 +157,7 @@ fn row_without_anchor_or_abstraction() {
         },
         &[
             "tla/Lifecycle.tla action CBegin: the row holds neither of an anchor and an abstraction text",
+            &unrecorded("CBegin", "CBegin == c ' = 1 /\\ UNCHANGED << stop , o >>"),
         ],
     );
 }
@@ -222,6 +224,7 @@ fn rows_are_matched_to_actions_of_their_own_model() {
             _ => false,
         })
         .expect("Identity's Done row stands");
+    anchors(object(done))[0] = own_anchor("tla/Recovery.tla", "Done", "Done == UNCHANGED held");
     object(done).insert("model", string("tla/Recovery.tla"));
     tree.write_registry(&data);
     assert_eq!(

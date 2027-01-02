@@ -28,6 +28,11 @@
         {
           "path": "docs/anchors.txt",
           "quote": "CBegin site"
+        },
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CBegin",
+          "digest": "bd5dba52df4368cf6cf6ff7f968201bbd216d8459d5b231c45e54192d767894d"
         }
       ],
       "note": "The case tree's row for CBegin."
@@ -36,6 +41,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "CSend",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CSend",
+          "digest": "9f4fa872fb53b7c1ecb4ce3df1710ab2092f35694fc19f934ff76332f038a779"
+        }
+      ],
       "abstraction": "CSend stands for a step of the case's own tree",
       "note": "The case tree's row for CSend."
     },
@@ -43,6 +55,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "CNicReturn",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CNicReturn",
+          "digest": "2d2a013a3b292a57e342bab7f84ea1e9d6b974a29419c8b3e917ee35d92e33fa"
+        }
+      ],
       "abstraction": "CNicReturn stands for a step of the case's own tree",
       "note": "The case tree's row for CNicReturn."
     },
@@ -50,6 +69,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "CExpire",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CExpire",
+          "digest": "968090833d71b8fbfc7894e24eeecc6855dcb2b398f96ac6daf7ecb65d8d2c1b"
+        }
+      ],
       "abstraction": "CExpire stands for a step of the case's own tree",
       "note": "The case tree's row for CExpire."
     },
@@ -61,6 +87,11 @@
         {
           "path": "docs/anchors.txt",
           "quote": "CAbandon site"
+        },
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CAbandon",
+          "digest": "01724b13b4070f1cba5e904407ba0daffd958d44053adb8551087e918dee6172"
         }
       ],
       "note": "The case tree's row for CAbandon."
@@ -69,6 +100,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "CClose",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "CClose",
+          "digest": "697aec774c3c685630dd138ffb32e3789fd8793266ad14c226a6216485c5b6d6"
+        }
+      ],
       "abstraction": "CClose stands for a step of the case's own tree",
       "note": "The case tree's row for CClose."
     },
@@ -76,6 +114,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "DTerminal",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "DTerminal",
+          "digest": "dac15c05ef2760e380def3825b16c57029e8241791d133a1f7d01262180989cb"
+        }
+      ],
       "abstraction": "DTerminal stands for a step of the case's own tree",
       "note": "The case tree's row for DTerminal."
     },
@@ -83,6 +128,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "RChunk",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "RChunk",
+          "digest": "1caca15036e2396eecdeb70135b3e7419b029df94580bb7d6049a86525b77e1a"
+        }
+      ],
       "abstraction": "RChunk stands for a step of the case's own tree",
       "note": "The case tree's row for RChunk."
     },
@@ -90,6 +142,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "RDone",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "RDone",
+          "digest": "3e9240ee05bc3e6031268db2481a448cf9c01f383bb525b67226f0d1ae7dcce6"
+        }
+      ],
       "abstraction": "RDone stands for a step of the case's own tree",
       "note": "The case tree's row for RDone."
     },
@@ -97,6 +156,13 @@
       "model": "tla/Lifecycle.tla",
       "kind": "action",
       "name": "Done",
+      "anchors": [
+        {
+          "path": "tla/Lifecycle.tla",
+          "quote": "Done",
+          "digest": "aeaa1fe45a3787e9f3c6acdf57124611e3dd1d8e0b13c2c4378402ea2142f184"
+        }
+      ],
       "abstraction": "Done stands for a step of the case's own tree",
       "note": "The case tree's row for Done."
     },
@@ -104,6 +170,13 @@
       "model": "tla/Identity.tla",
       "kind": "action",
       "name": "Admit",
+      "anchors": [
+        {
+          "path": "tla/Identity.tla",
+          "quote": "Admit",
+          "digest": "759c857494f83c40238aef87537a931363ec428072797e9148225420d3c1c8b7"
+        }
+      ],
       "abstraction": "Admit stands for a step of the case's own tree",
       "note": "The case tree's row for Admit."
     },
@@ -111,6 +184,13 @@
       "model": "tla/Identity.tla",
       "kind": "action",
       "name": "Tick",
+      "anchors": [
+        {
+          "path": "tla/Identity.tla",
+          "quote": "Tick",
+          "digest": "8dd025ebae05d14dca6a8d564b42d8830e7378836b75e6e177d2aaa328f3dd3f"
+        }
+      ],
       "abstraction": "Tick stands for a step of the case's own tree",
       "note": "The case tree's row for Tick."
     },
@@ -118,6 +198,13 @@
       "model": "tla/Identity.tla",
       "kind": "action",
       "name": "Done",
+      "anchors": [
+        {
+          "path": "tla/Identity.tla",
+          "quote": "Done",
+          "digest": "928cd646a311267c8b8fd888e28553f298f53082a17cc4a2224ce7621657c7d0"
+        }
+      ],
       "abstraction": "Done stands for a step of the case's own tree",
       "note": "The case tree's row for Done."
     },
@@ -125,6 +212,13 @@
       "model": "tla/Recovery.tla",
       "kind": "action",
       "name": "Fill",
+      "anchors": [
+        {
+          "path": "tla/Recovery.tla",
+          "quote": "Fill",
+          "digest": "b572f1190947596df28987327b81a8fbb81b8fc1ee519fd2ea5644e033e81a9e"
+        }
+      ],
       "abstraction": "Fill stands for a step of the case's own tree",
       "note": "The case tree's row for Fill."
     },
@@ -132,6 +226,13 @@
       "model": "tla/Recovery.tla",
       "kind": "action",
       "name": "Land",
+      "anchors": [
+        {
+          "path": "tla/Recovery.tla",
+          "quote": "Land",
+          "digest": "23ad8d81644c4ccb71832f0835f1389f5a32b4361caeff11a432b23b9edcac4a"
+        }
+      ],
       "abstraction": "Land stands for a step of the case's own tree",
       "note": "The case tree's row for Land."
     },
@@ -139,6 +240,13 @@
       "model": "tla/Recovery.tla",
       "kind": "action",
       "name": "Crash",
+      "anchors": [
+        {
+          "path": "tla/Recovery.tla",
+          "quote": "Crash",
+          "digest": "d96700b7e2c3c6e732410ef0b6c833efe0148df877aceb8498003876909d6a66"
+        }
+      ],
       "abstraction": "Crash stands for a step of the case's own tree",
       "note": "The case tree's row for Crash."
     }

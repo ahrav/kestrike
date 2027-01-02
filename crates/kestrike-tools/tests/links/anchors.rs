@@ -9,12 +9,12 @@ use kestrike_tools::links::Outcome;
 use kestrike_tools::text::Text;
 
 use super::deadline::{DEADLINE, within};
-use super::support::{MODEL, MODEL_PROBES, Tree, ended, lines, object, string};
+use super::support::{MODEL, MODEL_PROBES, Tree, add_sites, anchors, ended, lines, object, string};
 
 pub(super) const PLANTED: &str = "crates/planted/item.rs";
 const BRACES: &str = "fn braces(x: u8) -> &'static str { let close = '}'; let open = \"{\"; if x > 0 { open } else { \"end\" } }";
 
-fn sha256(text: &str) -> String {
+pub(super) fn sha256(text: &str) -> String {
     kestrike_tools::python::hexdigest(text.as_bytes())
 }
 
@@ -36,19 +36,10 @@ fn anchor_at(path: Value, quote: &str, digest: Option<&str>) -> Value {
     Value::Object(anchor)
 }
 
-fn anchors(row: &mut Object) -> &mut Vec<Value> {
-    match row.get_mut("anchors") {
-        Some(Value::Array(anchors)) => anchors,
-        _ => panic!("the row holds anchors"),
-    }
-}
-
 fn append(tree: &Tree, name: &str, anchor: Value) -> String {
     let mut number = 0;
     tree.change_row(name, |rows, at| {
-        let anchors = anchors(object(&mut rows[at]));
-        anchors.push(anchor);
-        number = anchors.len() - 1;
+        number = add_sites(object(&mut rows[at]), vec![anchor]);
     });
     format!("{MODEL} action {name} anchor {number}")
 }
@@ -257,7 +248,7 @@ fn shared(label: &str, record: &str) -> (Tree, String) {
             anchor_of(PLANTED, "fn braces(", None),
             anchor_of(PLANTED, "fn braces(", Some(&digest)),
         ];
-        row.insert("anchors", Value::Array(held));
+        add_sites(row, held);
     });
     (tree, other)
 }
@@ -760,7 +751,7 @@ fn a_nonsearchable_parent_reports_permission_denied_and_exits_two() {
         let cited = super::support::rows(&mut registry)
             .iter_mut()
             .map(object)
-            .find(|row| row.get("anchors").is_some())
+            .find(|row| row.get("abstraction").is_none())
             .unwrap();
         let Some(Value::String(name)) = cited.get("name") else {
             panic!("the cited row has an action name");
@@ -905,7 +896,10 @@ fn unread() -> Value {
 }
 
 fn absent(row: &mut Object) {
-    anchors(row).push(anchor_of("docs/anchors.txt", "absent site", None));
+    add_sites(
+        row,
+        vec![anchor_of("docs/anchors.txt", "absent site", None)],
+    );
 }
 
 /// A row with both an anchor and an abstraction, a row of an unknown name and a second row of one

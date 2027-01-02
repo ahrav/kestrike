@@ -7,14 +7,20 @@ vars == <<stop, c, o>>
 
 Init == stop = FALSE /\ c = 0 /\ o = 0
 
-Finished == stop
+Stopped == stop
+Finished == Stopped
 Held == c > 0
 CBegin == c' = 1 /\ UNCHANGED <<stop, o>>
 CSend(i) == o' = i /\ UNCHANGED <<stop, c>>
 CNicReturn(i) == o' = 0 /\ UNCHANGED <<stop, c>>
 CExpire == stop' = TRUE /\ UNCHANGED <<c, o>>
 CAbandon == c' = 2 /\ UNCHANGED <<stop, o>>
-CClose == c' = 0 /\ UNCHANGED <<stop, o>>
+CClose ==
+    \* A client closes behind either count.
+    /\ \/ c = 1
+       \/ c = 2
+    /\ c' = 0
+    /\ UNCHANGED <<stop, o>>
 DTerminal == o' = 3 /\ UNCHANGED <<stop, c>>
 RChunk == o' = 4 /\ UNCHANGED <<stop, c>>
 RDone == o' = 5 /\ UNCHANGED <<stop, c>>

@@ -6,10 +6,11 @@ use super::anchor::{Across, anchor};
 use super::next;
 use super::registry::End;
 use super::registry::lease::{live, settled};
-use super::registry::{self, ACTION, Model, Registry};
+use super::registry::{self, ACTION, Model, Registry, Row};
+use crate::json::{Object, Value};
 use crate::quint_check::{Case as QuintCase, DISPATCH, Refusal, forms, model_actions};
 use crate::text::{Text, text};
-use crate::tla_check::{Case, completes, definitions, identifiers};
+use crate::tla_check::{Case, Definitions, completes, definitions, identifiers};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -41,6 +42,10 @@ pub enum Outcome {
 /// its `r`; a `b` or `c` prefix stays. In every other file, `check` counts each occurrence of the
 /// quote.
 ///
+/// An anchor of a row of a TLA+ model on that model itself is the action's own: it quotes the action's
+/// name and records the digest of [`Definitions::reading`], the text that TLC reads for the action.
+/// `check` refuses a row of an action that records no such digest and each one that differs from it.
+///
 /// `check` combines coverage from unmodified cases whose expected exit status is zero.
 #[must_use]
 pub fn check(root: &Path, cases: &[Case], stop: &mut dyn FnMut() -> bool) -> Outcome {
@@ -70,6 +75,7 @@ fn judge(
         })? == root;
     let mut refusals = Vec::new();
     let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
+    let mut read: BTreeMap<&Text, Definitions> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
         let Some((name, file)) = root_valid.then(|| inside(path)).flatten() else {
@@ -102,7 +108,8 @@ fn judge(
             known.insert(path.clone(), picked);
             continue;
         }
-        let Some((body, defined)) = actions(path, &model_text)? else {
+        let found = model_definitions(path, &model_text)?;
+        let Some((body, defined)) = actions(&found) else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -142,6 +149,7 @@ fn judge(
             ));
         }
         known.insert(path.clone(), defined);
+        read.insert(path, found);
     }
     let mut seen: BTreeMap<(Text, Text, Text), usize> = BTreeMap::new();
     let mut across = Across::default();
@@ -184,7 +192,9 @@ fn judge(
         if *count == 2 {
             refusals.push(text!(label, ": two rows name this ", row.kind));
         }
-        if row.anchors.is_some() == row.abstraction {
+        let (own, sites): (Vec<_>, Vec<_>) = (row.anchors.iter().flatten().enumerate())
+            .partition(|(_, held)| on_its_model(row, held));
+        if sites.is_empty() != row.abstraction {
             let held = if row.abstraction { "both" } else { "neither" };
             refusals.push(text!(
                 label,
@@ -193,7 +203,12 @@ fn judge(
                 " of an anchor and an abstraction text"
             ));
         }
-        for (number, held) in row.anchors.iter().flatten().enumerate() {
+        if let Some(found) = read.get(&row.model)
+            && known[&row.model].contains(&row.name)
+        {
+            refusals.extend(recorded(&label, row, found, &own));
+        }
+        for (number, held) in sites {
             let label = text!(label, " anchor ", number);
             refusals.extend(anchor(stop, &mut across, root, &label, held)?);
         }
@@ -207,6 +222,62 @@ fn judge(
         }
     }
     Ok(refusals)
+}
+
+/// Whether `held`, an anchor of `row`, is the action's own: an anchor on the TLA+ model of the row.
+fn on_its_model(row: &Row, held: &Object) -> bool {
+    family(&row.model).is_none()
+        && matches!(held.get("path"), Some(Value::String(path)) if *path == row.model)
+}
+
+/// Holds the anchors of `row` on its own model to the text that TLC reads for the row's action, which
+/// `found` defines.
+fn recorded(label: &Text, row: &Row, found: &Definitions, own: &[(usize, &Object)]) -> Vec<Text> {
+    let name = row.name.to_str();
+    let reading = name.and_then(|name| found.reading(name));
+    let reading = reading.expect("an action of Next names a definition of its model");
+    let current = crate::python::hexdigest(reading.as_bytes());
+    let mut refusals = Vec::new();
+    let mut digests = 0_usize;
+    for (number, held) in own {
+        let label = text!(label, " anchor ", *number);
+        if let Some(Value::String(quote)) = held.get("quote")
+            && *quote != row.name
+        {
+            refusals.push(text!(
+                label,
+                ": the quote ",
+                quote.repr(),
+                " on the row's own model is not the name of its action"
+            ));
+        }
+        if let Some(Value::String(digest)) = held.get("digest") {
+            digests += 1;
+            if *digest != current.as_str() {
+                refusals.push(text!(
+                    label,
+                    ": the definition of ",
+                    row.name,
+                    " or one that it reaches in ",
+                    row.model,
+                    " changed; read its old text beside the new one and the row, then record its current \
+                     digest ",
+                    current
+                ));
+            }
+        }
+    }
+    if digests == 0 {
+        refusals.push(text!(
+            label,
+            ": no anchor on ",
+            row.model,
+            " records the digest of the action's definition; read the definition, each one that it \
+             reaches there and the row, then record its current digest ",
+            current
+        ));
+    }
+    refusals
 }
 
 fn outside(path: &Text) -> Text {
@@ -286,17 +357,20 @@ fn quint_actions(
     ))
 }
 
-type NextBody = (Vec<u32>, BTreeSet<Text>);
-
-fn actions(path: &Text, module: &str) -> Result<Option<NextBody>, End> {
-    let parsed = definitions(module).map_err(|error| {
+fn model_definitions(path: &Text, module: &str) -> Result<Definitions, End> {
+    definitions(module).map_err(|error| {
         End::Line(text!(
             path.repr(),
             ": the TLC runner refuses the model: ",
             error.to_string()
         ))
-    })?;
-    Ok(parsed.get("Next").map(|body| {
+    })
+}
+
+type NextBody = (Vec<u32>, BTreeSet<Text>);
+
+fn actions(parsed: &Definitions) -> Option<NextBody> {
+    parsed.get("Next").map(|body| {
         let defined = parsed
             .ordered()
             .iter()
@@ -307,7 +381,7 @@ fn actions(path: &Text, module: &str) -> Result<Option<NextBody>, End> {
             next::unquoted(&next::points(&Text::from(body.body.as_str()))),
             defined,
         )
-    }))
+    })
 }
 
 fn named(body: &[u32], defined: &BTreeSet<Text>) -> (BTreeSet<Text>, Vec<Text>) {

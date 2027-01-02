@@ -22,7 +22,9 @@ use kestrike_tools::python::hexdigest;
 use kestrike_tools::rust_text::{self, Unreadable};
 use kestrike_tools::text::Text;
 
-use super::support::{FILES, REGISTRY, Tree, declared_models, list, member, object, os, string};
+use super::support::{
+    FILES, REGISTRY, Tree, add_sites, anchors, declared_models, list, member, object, os, string,
+};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 
@@ -366,8 +368,9 @@ fn changed(before: &Listing, after: &Listing) -> Value {
 }
 
 /// `planted` makes the row's tree: the declared models, a registry whose row `CAbandon` holds the
-/// row's anchors, the row's file with its mode, and its links. Each anchor takes the row's `cited`
-/// value as its `path`, so the tool reads the file whose reader answer the replay compares.
+/// row's anchors ahead of its anchor on the model, the row's file with its mode, and its links. Each anchor
+/// of the row takes the row's `cited` value as its `path`, so the tool reads the file whose reader answer
+/// the replay compares.
 ///
 /// # Errors
 ///
@@ -382,7 +385,7 @@ fn planted(row: &Value, name: &str) -> Result<Tree, String> {
     }
     fs::write(tree.path(REGISTRY), registry).expect("the registry is written");
     let cited = field(row, name, "cited")?.clone();
-    let mut anchors = Vec::new();
+    let mut sites = Vec::new();
     for anchor in list(row, "anchors") {
         let Value::Object(members) = anchor else {
             return Err(format!("{name}: an anchor is no object"));
@@ -397,11 +400,13 @@ fn planted(row: &Value, name: &str) -> Result<Tree, String> {
         for (key, value) in members.iter() {
             held.insert(key.clone(), value.clone());
         }
-        anchors.push(Value::Object(held));
+        sites.push(Value::Object(held));
     }
-    let anchors = Value::Array(anchors);
     tree.change_row("CAbandon", |rows, at| {
-        object(&mut rows[at]).insert("anchors", anchors);
+        let row = object(&mut rows[at]);
+        let held = anchors(row);
+        held.drain(..held.len() - 1);
+        add_sites(row, sites);
     });
     tree.plant(row);
     let file = tree.root.join(os(field(row, name, "resolved")?));

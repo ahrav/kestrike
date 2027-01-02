@@ -1,0 +1,143 @@
+//! The cases of the digest that a row records of its action's definition: which changes of the model the
+//! check refuses, which it passes, and what the row must hold. Each digest here is that of a text written
+//! out by hand.
+
+use kestrike_tools::json::Object;
+
+use super::anchors::sha256;
+use super::support::{MODEL, Tree, anchors, lines, object, string};
+
+/// The refusal of the row of `name`, whose anchor `number` records another digest than that of `reading`.
+fn changed(name: &str, number: usize, reading: &str) -> String {
+    format!(
+        "{MODEL} action {name} anchor {number}: the definition of {name} or one that it reaches in {MODEL} \
+         changed; read its old text beside the new one and the row, then record its current digest {}",
+        sha256(reading)
+    )
+}
+
+/// The refusal of the row of `name` that records no digest of its action, whose text is `reading`.
+pub(super) fn unrecorded(name: &str, reading: &str) -> String {
+    format!(
+        "{MODEL} action {name}: no anchor on {MODEL} records the digest of the action's definition; read the \
+         definition, each one that it reaches there and the row, then record its current digest {}",
+        sha256(reading)
+    )
+}
+
+/// Changes the anchor of the row of `name` on the model, the last one of the row.
+fn own(tree: &Tree, name: &str, change: impl FnOnce(&mut Object)) {
+    tree.change_row(name, |rows, at| {
+        let own = anchors(object(&mut rows[at])).last_mut();
+        change(object(own.expect("an anchor on the model")));
+    });
+}
+
+#[test]
+fn an_action_emptied_under_its_name_is_refused() {
+    let tree = Tree::new("action-emptied");
+    tree.edit(
+        MODEL,
+        "CBegin == c' = 1 /\\ UNCHANGED <<stop, o>>",
+        "CBegin == TRUE",
+    );
+    assert_eq!(
+        tree.check(),
+        lines(&[&changed("CBegin", 1, "CBegin == TRUE")])
+    );
+}
+
+/// `Done` names `Finished`, and `Finished` names `Stopped`. A digest of the action's own text, or of that
+/// and the definitions it names itself, stays as it was.
+#[test]
+fn a_definition_that_an_action_reaches_through_another_emptied_under_its_name_is_refused() {
+    let tree = Tree::new("action-helper");
+    tree.edit(MODEL, "Stopped == stop\n", "Stopped == TRUE\n");
+    let reading = "Done == ( Finished \\/ Held ) /\\ UNCHANGED vars\n\
+                   Finished == Stopped\n\
+                   Held == c > 0\n\
+                   Stopped == TRUE\n\
+                   vars == << stop , c , o >>";
+    assert_eq!(tree.check(), lines(&[&changed("Done", 0, reading)]));
+}
+
+/// The conjunct moves into the second disjunct by its blanks alone. A digest that collapses each run of
+/// blanks stays as it was.
+#[test]
+fn a_conjunct_moved_to_another_depth_is_refused() {
+    let tree = Tree::new("action-depth");
+    tree.edit(MODEL, "\n    /\\ c' = 0\n", "\n          /\\ c' = 0\n");
+    let reading =
+        "CClose ==⟦ /\\⟦ \\/ c = 1⟧⟦ \\/ c = 2 /\\ c ' = 0⟧⟧⟦ /\\ UNCHANGED << stop , o >>⟧";
+    assert_eq!(tree.check(), lines(&[&changed("CClose", 0, reading)]));
+}
+
+/// The control moves both lists, joins and parts tokens that stay the same tokens, and changes, adds and
+/// drops comments, one of which holds a conjunct at the first column. A digest of the text as written, or
+/// one that keeps the columns themselves, changes.
+#[test]
+fn comments_and_blanks_alone_pass() {
+    let tree = Tree::new("action-blanks");
+    let read = || std::fs::read_to_string(tree.path(MODEL)).expect("the model reads");
+    let before = read();
+    tree.edit(
+        MODEL,
+        "CClose ==\n    \\* A client closes behind either count.\n    /\\ \\/ c = 1\n       \\/ c = 2\n    \
+         /\\ c' = 0\n    /\\ UNCHANGED <<stop, o>>\n",
+        "CClose   == (* Two counts\n/\\ c' = 7\n*)\n\n  /\\   \\/ c=1 \\* the first\n       \\/ c  =  2\n\n  \
+         /\\ c'=0\n  /\\ UNCHANGED\n       <<stop,o>>\n",
+    );
+    assert_ne!(read(), before, "the body on disk changed");
+    assert_eq!(tree.check(), lines(&[]));
+}
+
+#[test]
+fn a_row_that_records_no_digest_of_its_action_is_refused() {
+    let refusal = unrecorded(
+        "CSend",
+        "CSend ( i ) == o ' = i /\\ UNCHANGED << stop , c >>",
+    );
+    let tree = Tree::new("action-undigested");
+    own(&tree, "CSend", |anchor| drop(anchor.remove("digest")));
+    assert_eq!(tree.check(), lines(&[&refusal]));
+    let tree = Tree::new("action-unanchored");
+    tree.change_row("CSend", |rows, at| {
+        object(&mut rows[at]).remove("anchors");
+    });
+    assert_eq!(tree.check(), lines(&[&refusal]));
+}
+
+#[test]
+fn an_anchor_on_the_row_s_model_quotes_the_name_of_its_action() {
+    let tree = Tree::new("action-quote");
+    own(&tree, "CSend", |anchor| {
+        anchor.insert("quote", string("CClose"))
+    });
+    assert_eq!(
+        tree.check(),
+        lines(&[&format!(
+            "{MODEL} action CSend anchor 0: the quote 'CClose' on the row's own model is not the name of its \
+             action"
+        )])
+    );
+}
+
+/// The model defines `later` below the action whose quantifier binds that name, the one order in which
+/// TLA+ takes both. A walk that follows each name of the body takes the definition in and refuses its change.
+#[test]
+fn a_name_that_the_action_binds_reaches_no_definition() {
+    let tree = Tree::new("action-bound");
+    tree.edit(
+        MODEL,
+        "CSend(i) == o' = i /\\",
+        "CSend(i) == \\E later \\in {i} : o' = later /\\",
+    );
+    tree.edit(MODEL, "\nNext ==\n", "\nlater == 3\n\nNext ==\n");
+    let reading = "CSend ( i ) == \\E later \\in { i } : o ' = later /\\ UNCHANGED << stop , c >>";
+    own(&tree, "CSend", |anchor| {
+        anchor.insert("digest", string(&sha256(reading)));
+    });
+    assert_eq!(tree.check(), lines(&[]));
+    tree.edit(MODEL, "later == 3\n", "later == 4\n");
+    assert_eq!(tree.check(), lines(&[]));
+}

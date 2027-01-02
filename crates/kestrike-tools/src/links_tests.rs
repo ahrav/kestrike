@@ -847,7 +847,9 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
     assert_eq!(read, Opened::Stopped);
 }
 
-const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a"}]}"#;
+/// A registry whose one row stands for the action `A == TRUE`. The digest of its anchor on the model is that
+/// of this text.
+const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a", "anchors": [{"path": "tla/Lifecycle.tla", "quote": "A", "digest": "c010f2c34ac7d4c9914107c48c089a3c2fd4d45006c85c59bb786061f0a44ab4"}]}]}"#;
 
 /// The registry's open fails with `EWOULDBLOCK` under a write lease, and the check asks its probe
 /// before each retry for up to one second. If the probe releases the lease on its first call, the
@@ -925,7 +927,7 @@ fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
 }
 
 /// A registry whose one row cites the text file `docs/cited.txt`, which the check reads itself.
-const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}]}]}"#;
+const CITING: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "docs/cited.txt", "quote": "one"}, {"path": "tla/Lifecycle.tla", "quote": "A", "digest": "c010f2c34ac7d4c9914107c48c089a3c2fd4d45006c85c59bb786061f0a44ab4"}]}]}"#;
 
 /// The probe answers with the lease's state, so it says stop at the one ask that `check` makes while
 /// the cited file's lease is breaking. In the control the probe gives the lease up at that ask and

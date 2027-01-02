@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::links::{Outcome, check};
+use kestrike_tools::python::hexdigest;
 use kestrike_tools::text::Text;
 use kestrike_tools::tla_check::{Case, cases, completes};
 
@@ -164,6 +165,8 @@ pub(crate) struct Tree {
     pub(super) runner_cases: Vec<Case>,
 }
 
+/// The row of an action that `model` defines as `{action} == TRUE`, as [`declared_models`] writes each one.
+/// A row of a TLA+ model holds its anchor on that model, and a row of a Quint model holds none.
 pub(crate) fn abstraction_row(model: &str, action: &str) -> Value {
     let mut row = Object::new();
     for (key, value) in [
@@ -175,7 +178,39 @@ pub(crate) fn abstraction_row(model: &str, action: &str) -> Value {
     ] {
         row.insert(key, string(value));
     }
+    if model.starts_with("tla/") {
+        let own = own_anchor(model, action, &format!("{action} == TRUE"));
+        row.insert("anchors", Value::Array(vec![own]));
+    }
     Value::Object(row)
+}
+
+/// The anchor of a row on its own model, with the digest of `reading`.
+pub(super) fn own_anchor(model: &str, action: &str, reading: &str) -> Value {
+    let digest = hexdigest(reading.as_bytes());
+    let mut own = Object::new();
+    for (key, value) in [("path", model), ("quote", action), ("digest", &digest)] {
+        own.insert(key, string(value));
+    }
+    Value::Object(own)
+}
+
+/// The anchors of `row`. Each row of a TLA+ model in the trees holds its anchor on that model last.
+pub(super) fn anchors(row: &mut Object) -> &mut Vec<Value> {
+    match row.get_mut("anchors") {
+        Some(Value::Array(anchors)) => anchors,
+        _ => panic!("the row holds anchors"),
+    }
+}
+
+/// Puts `sites` behind the row's anchors on the code and ahead of its anchor on the model, and returns the
+/// number of the last one.
+pub(super) fn add_sites(row: &mut Object, sites: Vec<Value>) -> usize {
+    let anchors = anchors(row);
+    let own = anchors.pop();
+    anchors.extend(sites);
+    anchors.extend(own);
+    anchors.len() - 2
 }
 
 pub(crate) fn declared_models(
@@ -225,7 +260,7 @@ pub(crate) fn declared_models(
             if path == MODEL && action == cited_action {
                 let anchor = fields([("path", string(cited)), ("quote", string(quote))]);
                 object(&mut row).remove("abstraction");
-                object(&mut row).insert("anchors", Value::Array(vec![Value::Object(anchor)]));
+                add_sites(object(&mut row), vec![Value::Object(anchor)]);
             }
             rows.push(row);
         }
