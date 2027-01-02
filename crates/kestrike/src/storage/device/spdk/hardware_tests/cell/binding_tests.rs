@@ -11,6 +11,7 @@ use super::binding::{
     handoff_opened, held, mappings_path, moved, output_quiet, private_to, requests_a_volume_alone,
     reusable, spawn_quiet, without_eni,
 };
+use super::device_tests::Opens;
 use super::inputs::Inputs;
 use super::inputs_tests::fifo;
 use super::measure::{
@@ -9147,13 +9148,44 @@ fn executable(path: &std::path::Path, text: &str) {
     stand_in::written_by_a_child(path, text, output_quiet);
 }
 
+/// The mount point of the mount that `dir` stands on, where that mount carries the option `noexec`, and `None`
+/// where it carries none. The kernel starts no file of a `noexec` mount, whoever wrote the file and whatever its
+/// mode, so there a refused start says nothing of the file or of its writer. The mount is the one whose ID
+/// `statx` reports for `dir`, and its point and options are the fifth and sixth fields of that ID's line in the
+/// calling thread's `mountinfo`.
+fn noexec_mount(dir: &std::path::Path) -> Option<String> {
+    const PREMISE: &str =
+        "premise: /proc/thread-self/mountinfo holds a line of the mount ID statx reports";
+    let (_, _, id) = super::device::viewed(dir).expect(PREMISE);
+    let table = std::fs::read_to_string("/proc/thread-self/mountinfo").expect(PREMISE);
+    let line = (table.lines())
+        .find(|line| {
+            let first = line.split(' ').next();
+            first.is_some_and(|first| first.parse() == Ok(id))
+        })
+        .expect(PREMISE);
+    let mut fields = line.split(' ');
+    let (point, options) = (fields.nth(4).expect(PREMISE), fields.next().expect(PREMISE));
+    (options.split(',').any(|option| option == "noexec")).then(|| point.to_owned())
+}
+
 /// A stand-in that [`executable`] writes over a file this process holds open for writing starts while the
 /// handle is open: the helper puts a new file in place, and this process holds no descriptor that writes
 /// that file. A helper that wrote through `path` would rewrite the held file, whose start the kernel refuses
 /// with `ETXTBSY`. A helper that wrote a new file in this process and renamed it would pass.
+///
+/// The stand-in starts from the case's scratch. Where the mount of that directory carries `noexec`, no file of
+/// it starts, whoever wrote it, and the case ends as not run with a line that names the mount.
 #[test]
 fn a_stand_in_written_over_a_file_held_open_for_writing_starts_while_the_handle_is_open() {
     let scratch = Scratch::new();
+    if let Some(mount) = noexec_mount(scratch.path()) {
+        return eprintln!(
+            "not run: the case starts a file it writes under {}, which stands on the mount at {mount}, and that \
+             mount carries noexec",
+            scratch.path().display()
+        );
+    }
     let path = scratch.path().join("stand-in");
     let held = std::fs::File::create(&path).unwrap();
     executable(&path, "#!/bin/sh\nexit 7\n");
@@ -9209,6 +9241,41 @@ fn a_stand_in_s_text_is_written_by_no_write_of_the_thread_that_calls_the_helper(
         (true, true),
         "(the count rose by less than the text's length across the helper's call, the stand-in holds the \
          text): the count rose by {by_the_helper}"
+    );
+}
+
+/// This process opens no file of a stand-in's directory across a call of [`executable`]: a watch of the
+/// directory reads two events of an open or a close there, the open and the close of the new file by the
+/// writer's child. The kernel queues an event for an open or a close by any process and joins two events only
+/// where they are the same and follow each other, so an open by this process adds an event between or behind
+/// the child's two. A helper that let its child write all but the text's last byte and appended that byte to
+/// the stand-in itself would write fewer bytes on this thread than the text holds and leave the whole text,
+/// and the watch would read its open and its close of the stand-in.
+///
+/// The premise is this process's own write of a file of the directory, which the watch reads as an open and a
+/// close.
+#[test]
+fn the_helper_opens_no_file_of_a_stand_in_s_directory_in_this_process() {
+    const TEXT: &str = "#!/bin/sh\nexit 7\n";
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("dir");
+    std::fs::create_dir(&dir).unwrap();
+    let mut watch = Opens::with(&[&dir], libc::IN_OPEN | libc::IN_CLOSE);
+    std::fs::write(dir.join("other"), TEXT).unwrap();
+    let here = watch.taken();
+    let path = dir.join("stand-in");
+    executable(&path, TEXT);
+    let by_the_helper = watch.taken();
+    let stands = std::fs::read_to_string(&path).is_ok_and(|stands| stands == TEXT);
+    assert_eq!(
+        here, 2,
+        "premise: the watch reads this process's write of a file of the directory as an open and a close"
+    );
+    assert_eq!(
+        (by_the_helper, stands),
+        (2, true),
+        "(the opens and closes of a file of the directory across the helper's call, the stand-in holds the \
+         text)"
     );
 }
 
