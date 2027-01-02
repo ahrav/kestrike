@@ -1923,15 +1923,6 @@ impl crate::sim::turn::Hook for FailedUploads {
     }
 }
 
-/// A hook counting the turns that collect an incomplete GET.
-struct IncompleteGets(u64);
-
-impl crate::sim::turn::Hook for IncompleteGets {
-    fn turn(&mut self, _: &[u8], turn: &crate::sim::turn::Turn, _: &[crate::sim::trace::Event]) {
-        self.0 += u64::from(turn.observation[0] == 5);
-    }
-}
-
 /// A cut passes, and so compacts, only when every partition audit passes
 /// and no check failed: a failed audit or a recorded checker failure
 /// writes verdict byte 0 and retires nothing. The window's words hold its
@@ -4826,21 +4817,46 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
 }
 
 /// The bytes an engine handed a GET that did not complete reach the
-/// checker through the driver's armed record alone. A swarm root holds an
-/// incomplete GET that exposed bytes: with the record armed, as every
-/// cluster world arms it, the checker reads those bytes as a prefix of an
-/// upload and the run passes and counts; the same root under clients that arm no
-/// record ends in the checker's rule on an incomplete GET that exposed
-/// none. So the rule still bites, and a record that noted nothing would
-/// fail every such history.
+/// checker through the driver's armed record alone. The case takes the
+/// first swarm root whose run collects a get that an engine ended
+/// incomplete, by the outcome the driver kept of that engine and not by
+/// the turn's observation, which a get its driver ended alone behind a
+/// fragment shares; the catalog's record names that root, and the case
+/// holds the scan to the number. At that root:
+///
+/// 1. with the record armed, as every cluster world arms it, the checker
+///    reads the bytes as a prefix of an upload and the run passes and
+///    counts;
+/// 2. with the record of each such get holding its entry and no byte, the
+///    run ends in the rule on an incomplete GET that exposed none;
+/// 3. with the record of each such get holding another first byte than
+///    the engine handed out, the run ends in the rule on bytes that no
+///    one upload of the key wrote;
+/// 4. under clients that arm no record, the run ends in the rule of
+///    arm 2.
+///
+/// Arms 2 and 3 change the record of the gets that an engine ended
+/// incomplete and of no other get, so their failures are of those gets.
+/// So the rule still bites, a record that noted nothing would fail every
+/// such history, and a collector that put a good prefix in the place of
+/// what the record holds for such a get would pass arm 3.
 #[test]
 fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
-    let (root, member) = first_root(200, "collects an incomplete GET", |root| {
-        let member = super::swarm::member(root);
-        let mut incomplete = IncompleteGets(0);
-        unbroken(member, root, &mut incomplete);
-        (incomplete.0 > 0).then_some(member)
-    });
+    let engine_ended_one = || {
+        (super::clients::witnessed_engines().into_iter())
+            .any(|engine| matches!(engine, Some(Fetched::Incomplete(_))))
+    };
+    let (root, member) = first_root(
+        200,
+        "collects a get that an engine ended incomplete",
+        |root| {
+            let member = super::swarm::member(root);
+            let _witness = super::clients::witnessing();
+            unbroken(member, root, &mut ());
+            engine_ended_one().then_some(member)
+        },
+    );
+    assert_eq!(root, 1, "the root the catalog's record names for this case");
     let armed = run_root(member, root);
     assert_eq!(armed.failure, None, "swarm root {root}");
     assert!(
@@ -4848,13 +4864,47 @@ fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
         "swarm root {root}: {:?}",
         armed.judged()
     );
+    let bytes = |rule| {
+        Some(super::Failure::Violation(
+            Obligation::Bytes,
+            cataloged(rule),
+        ))
+    };
+    {
+        let (_alone, _emptied) = (
+            super::clients::incomplete_alone(),
+            super::clients::emptied(),
+        );
+        let emptied = run_root(member, root);
+        assert_eq!(
+            (ended_as(&emptied), emptied.failure),
+            (
+                Some(Outcome::Violation),
+                bytes("an incomplete GET exposed no bytes")
+            ),
+            "swarm root {root}: the record of an engine's incomplete get holds no byte"
+        );
+    }
+    {
+        let (_alone, _garbled) = (
+            super::clients::incomplete_alone(),
+            super::clients::garbled(),
+        );
+        let garbled = run_root(member, root);
+        assert_eq!(
+            (ended_as(&garbled), garbled.failure),
+            (
+                Some(Outcome::Violation),
+                bytes("an incomplete GET exposed bytes no one upload of its key wrote")
+            ),
+            "swarm root {root}: the record of an engine's incomplete get holds a wrong first byte"
+        );
+    }
     let _unarmed = super::clients::unarmed();
     assert_eq!(
         run_root(member, root).failure,
-        Some(super::Failure::Violation(
-            Obligation::Bytes,
-            cataloged("an incomplete GET exposed no bytes")
-        ))
+        bytes("an incomplete GET exposed no bytes"),
+        "swarm root {root}: no record armed"
     );
 }
 

@@ -203,6 +203,11 @@ thread_local! {
     /// clients hand a partition holds its first byte changed, so the bytes
     /// are a prefix of no upload.
     static GARBLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Narrows the two planted defects of a get's record above to the
+    /// gets that an engine ended incomplete, by the driver's record of the
+    /// engine's outcome: the record of every other get is handed out as
+    /// the driver kept it.
+    static INCOMPLETE_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One terminal the clients handed a partition: its outcome and the
@@ -306,6 +311,25 @@ impl Drop for Garbled {
 pub(super) fn garbled() -> Garbled {
     GARBLED.set(true);
     Garbled
+}
+
+/// The narrowing of [`incomplete_alone`], taken out again where this
+/// drops.
+pub(super) struct IncompleteAlone;
+
+impl Drop for IncompleteAlone {
+    fn drop(&mut self) {
+        INCOMPLETE_ALONE.set(false);
+    }
+}
+
+/// Narrows, for the clients that run on this thread while the returned
+/// guard lives, the planted defects of [`emptied`] and [`garbled`] to the
+/// gets that an engine ended incomplete: a get that its driver ended
+/// alone behind a fragment keeps the record of its bytes.
+pub(super) fn incomplete_alone() -> IncompleteAlone {
+    INCOMPLETE_ALONE.set(true);
+    IncompleteAlone
 }
 
 /// The planted defect of [`reporting`], taken out again where this drops.
@@ -503,10 +527,11 @@ impl<'m> Clients<'m> {
         }
         let handed = driver::take_handed(&terminal);
         let mut exposed = driver::take_exposed(&terminal);
-        if let Some(exposed) = exposed.as_mut().filter(|_| EMPTIED.get()) {
+        let planted = !INCOMPLETE_ALONE.get() || matches!(engine, Some(Fetched::Incomplete(_)));
+        if let Some(exposed) = exposed.as_mut().filter(|_| planted && EMPTIED.get()) {
             exposed.bytes.clear();
         }
-        if let Some(first) = (exposed.as_mut().filter(|_| GARBLED.get()))
+        if let Some(first) = (exposed.as_mut().filter(|_| planted && GARBLED.get()))
             .and_then(|exposed| exposed.bytes.first_mut())
         {
             *first ^= 1;
