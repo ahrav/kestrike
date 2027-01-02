@@ -999,3 +999,118 @@ fn a_held_read_whose_walk_meets_the_limit_of_descriptors_is_unread_and_never_abs
         },
     );
 }
+
+/// The sysfs mount printed at `views/real`, where a case's base leads by a link.
+const AT_REAL: &str = "20 1 259:1 / / rw - xfs /dev/nvme0n1p1 rw\n\
+                       21 20 0:25 / /views/real rw - sysfs sysfs rw\n\
+                       22 20 0:24 / /proc rw - proc proc rw\n";
+
+/// Puts the fixture's `sys` at `views/real`, makes the base a link with the text `text` gives for that
+/// directory, and plants the table of [`AT_REAL`]. Returns `views` and `views/real`.
+fn linked_base(fixture: &Fixture, text: impl Fn(&Path) -> PathBuf) -> (PathBuf, PathBuf) {
+    let views = fixture.root.join("views");
+    let real = views.join("real");
+    fs::create_dir(&views).unwrap();
+    fs::rename(&fixture.host.sys, &real).unwrap();
+    symlink(text(&real), &fixture.host.sys).unwrap();
+    tabled(fixture, AT_REAL);
+    (views, real)
+}
+
+/// A cover stands at the base when the walk starts and holds `devices` as a link whose text leads through
+/// the base again to another directory of the genuine `sys`. The cover is gone when the walk follows that
+/// text: the walk then passes the genuine base and ends at another file, on the mount that answers, below the
+/// place the table prints. The base of the walk is where the base as spelled was resolved, which is the
+/// cover, so the other file's text is no instance ID. The genuine base reads by itself ahead of the cover
+/// and behind it.
+#[test]
+fn a_cover_s_link_that_leads_through_the_genuine_base_to_another_file_gives_no_instance_id() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let (views, real) = linked_base(&fixture, Path::to_owned);
+    let cover = views.join("cover");
+    fs::create_dir(&cover).unwrap();
+    symlink(host.sys.join("decoy"), cover.join("devices")).unwrap();
+    let other = "i-0fedcba9876543210";
+    let decoy = real
+        .join("decoy")
+        .join(Path::new(TAG).strip_prefix("devices").unwrap());
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(&decoy, format!("{other}\n")).unwrap();
+    let _own = kernels_own(
+        host,
+        22,
+        vec![(cover.clone(), 24), (cover.join("devices"), 24)],
+    );
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "premise: the tag below the genuine base"
+    );
+    // The cover stands at the base, and is gone once the walk holds it.
+    fs::remove_file(&host.sys).unwrap();
+    symlink(&cover, &host.sys).unwrap();
+    let gone = Rc::new(Cell::new(false));
+    let (once, base, held, genuine) = (Rc::clone(&gone), host.sys.clone(), cover, real);
+    OPENED.set(Some(Box::new(move |at: &Path| {
+        if at == held && !once.replace(true) {
+            fs::remove_file(&base).unwrap();
+            symlink(&genuine, &base).unwrap();
+        }
+    })));
+    let read = host.shown_instance();
+    OPENED.set(None);
+    assert!(gone.get(), "premise: the walk held the cover at the base");
+    assert_eq!(
+        read, None,
+        "the instance ID where the walk left a cover at the base by the cover's link and ended at another \
+         file below the genuine base"
+    );
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "the tag below the genuine base, read by itself behind the cover"
+    );
+}
+
+/// A base whose spelling visits its directory, leaves the mount and comes back is read: the base of the walk
+/// is where the base as spelled was resolved, its own link followed to the end, and the directory outside the
+/// mount lies ahead of it. The same spelling is turned down where it ends at another directory than the one
+/// the judgment walked from: here at a directory below it, on the same mount, which holds a tag of another
+/// text, with the base's link turned to the accepted directory at the table's read.
+#[test]
+fn a_base_whose_spelling_leaves_its_mount_and_comes_back_is_read() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let (_, real) = linked_base(&fixture, |real| real.join("../real"));
+    let _own = kernels_own(host, 22, Vec::new());
+    let tag = host.sys.join(TAG);
+    assert!(
+        host.kernel(&tag).is_ok(),
+        "premise: the table's judgment shows the tag below a base whose link steps out of the mount and back"
+    );
+    assert_eq!(refused(host, &tag), None, "the held tag");
+    assert_eq!(host.shown_instance().as_deref(), Some(INSTANCE));
+    // The other side: the same spelling ends below the accepted directory while the walk runs.
+    let other = "i-0fedcba9876543210";
+    let decoy = real.join("decoy").join(TAG);
+    fs::create_dir_all(decoy.parent().unwrap()).unwrap();
+    fs::write(&decoy, format!("{other}\n")).unwrap();
+    fs::remove_file(&host.sys).unwrap();
+    symlink(real.join("../real/decoy"), &host.sys).unwrap();
+    let turned = Rc::new(Cell::new(false));
+    let (once, base, back) = (Rc::clone(&turned), host.sys.clone(), real.join("../real"));
+    TABLE_AHEAD.set(Some(Box::new(move |_: &Path| {
+        if !once.replace(true) {
+            fs::remove_file(&base).unwrap();
+            symlink(&back, &base).unwrap();
+        }
+    })));
+    let read = host.shown_instance();
+    TABLE_AHEAD.set(None);
+    assert!(turned.get(), "premise: the table was read behind the walk");
+    assert_eq!(
+        read, None,
+        "the tag where the same spelling ended at a directory below the accepted one while the walk ran"
+    );
+}

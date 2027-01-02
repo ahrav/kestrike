@@ -2804,7 +2804,7 @@ impl Host {
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let accepted = self.accepted(&mounts, entry)?;
-        let (end, mut walk) = match pinned {
+        let mut walk = match pinned {
             Ok(pinned) => pinned,
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
                 let (above, name) = HeldDirectory::split(entry)?;
@@ -2814,17 +2814,26 @@ impl Host {
             }
             Err(unread) => return Err(unread),
         };
-        let mut looks = Vec::with_capacity(walk.len());
-        for kept in &walk {
+        let mut looks = Vec::with_capacity(walk.entries.len());
+        for kept in &walk.entries {
             looks.push(self.looked(kept)?);
         }
+        // The base of the walk is the entry at which the base as spelled was resolved, its own links
+        // followed to their end: the directory in which the first name behind the base was looked up.
+        let (base, _) = self.based(entry)?;
+        let from = (base.components().count().checked_sub(1))
+            .and_then(|last| walk.resolved.get(last).copied());
+        let (Some(from), Some(&end)) = (from, walk.resolved.last()) else {
+            return Err(io::Error::other("the entry's lookup ended above its base"));
+        };
         let (_, stood) = looks[end];
-        if !accepted.holds(&looks) || !self.stands(&mounts, entry, &walk[end].path, stood) {
+        let resolved = &walk.entries[end].path;
+        if !accepted.holds(&looks, from) || !self.stands(&mounts, entry, resolved, stood) {
             return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        Ok(walk.swap_remove(end).held)
+        Ok(walk.entries.swap_remove(end).held)
     }
 
     /// The [`Look`] at `kept`, an entry of a held read's walk.
@@ -4076,24 +4085,21 @@ struct Accepted {
 }
 
 impl Accepted {
-    /// Whether the walk whose entries `looks` are, in the walk's order, is the one this judgment accepted: one
-    /// entry is the directory the rule walked from and stands on the whole mount, and every entry the walk
-    /// took behind it stands on the mount that answers for the entry. One entry on another mount refuses the
-    /// walk: a directory that a mount covers is that mount's root, a link that a mount supplies is that mount's
-    /// object, whatever place its text leads to, and a text that leads above the base takes the walk through
-    /// the root directory. An object of a test's fixture that its case states no mount for stands where the
-    /// rule accepted, since a fixture makes no mount.
-    fn holds(&self, looks: &[Look]) -> bool {
+    /// Whether the walk whose entries `looks` are, in the walk's order, is the one this judgment accepted.
+    /// `from` is the entry at which the walk resolved the base as spelled. That entry is the directory the
+    /// rule walked from and stands on the whole mount, and every entry the walk took behind it stands on the
+    /// mount that answers for the entry. Nothing searches the walk for the directory: an entry ahead of
+    /// `from` is no part of the comparison, whatever it is, and an entry behind it on another mount refuses
+    /// the walk. A directory that a mount covers is that mount's root, a link that a mount supplies is that
+    /// mount's object, whatever place its text leads to, and a text that leads above the base takes the walk
+    /// through a directory of another mount. An object of a test's fixture that its case states no mount for
+    /// stands where the rule accepted, since a fixture makes no mount.
+    fn holds(&self, looks: &[Look], from: usize) -> bool {
         let on = |mount: u64| move |stood: Option<u64>| stood.is_none_or(|stood| stood == mount);
-        let base = (self.base.dev, self.base.ino);
-        let from = looks
-            .iter()
-            .position(|&(object, stood)| object == base && on(self.whole)(stood));
-        from.is_some_and(|from| {
-            looks[from + 1..]
-                .iter()
-                .all(|&(_, stood)| on(self.entry)(stood))
-        })
+        let (object, stood) = looks[from];
+        object == (self.base.dev, self.base.ino)
+            && on(self.whole)(stood)
+            && (looks[from + 1..].iter()).all(|&(_, stood)| on(self.entry)(stood))
     }
 }
 

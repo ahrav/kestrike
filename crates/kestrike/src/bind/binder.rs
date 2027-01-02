@@ -1246,64 +1246,14 @@ fn canonical_where(
     state_dir: &Path,
     check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
 ) -> Result<(PathBuf, File), Untrusted> {
-    let (end, mut opened, held) = walked(state_dir, false, check)?;
-    Ok((opened.swap_remove(end).path, held))
-}
-
-/// The walk of [`canonical_where`]: every entry it opened, in the walk's order, the index of the entry the
-/// resolution ends at, and the descriptor of that entry. With `keep`, each entry holds a duplicate of the
-/// descriptor the walk opened for it.
-fn walked(
-    state_dir: &Path,
-    keep: bool,
-    check: impl Fn(&Path, Result<&Entry, Untrusted>) -> Result<(), Untrusted>,
-) -> Result<(usize, Vec<Entry>, File), Untrusted> {
-    fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
-        let components = path.components().rev();
-        components.map(|component| (component.as_os_str().to_owned(), false))
-    }
     let unresolved = || Untrusted::at(state_dir, PathFault::Unresolved);
-    let unexamined = |fault, error| Untrusted::unexamined(state_dir, fault, error);
-    let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
-    let last = spelled.last().ok_or_else(unresolved)?;
-    let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
-    let mut pending: Vec<(OsString, bool)> = Vec::new();
-    pending.extend(trailing.then(|| (OsString::from("."), true)));
-    pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
-    if state_dir.is_relative() {
-        let start = examined(std::env::current_dir())
-            .map_err(|error| unexamined(PathFault::Unresolved, error))?;
-        pending.extend(unfollowed(&start));
-    }
-    let mut walk = Resolution {
-        keep,
-        ..Resolution::default()
-    };
-    let mut named = Vec::with_capacity(pending.len());
-    let mut stopped = None;
-    while let Some((name, marked)) = pending.pop() {
-        let at = match walk.take(&name) {
-            Ok(at) => at,
-            Err(error) => {
-                let fault = match marked {
-                    true => PathFault::Unread,
-                    false => PathFault::Unresolved,
-                };
-                stopped = Some(unexamined(fault, error));
-                break;
-            }
-        };
-        named.extend(marked.then_some(at));
-        match walk.opened[at].target.take() {
-            Some(Ok(target)) => pending.extend(unfollowed(&target)),
-            Some(Err(error)) => {
-                stopped = Some(unexamined(PathFault::Unresolved, error));
-                break;
-            }
-            None => {}
-        }
-    }
-    let count = spelled.len() + usize::from(trailing);
+    let Steps {
+        mut walk,
+        named,
+        count,
+        stopped,
+        ..
+    } = stepped(state_dir, false)?;
     let (true, Some(own)) = (named.len() == count, named.last().copied()) else {
         let stopped = stopped.unwrap_or_else(unresolved);
         return Err(check(state_dir, Err(stopped))
@@ -1330,10 +1280,88 @@ fn walked(
     for at in walk.chain.iter().rev().copied().chain(0..walk.opened.len()) {
         judge(None, at)?;
     }
-    let (Some(end), Some(held)) = (walk.chain.last().copied(), walk.current) else {
+    let (Some(end), Some(held)) = (walk.chain.last(), walk.current) else {
         return Err(unresolved());
     };
-    Ok((end, walk.opened, held))
+    Ok((walk.opened.swap_remove(*end).path, held))
+}
+
+/// The steps of one walk, as [`stepped`] took them. `named` holds, for each name of the path as spelled that
+/// the walk took, the entry it opened for the name, and `count` is the number of those names. `resolved`
+/// holds, for each of them behind which the walk took another, the entry at which the path up to that name
+/// was resolved, its links followed to their end: the walk's current directory when the next one was taken.
+/// `stopped` is the step that ended the walk ahead of its last name.
+struct Steps {
+    walk: Resolution,
+    named: Vec<usize>,
+    resolved: Vec<usize>,
+    count: usize,
+    stopped: Option<Untrusted>,
+}
+
+/// Walks `state_dir` from the root directory, or from the working directory for a path that is not absolute:
+/// each name is opened in the directory the walk holds above it, and a link is followed by the text read
+/// through the link's own descriptor. With `keep`, each entry holds a duplicate of the descriptor the walk
+/// opened for it.
+fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
+    fn unfollowed(path: &Path) -> impl Iterator<Item = (OsString, bool)> + '_ {
+        let components = path.components().rev();
+        components.map(|component| (component.as_os_str().to_owned(), false))
+    }
+    let unresolved = || Untrusted::at(state_dir, PathFault::Unresolved);
+    let unexamined = |fault, error| Untrusted::unexamined(state_dir, fault, error);
+    let spelled: Vec<&OsStr> = state_dir.components().map(Component::as_os_str).collect();
+    let last = spelled.last().ok_or_else(unresolved)?;
+    let trailing = !state_dir.as_os_str().as_bytes().ends_with(last.as_bytes());
+    let mut pending: Vec<(OsString, bool)> = Vec::new();
+    pending.extend(trailing.then(|| (OsString::from("."), true)));
+    pending.extend(spelled.iter().rev().map(|name| ((*name).to_owned(), true)));
+    if state_dir.is_relative() {
+        let start = examined(std::env::current_dir())
+            .map_err(|error| unexamined(PathFault::Unresolved, error))?;
+        pending.extend(unfollowed(&start));
+    }
+    let mut walk = Resolution {
+        keep,
+        ..Resolution::default()
+    };
+    let mut named = Vec::with_capacity(pending.len());
+    let mut resolved = Vec::with_capacity(pending.len());
+    let mut stopped = None;
+    while let Some((name, marked)) = pending.pop() {
+        // The path as spelled up to the name taken last is resolved, and the walk stands at its end.
+        if marked && !named.is_empty() {
+            resolved.extend(walk.chain.last().copied());
+        }
+        let at = match walk.take(&name) {
+            Ok(at) => at,
+            Err(error) => {
+                let fault = match marked {
+                    true => PathFault::Unread,
+                    false => PathFault::Unresolved,
+                };
+                stopped = Some(unexamined(fault, error));
+                break;
+            }
+        };
+        named.extend(marked.then_some(at));
+        match walk.opened[at].target.take() {
+            Some(Ok(target)) => pending.extend(unfollowed(&target)),
+            Some(Err(error)) => {
+                stopped = Some(unexamined(PathFault::Unresolved, error));
+                break;
+            }
+            None => {}
+        }
+    }
+    let count = spelled.len() + usize::from(trailing);
+    Ok(Steps {
+        walk,
+        named,
+        resolved,
+        count,
+        stopped,
+    })
 }
 
 /// One entry of the walk that [`pinned`] made: the path the walk resolved for it, a descriptor of the object
@@ -1344,19 +1372,36 @@ pub(super) struct Walked {
     pub(super) proc_link: bool,
 }
 
-/// The walk of `path` as [`canonical_where`] makes it, with every entry kept: the entries in the walk's order
-/// and the index of the one the resolution ends at, whose path is the resolved name and whose descriptor pins
-/// the object.
+/// The walk of a path that [`pinned`] made, with every entry kept.
+pub(super) struct Walk {
+    /// The entries in the walk's order.
+    pub(super) entries: Vec<Walked>,
+    /// For each name of the path as spelled, the index of the entry at which the path up to that name was
+    /// resolved, its links followed to their end. The last is the walk's end, whose path is the resolved
+    /// name and whose descriptor pins the object.
+    pub(super) resolved: Vec<usize>,
+}
+
+/// The walk of `path` as [`canonical_where`] makes it, with every entry kept.
 ///
 /// # Errors
 ///
 /// The walk's own error; `NotFound` for a name that the directory the walk held above it lacks.
-pub(super) fn pinned(path: &Path) -> io::Result<(usize, Vec<Walked>)> {
-    let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
-    let (end, entries, _) = walked(path, true, opened).map_err(|refused| {
-        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
-        refused.cause.unwrap_or_else(unnamed)
-    })?;
+pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
+    let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
+    let cause = |refused: Untrusted| refused.cause.unwrap_or_else(unnamed);
+    let Steps {
+        walk,
+        named,
+        mut resolved,
+        count,
+        stopped,
+    } = stepped(path, true).map_err(cause)?;
+    if let Some(stopped) = stopped {
+        return Err(cause(stopped));
+    }
+    let end = walk.chain.last().copied().filter(|_| named.len() == count);
+    resolved.push(end.ok_or_else(unnamed)?);
     let unkept = || io::Error::other("the walk kept no descriptor of an entry");
     let kept = |entry: Entry| {
         Ok(Walked {
@@ -1365,10 +1410,11 @@ pub(super) fn pinned(path: &Path) -> io::Result<(usize, Vec<Walked>)> {
             held: entry.held.ok_or_else(unkept)?,
         })
     };
-    Ok((
-        end,
-        entries.into_iter().map(kept).collect::<io::Result<_>>()?,
-    ))
+    let entries = walk.opened.into_iter().map(kept);
+    Ok(Walk {
+        entries: entries.collect::<io::Result<_>>()?,
+        resolved,
+    })
 }
 
 /// Creates `state_dir` where it is missing and checks that only root or
