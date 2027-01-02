@@ -95,3 +95,22 @@ sample manifest and not through the supervisor, over `cluster-broad` roots
 to 12, `cluster-stale-read` 1 to 8, the three late controls 1 to 6 each,
 `cluster-version-end` 1 to 4, the seven swarm controls 1 to 24 each and
 the three ordering controls 1 to 12 each; no sweep was run.
+
+**The version stays 6 across the change that holds a publication to its
+upload's recorded owner.** The ruling was made in place of the
+repository's owner, by the entry of 2026-12-30 named above: a change of
+what the cluster harness judges leaves the version. A collected
+publication is held to the owner its upload records ahead of the endpoint
+its terminal names (`Checker::published_on_route`), and the upload of a
+healthy phase's probe records, as a generated upload does, the owner the
+drivers' key function names for its key (`Cluster::probe_step`). Under the
+contract's key function that owner is the probed one, so no run of a live
+profile holds another upload. Under the wrong-owner plant the probe's
+upload of key 0 names the next owner, and the routing rule's violation at
+its collection is raised on the recorded owner where the endpoint raised
+it before: the rule, the collection and the turn are the same. No compared
+run moves, of a live profile or of a control: each bundle's digest,
+decision count, turn count and terminal read the same ahead of the change
+and behind it. Limits: the comparison is of one worker, in process under
+the counts of the crate's sample manifest and not through the supervisor,
+over the roots the paragraph above lists; no sweep was run.
