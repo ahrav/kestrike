@@ -71,6 +71,7 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
 
 /// `write_at_mode` is [`write_receipt`] with `mode` as the file's mode, which the open sibling takes
 /// ahead of the rename: the file at `path` has at no time another one than it had or than `mode`.
+/// The sibling is asked for at mode 0600, which the mask can narrow, and takes `mode` behind its bytes.
 ///
 /// # Errors
 ///
@@ -154,8 +155,9 @@ fn faulted(path: &Path, (step, error): Failed) -> Text {
 /// dots and eight letters stand around the component.
 const REPEATED: usize = 255 - 10;
 
-/// `sibling` creates a file of mode 0600 beside `target`, under a dot, the target's name within
-/// [`REPEATED`], a dot and eight letters that `letters` draws. It draws again where the name is taken
+/// `sibling` creates a file beside `target`, under a dot, the target's name within [`REPEATED`], a dot
+/// and eight letters that `letters` draws. It asks for mode 0600, which the mask can narrow. It
+/// draws again where the name is taken
 /// and where it is `target`'s own, as the cut can make it: a text that a crash cuts short would stand
 /// at the target's name.
 ///

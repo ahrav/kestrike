@@ -1605,7 +1605,11 @@ impl Churn {
             self.fail_held_write(&mut held, at);
         }
         if !held.is_empty() {
-            self.custody_under_held_writes(slot);
+            let phase = match failed {
+                true => ": behind the failed terminal",
+                false => ": behind the abort",
+            };
+            self.custody_at(slot, phase);
             w.saw(Situation::WriteCustodyAfterCancellation);
             if failed {
                 w.saw(Situation::WriteCustodyAcrossFailedTerminal);
@@ -1617,7 +1621,7 @@ impl Churn {
         while failed && held.len() > 1 {
             let token = held.pop().unwrap();
             self.end_held_write(token, held.len());
-            self.custody_under_held_writes(slot);
+            self.custody_at(slot, ": behind a sibling's terminal");
         }
         // The action's number decides the last terminal's status and takes
         // no draw: the right is released at a failed last terminal as at a

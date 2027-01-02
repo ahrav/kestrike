@@ -6314,18 +6314,19 @@ says.
 
 The command needs the programs that [the cases](#cases) need, the `jar` of a JDK on
 `PATH`, and `QUINT_HOME` as an absolute path. A `--quint` that holds a `/` is absolute
-as well.
+as well: give it as the shell does, and where `command -v` prints a relative path, put
+`$PWD/` ahead of it and change nothing else.
 It compiles each text into the new directory `DIR` from the input texts of the
 case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
 `suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out
-of Apalache's jar, and compares each of the six files with the committed one byte
-for byte. Apalache's `Variants.tla` holds one line that links a code review, which
+of Apalache's jar, and compares each of the six files with the working tree's copy
+byte for byte. Apalache's `Variants.tla` holds one line that links a code review, which
 [no tracked file holds](../docs/agents/comments.md#tracker-references): the command
-writes the committed copy's line in its place, and fails where the module holds no
-such line or two.
+writes a fixed line of its own in its place, which the copy under `tla/` holds too, and fails
+where the module holds no such line or two.
 It prints one line for each file that differs as it finds it, with the
-first line that does and the file made, and ends 1: copy that file over the committed
-one. A failed compile ends it 1 too, behind the lines printed by then. It leaves `DIR`
+first line that does and the file made, and ends 1: copy that file over the one under
+`tla/`. A failed compile ends it 1 too, behind the lines printed by then. It leaves `DIR`
 to its caller. The lane removes its own, so run the command by hand to get the files.
 Quint writes of an imported module only what is named, so the second compile names
 `StaleAttemptServesNoHit` and `neverRecoveredOldBytesRefused`. The lane's single run

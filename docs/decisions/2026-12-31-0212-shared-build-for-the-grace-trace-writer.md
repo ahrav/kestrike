@@ -19,10 +19,13 @@ states of a committed one or of another seed's. So a stale writer leaves a
 trace that these checks refuse, or one that they accept for what it holds. The
 lane's judge and its credit come from the same shared build.
 
-This replaces nothing. The entry of 2026-12-08 in
+This replaces nothing. It qualifies one sentence of the entry of 2026-12-08 in
 [Decisions](../DECISIONS.md) that opens "The `quint` lane builds the tools
-binary" stands for the `quint` lane, whose judge credits a replay against the
-digests of the writer's sources. So does the sentence of
+binary": "The start through the launcher stays for a hand run of a replay test,
+which credits nothing". This case starts through the launcher and a lane
+credits it. The rest of that entry stands for the `quint` lane, whose judge
+credits a replay against the digests of the writer's sources. So does the
+sentence of
 [the tools guide](../agents/tools.md) that opens "A caller that credits a
 tool's result", since this caller credits no result of the tool.
 

@@ -90,7 +90,7 @@ mod tests;
 const SELF_IMAGE: &str = "/proc/self/exe";
 /// `RECIPE` mirrors the hosted `workspace` job's steps before receipt generation.
 const RECIPE: [&str; 2] = [
-    "exec timeout --kill-after=60s 453m bash scripts/rust-lane.sh workspace",
+    "exec timeout --kill-after=60s 456m bash scripts/rust-lane.sh workspace",
     "exec bash scripts/rust-lane.sh summary workspace",
 ];
 /// The count of Cargo's jobs that the hosted workflow gives the lane's step, the one count at
@@ -1632,7 +1632,7 @@ pub(super) fn entries(workflow: &str) -> Result<Vec<(String, String)>, Fault> {
 ///
 /// The refusal of [`entries`], and the refusal of [`pin`] for the first pin that the workflow
 /// does not state.
-fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
+pub(super) fn pinned(environ: &mut Environ, workflow: &str) -> Result<(), Fault> {
     let stated = entries(workflow)?;
     for name in TOOLCHAINS.into_iter().chain(NATIVE) {
         environ::set(environ, name, pin(&stated, name)?.into());
@@ -1688,9 +1688,9 @@ pub(super) fn stepped(
     for (at, step) in steps.iter().enumerate() {
         if home {
             // A step of the lane can leave a link or another entry at the home's name, below
-            // which the next step would write outside the copy. Under `home`, which the
-            // workspace lane's recipe and the Loom lane's ask, each step takes the home only
-            // where it reads, with no link followed, as a directory of the caller's alone.
+            // which the next step would write outside the copy. Under `home`, each step takes
+            // the home only where it reads, with no link followed, as a directory of the
+            // caller's alone.
             copy.made("home")?;
         }
         let mut argv = vec!["/bin/sh", "-c", step];

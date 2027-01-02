@@ -6,12 +6,13 @@
 //! and releases after attempting to remove the directory. It makes that directory under the
 //! root its caller gives it, and reads no temporary directory of its own.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{self, File};
 use std::io::{self, Write};
 use std::num::NonZeroU32;
+use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::admit::{WORKFLOW, read_text};
 use super::catalog::{Catalog, workflow_jobs};
@@ -27,6 +28,8 @@ use super::terminations::Terminations;
 use super::values::{member, said};
 use crate::classify_atomics::{Cited, Witness};
 use crate::json::{self, Object, Text, Value};
+use crate::plants::remove_made;
+use crate::plants_due::file_at;
 use crate::selector::{Lanes, qualified_lanes};
 use crate::temp_dir::make_temp_dir;
 use crate::text::text;
@@ -43,22 +46,24 @@ pub(super) const CENSUS: Limit = Limit::new(NonZeroU32::new(60).unwrap(), 1 << 2
 /// The names of the census's two staged files, each with its option's name and `.json`.
 const INPUTS: [&str; 2] = ["catalog", "inventory"];
 
-/// The entries that one census made, each held open under its path, the directory first. The open
-/// file keeps the entry's inode its own, so an entry that stands at the path later is known for
+/// The files that one census staged, each by its name in the staging directory and held open. The
+/// open file keeps the entry's inode its own, so an entry that stands at the name later is known for
 /// the one made or for another's.
-type Made = Vec<(PathBuf, File)>;
+type Made = Vec<(String, File)>;
 
-/// Removes the entry at `path` where it is the one that `made` holds open. Any other entry there
-/// stays, and so does a directory that holds one.
-fn unmade(path: &Path, made: &File) -> io::Result<()> {
-    let (own, found) = (made.metadata()?, fs::symlink_metadata(path)?);
-    if (own.dev(), own.ino()) != (found.dev(), found.ino()) {
-        return Ok(());
+/// Removes what one census made: each staged file, by [`remove_made`] below the staging directory that
+/// `held` holds open, wherever that directory has gone, and then the directory, where the entry at its path
+/// is still the one held. Any other entry stays, and so does a directory that holds one. Between the look at a
+/// name and its removal another hand can exchange it: a file's in this process's own
+/// directory, and the directory's in the root that the caller gave.
+fn unmade(directory: &Path, held: &File, made: &Made) -> io::Result<()> {
+    for (name, file) in made {
+        remove_made(held, name, file);
     }
-    if found.is_dir() {
-        fs::remove_dir(path)
-    } else {
-        fs::remove_file(path)
+    let (own, found) = (held.metadata()?, fs::symlink_metadata(directory)?);
+    match (own.dev(), own.ino()) == (found.dev(), found.ino()) {
+        true => fs::remove_dir(directory),
+        false => Ok(()),
     }
 }
 
@@ -142,25 +147,26 @@ fn refusals_match(document: &Object, code: u8) -> bool {
 
 /// `staged` writes `catalog` and `inventory` as JSON into the new files `catalog.json` and
 /// `inventory.json` of `directory` and starts `classify-atomics check --catalog=FILE
-/// --inventory=FILE` through `starts` under [`CENSUS`]. Each path stands in its option's own
+/// --inventory=FILE` through `starts` under [`CENSUS`]. The files are made below `held`, the open
+/// `directory`, where they are removed. The classifier opens them by the directory's path, so its
+/// answer asks for a path that stays, and the removal does not. Each path stands in its option's own
 /// word, so the classifier reads a path that begins with `-` as the option's value. Each file that
 /// it creates goes to `made`, also where the write behind it fails.
-fn staged(
+pub(super) fn staged(
     starts: &Starts,
     directory: &Path,
+    held: &File,
     catalog: &Value,
     inventory: &Value,
     made: &mut Made,
 ) -> Result<Ended, Fault> {
     let mut words = vec![OsString::from("check")];
     for (name, value) in INPUTS.into_iter().zip([catalog, inventory]) {
-        let path = directory.join(format!("{name}.json"));
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        let file_name = format!("{name}.json");
+        let path = directory.join(&file_name);
+        let file = file_at(held.as_fd(), OsStr::new(&file_name))
             .map_err(|error| Fault::system(&path, &error))?;
-        made.push((path.clone(), file));
+        made.push((file_name, file));
         let (_, file) = made.last_mut().expect("the file was just pushed");
         file.write_all(json::line(value).as_bytes())
             .map_err(|error| Fault::system(&path, &error))?;
@@ -172,9 +178,11 @@ fn staged(
 }
 
 /// `document` installs a [`Terminations`] guard, makes a private directory under `root`,
-/// runs [`staged`] on it, attempts to remove the entries of [`Made`], the directory last,
-/// ignoring a removal's error, and ends the guard. A signal the guard recorded ends
-/// the start, and the guard hands the signal on after the removal attempt.
+/// runs [`staged`] on it, attempts to remove the files of [`Made`] below the directory that it
+/// holds open and then the directory, ignoring a removal's error, and ends the guard. A directory
+/// that cannot be opened is not held, so its removal goes by its path alone, which takes an empty
+/// directory and nothing else. A signal the
+/// guard recorded ends the start, and the guard hands the signal on after the removal attempt.
 /// `document` accepts a JSON object with `refusals` and `reported` arrays when exit 0
 /// accompanies an empty `refusals` array or exit 1 accompanies a nonempty one. A parse of the
 /// tool's output that finds no room is the crash `<the command> printed an output whose read
@@ -192,15 +200,12 @@ fn document(
         .map_err(|error| crash(format!("{SHOWN} cannot start: {error}")))
         .and_then(|directory| {
             let held = File::open(&directory).map_err(|error| {
-                // The directory was made just now and is empty: its removal takes nothing else.
                 let _ = fs::remove_dir(&directory);
                 Fault::system(&directory, &error)
             })?;
-            let mut made: Made = vec![(directory.clone(), held)];
-            let ran = staged(starts, &directory, catalog, inventory, &mut made);
-            for (path, held) in made.iter().rev() {
-                let _ = unmade(path, held);
-            }
+            let mut made = Made::new();
+            let ran = staged(starts, &directory, &held, catalog, inventory, &mut made);
+            let _ = unmade(&directory, &held, &made);
             ran
         });
     let handed = terminations.end();

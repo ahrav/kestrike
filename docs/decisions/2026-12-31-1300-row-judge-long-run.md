@@ -1,0 +1,86 @@
+# 2026-12-31. The row judge serves the job `long-run`
+
+`verify-receipts row` has an arm for the job `long-run`, in
+`crates/kestrike-tools/src/verify_receipts/row_long_run.rs`, and `admit` reads
+a row's link to a record of that job. The two entries of 2026-12-23 in
+[Decisions](../DECISIONS.md) brought the arms of `loom` and `tlc` in the same
+way. Reason: records of this lane state claims on seeded histories that no
+`workspace` case makes, and no row could select one as its judge's record.
+
+- **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
+  steps are those of the checkout's workflow; a row judged at an older commit
+  runs today's steps. A case holds the text to the hosted job: it fails on a
+  change of the job's lines ahead of its first step named `Evidence`, apart
+  from the checkout action's pin, its steps, conditions, runner and
+  environment among them, of the workflow's own keys, and of the names in
+  its `env` block. The pins and the
+  counts of Cargo's jobs and of test threads are read from the judged commit's
+  workflow. Reason: a reader of the job's lines was tried in the text's place,
+  and each form of YAML that it learned to refuse left another that it passed,
+  such as a condition, a prefix or an input that changes what the step runs.
+- **A lane that the inventory does not declare judges no row.** With no
+  `qualified` entry the catalog takes a record of the job over ordinary tests,
+  so `row` asks for the entry ahead of a stored run too, and `admit` refuses a
+  row's link to a record of the job for the same gap.
+- **A credit rests on the lane's rule for its own cases.** `admit --base REF`
+  compares the lane's `qualified` entry, with the rows that hold one of the
+  record's tests or a test of its controls, beside the record. `admit` alone
+  checks the row's link and has no earlier text to compare, so its pass says
+  nothing of a change under a credit. With the base, a change of a
+  witness of such a row under a credit asks for a new judgment, and so does a
+  case that is added to such a row: the ledger's row goes back to `open` ahead
+  of it. A row that holds none of them is left out, so a separate row added to
+  the lane leaves this record's item as it stands. A project that freezes the
+  inventory, and the lane's own judgment of its next run, are apart from that.
+- **A mutant run reruns the record's `tests` in order;** an entry of `controls`
+  adds none. The target is the one that the
+  inventory's `qualified` entry names, selected by its package alone, as the lane
+  selects it. The rerun takes the three values of the dev profile that each arm's
+  rerun takes, and this lane's script sets two of them: the third is one more debug
+  setting for host builds, of build scripts, procedural macros and their dependencies. It is no debug
+  setting of the selected target, and no promise that the two builds have the same
+  commands, bytes or behavior.
+  The run stops at the first test that fails with the row's
+  expected text. The line that counts is the first eligible unframed one of the failed
+  test's standard output, else of its standard error, that still holds the text with
+  the scratch copy's path taken out. It has to be one that the report can carry, and it can be a line of a part
+  that passed, so an expected text must be one that no passing part
+  prints. It judges no witness line, so a mutant that changes such a line alone
+  counts as survived.
+- **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
+  the record `grace-other-seed-traces-replay`, whatever its tests are named, and
+  of each other record that lists its test,
+  `grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words`, in
+  whatever package and target: the test starts `quint` and a
+  trace writer, which the lane's script installs or clears the caller's name
+  of, and a rerun would start the caller's. The refusal goes by the two names
+  and may be too wide: a test of that name that starts no tool is refused as
+  well, which credits nothing. The other is of a lane whose
+  target is an integration test named `lib`, the word by which the reproducer
+  takes a package's library.
+- **A run from a clean tree needs the network.** It runs the lane under a fresh
+  home, and the lane installs the pinned Quint tools there, also for a record
+  whose tests start no Quint. A caller whose own home holds that install gains
+  nothing by it.
+
+The receipt of a `long-run` lane now binds the digest of `commit.txt`, as the
+receipts of `workspace`, `loom` and `tlc` do, since `row` holds a stored run to
+that digest. This narrows the sentence of the entry of 2026-12-28 by which the
+other lanes' receipts keep their form: it holds no more for this lane.
+
+What a caller sees: a receipt of the lane saved ahead of this change, an
+otherwise whole import over evidence whose `commit.txt` names the same commit,
+differs
+from the one derived again, so `credit --receipt` and `aggregate` refuse it as
+`unbound-input`. Evidence with no `commit.txt` gives the receipt it gave, which
+`credit` refuses as before: as `unbound-revision` where the receipt is a completed
+one or a violation, and by the receipt's own state otherwise. And a receipt step over
+evidence of another commit is refused
+and writes no receipt, where it wrote one that `credit` then refused. A
+`receipt.json` that stood there ahead of the step stays.
+
+The cases: `each_row_of_the_long_run_lane_ends_as_it_states` of
+`crates/kestrike-tools/tests/verify_receipts_replay/row_long_run.rs`, those of
+`row_long_run_tests.rs`, and
+`a_qualified_lane_s_record_holds_the_lane_s_settings_and_the_rows_of_its_own_cases`
+of `pointer_tests.rs`.

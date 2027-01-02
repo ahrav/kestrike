@@ -1,7 +1,8 @@
 //! The row command's unit cases: the inventory's hold on the name under which a lane's run
 //! reports the target a judge names, the refusal of a commit that lists an entry the
 //! comparison does not read, the refusal of a checkout that holds, among a package's
-//! sources, an entry Git does not track or an entry of a kind that Git lists in no form, the
+//! inputs, an entry Git does not track or an entry of a kind that Git lists in no form, the
+//! lane script's hold on the same inputs, the
 //! arms' list and the files each arm declares, the module that the command's words name for a
 //! keyed job and for no other, and the hand-over of the judge's module to the read-only path
 //! of `credit`.
@@ -24,15 +25,17 @@ use super::super::quint_declaration::QuintDeclaration;
 use super::super::receipt::COMMITTED;
 use super::super::row_copy::Scratch as Copy;
 use super::super::row_copy_tests::Temporary;
+use super::super::row_long_run::LONG_RUN;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
+use super::super::row_search_nightly::SEARCH_NIGHTLY;
 use super::super::row_tlc::{TLC, Tlc};
 use super::super::row_workspace::Workspace;
 use super::super::starts::Starts;
 use super::super::unheld::LANE_SCRIPT;
 use super::super::values::said;
 use super::{
-    ARMS, Arm, Fault, Mutant, Run, Verdict, asked, commit, live, ran_on, refusal, reported,
+    ARMS, Arm, Fault, INPUTS, Mutant, Run, Verdict, asked, commit, live, ran_on, refusal, reported,
     searched, stated, unnamed,
 };
 use crate::args::{Parsed, Values};
@@ -143,7 +146,16 @@ fn an_unknown_or_ambiguous_target_is_refused() {
 /// outside all arms.
 #[test]
 fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
-    let served = [(WORKSPACE, 1), (QUINT, 1), (LOOM, 1), (TLC, 1), ("", 0)];
+    let served = [
+        (WORKSPACE, 1),
+        (LONG_RUN, 1),
+        (SEARCH_NIGHTLY, 1),
+        (QUINT, 1),
+        (LOOM, 1),
+        (TLC, 1),
+        ("campaigns", 0),
+        ("", 0),
+    ];
     let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
     for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
@@ -174,10 +186,10 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
     let other = |stated: &str| {
         format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
     };
-    for job in [WORKSPACE, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, SEARCH_NIGHTLY, LOOM, TLC] {
         held(job, None, Err(absent.to_owned()));
     }
-    for job in [WORKSPACE, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, SEARCH_NIGHTLY, LOOM, TLC] {
         held(
             job,
             Some(&format!("{ran}\n")),
@@ -265,22 +277,26 @@ fn a_commit_that_lists_a_submodule_s_entry_is_refused_as_not_compared() {
     );
 }
 
-/// An entry that Git does not track is refused where it stands among a package's sources, which
-/// the admission reads by their paths in the checkout, and nowhere else. Among the sources
-/// count a file under a package's `src` at any depth, under a name that Git prints quoted and
-/// under a rule by which Git ignores it as under any other, and an entry that Git lists as
-/// one name and that can stand for the sources below it: a link at a package's `src` or at
-/// the package's own name, and a directory there with a repository of its own. A file beside
-/// a package's `src`, in a directory of another name there or outside the packages refuses
+/// An entry that Git does not track is refused where it stands among a package's inputs, which
+/// a lane builds from and the admission reads by their paths in the checkout, and nowhere else.
+/// Among the inputs count a file under a package's `src` or `tests` at any depth, its
+/// `Cargo.toml` and its `build.rs`, under a name that Git prints quoted and under a rule by
+/// which Git ignores it as under any other, and an entry that Git lists as one name and that
+/// can stand for the inputs below it: a link at a package's `src` or at the package's own
+/// name, and a directory there with a repository of its own. A file beside a package's inputs,
+/// ignored or not, in a directory of another name there or outside the packages refuses
 /// nothing.
 #[test]
-fn an_entry_git_does_not_track_is_refused_among_a_package_s_sources_alone() {
+fn an_entry_git_does_not_track_is_refused_among_a_package_s_inputs_alone() {
     let scratch = repository(
         "row-unnamed",
         &[
             ("crates/a/src/lib.rs", b"pub fn a() {}\n"),
             ("crates/d/Cargo.toml", b"[package]\n"),
-            (".gitignore", b"*.bk\n"),
+            (
+                ".gitignore",
+                b"*.bk\n/crates/a/tests/hidden.rs\n/crates/b/\n",
+            ),
         ],
     );
     let (top, environ) = (scratch.0.as_path(), environ());
@@ -296,8 +312,9 @@ fn an_entry_git_does_not_track_is_refused_among_a_package_s_sources_alone() {
     for beside in [
         "notes.md",
         "crates/a/later.rs",
-        "crates/a/tests/later.rs",
+        "crates/a/later.rs.bk",
         "crates/a/srcs/later.rs",
+        "crates/a/Cargo.toml.bk",
         "crates/a/fuzz/target/src/later.rs",
     ] {
         file(beside);
@@ -311,6 +328,10 @@ fn an_entry_git_does_not_track_is_refused_among_a_package_s_sources_alone() {
         ),
         ("crates/a/src/a\tb.rs", "\"crates/a/src/a\\tb.rs\""),
         ("crates/a/src/lib.rs.bk", "crates/a/src/lib.rs.bk"),
+        ("crates/a/tests/later.rs", "crates/a/tests/later.rs"),
+        ("crates/a/tests/hidden.rs", "crates/a/tests/hidden.rs"),
+        ("crates/b/Cargo.toml", "crates/b/Cargo.toml"),
+        ("crates/b/build.rs", "crates/b/build.rs"),
     ] {
         let written = file(among);
         let said = held().expect_err(among);
@@ -318,9 +339,10 @@ fn an_entry_git_does_not_track_is_refused_among_a_package_s_sources_alone() {
         assert!(said.starts_with(&opening), "{among}: {said}");
         fs::remove_file(written).expect("the file is taken away");
         let _ = fs::remove_dir_all(top.join("crates/a/src/deep"));
+        let _ = fs::remove_dir(top.join("crates/b"));
         assert_eq!(held(), Ok(()), "{among}");
     }
-    let elsewhere = top.join("crates/a/tests");
+    let elsewhere = top.join("crates/a/srcs");
     for (link, printed) in [("crates/d/src", "crates/d/src"), ("crates/b", "crates/b")] {
         std::os::unix::fs::symlink(&elsewhere, top.join(link)).expect("the link is made");
         let said = held().expect_err(link);
@@ -409,12 +431,12 @@ fn a_listing_that_warns_of_a_directory_it_could_not_open_is_refused() {
 
 /// An entry that is neither a regular file, a directory nor a link stands in no listing of
 /// Git, tracked or not, and a reader that is given its name opens it all the same. A FIFO
-/// among a package's sources is refused by its kind, which the walk reads from the directory
+/// among a package's inputs is refused by its kind, which the walk reads from the directory
 /// that holds it. The FIFO has no mode bit and no writer, so an open of it would fail or
-/// wait: the refusal names the entry, and the call returns. A FIFO beside a package's `src`
+/// wait: the refusal names the entry, and the call returns. A FIFO beside a package's inputs
 /// refuses nothing.
 #[test]
-fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
+fn a_fifo_among_a_package_s_inputs_is_refused_by_its_kind_with_no_open() {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStringExt;
 
@@ -435,14 +457,82 @@ fn a_fifo_among_a_package_s_sources_is_refused_by_its_kind_with_no_open() {
         path
     };
     let beside = fifo("crates/a/later.rs");
-    assert_eq!(held(), Ok(()), "a FIFO beside the package's sources");
+    assert_eq!(held(), Ok(()), "a FIFO beside the package's inputs");
     fs::remove_file(beside).expect("the FIFO is taken away");
-    let among = fifo("crates/a/src/deep/later.rs");
-    let said = held().expect_err("a FIFO among the package's sources");
-    let opening = "the checkout holds crates/a/src/deep/later.rs, which is neither a regular file, a directory nor a link";
+    for among in ["crates/a/src/deep/later.rs", "crates/a/build.rs"] {
+        let made = fifo(among);
+        let said = held().expect_err(among);
+        let opening = format!(
+            "the checkout holds {among}, which is neither a regular file, a directory nor a link"
+        );
+        assert!(said.starts_with(&opening), "{said}");
+        fs::remove_file(made).expect("the FIFO is taken away");
+        assert_eq!(held(), Ok(()), "{among}");
+    }
+}
+
+/// Two entries of which Git's listing says nothing are refused among a package's inputs: one named
+/// `.git`, and a tracked link to a directory. An ignored file stands behind the link, and Git lists
+/// it at its own path, outside the inputs. So is a tracked link to a directory at a package's name
+/// and at the packages' own. A link to a file passes, and so does a link to a
+/// directory that stands beside the inputs.
+#[test]
+fn a_link_to_a_directory_and_an_entry_named_git_among_a_package_s_inputs_are_refused() {
+    let scratch = repository(
+        "row-unnamed-behind",
+        &[
+            ("crates/a/tests/data/held", b"held\n"),
+            ("notes/held", b"held\n"),
+            (".gitignore", b"/notes/later\n"),
+        ],
+    );
+    let (top, environ) = (scratch.0.as_path(), environ());
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(to, top.join(at)).expect("the link is made");
+        tracked_tree::commit(top, "a link");
+    };
+    link("held", "crates/a/tests/data/file");
+    link("data/held", "crates/a/tests/beside");
+    link("../../notes", "crates/a/notes");
+    let held = || unnamed(top, &environ).map_err(|refused| refused.reason().to_string());
+    assert_eq!(held(), Ok(()), "links to files, and one beside the inputs");
+
+    let git = top.join("crates/a/tests/data/.git");
+    fs::write(&git, "no repository\n").expect("the file is written");
+    let said = held().expect_err("a file named .git");
+    let opening = "the checkout holds crates/a/tests/data/.git, which is named .git, at a path of";
     assert!(said.starts_with(opening), "{said}");
-    fs::remove_file(among).expect("the FIFO is taken away");
-    assert_eq!(held(), Ok(()));
+    fs::remove_file(git).expect("the file is taken away");
+
+    link("../../../notes", "crates/a/tests/notes");
+    fs::write(top.join("notes/later"), "later\n").expect("the ignored file is written");
+    let linked = |at: &str| {
+        let said = held().expect_err(at);
+        let opening =
+            format!("the checkout holds {at}, which is a link to a directory, at a path of");
+        assert!(said.starts_with(&opening), "{said}");
+    };
+    linked("crates/a/tests/notes");
+    fs::remove_file(top.join("crates/a/tests/notes")).expect("the link is taken away");
+    link("../notes", "crates/b");
+    linked("crates/b");
+    fs::rename(top.join("crates"), top.join("packages")).expect("the packages move");
+    link("packages", "crates");
+    linked("crates");
+}
+
+/// The lane script's function `commit_changes` holds a checkout to the names that the row
+/// command holds it to, in one array on one line.
+#[test]
+fn the_lane_script_s_inputs_of_a_package_are_the_row_command_s() {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
+    let text = fs::read_to_string(script).expect("the lane script reads");
+    let listed: Vec<Vec<&str>> = text
+        .lines()
+        .filter_map(|line| line.split_once(" package_inputs=(")?.1.strip_suffix(')'))
+        .map(|names| names.split(' ').collect())
+        .collect();
+    assert_eq!(listed, [INPUTS]);
 }
 
 /// `values` is the command line `words` as the tool's reader takes it.

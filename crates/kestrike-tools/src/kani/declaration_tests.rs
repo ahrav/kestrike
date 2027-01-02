@@ -5,8 +5,10 @@ use super::{
     BANDS_HEADER, band_sources, batch_files, batches, declaration, declaration_with_unlisted,
     evidence_files, gap_assumptions, profile_cases,
 };
+use crate::chaos_contract::project::yaml_list;
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Object, Text, Value};
+use crate::judge_quint::{REGISTRY, declared_version};
 use crate::kani::{EXPECTED, INVENTORY, VERUS};
 use crate::paths::tests::Scratch;
 
@@ -104,6 +106,71 @@ fn the_committed_declaration_names_each_harness_once_in_one_profile() {
         let text =
             fs::read_to_string(checkout().join(source.to_string())).expect("the source reads");
         assert!(text.contains("#[cfg(kani)]"), "{source}");
+    }
+}
+
+/// What the project file `project` states under `tools` where its one item for `tool` is not `tool` with `release`.
+/// An item is one line, `  - ` and its text, and names the tool by its first word.
+fn release_gap(project: &str, tool: &str, release: &str) -> Option<String> {
+    let items = yaml_list(&Text::from(project), "tools", None);
+    let named = items.iter().filter_map(Text::to_str);
+    let named: Vec<&str> = named
+        .filter(|item| item.split_whitespace().next() == Some(tool))
+        .collect();
+    let due = format!("{tool} {release}");
+    (named != [due.as_str()]).then(|| format!("{named:?} under tools, and {due:?} alone is due"))
+}
+
+/// The formal project file copies the releases that the hosted lanes declare, and no lane reads the copy. The case holds
+/// three things: the `kani` item and the `quint` item of `tools`, and the one item of `trusted_base` whose first word is
+/// Quint, the pin of Quint and Apalache. Every other item of the file is outside this case, those that state a release
+/// among them.
+#[test]
+fn the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare() {
+    let project = fs::read_to_string(checkout().join("formal/project.yaml"));
+    let project = project.expect("the project file reads");
+    let kani = declaration(&checkout()).expect("the committed declaration loads");
+    let [quint, apalache] = ["quint", "apalache"]
+        .map(|tool| declared_version(&checkout(), tool).expect("the registry declares it"));
+    assert_eq!(release_gap(&project, "kani", &kani.kani.to_string()), None);
+    assert_eq!(release_gap(&project, "quint", &quint), None);
+    let pinned = format!(" as {REGISTRY} pins them");
+    let trusted = yaml_list(&Text::from(project.as_str()), "trusted_base", None);
+    let trusted: Vec<&str> = trusted.iter().filter_map(Text::to_str).collect();
+    let stated: Vec<&&str> = trusted
+        .iter()
+        .filter(|item| item.split_whitespace().next() == Some("Quint"))
+        .collect();
+    assert_eq!(
+        stated,
+        [&format!("Quint {quint} and Apalache {apalache}{pinned}")]
+    );
+}
+
+/// A release of the tool under another list of the file is no item of `tools`.
+#[test]
+fn a_release_that_the_project_file_leaves_out_repeats_or_states_otherwise_is_a_gap() {
+    for (items, stated) in [
+        ("  - kani 1.2.3\n", None),
+        ("", Some("[]")),
+        (
+            "  - kani 1.2.3\n  - kani 1.2.3\n",
+            Some(r#"["kani 1.2.3", "kani 1.2.3"]"#),
+        ),
+        (
+            "  - kani 1.2.3\n  - kani 1.2.2\n",
+            Some(r#"["kani 1.2.3", "kani 1.2.2"]"#),
+        ),
+        ("  - kani 1.2.30\n", Some(r#"["kani 1.2.30"]"#)),
+        (
+            "  - kani 1.2.3\n  - kani\t1.2.2\n",
+            Some(r#"["kani 1.2.3", "kani\t1.2.2"]"#),
+        ),
+    ] {
+        let project = format!("tools:\n  - cbmc 1.2.3\n{items}trusted_base:\n  - kani 1.2.3\n");
+        let said =
+            stated.map(|stated| format!("{stated} under tools, and \"kani 1.2.3\" alone is due"));
+        assert_eq!(release_gap(&project, "kani", "1.2.3"), said, "{items:?}");
     }
 }
 

@@ -762,9 +762,9 @@ Pull requests and pushes to `main` run, in dependency order:
    time is that binary's work and its cases' waits and no build. The
    lane's deadlines, the 60 seconds of the run of the mount cases, the 30 seconds of the probe
    of the suite's hold and the 30 seconds of the six listings of
-   `same_features` among them, sum to 435 minutes. With 13 Git reads of the
+   `same_features` among them, sum to 435 minutes. With 16 Git reads of the
    lane's commit, each of up to 60 seconds, and 5 minutes of margin, they
-   fill the workflow's 453-minute step. The job holds 473. The sum counts the
+   fill the workflow's 456-minute step. The job holds 476. The sum counts the
    steps' own deadlines alone. A step's clock starts behind the launcher's
    build and its wait for a lock, and the lane's work between its steps has no
    deadline, so where these take more than the margin, the workflow's
@@ -1091,9 +1091,11 @@ Pull requests and pushes to `main` run, in dependency order:
    that of `lab-owner`.
 
 4. Three shallow qualified lanes: `campaigns` and `search` after the
-   workspace, reusing its target directory where the same checkout still
-   stands on the registration, and
-   `fuzz-smoke` after preflight.
+   workspace on the same registration, and `fuzz-smoke` after preflight.
+   `campaigns` and `search` build into the directory that the workspace left
+   where the same checkout still stands there. They set two of the five
+   profile values that the workspace exports, so Cargo builds a unit again
+   where no fresh artifact of its profile stands.
 
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
 runner's affinity mask. A CPU-time quota leaves that mask and the count as
@@ -2549,7 +2551,12 @@ when the step's test selection or the nightly pin changes.
   names another CBMC, so a Kani upgrade or another size repeats that
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
-  accepts every compared harness.
+  accepts every compared harness. `formal/project.yaml` states the release once more, in the
+  `kani` item of `tools` and in `trusted_base`:
+  `the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare` of
+  `crates/kestrike-tools/src/kani/declaration_tests.rs` fails until the work that keeps the
+  formal contract has turned the `kani` item. It reads no item of `trusted_base` on Kani, so
+  turn that one by hand.
 - The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
   as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
   options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
@@ -3003,11 +3010,21 @@ when the step's test selection or the nightly pin changes.
   starts Quint without the JDK, runs on both. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
-  the install. It first fails where the cache entry's name is not 12 lowercase
+  the install. Lanes that share that cache entry share the file `ENTRY.lock`
+  beside it, which no install removes. A lane holds the file's lock shared
+  while it runs the tools and exclusive while it installs. Between the two it
+  can hold neither, so it compares the entry again behind each lock that it
+  takes. It waits 3,600 seconds for a lock and then fails with the lock's path.
+  A lane that gets its lock late can still meet the limit of its hosted step,
+  which ends the run: that limit counts the wait.
+  The lane first
+  fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
-  Apalache version gives no one directory name. The fetch takes no credential;
-  a failure ahead of the end of that install names the tree that differed. A
-  process that rewrites the cache behind a comparison is outside it; the
+  Apalache version gives no one directory name. The fetch needs no credential;
+  a failure behind a comparison that did not pass keeps the last line that the
+  comparison printed, where it printed one. A
+  process that takes no such lock and rewrites the cache behind a comparison is
+  outside it; the
   identity step digests the trees once more ahead of the models, and the judge
   holds that record to the declaration.
   The lane then compares the `tlc` lane's cached JDK and TLA+ tools jar with
@@ -3069,7 +3086,10 @@ when the step's test selection or the nightly pin changes.
   about 595 minutes there, 99 percent of the deadline. That figure is reckoned:
   it takes the minutes of a host that two shards share for those of a host of
   its own, and no shard of this registry has run on 16 cores. A registry with
-  more cases passes the deadline on that host by the same reckoning.
+  more cases passes the deadline on that host by the same reckoning. The
+  estimate is of the 3,870 cases, and the registry held 4,072 on 1 January
+  2027: for a run on a host of your own, take one of 64 cores. A hosted shard
+  runs on the host that its workflow names.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that
@@ -6148,7 +6168,10 @@ the merge base it also refuses a change under a standing credit: a
 record differs, unless the head's row reads `open`; a row that comes to
 read `credited` where its record, or the expected outcome or the block of a
 case that record names, differs, where the items of a TLC record are the
-record and each case's entry in `verification/tlc/expected.json`; a changed
+record and each case's entry in `verification/tlc/expected.json`, and those
+of a `long-run` or a `search-nightly` record are the record and the lane's `qualified` entry of the
+inventory with the rows that hold one of the record's cases, the tests of its
+controls among them; a changed
 item under a `held-bounded`
 property
 that links its record, unless the head resets it to `unchecked` or brings a
@@ -6226,9 +6249,11 @@ or listed file that is no ledger; `ledger-argument`, a `--ledger` value
 that names no file of the tree or of the base; `ledger-deleted`, a ledger
 the merge base holds and the head lacks; `ledger-list`, a list that is
 malformed, names a missing path or drops a line the base's list holds. A
-row links a record of the job `workspace`, `quint`, `loom` or `tlc`, and a
-property a record of the job `quint`; a link to a record of another job is
-refused under `ledger-link`. Two notices are lines of the same form that
+row links a record of the job `workspace`, `long-run`, `search-nightly`, `quint`, `loom` or
+`tlc`, and a property a record of the job `quint`; a link to a record of
+another job is
+refused under `ledger-link`, and so is a link to a `long-run` or a `search-nightly` record where the
+inventory declares no such lane. Two notices are lines of the same form that
 refuse nothing: `ledger-left` names each property with no link and no check
 of the lane form, which the rule leaves to the formal validator, and
 `ledger-word` names an assumption of a row or an `intent.ref` that is a
@@ -6282,22 +6307,32 @@ its deadline. Make no edit,
 commit or checkout between the lane's start and the `credit` step. Each
 `workspace` row of a ledger is then judged with `EVIDENCE` naming that
 directory, so those rows cost one lane run.
-A stored run of the `workspace`, the `loom` or the
+A stored run of the `workspace`, the `long-run`, the `search-nightly`, the `loom` or the
 `tlc` lane is judged where its evidence holds `commit.txt` with the
 judged commit's id and one line feed: evidence with no such record, or
-with another commit, is exit 2. Each of the three lanes writes the record
+with another commit, is exit 2. Each of the five lanes writes the record
 ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file, where every path under
-`crates/` that Git does not track is one it ignores, and where no untracked
+`crates/` that Git does not track is one it ignores and is no input of a
+package, and where no untracked
 `.cargo`, `.gitattributes` or `.gitignore` stands, an ignored one among them.
-An ignored directory is read by its own name and not for what it holds. It reads `HEAD`,
+The inputs of a package are `src`, `tests`, `Cargo.toml` and `build.rs` of its
+directory `crates/<name>`, each with what stands below it, and a path at that
+directory's name or at `crates` stands for them.
+An ignored directory elsewhere is read by its own name and not for what it holds: a
+separately listed `.cargo`, `.gitattributes` or `.gitignore` counts, and a folded directory hides
+what stands in it. The
+lane asks Git for the inputs by their paths in the last of its listings, which walks no ordinary
+build cache beside them, but for that of a package with a stale `.git`, or of each where
+`crates` holds one; the other listings follow the ignore rules. It
+tells their names apart by case, as the row judge does. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
-for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
-lane, and at the script's end for all three. Each of these
+for the `workspace`, the `long-run`, the `search-nightly` and the `loom` lane, ahead of its judge
+for the `tlc` lane, and at the script's end for all five. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
 cannot make. Where `HEAD` names another
-commit, the status or a mark shows a change, or Git cannot read them, it
+commit, the status or a mark shows a change, or the lane cannot read them, it
 fails, and it first unlinks the record where the evidence directory allows
 that. The record rests on what Git's status shows, read with
 `core.fileMode` on and with replace refs off: a difference that a clean
@@ -6376,7 +6411,10 @@ its target over the workspace's packages, as the lane's
 `cargo test --locked --workspace` does, so its test executable holds each
 package with the features that the workspace's members ask of it, and it
 runs the test executable of the test's own package and target: a build
-that names no one such executable is exit 2. Ahead of the reruns of the
+that names no one such executable is exit 2. A rerun of the `long-run` or the
+`search-nightly` lane takes the lane's one target: `--lib` where the declared
+name is the package's with each `-` turned to `_`, and otherwise `--test` with
+that name, which has to exist. Ahead of the reruns of the
 workspace lane of a selection that holds a library's test it builds the
 workspace's library tests as the lane does, by the two selections that the
 judged commit's `scripts/rust-lane.sh` states in its arrays `library` and
@@ -6389,12 +6427,21 @@ evidence and each scratch copy name one commit, the checkout holds no
 tracked change, and the ledger, the project file and the row's two files
 are read as that commit holds them. The judged commit holds the root
 manifest, the lock file, the census's declaration and the lane's declared
-inputs as regular files. The admission runs on the checkout and reads the
-sources of each package there, so a checkout that holds an entry Git does
-not track, an ignored one among them, under `crates/<name>/src`, or at
-that directory's name, at the package's or at `crates`, is exit 2: commit
-the entry or take it out of the checkout. This check refuses no untracked
-entry elsewhere. The judge of a lane that lists its models by their names
+inputs as regular files. A lane builds from a package's inputs in the checkout
+and the admission reads its sources there, so a checkout that holds an entry Git does
+not track, an ignored one among them, at or under `crates/<name>/src`,
+`crates/<name>/tests`, `crates/<name>/Cargo.toml` or `crates/<name>/build.rs`, or at
+the package's name or at `crates`, is exit 2: commit
+the entry or take it out of the checkout. Three kinds of entry of which Git's listing says
+nothing are exit 2 at or under those four names as well, tracked or not: one that is no regular
+file, no directory and no link, one named `.git`, and a link to a directory, below whose path Git
+lists nothing. A link to a directory at the package's name or at `crates` is exit 2 too.
+The lane checks the names that Git lists; `row` also refuses a warning of Git's listing and
+the three kinds, in its own checkout; neither refuses an ordinary directory for being empty. This check refuses no untracked
+entry elsewhere, so a file that no commit holds still reaches a stored run
+unseen by other paths, including the source of a target that a manifest places outside `src`
+and `tests`, a file that a build script reads, a file that a tracked source includes and one
+that a test opens while it runs. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved
@@ -6426,8 +6473,9 @@ that the commit lists, behind the reading, as a lane's copy is behind the last c
 ahead of the lane's receipt: a copy that departs from it is exit 2. The mutant
 run takes a test by its package and target, the library as `lib` or an
 integration test of the package: a target of another kind, a binary's
-among them, is exit 2 ahead of the lane's judgment. A record's test is
-rerun in the one tested target of its package whose test executable bears
+among them, is exit 2 ahead of the lane's judgment. For the `workspace`
+lane a record's test is rerun in the one tested target of its package whose
+test executable bears
 the name that the inventory lists the test under, which the mutant run
 reads from Cargo's metadata as well: a name that no tested target of the
 package bears, or more than one, is exit 2 ahead of the lane's judgment.
@@ -6517,6 +6565,14 @@ the row's line and reruns each test of the selection through
 `LOOM_` variable in the rerun's environment and a watchdog of 3,600
 seconds a test; the reproducer starts the test executable itself, so no
 `env` table of Cargo reaches a rerun.
+
+A row of the `long-run` or the `search-nightly` lane selects one record, whose cases the lane's
+`qualified` entry lists
+([the test inventory](#the-test-inventory-and-the-obligation-catalog));
+`bash scripts/tool.sh verify-receipts -h` states the row's recipe and its
+rerun. With no stored run that recipe runs the lane under a fresh home, where
+the `long-run` lane installs the pinned Quint tools, so it needs the network for a record
+whose cases start no Quint as well.
 
 A row of the TLC lane names its profile as its module and selects one
 record of that profile; exact tests, a record of another profile and a
@@ -9103,12 +9159,18 @@ pull request that cites a mutation report, follow
   run as `unbound-revision` where its evidence holds no `commit.txt`, or one of
   another commit than the judged one, for every lane that a record of
   `verification/obligations.json` can name but `quint`, and for the barrier scan.
+  For `workspace`, `long-run`, `search-nightly` and `loom` another commit in the record ends the
+  receipt's derivation ahead of that rule: `credit` exits 2 with an empty list of
+  refusals, and `aggregate` names the lane `unbound-input` where it holds an
+  otherwise good receipt of a completed run. A receipt step that is refused so
+  writes no new receipt: an artifact with no earlier one then holds none, and
+  `aggregate` says so.
 
   | Lane | Where its commit stands | What reads it |
   | --- | --- | --- |
-  | `workspace`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
+  | `workspace`, `long-run`, `search-nightly`, `loom` | `commit.txt`, read again ahead of the selection's judgment | the receipt binds it; `credit`, `aggregate`, `row` |
   | `tlc` | `commit.txt`, read again ahead of the judge | the judge's receipt binds it; `credit`, `aggregate`, `row` |
-  | `long-run`, `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
+  | `campaigns`, `search`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
   | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt`, read again ahead of the selection's judgment for `qemu` and ahead of each worker target's count for the fuzz lanes | `credit`, `aggregate` |
   | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
   | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |

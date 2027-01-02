@@ -19,6 +19,7 @@ use crate::environ::Environ;
 use crate::measurement_frame::tracked_tree::{commit, environ, git, output};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::stand_in::executable;
 use crate::temp_dir::make_temp_dir;
 use crate::tools::pre_push_checks::{Made, Worktree, unread};
 
@@ -383,8 +384,7 @@ fn a_copy_stays_only_behind_a_reading_that_can_still_run() {
             1,
         ),
     ] {
-        fs::write(&cargo, format!("#!/bin/sh\n{acts}\n")).expect("it is written");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        executable(&cargo, &format!("#!/bin/sh\n{acts}\n"));
         let limit = Duration::from_secs(2);
         let ended = super::row_copy::Scratch::within(&top, &environ, head.trim(), |copy| {
             copy.config(&environ, limit, "here", "that is open")
@@ -422,8 +422,7 @@ case " $* " in
     mv "$place" "$place-aside" && ln -s "$place-aside" "$place" ;;
 esac
 "#;
-    fs::write(&stand_in, acts).expect("it is written");
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    executable(&stand_in, acts);
     let mut path = tools.0.clone().into_os_string();
     path.push(":/usr/bin:/bin");
     let mut environ = environ();

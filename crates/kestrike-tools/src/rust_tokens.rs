@@ -212,9 +212,8 @@ pub fn read(text: &str) -> Result<Tokens, Refusal> {
         });
     }
     let start = shebang_end(text);
-    let code = text[start..].trim_start_matches(is_white);
-    if code.starts_with("---") {
-        return Err(refusal(text, text.len() - code.len(), Reason::Frontmatter));
+    if let Some(at) = frontmatter(text) {
+        return Err(refusal(text, at, Reason::Frontmatter));
     }
     let (stream, lines) = parsed(text, start, Lines::new).map_err(|error| Refusal {
         // `text[..start]` holds no line feed, so a line of the parsed slice is that line of `text`.
@@ -727,6 +726,14 @@ pub(crate) fn shebang_end(text: &str) -> usize {
         }
         _ => bom,
     }
+}
+
+/// The place where a frontmatter block opens `text`, a file's source: a `---` behind what
+/// [`shebang_end`] passes and the white space that follows it, which the compiler reads as the
+/// block's opening fence. `None` for a text that opens otherwise.
+pub(crate) fn frontmatter(text: &str) -> Option<usize> {
+    let code = text[shebang_end(text)..].trim_start_matches(is_white);
+    code.starts_with("---").then(|| text.len() - code.len())
 }
 
 /// `proc-macro2` parses the text `view` returns. `lifetimes` and `continued` replace single ASCII

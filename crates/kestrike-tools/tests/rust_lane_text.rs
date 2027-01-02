@@ -1683,7 +1683,8 @@ fn the_workspace_step_budget_holds_the_lints_the_builds_the_listings_the_suite_t
             script.matches("\ncommit_check\n").count(),
         ),
         (1, 1, 1),
-        "the lane records its commit once and checks it behind the judgment and at its end"
+        "the lane records its commit once at its start and checks it behind the suite, ahead of the \
+         selection's judgment, and at the script's end"
     );
     let changes = git("commit_changes");
     let reads = total(&[

@@ -542,10 +542,10 @@ fn journal(
     } else {
         let held = hold_to_the_kill(world, serving, journal_units(), arm);
         assert_eq!(held, unit, "premise: the held write is block {lsn}'s");
+        let stands = durable(serving);
         assert_eq!(
-            durable(serving),
-            lsn,
-            "{arm:?} under {pick:?}: the block of a held journal write is never durable"
+            stands, lsn,
+            "{arm:?} under {pick:?}: the block of a held journal write is never durable: the log is durable to {stands} and has to be to {lsn}"
         );
     }
     let landed = if arm == Arm::Lost { below } else { FILLS.len() };

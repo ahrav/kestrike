@@ -2737,6 +2737,12 @@ fn a_registry_that_declares_no_version_is_refused_ahead_of_the_first_case() {
             format!("{DECLARES} no version of quint as a string"),
         ),
         (
+            Some(
+                "{\"quint\": {\"version\": \"0.33.0\\ud800\"}, \"java\": {\"version\": \"21\"}}\n",
+            ),
+            format!("{DECLARES} no version of quint as a string"),
+        ),
+        (
             Some("{\"quint\": {\"version\": \"0.33.0\"}, \"java\": {\"version\": \"v21\"}}\n"),
             format!("{DECLARES} the Java version 'v21', which opens with no release number"),
         ),

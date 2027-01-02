@@ -87,7 +87,7 @@ pub use publish::{
     publish_with, umask,
 };
 pub use record::{FIELDS, Plant, RECORD_BOUND};
-pub(crate) use removal::remove;
+pub(crate) use removal::{remove, remove_made};
 pub use rerun::{Rerun, judge_rerun};
 pub use roots::target_roots;
 pub(crate) use run::LOCKFILE_PATH;

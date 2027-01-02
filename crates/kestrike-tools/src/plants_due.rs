@@ -19,6 +19,8 @@ use crate::verify_receipts::{Fault, ModuleWalk};
 
 mod base_tree;
 
+pub(crate) use base_tree::file_at;
+
 const STORE: &str = "verification/plants";
 const LIBRARY: &str = "crates/kestrike";
 const NOT_DUE: &str = "changes no plant, no file a plant names, no file of the runner or its self-tests, and not Cargo.lock";

@@ -852,13 +852,59 @@ unmounted() {
   done
 }
 
+# `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
+# crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
+# has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so it
+# walks no ordinary build cache beside them, and tells names apart by case, as the row command does. The two listings
+# ahead of it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a
+# repository of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself.
+# Where that is `crates`, no path below it is asked beside it, since Git then lists neither. A stale `.git` in a tracked
+# directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
+# The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
+# `localvar_inherit` would hand a local name the caller's own value and its case or integer attribute, so it goes off
+# ahead of them; an exported name stays exported. A path mode of Git can be a name reference, which `unset` would follow
+# to an input of the list, so each reference goes itself ahead of the values. Each caller reads the function in a
+# subshell, which its `exit` ends. A local name that the startup file holds readonly, a path mode of Git that keeps a
+# reference or a value, a list or a filter that is empty, a `grep` that fails, which ends above 1, and an input that
+# the shell cannot hand it read nothing, as a Git that fails does. The function trusts the shell's own builtins, and the
+# `grep` and the `git` of the search path.
 commit_changes() {
-  local status marks hidden
+  shopt -u localvar_inherit
+  {
+    local status marks hidden others named entry name input asked=(crates) \
+      && local -x LC_ALL=C \
+      && local own=(-C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
+        -c core.untrackedCache=false --no-optional-locks) \
+      && local package_inputs=(src tests Cargo.toml build.rs)
+  } || exit 1
+  named=
+  unset -n GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS && unset -v GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS \
+    && [[ ! -R GIT_LITERAL_PATHSPECS && ! -R GIT_GLOB_PATHSPECS && ! -R GIT_NOGLOB_PATHSPECS && ! -R GIT_ICASE_PATHSPECS &&
+      -z ${GIT_LITERAL_PATHSPECS+set}${GIT_GLOB_PATHSPECS+set}${GIT_NOGLOB_PATHSPECS+set}${GIT_ICASE_PATHSPECS+set} ]] \
+    || exit 1
+  if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
+    asked=()
+    for entry in "$1"/crates/{.*,*}; do
+      name=crates/${entry##*/}
+      [[ $name != crates/. && $name != crates/.. ]] || continue
+      if [[ -d $entry && ! -L $entry && ! -e $entry/.git && ! -L $entry/.git ]]; then
+        for input in "${package_inputs[@]}"; do asked+=("$name/$input"); done
+      else
+        asked+=("$name")
+      fi
+    done
+  fi
+  for input in "${package_inputs[@]}"; do named+="${named:+|}${input//./[.]}"; done
+  [[ -n $named ]] || exit 1
+  named="^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$"
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) || return 1
-  marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
-    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"; } || true)
+    && marks=$(deadline 60s git "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s git "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
+    && others=$(deadline 60s git "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
+    && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' || [ $? -eq 1 ]; } <<< "$marks" \
+      && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$marks"$'\n'"$hidden" \
+      && { grep -E "$named" || [ $? -eq 1 ]; } <<< "$others") \
+    || exit 1
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
@@ -881,7 +927,7 @@ commit_record() {
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
-    why="Git cannot read the checkout's status or index"
+    why="the checkout's status or index does not read"
   elif [ -n "$changed" ]; then
     why=$changed
   fi
@@ -905,7 +951,7 @@ commit_check() {
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
   found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
-  changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
+  changed=$(commit_changes "$top") || changed="the checkout's status or index does not read"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
   fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
@@ -1805,10 +1851,11 @@ workspace() {
 # pinned stable under the workspace profile, its rows' tests run by exact ID,
 # among the ignored cases when the lane declares them, with output uncaptured
 # so credit needs those tests passed and each row's lines in run.txt, a
-# library target's on one test thread. It
-# reuses the workspace lane's target cache when it
-# runs in the same checkout on the same host. A lane that starts tools of its own ahead of it gives
-# the commit it recorded before them, and another commit here ends the lane.
+# library target's on one test thread. It sets two of the five profile values
+# that `workspace` exports, so behind that lane of the same checkout, in one
+# target directory, Cargo builds a unit again where no fresh artifact of its
+# profile stands. A lane that starts tools of its own ahead of it gives the
+# commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
@@ -3240,27 +3287,64 @@ quint_apalache() {
 # The prefix names every archive digest and the declared `node_modules` digest, so a changed archive or Quint tree pin
 # installs afresh.
 quint_prefix() {
-  bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
+  bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|${HOME-}/.cache/kestrike-quint/|"
+}
+
+# Lanes that share a cache entry share the lock file beside it, which no install removes. `locked`, a local of
+# quint_tools, is its descriptor: it stays open behind that function, and the lock on it goes with its last close, in
+# the lane's shell or in a child that kept it. A lane runs the tools under the shared lock and installs under the
+# exclusive one. Between the two kinds the lane can hold neither, and another lane can install there, so quint_tools
+# compares the entry behind each lock. Each wait is 3600 seconds, and 75 is the status of a wait that passed them.
+quint_lock() {
+  local code=0
+  deadline 61m flock "$1" -w 3600 -E 75 "$locked" || code=$?
+  [ "$code" -ne 75 ] \
+    || fail "the lock $lock of the Quint tool cache entry did not come free for this lane within 3600 seconds"
+  [ "$code" -eq 0 ] \
+    || fail "the lane could not take the lock $lock of the Quint tool cache entry: status $code"
+}
+
+# quint_cached reads `prefix` and `compared` of quint_tools, and passes where the entry holds the install that the
+# declaration names. Behind a comparison that fails, CACHE_DIFFERS holds its last line.
+quint_cached() {
+  local differs
+  CACHE_DIFFERS=
+  [ -x "$prefix/npm/node_modules/.bin/quint" ] || return
+  differs=$("${compared[@]}" 2>&1) && return
+  CACHE_DIFFERS="the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
+  return 1
 }
 
 quint_tools() {
-  local prefix=$1 apalache=$2 cache=$HOME/.cache/kestrike-quint differs
+  local prefix=$1 apalache=$2 cache=${HOME-}/.cache/kestrike-quint differs lock=$1.lock locked=
   local -a compared
+  # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+  # so under such a `HOME` the bare name could reach another `quint` or `node`.
+  [[ ${HOME-} == /* && $HOME != *:* ]] \
+    || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
     || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
   [[ $apalache =~ ^apalache-dist-[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
     || fail "the declared Apalache version gives ${apalache:-no name}, which names no one directory of the Quint tool cache entry; the lane makes no other path"
   compared=(bash scripts/tool.sh judge-quint installed --jdk "$prefix/jdk" --node "$prefix/node"
     --apalache "$prefix/home/$apalache" --modules "$prefix/npm/node_modules")
-  if [ -x "$prefix/npm/node_modules/.bin/quint" ]; then
-    differs=$("${compared[@]}" 2>&1) && return
-    CACHE_DIFFERS="the lane starts nothing of the cached Quint install, which did not pass the comparison with its declaration: ${differs##*$'\n'}"
-    echo "$CACHE_DIFFERS; the lane installs it anew"
+  # An open through a link would lock the file it names, which an install can remove.
+  [[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] \
+    || fail "the lock $lock of the Quint tool cache entry is a link or no regular file"
+  mkdir -p -- "$cache" && { exec {locked}<> "$lock"; } 2> /dev/null \
+    || fail "the lane could not open the lock $lock of the Quint tool cache entry"
+  quint_lock -s
+  quint_cached && return
+  quint_lock -x
+  if ! quint_cached; then
+    [ -z "$CACHE_DIFFERS" ] || echo "$CACHE_DIFFERS; the lane installs it anew"
+    quint_install "$prefix" "$apalache"
+    CACHE_DIFFERS=
+    differs=$("${compared[@]}" 2>&1) \
+      || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
   fi
-  quint_install "$prefix" "$apalache"
-  CACHE_DIFFERS=
-  differs=$("${compared[@]}" 2>&1) \
-    || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
+  quint_lock -s
+  quint_cached || fail "the Quint tool cache entry $prefix did not pass its comparison behind the lane's second shared lock"
 }
 
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
@@ -3358,6 +3442,8 @@ quint() {
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P && printf x)
     prefix=${prefix%$'\nx'}
+    [[ $prefix != *:* ]] \
+      || fail "the Quint tool cache entry resolves to a path with a colon, which cannot be one entry of the lane's search path: $prefix"
     EVIDENCE=$resolved
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
@@ -3972,10 +4058,6 @@ case "${1:-}" in
     # The lane records its commit ahead of its first tool.
     commit_record
     QUINT_COMMIT=$LANE_COMMIT
-    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
-    # so under such a `HOME` the bare name could reach another `quint`.
-    [[ ${HOME-} == /* && $HOME != *:* ]] \
-      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"

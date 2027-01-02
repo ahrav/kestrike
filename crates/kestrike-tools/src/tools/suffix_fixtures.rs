@@ -11,10 +11,12 @@ use std::fmt::Display;
 #[cfg(target_os = "linux")]
 use std::fs;
 use std::path::Path;
+#[cfg(any(test, target_os = "linux"))]
 use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use crate::fixtures;
+#[cfg(any(test, target_os = "linux"))]
 use crate::fixtures::{Model, Style};
 #[cfg(target_os = "linux")]
 use crate::quint_check::{first_module, suffix};
@@ -23,6 +25,7 @@ use crate::temp_dir::make_temp_dir;
 
 pub const NAME: &str = "suffix_fixtures";
 
+#[cfg(any(test, target_os = "linux"))]
 pub(crate) const MODEL: Model = Model {
     tool: NAME,
     about: "Directed suffix-model traces for the replay against the suffix log, its delta region and its store steps.",

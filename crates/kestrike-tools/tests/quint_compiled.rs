@@ -8,9 +8,12 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use kestrike_tools::json;
+
 use crate::paths::tests::Scratch;
 use crate::pre_push_checks::push::top;
 use crate::restart::executable;
+use crate::rust_lane::receipt::{member, string};
 
 const TOOL: &str = "quint-check compiled";
 
@@ -35,10 +38,20 @@ echo 'It took me 0 days'
 
 const JAR: &str = r#"#!/bin/bash
 [ "$1 $2" = '--extract --file' ] || exit 4
-case "$3" in "$QUINT_HOME"/apalache-dist-*/apalache/lib/apalache.jar) ;; *) exit 5 ;; esac
+[ "$3" = "$STUB_JAR" ] || exit 5
 mkdir -p tla2sany/StandardModules
 for name in "${@:4}"; do cp "$STUB_TEXTS/${name##*/}" "$name" || exit 6; done
 "#;
+
+/// The jar's path below `QUINT_HOME`, with the version of Apalache that the checkout declares. The stand-in refuses
+/// a jar at another path.
+fn declared_jar() -> String {
+    let file = top().join("verification/quint/expected.json");
+    let registry = fs::read_to_string(file).expect("the registry is read");
+    let registry = json::parse(&registry).expect("the registry is JSON");
+    let apalache = string(member(member(&registry, "apalache"), "version"));
+    format!("apalache-dist-{apalache}/apalache/lib/apalache.jar")
+}
 
 /// The text of the copy `file` with its first `old` as `new`.
 fn swap(file: &Path, old: &str, new: &str) {
@@ -87,6 +100,7 @@ fn compared_by(bare: bool, change: impl FnOnce(&Path)) -> (Option<i32>, String, 
         .arg(root.join("made"))
         .env("PATH", path)
         .env("QUINT_HOME", root.join("home"))
+        .env("STUB_JAR", root.join("home").join(declared_jar()))
         .env("STUB_TEXTS", &texts)
         .env("STUB_STARTS", &starts)
         .output()

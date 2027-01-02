@@ -11,7 +11,9 @@ use super::declarations::{blank, blanks, outermost, spaces, visibility};
 use super::generated::{KEYWORDS, starts_item};
 use super::walk::Gate;
 use crate::classes::{SPACE, compiled, word_edges};
-use crate::{production_text::closing, rust_text};
+use crate::production_text::closing;
+#[cfg(target_os = "linux")]
+use crate::rust_text;
 
 /// The head of a function's header through `fn`, behind spaces and tabs. The blanks between
 /// a visibility and the next keyword are the lexer's, as in a module's header.

@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::Path;
 
 use super::super::admit::{Checkout, WORKFLOW};
@@ -26,6 +26,7 @@ use crate::json::{self, Text, Value};
 use crate::measurement_frame::tracked_tree::{self, commit, repository};
 use crate::ownership::foreign_toolchain_paths;
 use crate::paths::tests::Scratch;
+use crate::stand_in::executable;
 use crate::temp_dir::make_temp_dir;
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -519,8 +520,7 @@ fn a_rerun_under_the_loom_arm_s_build_starts_neither_of_the_workspace_lane_s_two
     let cargo = tools.0.join("cargo");
     let stand_in = "#!/bin/sh\nmkdir -p \"$CARGO_TARGET_DIR\" || exit 9\n\
                     printf '%s\\n' \"$*\" >> \"$CARGO_TARGET_DIR/selections\"\n";
-    fs::write(&cargo, stand_in).expect("the stand-in Cargo is written");
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    executable(&cargo, stand_in);
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let mut path = tools.0.clone().into_os_string();
@@ -602,8 +602,7 @@ fn a_reading_of_the_configuration_leaves_the_copy_as_it_was_or_is_refused() {
         ),
         ("exit 7\n", Some("cannot be read, so no "), 0),
     ] {
-        fs::write(&cargo, format!("#!/bin/sh\n{acts}echo '{{}}'\n")).expect("it is written");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        executable(&cargo, &format!("#!/bin/sh\n{acts}echo '{{}}'\n"));
         for unlocks in [true, false] {
             let Some(scratch) = Temporary::private("row-loom-config-tmp-") else {
                 return;
@@ -668,8 +667,7 @@ fn the_copy_is_held_to_the_commit_behind_the_last_reading_of_the_configuration()
          [ \"$1 $3 $4\" = '-C rev-parse HEAD' ] && [ -e \"$2/../armed\" ] && [ ! -h \"$2\" ] || exit 0\n\
          mv \"$2\" \"$2-aside\" && ln -s \"$2-aside\" \"$2\"\n";
     let stand_in = tools.0.join("git");
-    fs::write(&stand_in, moves).expect("the stand-in Git is written");
-    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    executable(&stand_in, moves);
     let mut path = tools.0.clone().into_os_string();
     path.push(":/usr/bin:/bin");
     let (checkout, judge) = (checkout(top), judge(Selection::Record("route-binds")));
@@ -688,8 +686,7 @@ fn the_copy_is_held_to_the_commit_behind_the_last_reading_of_the_configuration()
         };
         let script =
             format!("#!/bin/sh\n[ ! -e ../lane-ran ] || {{ {acts}; }} || exit 9\necho '{{}}'\n");
-        fs::write(&cargo, script).expect("the stand-in Cargo is written");
-        fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+        executable(&cargo, &script);
         let mut environ = tracked_tree::environ();
         environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
         environ::set(&mut environ, "PATH", path.clone());
@@ -747,8 +744,7 @@ esac
     let scratch = Temporary(make_temp_dir("row-loom-home-tmp-", beside).expect("a directory"));
     let tools = Scratch::new("row-loom-home-tools");
     let cargo = tools.0.join("cargo");
-    fs::write(&cargo, "#!/bin/sh\necho '{}'\n").expect("the stand-in Cargo is written");
-    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    executable(&cargo, "#!/bin/sh\necho '{}'\n");
     let mut environ = tracked_tree::environ();
     environ::set(&mut environ, "TMPDIR", scratch.0.clone().into());
     let mut path = tools.0.clone().into_os_string();

@@ -22,6 +22,8 @@ use super::pointer_links::{
 use super::pointer_sides::{Tree, below, plain};
 use super::quint_cases::Runner;
 use super::report::Refusal;
+use super::row_long_run::LONG_RUN;
+use super::row_search_nightly::SEARCH_NIGHTLY;
 use super::shared::READ_LIMIT;
 use super::starts::Starts;
 use super::test_support::{ROOM, wide};
@@ -2512,27 +2514,47 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
 }
 
 #[test]
-fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_tests() {
+fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_a_qualified_lane_and_no_exact_tests_of_either() {
+    for lane in [LONG_RUN, SEARCH_NIGHTLY] {
+        reads_a_link_to_a_record_of(lane);
+    }
+}
+
+fn reads_a_link_to_a_record_of(lane: &str) {
     const CATALOG: &str = r#"{"records": [
-        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []}]}"#;
+        {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "churn", "job": "long-run", "tests": [], "controls": []}]}"#;
     let rows = [
-        ("linked", "--module pr --record trace", None),
+        ("linked", "--job tlc --module pr --record trace", None),
         (
             "of-another-profile",
-            "--module scheduled --record trace",
+            "--job tlc --module scheduled --record trace",
             Some(
                 "its judge names the module \"scheduled\", and its record trace states the module \"pr\"",
             ),
         ),
         (
+            "linked-with-no-module",
+            "--job long-run --record churn",
+            None,
+        ),
+        (
+            "of-long-run-tests",
+            "--job long-run --package p --target t --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
+        (
             "of-tests",
-            "--module pr --package p --target lib --test a",
+            "--job tlc --module pr --package p --target lib --test a",
             Some(
                 "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
             ),
         ),
     ];
-    let scratch = Scratch::new("pointer-tlc");
+    let of_lane = |text: &str| text.replace("long-run", lane);
+    let scratch = Scratch::new("pointer-tlc-qualified");
     let top = scratch.0.as_path();
     let write = |path: &str, text: &str| {
         let place = top.join(path);
@@ -2545,29 +2567,118 @@ fn the_rule_reads_a_tlc_row_s_link_to_a_record_of_its_own_profile_and_no_exact_t
     );
     let row = |(id, words, _): &(&str, &str, Option<&str>)| {
         format!(
-            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} --job tlc {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
+            r#"{{"id": "{id}", "status": "open", "judge": "scripts/tool.sh verify-receipts row --ledger {LINE} --row {id} {words}", "statement": {{"path": "s.md"}}, "mutant": {{"path": "t.rs", "old": "a", "new": "b", "expect": "c"}}}}"#
         )
     };
     let ledger = rows.iter().map(row).collect::<Vec<_>>().join(", ");
-    write(LINE, &format!(r#"{{"rows": [{ledger}]}}"#));
-    let catalog = json::parse(CATALOG).unwrap();
+    write(LINE, &of_lane(&format!(r#"{{"rows": [{ledger}]}}"#)));
+    let catalog = json::parse(&of_lane(CATALOG)).unwrap();
     let quint = Runner::new(Starts::own(top));
     let named = [OsString::from(LINE)];
-    let pointed = judgment(
-        top,
-        &Environ::new(),
-        &catalog,
-        &Value::Null,
-        &quint,
-        &named,
-        None,
+    let undeclared =
+        "scripts/test-inventory.json declares no qualified lane long-run with a crate and a target";
+    for (inventory, gap) in [
+        (
+            r#"{"qualified": {"long-run": {"crate": "p", "target": "t"}}}"#,
+            None,
+        ),
+        (
+            r#"{"qualified": {"another": {"crate": "p", "target": "t"}}}"#,
+            Some(undeclared),
+        ),
+        ("null", Some(undeclared)),
+    ] {
+        let inventory = json::parse(&of_lane(inventory)).unwrap();
+        let pointed = judgment(
+            top,
+            &Environ::new(),
+            &catalog,
+            &inventory,
+            &quint,
+            &named,
+            None,
+        );
+        let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
+        let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
+        let refused = rows.iter().filter_map(|(id, _, reason)| {
+            let reason = match *id {
+                "linked-with-no-module" => gap,
+                _ => *reason,
+            };
+            reason.map(|reason| of_lane(&format!("ledger-link: {LINE}: row {id}: {reason}")))
+        });
+        assert_eq!(said, refused.collect::<Vec<_>>());
+    }
+}
+
+/// The items of a record of a qualified lane hold what the inventory declares of its cases: a change of a witness
+/// or of a member of a row that holds one of them, a control's among them, a case added to such a row
+/// that the record does not cite, or a change of the lane's own target, differs,
+/// and a change of a row that holds none does not. A record that a row assumes brings its own
+/// rows, and a lane that the working tree does not declare is a crash.
+#[test]
+fn a_qualified_lane_s_record_holds_the_lane_s_settings_and_the_rows_of_its_own_cases() {
+    for lane in [LONG_RUN, SEARCH_NIGHTLY] {
+        items_hold_the_rows_of(lane);
+    }
+}
+
+fn items_hold_the_rows_of(lane: &str) {
+    let of_lane = |text: &str| text.replace("long-run", lane);
+    let scratch = Scratch::new("pointer-qualified-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(&of_lane(&format!(
+        r#"{{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job long-run --record r", "assumptions": [{}]}}"#,
+        assumption("a")
+    )));
+    let catalog = json::parse(&of_lane(
+        r#"{"records": [
+ {"id": "r", "job": "long-run", "tests": ["c::one", "c::two"], "controls": [{"test": "c::five"}]},
+ {"id": "a", "job": "long-run", "tests": ["c::three"], "controls": []}]}"#,
+    ))
+    .unwrap();
+    const LANES: &str = r#"{"qualified": {"campaigns": {"target": "other"},
+ "long-run": {"crate": "p", "target": "t", "ignored": true, "rows": [
+  {"id": "pair", "tests": ["c::zero", "c::two"], "witnesses": ["^two$"],
+   "member": "^root ([0-9]+)$", "members": ["1", "2"]},
+  {"id": "assumed", "tests": ["c::three"], "witnesses": ["^three$"]},
+  {"id": "control", "tests": ["c::five"], "witnesses": ["^five$"]},
+  {"id": "apart", "tests": ["c::four"], "witnesses": ["^four$"]}]}}}"#;
+    let place = top.join("scripts/test-inventory.json");
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let read = |old: &str, new: &str| {
+        assert_eq!(LANES.matches(old).count(), 1, "{old}");
+        fs::write(&place, of_lane(&LANES.replace(old, new))).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let was = read("^four$", "^four$").unwrap();
+    let (own, assumed) = (
+        "the qualified rows of the obligation record",
+        r#"the qualified rows of the assumed record "a""#,
     );
-    let said = |refusal: &Refusal| format!("{}: {}", refusal.code, refusal.reason);
-    let said: Vec<String> = pointed.unwrap().refusals.iter().map(said).collect();
-    let refused = rows.iter().filter_map(|(id, _, reason)| {
-        reason.map(|reason| format!("ledger-link: {LINE}: row {id}: {reason}"))
-    });
-    assert_eq!(said, refused.collect::<Vec<_>>());
+    assert_eq!(
+        names(&was),
+        [LINKED, own, r#"the assumed record "a""#, assumed]
+    );
+    for (old, new, differs) in [
+        ("^four$", "^4$", None),
+        (r#""target": "other""#, r#""target": "u""#, None),
+        ("^two$", "^2$", Some(own)),
+        (r#"["1", "2"]"#, r#"["1"]"#, Some(own)),
+        (r#""c::zero", "#, r#""c::zero", "c::six", "#, Some(own)),
+        ("^five$", "^5$", Some(own)),
+        (r#""target": "t""#, r#""target": "u""#, Some(own)),
+        ("^three$", "^3$", Some(assumed)),
+    ] {
+        assert_eq!(unread(&was, &read(old, new).unwrap()), differs, "{old}");
+    }
+    let undeclared = read("\"long-run\"", "\"another\"").unwrap_err();
+    assert!(
+        undeclared.contains(&of_lane("declares no qualified lane long-run")),
+        "{undeclared}"
+    );
 }
 
 #[test]

@@ -190,6 +190,14 @@ fn refused(example: &str, job: &str, output: Output, exit: u32, expected: &[&str
                 "{reasons:?}"
             );
         }
+        if let Output::Skipped(root) = output {
+            let [row] = rows.as_slice() else {
+                panic!("the skipped root blocks one row: {rows:?}");
+            };
+            assert_eq!(string(member(row, "id")), "fleet-scheduled-roots");
+            let skipped = format!("skipped members ['{root}']");
+            assert_eq!(words(member(row, "reasons")), [skipped]);
+        }
         for row in rows {
             let (id, kind) = (string(member(row, "id")), string(member(row, "kind")));
             let reasons = words(member(row, "reasons")).join("; ");
@@ -253,6 +261,21 @@ fn a_qualified_lane_refuses_a_failed_case() {
     );
 }
 
+/// The lane stores its own run, in which each case passed and each summary line stands, and one root of the
+/// fleet's scheduled row prints no line. The selection's judge names that root, and the lane credits nothing.
+#[test]
+fn a_qualified_lane_blocks_a_run_that_skipped_a_scheduled_root() {
+    let expected = ["selection-refused"];
+    refused(
+        "a skipped root",
+        "search-nightly",
+        Output::Skipped("repair-and-host isolated-old-owner root 2"),
+        0,
+        &expected,
+        true,
+    );
+}
+
 #[test]
 fn a_qualified_lane_blocks_a_row_whose_witnesses_are_missing() {
     let expected = ["selection-refused"];
@@ -289,31 +312,48 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
 /// Each row's `HOME` is spelled in a way that no entry of a search path can hold for every child. The
 /// lane refuses the spelling; no row lays a Quint tree under it.
 #[test]
-fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_step() {
-    for home in ["/ho:me", "home", ""] {
+fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_run() {
+    for home in [Some("/ho:me"), Some("home"), Some(""), None] {
         let mut fixture = Fixture::new("long-run");
-        fixture.home = home.into();
+        fixture.home = home.map(Into::into);
         let (step, _) = fixture.run(Output::Passing, 0);
-        assert_eq!(step.code, Some(1), "{home}: {step:?}");
+        assert_eq!(step.code, Some(1), "{home:?}: {step:?}");
         let failure = fixture.lane.read("evidence/failure.txt");
         let refusal = "HOME is no absolute path without a colon";
-        assert!(failure.starts_with(refusal), "{home}: {failure}");
+        assert!(failure.starts_with(refusal), "{home:?}: {failure}");
         assert!(
-            !fixture.lane.path("evidence/quinttools.txt").exists(),
-            "{home}: {step:?}"
+            !fixture.lane.path("evidence/quintversion.txt").exists(),
+            "{home:?}: {step:?}"
         );
     }
 }
 
 /// A search path passes over a file that its user cannot execute, so another `node` behind the pinned
 /// one would start the pinned Quint. The mode keeps an execute bit, as the comparison of the installed
-/// tree asks, and denies it to the file's owner.
+/// tree asks, and denies it to the file's owner. A process that may pass over modes, as root mostly may,
+/// executes the file all the same, and the case holds nothing there. The case asks it of a shell that it
+/// starts as it starts the lane, since an `exec` can take that right away. The stand-in answers a start
+/// with no word by the exit 1 and says nothing.
 #[test]
 fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
     let fixture = Fixture::new("long-run");
     let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
+    let node = tree.join("node/bin/node");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o610);
-    std::fs::set_permissions(tree.join("node/bin/node"), mode).expect("the pinned node's mode");
+    std::fs::set_permissions(&node, mode).expect("the pinned node's mode");
+    let mut probe = fixture.lane.command("bash");
+    probe.args(["-c", "\"$1\"", "bash"]).arg(&node);
+    probe.env("LC_ALL", "C");
+    let probed = fixture.lane.run(probe);
+    if (probed.code, probed.stderr.as_str()) == (Some(1), "") {
+        eprintln!("skipped: a child of this process executes a file of mode 0610 that it owns");
+        return;
+    }
+    let denied = format!("{}: Permission denied\n", node.display());
+    assert!(
+        probed.code == Some(126) && probed.stderr.ends_with(&denied),
+        "the child shell is denied the node: {probed:?}"
+    );
     executable(
         &fixture.lane.bin().join("node"),
         "#!/bin/bash\necho another\n",
@@ -345,7 +385,7 @@ fn the_long_run_lane_refuses_a_checkout_that_changes_during_its_quint_steps() {
         std::fs::write(&tracked, "kept\n").expect("the tracked file");
         for words in [
             &["init", "--quiet", "--template="][..],
-            &["add", "Cargo.lock", "tracked"],
+            &["add", "Cargo.lock", "crates", "tracked"],
             &["commit", "--quiet", "-m", "start"],
         ] {
             let mut git = lane.command("git");
@@ -383,7 +423,7 @@ fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() 
                 job,
                 commands.get(job),
                 lane.dir(),
-                &[("HOME", fixture.home.as_os_str())]
+                &[("HOME", fixture.home.as_ref().expect("a home").as_os_str())]
             )
             .is_empty(),
             "{job}"
