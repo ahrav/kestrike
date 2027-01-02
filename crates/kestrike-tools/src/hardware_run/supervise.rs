@@ -8,7 +8,7 @@
 
 use std::any::Any;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -845,7 +845,7 @@ fn streams(start: &Start<'_>) -> Vec<(PathBuf, u64)> {
 }
 
 /// The readiness search of one case: the case's readiness file, held open with the search's
-/// place in it from the first look that finds a regular file at its path; the search's place in
+/// place in it from the first look that opens a regular file at its path; the search's place in
 /// each of the case's streams; and whether a look has found an entry at the file's path.
 ///
 /// A role's readiness is its case's own word. A case's streams also carry lines that the case
@@ -879,7 +879,7 @@ impl Search {
     /// behind the first look and then forwarded a line had its file ahead of the line, so the
     /// file rules, and the second look finds the file of every such case that has not removed
     /// it. From the first look that finds an entry, the streams count for nothing, also where
-    /// the entry is gone again. From the first look that finds a regular file, that turn and
+    /// the entry is gone again. From the first look that holds a regular file, that turn and
     /// each later one search the file the look opened, through its descriptor, and no turn
     /// looks at the path again: what stands at the path behind that look, another file or a
     /// link among them, is not read, and the file is read on where its entry is gone.
@@ -901,27 +901,35 @@ impl Search {
     }
 
     /// Whether a look has found an entry at the path of the readiness file, behind one look
-    /// more where the search holds no file. The look is one open of the entry itself, for
-    /// reading: `O_NOFOLLOW` refuses a link, `O_NONBLOCK` waits for no writer of a FIFO, and
-    /// `O_NOCTTY` leaves the process's controlling terminal as it is. A look that fails with
-    /// `NotFound` shows no entry. A look whose descriptor names a regular file holds that
-    /// descriptor for the rest of the case, so the kind is read from the file that the turns
-    /// then read, with no second call on the path. Every other look has found an entry and
-    /// holds nothing, a link, a directory and a FIFO among them, and so has a look that fails
-    /// by another error, which does not show the path empty.
+    /// more where the search holds no file. The look asks in two steps. A status call of the
+    /// entry itself, which follows no link and takes no descriptor, says whether an entry
+    /// stands, and it alone sets the latch. `NotFound` shows no entry. Every other answer has
+    /// found one, a link, a directory and a FIFO among them, and so has a call that fails by
+    /// another error, which does not show the path empty: a directory on the way that cannot
+    /// be searched, and the kernel's want of memory, which says nothing of the path and still
+    /// latches, since a file may stand unseen and a string of a stream must not count then.
+    /// Only where the call shows a regular file does the look open the entry, for reading:
+    /// `O_NOFOLLOW` refuses a link put there since, `O_NONBLOCK` waits for no writer of a
+    /// FIFO, and `O_NOCTTY` leaves the process's controlling terminal as it is. Where the
+    /// descriptor's own status names a regular file the look holds it for the rest of the
+    /// case, so the kind is read from the file that the turns then read. An open that fails,
+    /// as one does while the process has no free descriptor, holds nothing and leaves the
+    /// latch as the status call set it, and the next turn looks again. So a look costs a case
+    /// that makes no file no descriptor, and a full descriptor table at a turn takes no
+    /// readiness from such a case: its streams are read again at the next turn.
     fn looked(&mut self) -> bool {
         if self.file.is_none() {
-            let opened = File::options()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
-                .open(&self.path);
-            self.made |= !matches!(&opened, Err(error) if error.kind() == io::ErrorKind::NotFound);
-            let regular = |file: &File| file.metadata().is_ok_and(|entry| entry.is_file());
-            self.file = opened
-                .ok()
-                .filter(regular)
-                .map(Stream::Lines)
-                .map(Sought::of);
+            let entry = fs::symlink_metadata(&self.path);
+            self.made |= !matches!(&entry, Err(error) if error.kind() == io::ErrorKind::NotFound);
+            if entry.is_ok_and(|entry| entry.is_file()) {
+                let opened = File::options()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+                    .open(&self.path);
+                let regular = |file: &File| file.metadata().is_ok_and(|entry| entry.is_file());
+                let file = opened.ok().filter(regular);
+                self.file = file.map(Stream::Lines).map(Sought::of);
+            }
         }
         self.made
     }

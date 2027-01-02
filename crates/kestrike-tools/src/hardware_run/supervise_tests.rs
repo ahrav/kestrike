@@ -2941,6 +2941,77 @@ fn a_file_put_at_the_path_behind_the_first_look_is_not_read_and_the_case_s_file_
     );
 }
 
+/// A turn whose process has no free descriptor takes no readiness from a case that makes no
+/// file. The case runs alone in a child of the test executable, since it fills its process's
+/// descriptor table.
+#[test]
+fn a_full_descriptor_table_at_a_turn_takes_no_readiness_from_a_case_that_makes_no_file() {
+    crate::restart::passes_under(
+        module_path!(),
+        "a_full_descriptor_table_alone",
+        &[&format!("{ALONE}=1")],
+    );
+}
+
+/// Nothing stands at the file's path, and standard output holds the line `READY`. With the
+/// process's descriptor table full, a turn finds nothing: the reader of the streams opens
+/// nothing, and the look at the file's path shows no entry, which it asks with no descriptor.
+/// With the table free again, the next turn notes the stream's line. A look that opens the path
+/// to learn whether an entry stands takes the open's failure for an entry, and the streams of
+/// that case count no more: it is never ready.
+#[test]
+fn a_full_descriptor_table_alone() {
+    if std::env::var_os(ALONE).is_none() {
+        return;
+    }
+    let place = Place::new("run-ready-full-table");
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: place.ready(),
+    };
+    let ready = Text::from("READY");
+    let mut search = super::Search::of(&start);
+    fs::write(place.stdout(), "READY\n").expect("the stream is written");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` and `setrlimit` read and write only `limit`, a live local of the type
+    // they take. The case runs alone in its process.
+    let free = unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        let free = limit.rlim_cur;
+        limit.rlim_cur = 64;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+        free
+    };
+    let mut held = Vec::new();
+    let full = loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => break error.raw_os_error(),
+        }
+    };
+    assert_eq!(full, Some(libc::EMFILE), "the descriptor table is full");
+    assert!(
+        !search.holds(&ready),
+        "a turn with no free descriptor reads a stream"
+    );
+    drop(held);
+    limit.rlim_cur = free;
+    // SAFETY: `setrlimit` reads only `limit`, a live local of the type it takes.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    assert!(
+        search.holds(&ready),
+        "the stream's line is no readiness behind a turn with no free descriptor"
+    );
+}
+
 /// In a readiness file the string counts only where it opens a whole line, and a line that turns
 /// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
 /// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
