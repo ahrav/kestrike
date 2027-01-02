@@ -1,8 +1,13 @@
 # 2026-12-29. The measurement frame takes a campaign's `revision.commit` and `baseline.commit` only where Git resolves each to itself as a commit, and it reads Git's answer and not its failure
 
-This file changes no older entry. It names two entries under "Judges and
-receipts" in [Decisions](../DECISIONS.md), of 2026-12-13 on the pinned readers
-and of 2026-12-28 on the registered target, and replaces no word of either.
+This file rewrites no word of an older entry. It names two entries under
+"Judges and receipts" in [Decisions](../DECISIONS.md), of 2026-12-13 on the
+pinned readers and of 2026-12-28 on the registered target. It changes two
+rules of a receipt: what a campaign under an earlier policy pin needs to read
+`retained`, and what a revision contrast needs for a decided ticket. Each now
+also needs the campaign's `revision.commit` and its `baseline.commit` to be a
+commit's own id in the clone that reports, as "The rank" and "Who needs both
+commits" state.
 Paths are under `crates/kestrike-tools/src/measurement_frame/` unless one is
 written whole.
 
@@ -56,8 +61,10 @@ the id's reasons where it is not.
 clone lacks, as a shallow clone of the candidate does, draws the standing
 sentence with the baseline's tail, where nothing read the baseline before. So
 `report`, `ticket` and `acceptance judge`, and `readiness judge` where its
-inputs name a comparison campaign, need both commits in their clone. Each
-baseline costs one more start of Git.
+inputs name a comparison campaign, need both commits in their clone. A record
+of an earlier pin can so lose `retained` for want of its baseline in the
+reporting clone: its receipt reads `inconclusive` there, and `retained` in a
+clone that holds both commits. Each baseline costs one more start of Git.
 
 **The read.** For the report and for `check --base` alike, the frame reads
 Git's answer and not its failure, and it reads the path of the commit it first
@@ -128,12 +135,27 @@ A name that Git resolves to a commit only without the peel stays refused, as
 it was: `<revision>:<path>` and `:<path>` at a submodule's entry, which end at
 the first lookup, and a base that opens with `:/`, Git's search of every ref
 for a commit by its message, which the frame turns down by its name, with no
-start of Git. The id that Git prints at the second start is
+start of Git. A name of a path is turned down whatever stands at the path:
+where both lookups print a commit, a name with a colon outside every brace
+names no commit. Git reads such a name as a path in a tree or in the index,
+and an entry `<path>^{commit}` that is a link to a commit of the store gave
+both lookups that commit, so `check --base HEAD:notes` compared with that
+commit's log. The frame's scan opens a brace at `@{` and at `^{`, closes one
+at `}` and takes the first colon outside every brace as the one that parts a
+path's name. A colon inside a brace, as in a reflog date with a time and in
+`^{/<text>}`, stays admitted. The scan is narrower than Git's own reading and
+than what was read before: Git takes a date or a searched text to the last `}`
+of the name, so a name whose date or searched text holds a `}` ahead of a
+colon, as `HEAD^{/a}b: c}`, is a search of messages to Git and is turned down
+here with the paths. The id that Git prints at the second start is
 held to the width of the first, and one of another width is the fault
 `revision '<revision>' resolves to an id of another width than the id Git first printed for it: '<id>'`.
-A lookup runs under `LC_ALL=C`, so an expression of
-`^{/<text>}` that spans a character outside ASCII by a wildcard, a range or a
-class matches byte by byte.
+The lookup of the base's name starts under the caller's locale, each locale
+variable as the caller set it, as it did before this change: under a UTF-8
+locale the two dots of `^{/x..y}` span two characters and not the two bytes
+of one letter, so the base that Git finds for the caller is the base that
+`check --base` reads. The words of Git that a fault of that lookup quotes
+then stand in the caller's language.
 
 **The Git children.** Each Git child of the frame, the listing of the tracked
 files among them, starts
@@ -141,13 +163,14 @@ files among them, starts
 - without the variables of `REPOSITORY_VARIABLES` of
   `crates/kestrike-tools/src/git.rs` (`GIT_DIR`, `GIT_WORK_TREE`,
   `GIT_INDEX_FILE`, `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY`), as the
-  pinned readers of the entry of 2026-12-13 do. A read answers from the
-  repository at the checkout's top, where under an inherited `GIT_DIR` it
-  answered from the repository the variable names, in either direction: a
-  commit the checkout lacks could pass and one it holds could read as absent;
+  pinned readers of the entry of 2026-12-13 do. Under an inherited `GIT_DIR`
+  a read answered from the repository the variable names, in either
+  direction: a commit the checkout lacks could pass and one it holds could
+  read as absent;
 - without `GIT_ALTERNATE_OBJECT_DIRECTORIES`, the constant `ALTERNATES` of
   `crates/kestrike-tools/src/tools/record_places/top.rs`, so a commit that
-  only a further object store holds reads as any commit the checkout lacks;
+  only an object store of that variable holds reads as any commit the
+  checkout lacks;
 - with `-c core.useReplaceRefs=false`, the pair `STORED` of
   `crates/kestrike-tools/src/tools/no_python/tree.rs`, beside
   `--no-replace-objects` and `GIT_NO_REPLACE_OBJECTS=1`, so a repository's own
@@ -171,10 +194,34 @@ files among them, starts
   as the fault of a read and, behind `the tracked files cannot be listed: `,
   as the listing's refusal;
 - with `LC_ALL=C`, under which Git writes the words `error:` and `fatal:` in
-  English.
+  English, at each start whose words the frame reads but one: the lookup of a
+  campaign's commit, the second lookup of an id that Git printed, the listing
+  of a path's entry, the three `cat-file` starts and the listing of the
+  tracked files. The one is the lookup of the name that `check --base` was
+  given, which starts under the caller's locale: where Git writes its words
+  there in another language than English, that lookup is read by its exit
+  alone.
 
 The lister child keeps its environment, and the Cargo child keeps it with
 `CARGO_ENCODED_RUSTFLAGS` set empty, as before.
+
+**The judge's own reads.** `readiness judge` reads the checkout's commit, the
+list of its changed files and the listing of its stored bytes with Git
+children of its own, in the caller's environment
+(`crates/kestrike-tools/src/readiness/checkout.rs`). Under a `GIT_DIR` and a
+`GIT_WORK_TREE` that named a clean second checkout those three answered from
+that checkout while the frame read the top, so a judgment passed its look at
+the commit and at the changed files for one tree and read another. `judge`
+now refuses, ahead of every read, an environment that holds `GIT_DIR`,
+`GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` or
+`GIT_ALTERNATE_OBJECT_DIRECTORIES`, with
+`the environment holds <names>, which can point Git at another repository, work tree, index or object store than this checkout's: judge runs without them`
+and exit 2 (`refuse_redirected` of
+`crates/kestrike-tools/src/readiness/command.rs`). It hands its reads no
+environment of the frame's: under the frame's, a call whose `GIT_DIR` names a
+checkout at another commit, which was refused, would pass. No Git hook of this
+tree and no program that one starts runs `readiness judge`; Git can set
+`GIT_DIR` for a hook, and a `judge` started below one is then refused.
 
 **The listing of the tracked files.** A listing behind which Git exits 0 and
 wrote, on its standard error, a line that opens with `error:` or `fatal:` is
@@ -198,21 +245,51 @@ keeps no bytes, so `retained` could rest on bytes the campaign never pinned.
 campaign file admits; every other reason and refusal; the members of a
 receipt; the four records below `verification/measurement/`; and the hit gate,
 which names its candidate by the commit. `judge_sha256` moves with the judge's
-sources, so `ticket` takes a receipt once the new build has written it again,
-and a sizing inputs file takes it once the file names the rewritten receipt by
-its path and SHA-256.
+sources, so `ticket` takes a receipt once the new build has written it again.
+A sizing inputs file that names the rewritten receipt by its path and SHA-256
+is cured of the old digest, and of no other ground on which the worksheet's
+reader turns a receipt down.
 
-**Limits.** The frame holds each reply of Git to the form Git writes and takes
-no answer from a reply beside which Git reports an error. It verifies the
+**Limits.** The frame takes no answer from a reply beside which Git reports an
+error. Of a reply it compares three things: the count of a blob's bytes with
+the size Git gave, the bytes with the id of the entry, and a path's listing
+with one record of that path. It verifies the
 object store and the index no further than the Git commands it starts do, so a
 store or an index written off Git's form that Git reads without a word is
-outside what the frame claims. An id that passes is a commit's own and dates
+outside what the frame claims.
+
+Nothing here shows that every read of one judgment is of one checkout. Each
+of these is as it was before this change, and none is turned away:
+
+- a repository of its own at `scripts` below the top: `readiness judge` reads
+  the checkout's commit with `git -C <top>/scripts rev-parse HEAD`, so that
+  repository answers for the commit, while the repository at the top answers
+  for the changed files, for the stored bytes and for the frame;
+- `core.worktree` and other configuration, of the repository, of the user and
+  of the caller's environment: with `core.worktree` in the repository's own
+  configuration, Git's `status --porcelain` at the top reads clean while a
+  tracked file at the top differs;
+- the later listing behind a receipt's credit: the tool `verify-receipts`,
+  which the acceptance judge starts to credit a lane's receipt, and a checker
+  that it starts list the tree with Git again, under settings of their own;
+- what the Git directory at the top, its index, its common directory and its
+  `objects/info/alternates` point at;
+- a fetch from a promisor remote for an object that a partial clone lacks,
+  which was not tried;
+- a graft file, `info/grafts` of the Git directory: with one that states no
+  parent for `HEAD`, Git ends its lookups of `HEAD~1` and of `HEAD^{/<text>}`
+  for an older commit with exit 1, under `--no-replace-objects` as well;
+- which `git` the caller's `PATH` gives;
+- a move of `HEAD`, or of the repository at the top, between two reads of one
+  judgment.
+
+The owning judge's command and a lane's command start in the caller's
+environment, so what a lane's script reads of Git by the caller's variables
+is unchanged. An id that passes is a commit's own and dates
 nothing, and no check ties a block to the build of its arm, as the entry of
 2026-12-28 on the registered target states. No run shows the hold of
 `-c core.useReplaceRefs=false` on a Git before 2.42: the cases ran with Git
-2.50.1, where the flag and the variable already read the stored object. In a
-partial clone Git may ask its promisor remote for an object the clone lacks,
-which was not tried.
+2.50.1, where the flag and the variable already read the stored object.
 
 **The cases.** In `repository_tests.rs`:
 `own_commit_passes_a_commit_s_own_id_alone_with_one_lookup_a_probe`,
@@ -220,6 +297,8 @@ which was not tried.
 `git_show_reads_the_path_of_the_commit_it_first_resolved`,
 `a_lookup_reads_git_s_answer_and_any_other_end_is_a_fault`,
 `a_base_that_names_a_path_in_a_commit_names_no_commit`,
+`a_base_that_names_a_path_names_no_commit_whatever_stands_at_the_path_with_the_peel`,
+`a_base_is_looked_up_under_the_caller_s_locale`,
 `a_commit_found_by_a_message_or_named_by_a_submodule_s_entry_names_no_commit`,
 `the_git_reads_keep_to_the_root_s_repository_under_variables_that_name_another`,
 `a_replace_ref_under_the_repository_s_own_setting_changes_no_read_of_a_blob`,
@@ -246,3 +325,5 @@ In `report_authority_tests.rs`:
 `a_tag_s_id_as_either_arm_withholds_the_bound_verdict_over_a_real_repository`,
 `a_tag_s_id_as_either_arm_of_an_earlier_policy_s_campaign_is_not_retained` and
 `the_baseline_s_check_is_asked_once_and_its_fault_is_the_report_s_own`.
+In `crates/kestrike-tools/src/readiness/command_tests.rs`:
+`judge_refuses_each_variable_that_can_point_git_at_another_checkout_ahead_of_any_read`.

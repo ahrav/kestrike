@@ -4145,6 +4145,9 @@ under the current policy takes the bound verdict `INCONCLUSIVE`. Report a
 revision contrast in a clone that holds both commits: a shallow clone of the
 candidate that lacks the baseline's commit draws the reason
 `revision '<id>' names no commit of this repository, so the campaign's baseline is unestablished`.
+A receipt that reads `INCONCLUSIVE` because one of its two arms does not stand
+in the reporting clone is not the receipt that the exception for a landing
+speaks of, under the performance rule of `AGENTS.md`.
 A `retained` receipt establishes no verdict; a receipt issued under the
 campaign's own policy version shows whether it was judged and how. Every
 receipt judged under the current policy holds the four evidence columns. A
