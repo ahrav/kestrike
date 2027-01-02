@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use super::super::entry::{Prepared, RoleHost, cases, object};
 use super::super::held::{Held, held};
-use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
+use super::super::kill::tests::{Cue, Group, answered, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
 use super::super::role::{Execution, Halt};
@@ -339,7 +339,8 @@ fn text(value: &str) -> Value {
 /// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
 /// holds beside the recorded ones, and a name `entry.<member>.<inner>` a member that the object
 /// under `<member>` of the tool's entry holds beside the recorded ones.
-const OWN: [(&str, &[&str], &str); 5] = [
+const OWN: [(&str, &[&str], &str); 6] = [
+    ("deadline-held", &["markers", "held"], "fence"),
     ("evidence-closed", &["failure"], "evidence-closed"),
     (
         "mappings-bound",
@@ -1024,6 +1025,29 @@ fn a_case_stopped_at_its_deadline_fails_with_its_stop_and_records_no_exit() {
         None,
         "a stopped leader has no wait status"
     );
+    // No controller acknowledged the containment of the case that its deadline stopped, so the
+    // fence of its start stands beside the group's marker, with its row ahead of the group's:
+    // the two outputs that the tool states for this row in the place of the recorded ones.
+    let [(0, fence), (group, stopped)] = held.held.as_slice() else {
+        panic!("the lane holds the host and the group: {:?}", held.held);
+    };
+    assert_eq!(
+        fence.to_string(),
+        "unknown: the stop of the case's device functions is unproven: no controller \
+         acknowledged the case's containment; no mappings file names its port; the host is left \
+         for an operator"
+    );
+    assert_eq!(
+        stopped.to_string(),
+        format!("held: process group {group} stopped until an operator contains it")
+    );
+    assert_eq!(
+        held.markers,
+        [
+            format!("{group}.json"),
+            format!("starting-{}.json", std::process::id())
+        ]
+    );
 }
 
 #[test]
@@ -1405,6 +1429,14 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
                 });
             }
             identity.write_all(&line).expect("the identity is written");
+            drop(identity);
+            // The ending step reads the kill marker back ahead of passing the fence's hold on
+            // to it, and that reading takes the boot identity once more, behind the marker's
+            // write. The answer stays until that reading has taken it ([`answered`]).
+            until("the lane writes the kill marker", || {
+                place.markers().iter().any(|name| name == "killed-e1.json")
+            });
+            answered(writer(&boot), &line);
         });
         run(&mut execution, &bench)
     })
@@ -1784,9 +1816,10 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 9] = [
+const MARKS: [&str; 10] = [
     "after-signal",
     "evidence-closed",
+    "fence",
     "integer-bound",
     "kill-ended",
     "listing-signal",
@@ -1944,7 +1977,8 @@ fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
         },
         _ => None,
     };
-    let group = asked.or_else(|| ran.held.first().map(|(group, _)| group.to_string()));
+    let held = ran.held.iter().find(|(group, _)| *group != 0);
+    let group = asked.or_else(|| held.map(|(group, _)| group.to_string()));
     let mut entry = ran.entry.clone();
     if let Some(seconds) = entry.get("seconds") {
         assert!(

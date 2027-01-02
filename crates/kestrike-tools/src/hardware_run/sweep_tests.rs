@@ -10,8 +10,8 @@
 use super::*;
 use crate::hardware_host::Kernel;
 use crate::hardware_run::ending::tests::{
-    Faults, Finished, refused_proof, undecoded, unread_at_the_close, unstopped,
-    unwritten_at_a_clean_close,
+    Faults, Finished, RUNNING, Road, UNACKNOWLEDGED, ended_role, refused_proof, removal,
+    survivor_refused, unread_at_the_close, unstopped, unwritten_at_a_clean_close,
 };
 use crate::hardware_run::recorded::{Family, MANIFEST, SCRIPTS, admitted};
 use crate::paths::tests::Scratch;
@@ -713,46 +713,85 @@ fn a_role_whose_stop_proof_is_refused_keeps_every_later_role_of_the_sweep_unrun(
 /// role that has ended, as `ended` holds it, whose case's group has ended as well. The sweep
 /// reads the role's process table again, which holds no record of the group, and the role's
 /// boot identity. It requires that the sweep ends with exit 4 and the one line of a held
-/// host, which names the device marker of the group with the cause `why`, that it starts no
-/// role, and that the device marker is the one entry of the custody directory behind it: the
-/// reading of the admission drops the group's marker with the group.
-fn fenced(ended: &Finished, why: &str) {
-    let root = ended.bench.root();
+/// host, which names the fence that the role's lane left, that it starts no role, and that
+/// the fence is the one entry of the custody directory behind it, with no group named in it
+/// and with the case: the reading of the admission drops the group's marker with the group.
+/// With `why` the ending step wrote that cause into the fence, and the line and the file hold
+/// it with the release of a device stop. With none the cause could not be written: the line
+/// and the file hold the words of the start.
+fn fenced(ended: &Finished, why: Option<&str>) {
+    fenced_at(ended.bench.root(), why);
+}
+
+/// `fenced_at` is [`fenced`] for the custody directory, the process table and the boot
+/// identity under the scratch root `root`, as a bench and a lane's place lay them out.
+pub(crate) fn fenced_at(root: &str, why: Option<&str>) {
     let place = Place::at_root(PathBuf::from(root), None);
-    if place.at("proc/1").exists() {
-        fs::remove_dir_all(place.at("proc/1")).unwrap();
+    for planted in ["proc/1", "proc/7"] {
+        if place.at(planted).exists() {
+            fs::remove_dir_all(place.at(planted)).unwrap();
+        }
     }
     fs::copy(place.at("boot_id"), place.at("boot")).unwrap();
     fs::create_dir(place.at("stand")).unwrap();
     let row = rows(&["words-default"]).remove(0);
     place.lay(&row);
     let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let fence = crate::hardware_run::ending::tests::fence();
+    let custody = match why {
+        Some(why) => format!(
+            "unknown: the stop of the case's device functions is unproven: {why}; no mappings \
+             file names its port; the host is left for an operator"
+        ),
+        None => "unknown: the::case was starting when its supervisor ended".to_owned(),
+    };
+    // The line names the condition of the start's file for every cause but the grace that a
+    // ready case outlived, which alone carries the release by a shown stop.
+    let release = removal(&custody);
+    let line = format!(
+        "an unknown group of host-pair/owner (episode e1): {custody}; remove \
+         {root}/custody/{fence} once {release}"
+    );
+    // The sweep prints its list of held lines as Python prints a list of texts: a text that
+    // holds an apostrophe stands between double quotes, and every other between apostrophes.
+    let quote = if line.contains('\'') { '"' } else { '\'' };
     let held = format!(
-        "custody held on this host: [\"an unknown group of host-pair/owner (episode e1): \
-         unknown: the stop of the case's device functions is unproven: {why}; no mappings \
-         file names its port; the host is left for an operator; remove \
-         {root}/custody/device-e1-{}.json once the case's device functions are shown stopped \
-         or the host is contained\"]; contain the groups and remove their markers under \
-         {root}/custody before any role runs here\n",
-        ended.group
+        "custody held on this host: [{quote}{line}{quote}]; contain the groups and remove their \
+         markers under {root}/custody before any role runs here\n"
     );
     assert_eq!((i32::from(code.unwrap()), text), (4, held));
     assert!(place.started(&[]).is_empty(), "the sweep starts no role");
     let (markers, _) = place.markers();
-    let names: Vec<&str> = markers.iter().map(|(name, _)| name.as_str()).collect();
+    let [(name, content)] = markers.as_slice() else {
+        panic!(
+            "the fence is the one entry, and the group's marker went with the group: {markers:?}"
+        );
+    };
+    assert_eq!(*name, fence);
+    let Value::Object(record) = parsed(content) else {
+        panic!("the fence is an object: {content}");
+    };
+    assert_eq!(record.get("pgid"), Some(&Value::Null), "{content}");
+    let stated = |text: &str| Some(Value::String(Text::from(text)));
     assert_eq!(
-        names,
-        [format!("device-e1-{}.json", ended.group)],
-        "the group's marker went with the group"
+        record.get("case").cloned(),
+        stated("the::case"),
+        "{content}"
     );
+    // The place's listing shows its own root as `{root}`.
+    let shown = custody.replace(root, "{root}");
+    assert_eq!(record.get("custody").cloned(), stated(&shown), "{content}");
+    let named = (release != "its case is contained").then(|| Value::String(Text::from(release)));
+    assert_eq!(record.get("release").cloned(), named, "{content}");
 }
 
-/// A role whose stop proof was refused at its ending step's hold, behind a close that left
-/// no device marker, as `refused_proof` runs it, has ended, and so has its case's group. A
+/// A role whose close proved the group stopped and was answered by a controller that
+/// acknowledged nothing, and whose stop proof was then refused at its ending step's hold, as
+/// `refused_proof` runs it, has ended, and so has its case's group. A
 /// sweep of another episode then asks admission with the role's custody directory
-/// ([`fenced`]). The device marker the ending step laid still holds the host: the sweep ends
-/// with exit 4 and the one line of a held host, which names the marker and the hold's
-/// error, and starts no role.
+/// ([`fenced`]). The fence that the ending step left still holds the host: the sweep ends
+/// with exit 4 and the one line of a held host, which names the fence and its first cause,
+/// and starts no role.
 ///
 /// The case rejects an ending step that leaves a refused proof with the group's marker and a
 /// row alone: the admission's reading then drops that marker, nothing holds the host, and the
@@ -767,20 +806,17 @@ fn a_refused_stop_proof_holds_the_next_admission_of_its_custody_directory_for_th
         unread: false,
     };
     let ended = refused_proof("sweep-proof-fenced", faults);
-    let hold = undecoded(ended.bench.root());
-    let why = format!("the ending step did not prove the stop of the case's process group: {hold}");
-    fenced(&ended, &why);
+    fenced(&ended, Some(UNACKNOWLEDGED));
 }
 
 /// A role whose stop proof was refused at its close, with no grace requested, and whose
 /// ending step then held the stopped group and passed, as `refused_proof` runs it, has
-/// ended, and so has its case's group. The device marker the close laid at its refused proof
-/// holds the next admission of the role's custody directory ([`fenced`]), and the sweep's
-/// line names the close's error.
+/// ended, and so has its case's group. The fence holds the next admission of the role's
+/// custody directory ([`fenced`]), and the sweep's line names the close's error.
 ///
-/// The case rejects a close that returns the error of its proof with no device marker: the
-/// ending step's hold then leaves the group's marker alone, the admission's reading drops
-/// that marker with the group, and the sweep starts its first role.
+/// The case rejects a lane that lifts the fence behind a close whose proof returned an
+/// error: the ending step's hold then leaves the group's marker alone, the admission's
+/// reading drops that marker with the group, and the sweep starts its first role.
 #[test]
 fn a_stop_proof_refused_at_the_close_alone_holds_the_next_admission_for_the_device() {
     let faults = Faults {
@@ -790,23 +826,96 @@ fn a_stop_proof_refused_at_the_close_alone_holds_the_next_admission_for_the_devi
         unread: false,
     };
     let ended = refused_proof("sweep-close-fenced", faults);
-    fenced(&ended, &unstopped(&unread_at_the_close(ended.bench.root())));
+    let why = unstopped(&unread_at_the_close(ended.bench.root()));
+    fenced(&ended, Some(&why));
 }
 
-/// A role whose kill the watch withheld for a custody notice, whose device marker could not
-/// be written at the close's start, whose close then read clean and whose ending step
-/// passed, as `unwritten_at_a_clean_close` runs it, has ended with its group. The marker
-/// that the ending step wrote once more holds the next admission of the role's custody
-/// directory ([`fenced`]), and the sweep's line names the withheld kill.
+/// A role whose stop proof was refused at its close and at its ending step's hold, both
+/// faults at once, has ended with its group, as `refused_proof` runs it. The fence holds the
+/// next admission of the role's custody directory ([`fenced`]): the sweep's line and the
+/// file's own `custody` name the close's error, the first cause, and the file names no
+/// group.
 ///
-/// The case rejects an ending step that passes with the marker's write outstanding: the role
-/// then ends with a row and no file, and the sweep starts its first role in the same boot.
+/// The case rejects a lane that leaves a record of the group's shape at the name its row
+/// gives for the device: such a record goes with the group at the admission's reading.
 #[test]
-fn a_marker_written_by_a_passing_ending_step_holds_the_next_admission_for_the_device() {
+fn a_stop_proof_refused_at_the_close_and_at_the_hold_holds_the_next_admission_for_the_device() {
+    let faults = Faults {
+        close: true,
+        hold: true,
+        boot: false,
+        unread: false,
+    };
+    let ended = refused_proof("sweep-both-fenced", faults);
+    let why = unstopped(&unread_at_the_close(ended.bench.root()));
+    fenced(&ended, Some(&why));
+}
+
+/// A role whose kill the watch withheld for a custody notice, whose close then read clean
+/// and whose ending step passed, with the writer of the fence's cause failing, as
+/// `unwritten_at_a_clean_close` runs it, has ended with its group. The fence of the start
+/// holds the next admission of the role's custody directory ([`fenced`]) with the words of
+/// the start: no write at the close or at the ending step is what holds the host.
+///
+/// The case rejects a lane whose hold behind a withheld kill is a marker that it writes at
+/// the close or at the ending step: with that writer failing the role ends with a row and no
+/// file, and the sweep starts its first role in the same boot.
+#[test]
+fn a_withheld_kill_holds_the_next_admission_where_no_cause_could_be_written() {
     let ended = unwritten_at_a_clean_close("sweep-unwritten-fenced");
-    let why = "the case's kill was withheld at its kill point: the case's output holds a \
-               custody notice";
-    fenced(&ended, why);
+    fenced(&ended, None);
+}
+
+/// A role whose case exited 0 by itself beside a member of its group, and whose direct
+/// containment of that group was refused, as `survivor_refused` runs it, has ended, and the
+/// member has gone. The fence holds the next admission of the role's custody directory
+/// ([`fenced`]), and the sweep's line names the containment's error.
+///
+/// The case rejects a lane that holds the host behind a refused proof on the close's road
+/// alone: the direct containment of a case that exited by itself then leaves the group's
+/// marker alone, which goes with the member, and the sweep starts its first role.
+#[test]
+fn a_survivor_whose_direct_containment_is_refused_holds_the_next_admission() {
+    let ended = survivor_refused("sweep-survivor-fenced");
+    let why = unstopped(&unread_at_the_close(ended.bench.root()));
+    fenced(&ended, Some(&why));
+}
+
+/// A role whose close's stop proof ran to its limit with a member still running, and whose
+/// ending step then held the stopped group, as `ended_role` runs it, has ended with its
+/// group. The fence holds the next admission ([`fenced`]) with the runners as its cause.
+///
+/// The case rejects a lane that leaves the fence only where a step returned an error: the
+/// group's marker then goes with the group, and the sweep starts its first role.
+#[test]
+fn a_stop_proof_that_ran_to_its_limit_holds_the_next_admission() {
+    let faults = Faults {
+        close: false,
+        hold: false,
+        boot: false,
+        unread: false,
+    };
+    let ended = ended_role("sweep-runners-fenced", faults, Road::Runners);
+    fenced(&ended, Some(RUNNING));
+}
+
+/// A role whose close proved the stop with no controller named, and whose ending step then
+/// held the stopped group, as `ended_role` runs it, has ended with its group. The fence holds
+/// the next admission ([`fenced`]): no controller acknowledged the case's containment.
+///
+/// The case rejects a lane that takes the stop of a case's processes for the stop of its
+/// device functions: the group's marker then goes with the group, and the sweep starts its
+/// first role.
+#[test]
+fn a_close_with_no_controller_holds_the_next_admission() {
+    let faults = Faults {
+        close: false,
+        hold: false,
+        boot: false,
+        unread: false,
+    };
+    let ended = ended_role("sweep-uncontrolled-fenced", faults, Road::Uncontrolled);
+    fenced(&ended, Some(UNACKNOWLEDGED));
 }
 
 /// The second sweep takes the reservation the first one closed. The case runs in a test process

@@ -2,9 +2,10 @@
 //! the leader still runs. [`Lane::end`] holds the group or reaps the leader.
 //!
 //! The leader stays unreaped from its start until the ending step reaps it, so its PID names its
-//! group at each census and each hold. The custody sentinel or the group's marker stands from
-//! before the start until the ending step. A lane runs one case at a time and starts the next only
-//! after the last case's ending step returned `Ok`.
+//! group at each census and each hold. The custody sentinel stands from before the start until the
+//! end of the ending step lifts it, as the case's fence, and the group's marker stands beside it
+//! from the start on. A lane runs one case at a time and starts the next only
+//! after the last case's ending step returned `Ok` and lifted the fence.
 
 use std::any::Any;
 use std::ffi::OsString;
@@ -18,13 +19,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use super::close::Device;
+use super::close::{OUTLIVED, UNCONFIRMED, UNHELD, device_stop};
 use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, dumping, group_alive, read_made,
-    send, unmark_sentinel, with_device_stop, write_custody_marker,
+    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, dumping, group_alive,
+    holds_with_no_group, read_made, send, unmark_sentinel, with_device_stop, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -85,7 +86,7 @@ pub enum Ended {
 }
 
 /// `Supervised` holds the leader unreaped for [`Lane::end`]. Dropping it before [`Lane::end`] leaves
-/// the group's marker or the sentinel in place and its lane's case open.
+/// the sentinel, the group's marker where the start wrote one, and its lane's case open.
 #[must_use = "the case's group stays unheld until the ending step runs"]
 #[derive(Debug)]
 pub struct Supervised {
@@ -94,17 +95,21 @@ pub struct Supervised {
     // The caller holds the exclusive lane borrow across the claim, so relaxed ordering suffices.
     close_started: AtomicBool,
     left_killed: AtomicBool,
-    /// The close read the case clean, an exit 0 inside the grace with no member read in the
-    /// group, and left no written device marker. Where the close attempted no marker, the
-    /// ending step takes that result as final only where it passes and holds no row for the
-    /// group, and on every other end it writes the marker; a marker whose write failed it
-    /// writes once more on each of its ends.
-    unconfirmed: AtomicBool,
-    /// The case's device marker as [`Lane::close`] left it at its return and as the ending
-    /// step's marking points then leave it: none where no close attempted one or an
-    /// acknowledged containment lifted it, and otherwise the marker of the last write, which
-    /// counts as written only where that write passed.
-    device: Mutex<Option<Device>>,
+    /// The first cause that a road of the lane left for which the stop of the case's device
+    /// functions is not shown. It is words for the row of a fence that stays, and no part of
+    /// the fence: a case with none is fenced as one with a cause.
+    unproven: Mutex<Option<String>>,
+    /// What the lane has been shown of the case, by which [`Lane::end`] lifts the fence.
+    shown: Mutex<Shown>,
+    /// The name of the case's fence: the sentinel that the lane wrote ahead of the start.
+    sentinel: String,
+    /// Whether the start wrote the group's marker beside the fence. Where it did not, the
+    /// sentinel is the one marker of the case, and an end that lifts a fence leaves the file,
+    /// as the lane did before the fence stood through a case.
+    marked: bool,
+    /// The count of the lane's held rows at the case's start, where the row of a fence that
+    /// stays goes in, ahead of each row that the case's own group took.
+    rows: usize,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -117,6 +122,22 @@ enum Ending {
     Open,
     Passed,
     Failed,
+}
+
+/// What a lane has been shown of a started case. The fence stands for each of these values, and
+/// [`Lane::end`] alone lifts it, for the value that stands at its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shown {
+    /// Nothing: the value of each case from its start.
+    Nothing,
+    /// [`Lane::close`] read the case clean: the leader's exit 0 inside its grace behind
+    /// SIGTERM with no other member read in its group, behind no withheld kill.
+    Clean,
+    /// The lane sent the case's kill behind the kill marker it wrote, which holds the host
+    /// from then on with no lifter in the lane.
+    Killed,
+    /// The controller acknowledged the case's containment, with exit 0 and the exact answer.
+    Acknowledged,
 }
 
 impl Supervised {
@@ -166,16 +187,22 @@ impl Supervised {
         self.left_killed.store(true, Ordering::Relaxed);
     }
 
-    /// [`Lane::close`] calls `await_the_end` where it read the case clean and left no written
-    /// device marker, so that [`Lane::end`] confirms that result or writes the marker.
-    pub(super) fn await_the_end(&self) {
-        self.unconfirmed.store(true, Ordering::Relaxed);
+    /// A road of the lane that finds the stop of the case's device functions not shown calls
+    /// `leave` with the cause it knows. The first cause stands; a later one is dropped.
+    pub(super) fn leave(&self, why: impl FnOnce() -> String) {
+        self.unproven
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(why);
     }
 
-    /// [`Lane::close`] calls `keep_device` at its return with the device marker it leaves,
-    /// for the marking points of the ending step.
-    pub(super) fn keep_device(&self, device: Option<Device>) {
-        *self.device.lock().unwrap_or_else(PoisonError::into_inner) = device;
+    /// `show` records what the lane was shown of the case. An acknowledgement stands behind
+    /// whatever is shown later.
+    pub(super) fn show(&self, shown: Shown) {
+        let mut held = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        if *held != Shown::Acknowledged {
+            *held = shown;
+        }
     }
 
     /// What the watch read of the case's output where it withheld the kill at the role's kill
@@ -205,7 +232,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// refuses to start the case. Otherwise, it starts the case through the crate's `start_leader_on`,
     /// over the two transcripts it makes and of which the lane keeps a handle each until the read
     /// behind the case,
-    /// and writes the group's marker `<pgid>.json`, whose write removes the sentinel. `supervise` then
+    /// and writes the group's marker `<pgid>.json` beside the sentinel, which stays as the case's
+    /// fence until the end of [`Lane::end`] lifts it. `supervise` then
     /// reads the clock once and polls every [`POLL`] while the leader runs: it notes the readiness
     /// line, relays the observations, sets the entry's `stop` to `deadline` past the case's deadline
     /// or to `lane signal <n>` on a recorded signal and returns, and returns at the role's kill point.
@@ -232,7 +260,7 @@ impl<C: Clocks> Lane<'_, C> {
     /// A `ready` member present before the start refuses the entry before the sentinel: only this
     /// start can establish readiness. The group's marker records the entry's `id` as its
     /// `case`; an entry without `id` fails the marker, and the started case goes to the ending step
-    /// unwatched. If the census or marker write fails, `supervise` keeps the sentinel. If the entry
+    /// unwatched. The sentinel stays whether or not the census and the marker's write pass. If the entry
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
     /// continues. An observer error of the directory, the open, the lock, a held lock, the clock, the
     /// read, the node name or the write sets the entry's `stop` to `observer failure: <error>` and
@@ -246,8 +274,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// `supervise` finds a recorded signal after writing the sentinel, it removes the sentinel and
     /// returns [`Error::Refused`] with code [`INTERRUPTED`]. Where the shared start refuses or the
     /// spawn fails, `supervise` removes the sentinel and returns [`Error::Start`] or
-    /// [`Error::Unstarted`]. Until the lane's last case passes its [`Lane::end`], or while
-    /// the sentinel stands as the only guard of a group whose leader the ending step left unreaped,
+    /// [`Error::Unstarted`]. Until the lane's last case passes its [`Lane::end`], and while
+    /// the fence of an earlier case stands because the end of its ending step did not lift it,
     /// `supervise` refuses with code [`REJECTED`] before it writes the sentinel, whose name the two
     /// cases share.
     pub fn supervise(
@@ -273,19 +301,15 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let own = std::process::id();
         let sentinel = format!("starting-{own}");
-        let mut record = Object::new();
-        record.insert("pgid", Value::Null);
-        record.insert("supervisor", Value::Integer(Integer::from(u64::from(own))));
-        record.insert("episode", Value::String(Text::from_os(&self.role.episode)));
-        record.insert("profile", Value::String(self.role.profile.clone()));
-        record.insert("role", Value::String(self.role.name.clone()));
-        record.insert("case", Value::String(case.id.clone()));
+        // The words are the start's, and a sweep's marker for a dead supervisor repeats them.
+        // They stand in the file through the case, so a supervisor that ends while its case
+        // runs or ends leaves them for a case that was no longer starting.
         let starting = text!(
             "unknown: ",
             &case.id,
             " was starting when its supervisor ended"
         );
-        record.insert("custody", Value::String(starting));
+        let record = self.fence(&case.id, starting);
         if let Err(error) = write_custody_marker(&self.directory, &sentinel, &record, &self.boot) {
             return Err(Error::refused(text!(
                 &case.id,
@@ -306,8 +330,9 @@ impl<C: Clocks> Lane<'_, C> {
         self.running = Some(child.id());
         self.guarded = Some(child.id());
         let mut started = None;
+        let mut marked = false;
         let after = std::panic::catch_unwind(AssertUnwindSafe(|| {
-            self.mark_and_watch(case, entry, &child, start, &sentinel, &mut started)
+            self.mark_and_watch(case, entry, &child, start, &mut started, &mut marked)
         }));
         let ended = after.unwrap_or_else(|payload| Err(panicked(payload)));
         Ok(Supervised {
@@ -315,8 +340,11 @@ impl<C: Clocks> Lane<'_, C> {
             case_id: case.id.clone(),
             close_started: AtomicBool::new(false),
             left_killed: AtomicBool::new(false),
-            unconfirmed: AtomicBool::new(false),
-            device: Mutex::new(None),
+            unproven: Mutex::new(None),
+            shown: Mutex::new(Shown::Nothing),
+            sentinel,
+            marked,
+            rows: self.held.len(),
             started,
             ended,
             ending: Ending::Open,
@@ -325,14 +353,30 @@ impl<C: Clocks> Lane<'_, C> {
         })
     }
 
+    /// The record of the lane's fence for the case `case`, the sentinel
+    /// `starting-<supervisor>.json`: a null `pgid`, this process as `supervisor`, the lane's
+    /// episode, profile and role, `case` and `custody`.
+    fn fence(&self, case: &Text, custody: Text) -> Object {
+        let own = std::process::id();
+        let mut record = Object::new();
+        record.insert("pgid", Value::Null);
+        record.insert("supervisor", Value::Integer(Integer::from(u64::from(own))));
+        record.insert("episode", Value::String(Text::from_os(&self.role.episode)));
+        record.insert("profile", Value::String(self.role.profile.clone()));
+        record.insert("role", Value::String(self.role.name.clone()));
+        record.insert("case", Value::String(case.clone()));
+        record.insert("custody", Value::String(custody));
+        record
+    }
+
     fn mark_and_watch(
         &mut self,
         case: &Case,
         entry: &mut Object,
         child: &Child,
         start: &Start<'_>,
-        sentinel: &str,
         started_at: &mut Option<u64>,
+        written: &mut bool,
     ) -> Result<Ended, Error> {
         let pid = child.id().to_string();
         let custody_text = text!(
@@ -345,13 +389,11 @@ impl<C: Clocks> Lane<'_, C> {
         let marked = self
             .custody
             .mark_custody(child.id(), entry, Some(&custody_text));
-        match &marked {
-            Ok(Marked::Written) => {
-                unmark_sentinel(&self.directory, sentinel);
-                self.guarded = None;
-            }
-            Ok(Marked::Failed(reason)) => self.fail(reason.clone()),
-            Ok(Marked::Noted) | Err(_) => {}
+        // The sentinel stays behind the write of the group's marker: it is the case's fence,
+        // and the end of the ending step alone lifts it.
+        *written = matches!(marked, Ok(Marked::Written));
+        if let Ok(Marked::Failed(reason)) = &marked {
+            self.fail(reason.clone());
         }
         let clock = self.clocks.monotonic_ns().map_err(Error::Clock);
         *started_at = clock.as_ref().ok().copied();
@@ -636,25 +678,19 @@ impl<C: Clocks> Lane<'_, C> {
     /// them. What
     /// the group holds is then not known: `end` holds a row for the group, `unknown: the stop of
     /// process group <pgid> is not proven: <error>; the group is left for an operator`, with the
-    /// entry's `device_stop` behind it where the entry holds one, writes the device marker
-    /// through [`Lane::unheld`] where the case has no marker, with its row under
-    /// group 0, and returns the error; a row gives the role the exit of a held host. One error
-    /// of a `hold` takes no row and no marker, [`StopError::Entry`]: the error of the group
-    /// marker's write for an entry that lacks a member or holds a `custody` that is no text.
+    /// entry's `device_stop` behind it where the entry holds one, leaves that error as a cause
+    /// for the case's fence, and returns the error; a row gives the role the exit of a held
+    /// host. One error of a `hold` takes no row for the group, [`StopError::Entry`]: the error
+    /// of the group marker's write for an entry that lacks a member or holds a `custody` that
+    /// is no text.
     ///
-    /// Where [`Lane::close`] read the case clean and attempted no device marker, `end` takes
-    /// that result as final only where it passes and holds no row for the group. On every other
-    /// end, a group it holds, a member its probe finds and each other error among them, `end`
-    /// writes the device marker through [`Lane::unconfirmed`] and holds its row under group 0,
-    /// ahead of its return: the close's census can miss a member, and the group's marker goes
-    /// with the group. Where the step's hold laid the marker first, it stands with the hold's
-    /// cause.
-    ///
-    /// A device marker whose last write failed ahead of the step is outstanding, whatever the
-    /// close read: at each of its ends, also where it passes and holds no row for the group,
-    /// `end` writes it once more through [`Lane::outstanding`], for its first cause, and the
-    /// row of that write takes the place of the earlier write's. No other marking point of
-    /// the step writes such a marker.
+    /// The case's fence, the sentinel that [`Lane::supervise`] wrote ahead of the start,
+    /// stands through the step, and the step's last act, `settle`, lifts it or leaves it with
+    /// its row under group 0. Where [`Lane::close`] read the case clean, `end` takes that
+    /// result as final only where it passes and holds no row for the group: the close's census
+    /// can miss a member, and the group's marker goes with the group. No act of the step writes
+    /// a marker beside the fence, and none writes the fence a second time for safety: the
+    /// one write `settle` makes into a fence that stays puts the cause there as words.
     ///
     /// After `end` succeeds, another call with the same `supervised` returns
     /// `Ok(())` immediately on the same lane. Another lane returns `Error::Refused`. `end` leaves the
@@ -695,14 +731,6 @@ impl<C: Clocks> Lane<'_, C> {
             let elapsed = Value::Float(seconds(*now, started));
             entry.insert("seconds", python::round(&elapsed, 3).unwrap_or(elapsed));
         }
-        let rows = self.held.len();
-        // A marker whose write failed ahead of this step is written once more at its end.
-        let outstanding = supervised
-            .device
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|device| !device.written());
         let ended = if supervised.in_custody || supervised.left_killed.load(Ordering::Relaxed) {
             Ok(())
         } else {
@@ -719,17 +747,7 @@ impl<C: Clocks> Lane<'_, C> {
             }
         };
         let outcome = now.map(drop).and(ended);
-        let device = supervised
-            .device
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        if outstanding {
-            self.outstanding(&supervised.case_id, pid, device);
-        } else if supervised.unconfirmed.load(Ordering::Relaxed)
-            && (outcome.is_err() || self.held.len() > rows)
-        {
-            self.unconfirmed(&supervised.case_id, pid, entry, device);
-        }
+        self.settle(supervised, entry, &outcome);
         supervised.ending = if outcome.is_ok() {
             self.running = None;
             Ending::Passed
@@ -739,18 +757,143 @@ impl<C: Clocks> Lane<'_, C> {
         outcome
     }
 
+    /// `settle` is the one place that lifts the fence of a started case, the sentinel
+    /// `starting-<supervisor>.json`, at the end of the ending step whose result is `outcome`.
+    /// It lifts the fence for what the case's handle was shown and for nothing else:
+    ///
+    /// - the controller's acknowledgement of the case's containment, whatever `outcome` is;
+    /// - a close that read the case clean, where the step passed and the lane holds no row for
+    ///   the case's group;
+    /// - a kill that the lane sent, where the kill marker reads back from the custody
+    ///   directory as one that holds the host in the running boot with no process group
+    ///   ([`holds_with_no_group`]): the hold then passes to that marker, which nothing in the
+    ///   lane removes behind a sent kill;
+    /// - a case for which no close and no containment was attempted, one that ended by itself,
+    ///   whose watch failed or whose core the kernel dumps, where the step passed and the lane
+    ///   holds no row for the case's group.
+    ///
+    /// A lifted fence clears the lane's guard, so the lane can start its next case. A removal
+    /// that fails leaves the file, which holds the host at the next reading of the custody
+    /// directory, so the guard stays and the lane holds a row that says so.
+    ///
+    /// On every other end the fence stays and the lane holds one row
+    /// under group 0, ahead of each row that the case's group took: `unknown: the stop of the
+    /// case's device functions is unproven: <cause>; <port and PCI functions>; the host is
+    /// left for an operator`. The cause is the first that a road of the lane left with the
+    /// handle. Where none was left it is the kill marker that did not read back, the clean
+    /// close that the step did not confirm, the step's error, or the group that the step
+    /// holds. `settle` then writes that text into the fence as its `custody`. Where the cause
+    /// is the grace that a ready case outlived, it writes the `release` `the case's device
+    /// functions are shown stopped or the host is contained` beside it, as the marker of that
+    /// timeout carried it; with every other cause the file names no `release`, and a reading
+    /// of the custody directory gives the condition of the start's file, `its case is
+    /// contained`. That write is words alone, and the
+    /// fence does not rest on it. Where it fails ahead of the file's open, as where the boot
+    /// identity does not read, the file stands as the start wrote it. Where it fails behind
+    /// that open, the file can stand empty or cut short, and a reading of the custody
+    /// directory holds the host for it as for a marker it cannot read. Either way the row
+    /// reads the same, the role fails for nothing, and one line for the role's error stream
+    /// names the file.
+    fn settle(&mut self, supervised: &Supervised, entry: &Object, outcome: &Result<(), Error>) {
+        let pid = supervised.child.id();
+        let shown = *supervised
+            .shown
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let settled = outcome.is_ok() && self.held.iter().all(|(group, _)| *group != pid);
+        let attempted = supervised.close_started.load(Ordering::Relaxed);
+        let left = supervised
+            .unproven
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let open = match shown {
+            Shown::Acknowledged => None,
+            Shown::Killed => self.handed_over().err(),
+            Shown::Clean if settled => None,
+            Shown::Clean => Some(left.unwrap_or_else(|| UNCONFIRMED.to_owned())),
+            Shown::Nothing if settled && !attempted => None,
+            Shown::Nothing => Some(left.unwrap_or_else(|| match outcome {
+                Err(error) => format!("the ending step ended with an error: {error}"),
+                Ok(()) if !settled => "the ending step holds the case's process group".to_owned(),
+                Ok(()) => "no end of the case showed it".to_owned(),
+            })),
+        };
+        let Some(why) = open else {
+            if !supervised.marked {
+                // The sentinel is the one marker of a case whose group's marker the start did
+                // not write, and it stands behind the case as it did before the fence.
+                self.guarded = None;
+            } else if unmark_sentinel(&self.directory, &supervised.sentinel) {
+                self.guarded = None;
+            } else {
+                let unremoved = text!(
+                    "unknown: the fence of ",
+                    &supervised.case_id,
+                    ", ",
+                    &supervised.sentinel,
+                    ".json, could not be removed behind an end that lifts it; the host is left \
+                     for an operator"
+                );
+                self.held
+                    .insert(supervised.rows.min(self.held.len()), (0, unremoved));
+            }
+            return;
+        };
+        let custody = text!(
+            "unknown: ",
+            device_stop(entry, &why),
+            "; the host is left for an operator"
+        );
+        let mut record = self.fence(&supervised.case_id, custody.clone());
+        // The release by a shown stop of the device functions stands where it stood before
+        // the fence, for the grace that a ready case outlived, and for no other cause: a
+        // fence with another cause names none, and a reading of the custody directory gives
+        // the condition of the start's file, that its case is contained.
+        if why == OUTLIVED {
+            let release = "the case's device functions are shown stopped or the host is contained";
+            record.insert("release", Value::String(Text::from(release)));
+        }
+        let written =
+            write_custody_marker(&self.directory, &supervised.sentinel, &record, &self.boot);
+        if let Err(error) = written {
+            self.unwritten.push(text!(
+                "the cause for which ",
+                &supervised.case_id,
+                " leaves the host held could not be written into ",
+                &supervised.sentinel,
+                ".json under ",
+                &self.directory,
+                ": ",
+                &error.sentence()
+            ));
+        }
+        self.held
+            .insert(supervised.rows.min(self.held.len()), (0, custody));
+    }
+
+    /// Whether the lane's kill marker `killed-<episode>.json` reads back as one that holds the
+    /// host in the running boot with no process group, so that the fence of a case whose kill
+    /// the lane sent can pass its hold on to it. The error is the cause for the row of the
+    /// fence that then stays: it names the marker and says what the reading found.
+    fn handed_over(&self) -> Result<(), String> {
+        let name = format!("killed-{}", Text::from_os(&self.role.episode));
+        holds_with_no_group(&self.directory, &name, &self.boot).map_err(|which| {
+            format!("the lane sent the case's kill, and its kill marker {name}.json {which}")
+        })
+    }
+
     /// `hold` holds the case's group through
     /// [`Custody::hold`](crate::hardware_host::Custody::hold), which pushes the group's row where
     /// it finds the group alive. Where the leader is refused or that hold returns an error,
     /// custody of the group is not established and what the group holds is not known: the
     /// error is the stop proof's, or that of a later read of the group, the census of its
     /// marker among them, behind a proof that passed. `hold` pushes a row for
-    /// the group that names the error, writes the device marker through [`Lane::unheld`] where
-    /// the case has no marker, with its row under group 0, and returns the error as
-    /// it was. The group's marker goes with the group, so the device marker is what then holds
-    /// the host. [`StopError::Entry`] alone takes no row and no marker: it is the error of the
-    /// group marker's write for an entry that lacks a member or holds a `custody` that is no
-    /// text.
+    /// the group that names the error, leaves the error as a cause for the case's fence where
+    /// no road left one before, and returns the error as it was. The group's marker goes with
+    /// the group, so the fence is what then holds the host. [`StopError::Entry`] alone takes no
+    /// row for the group and leaves no cause: it is the error of the group marker's write for
+    /// an entry that lacks a member or holds a `custody` that is no text.
     fn hold(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
         let pgid = supervised.child.id();
         let held = Leader::new(&supervised.child).and_then(|leader| {
@@ -768,11 +911,7 @@ impl<C: Clocks> Lane<'_, C> {
                 "; the group is left for an operator"
             );
             self.held.push((pgid, with_device_stop(custody, entry)));
-            let device = supervised
-                .device
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner);
-            self.unheld(&supervised.case_id, pgid, entry, device, error);
+            supervised.leave(|| format!("{UNHELD}: {error}"));
         }
         held.map_err(Error::Custody)
     }
@@ -857,9 +996,10 @@ impl<C: Clocks> Lane<'_, C> {
     /// `reap_ended` makes one nonblocking call to [`held`] to check `child`'s state. It returns
     /// `Ok(false)` for a running child or an ended child when `try_wait` returns `Ok(None)`. A
     /// `try_wait` error propagates as `Error::Process`. It reaps an ended child through `try_wait`,
-    /// probes the leader's group through [`group_gone`], clears the sentinel's guard where the
-    /// group is gone and returns `Ok(true)`. A child that another waiter reaped is the error
-    /// `ECHILD`. Each other answer of the probe is an error with the guard standing, so the lane
+    /// probes the leader's group through [`group_gone`] and returns `Ok(true)` where the group is
+    /// gone. A child that another waiter reaped is the error
+    /// `ECHILD`. Each other answer of the probe is an error, so the ending step fails with the
+    /// case's fence and the lane's guard standing, and the lane
     /// stays closed: for a member the census did not list, for a group that holds only an unreaped
     /// member, for a process ID that another group reused between the reap and the probe, and for
     /// a probe the kernel denies. If the probe finds a member, `reap_ended` leaves surviving
@@ -871,7 +1011,6 @@ impl<C: Clocks> Lane<'_, C> {
                     return Ok(false);
                 }
                 group_gone(child.id())?;
-                self.guarded = None;
                 Ok(true)
             }
             Held::Gone => Err(Error::Process(io::Error::from_raw_os_error(libc::ECHILD))),

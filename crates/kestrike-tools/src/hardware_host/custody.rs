@@ -171,6 +171,49 @@ fn held(
     Ok(held)
 }
 
+/// The record of the marker at `marker` with its `pgid`, read through [`marker_bytes`]: none for a
+/// marker that gives no bytes, bytes that are no UTF-8 or no object, and a record with no `pgid`.
+fn marker_record(marker: &Path) -> Option<(Object, Value)> {
+    let content = String::from_utf8(marker_bytes(marker)?).ok()?;
+    let Value::Object(record) = json::parse(&content).ok()? else {
+        return None;
+    };
+    let pgid = record.get("pgid")?.clone();
+    Some((record, pgid))
+}
+
+/// Whether the marker `<directory>/<name>.json` reads, to the reader by which [`held_custody`]
+/// judges a marker, as one that holds the host in the running boot with no process group: it
+/// stands, it is a record whose `pgid` is null, and it records the boot identity that `boot` gives
+/// at this call. A lane that hands its hold of a host over to such a marker reads it so ahead of
+/// giving its own up.
+///
+/// # Errors
+///
+/// The words that say which of these did not hold, for a sentence that names the marker ahead of
+/// them.
+pub fn holds_with_no_group(directory: &Path, name: &str, boot: &Path) -> Result<(), &'static str> {
+    let marker = pure(&directory.join(format!("{name}.json")));
+    let Some((record, pgid)) = marker_record(&marker) else {
+        return Err(match marker.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => "is missing",
+            _ => "does not read as a marker",
+        });
+    };
+    if pgid != Value::Null {
+        return Err("names a process group");
+    }
+    let recorded = match record.get("boot") {
+        Some(Value::String(recorded)) if is_identity(recorded) => recorded,
+        _ => return Err("records no boot identity"),
+    };
+    match boot_id(boot) {
+        Some(current) if current == *recorded => Ok(()),
+        Some(_) => Err("records another boot"),
+        None => Err("cannot be held to the boot identity, which does not read"),
+    }
+}
+
 /// The text by which one marker holds the host, or none for a marker of another boot or of a group that
 /// holds no memory, which is removed. The marker is read through [`marker_bytes`], so its open waits
 /// for no writer of a FIFO; a marker that gives no bytes, or bytes that are no record, holds the host
@@ -183,15 +226,7 @@ fn judged(
     boot: &Path,
 ) -> Result<Option<Text>, CustodyError> {
     let text = &Text::from_os(marker.as_os_str());
-    let read = marker_bytes(marker).and_then(|bytes| {
-        let content = String::from_utf8(bytes).ok()?;
-        let Value::Object(record) = json::parse(&content).ok()? else {
-            return None;
-        };
-        let pgid = record.get("pgid")?.clone();
-        Some((record, pgid))
-    });
-    let Some((record, pgid)) = read else {
+    let Some((record, pgid)) = marker_record(marker) else {
         return Ok(Some(text!(text, " (unreadable)")));
     };
     let field = |name: &str| {

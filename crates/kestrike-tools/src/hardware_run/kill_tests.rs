@@ -84,11 +84,20 @@ impl Group {
     /// stand-in under the test's scratch directory. For an entry that is gone, that reads no
     /// more or that holds another command line it gives none, and nobody is signalled.
     pub(crate) fn late(group: u32, token: &str) -> Option<Self> {
-        Self::late_to(group, token, ended_by_sigkill)
+        Self::late_to((group, group), token, ended_by_sigkill)
     }
 
-    fn late_to(group: u32, token: &str, sink: fn(libc::pid_t)) -> Option<Self> {
-        let entry = File::open(format!("/proc/{group}")).ok()?;
+    /// `late_member` binds the process `member` of the group `group` as [`Group::late`] binds
+    /// a leader, for a group whose leader has ended and left that member: it binds the member
+    /// only where its command line holds `token` and its record names `group` as its group.
+    /// The drop signals `group` while the member's record still reads: a process keeps the
+    /// number of its group in use for as long as it stands, so the number names that group.
+    pub(crate) fn late_member(group: u32, member: u32, token: &str) -> Option<Self> {
+        Self::late_to((group, member), token, ended_by_sigkill)
+    }
+
+    fn late_to((group, bound): (u32, u32), token: &str, sink: fn(libc::pid_t)) -> Option<Self> {
+        let entry = File::open(format!("/proc/{bound}")).ok()?;
         let within = |name: &std::ffi::CStr| {
             let flags = libc::O_RDONLY | libc::O_CLOEXEC;
             // SAFETY: `openat` reads the descriptor of `entry`, which stands open, and the
@@ -105,9 +114,17 @@ impl Group {
         if token.is_empty() || !named {
             return None;
         }
+        let mut record = within(c"stat")?;
+        let mut fields = String::new();
+        record.read_to_string(&mut fields).ok()?;
+        // The group stands third behind the command, behind the state and the parent.
+        let (_, fields) = fields.rsplit_once(") ")?;
+        if fields.split(' ').nth(2)? != group.to_string() {
+            return None;
+        }
         Some(Self {
             group,
-            record: within(c"stat")?,
+            record,
             sink,
         })
     }
@@ -289,6 +306,24 @@ fn held_text(pid: u32) -> Text {
     ))
 }
 
+/// The name of the lane's fence in a case of this process: the sentinel of the start.
+fn fence() -> String {
+    format!("starting-{}.json", std::process::id())
+}
+
+/// The row under group 0 of a fence that stays for the cause `why`, over an entry that names
+/// no mappings file.
+fn fenced(why: &str) -> (u32, Text) {
+    let row = format!(
+        "unknown: the stop of the case's device functions is unproven: {why}; no mappings file \
+         names its port; the host is left for an operator"
+    );
+    (0, Text::from(row))
+}
+
+/// The cause of a fence that stays behind a containment that no controller acknowledged.
+const UNACKNOWLEDGED: &str = "no controller acknowledged the case's containment";
+
 fn kill_marker() -> Object {
     parsed(&format!(
         r#"{{"boot":"{BOOT}","case":"the::case",
@@ -321,13 +356,22 @@ fn a_kill_at_its_point_sends_sigkill_behind_the_marker_and_records_the_kill() {
     assert_eq!(member(killed, "case"), text("the::case"));
     assert_eq!(kinds(&place.observer), ["ready", "killed"]);
     assert_eq!(marker(&place, KILLED), kill_marker());
-    assert_eq!(place.markers(), [format!("{pid}.json"), KILLED.to_owned()]);
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json"), KILLED.to_owned(), fence()],
+        "the fence stands beside the kill marker behind the kill"
+    );
     assert!(served.entry.get("stop").is_none() && served.entry.get("custody").is_none());
     assert_eq!(lane.first_failure(), None);
     let ended = lane.end(&mut served.supervised, &mut served.entry);
     assert!(ended.is_ok(), "{ended:?}");
     assert!(lane.held().is_empty());
     assert_eq!(held(pid).ok(), Some(Held::Gone), "the ending step reaps");
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json"), KILLED.to_owned()],
+        "the ending step passes the fence's hold on to the kill marker"
+    );
 }
 
 #[test]
@@ -370,7 +414,11 @@ fn a_kill_marker_that_cannot_be_written_withholds_the_kill_and_closes_the_case()
     );
     let ended = lane.end(&mut served.supervised, &mut served.entry);
     assert!(ended.is_ok(), "{ended:?}");
-    assert_eq!(lane.held(), [(pid, held_text(pid))]);
+    assert_eq!(
+        lane.held(),
+        [fenced(UNACKNOWLEDGED), (pid, held_text(pid))],
+        "a kill that was withheld takes the close, and the fence stays"
+    );
 }
 
 /// What happens while the kill marker's write waits in its read of the boot identity.
@@ -410,6 +458,29 @@ pub(crate) fn writer(fifo: &Path) -> File {
             }
             Err(error) => panic!("the marker's write reads the boot identity: {error}"),
         }
+    }
+}
+
+/// `answered` writes `line` to the FIFO that `writer` holds open for writing, keeps the writer
+/// open until a reader has taken every byte, within [`LIMIT`], and closes it. A writer that
+/// closes ahead of that read can lose its bytes: a process between its fork and its exec
+/// holds a copy of each descriptor of this process, the reader's of an earlier read of the
+/// FIFO among them, so [`writer`]'s open can succeed with no read under way, and a FIFO drops
+/// what it holds once its last descriptor closes. The read that comes then would wait for a
+/// writer for good.
+pub(crate) fn answered(mut writer: File, line: &[u8]) {
+    writer.write_all(line).expect("the identity is written");
+    let begun = Instant::now();
+    loop {
+        let mut unread: libc::c_int = 0;
+        // SAFETY: `FIONREAD` writes one `int` through the pointer, which names a live `int`.
+        let asked = unsafe { libc::ioctl(writer.as_raw_fd(), libc::FIONREAD, &raw mut unread) };
+        assert_eq!(asked, 0, "{}", std::io::Error::last_os_error());
+        if unread == 0 {
+            return;
+        }
+        assert!(begun.elapsed() < LIMIT, "a read takes the boot identity");
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -532,8 +603,17 @@ fn a_signal_recorded_during_the_marker_s_write_withholds_the_kill_and_removes_th
         withheld.entry
     );
     assert_eq!(withheld.kinds, ["ready"]);
-    assert_eq!(withheld.markers, [format!("{}.json", withheld.pid)]);
-    assert_eq!(withheld.held, [(withheld.pid, held_text(withheld.pid))]);
+    assert_eq!(
+        withheld.markers,
+        [format!("{}.json", withheld.pid), fence()]
+    );
+    assert_eq!(
+        withheld.held,
+        [
+            fenced(UNACKNOWLEDGED),
+            (withheld.pid, held_text(withheld.pid))
+        ]
+    );
 }
 
 #[test]
@@ -626,7 +706,7 @@ fn a_group_that_ended_ahead_of_the_kill_gets_no_marker_and_no_sigkill() {
     assert_eq!(status, Some(0));
     assert!(served.entry.get("killed").is_none(), "{:?}", served.entry);
     assert_eq!(kinds(&place.observer), ["ready"]);
-    assert_eq!(place.markers(), [format!("{pid}.json")]);
+    assert_eq!(place.markers(), [format!("{pid}.json"), fence()]);
 }
 
 /// `outlived` kills a case over the built process table, in which the row `other` of the leader's
@@ -850,10 +930,10 @@ fn a_late_binding_of_a_case_s_group_signals_no_process_that_is_not_the_case() {
     let taken = || NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut()));
     let mut case = waiting(mark);
     let number = libc::pid_t::try_from(case.id()).expect("a pid fits pid_t");
-    let bound = Group::late_to(case.id(), mark, noted).expect("a live case binds");
+    let bound = Group::late_to((case.id(), case.id()), mark, noted).expect("a live case binds");
     drop(bound);
     assert_eq!(taken(), [number], "a live case that is bound is ended");
-    let bound = Group::late_to(case.id(), mark, noted).expect("a live case binds");
+    let bound = Group::late_to((case.id(), case.id()), mark, noted).expect("a live case binds");
     case.kill().expect("the case is killed");
     case.wait().expect("the case is reaped");
     drop(bound);
@@ -862,16 +942,108 @@ fn a_late_binding_of_a_case_s_group_signals_no_process_that_is_not_the_case() {
         "a binding dropped behind the reap signals nobody"
     );
     assert!(
-        Group::late_to(case.id(), mark, noted).is_none(),
+        Group::late_to((case.id(), case.id()), mark, noted).is_none(),
         "a number whose process was reaped binds nothing"
     );
     let mut other = waiting("another");
     assert!(
-        Group::late_to(other.id(), mark, noted).is_none(),
+        Group::late_to((other.id(), other.id()), mark, noted).is_none(),
         "a process that holds the number and is not the case binds nothing"
     );
     assert!(taken().is_empty(), "nobody is signalled");
     assert_eq!(held(other.id()).ok(), Some(Held::Running));
     other.kill().expect("the other child is killed");
     other.wait().expect("the other child is reaped");
+}
+
+/// Whether each of the two files that hold the host for a case whose kill the lane sends, the
+/// fence and then the kill marker, reads to the admission's reader as one that holds the host
+/// in the running boot with no process group.
+fn holding(place: &Place) -> [bool; 2] {
+    [fence(), KILLED.to_owned()].map(|name| {
+        let stem = name.strip_suffix(".json").expect("a marker's name");
+        crate::hardware_host::holds_with_no_group(&place.custody, stem, &place.boot).is_ok()
+    })
+}
+
+/// A kill that the lane sent passes the fence's hold of the host on to the kill marker, and
+/// at no step of the case does neither file hold. The case reads the custody directory behind
+/// the start, behind the kill and behind the ending step. Behind the start the fence holds.
+/// Behind the kill both files hold. In the row `stands` the ending step then reads the kill
+/// marker back as one that holds in this boot and takes the fence away, so the kill marker
+/// holds alone and the lane holds no row, as it did before the fence stood through a case. In
+/// the other rows the kill marker does not read back so: it is removed, it holds no record, or
+/// it records another boot. The ending step then leaves the fence, which holds on, with a row
+/// that names the kill marker and says what the reading found.
+///
+/// The case rejects a hand-over that takes the fence away because the kill was sent, with no
+/// reading of the marker: in the three later rows neither file then holds. Its reading behind
+/// the kill rejects a hand-over at the kill itself, ahead of the ending step.
+#[test]
+fn a_sent_kill_passes_the_fence_s_hold_to_a_kill_marker_that_reads_back() {
+    let another = "ffffffff-0000-4000-8000-00000000beef";
+    for (row, found) in [
+        ("stands", None),
+        ("gone", Some("is missing")),
+        ("no record", Some("does not read as a marker")),
+        ("another boot", Some("records another boot")),
+    ] {
+        let place = Place::new("kill-hand-over");
+        let interrupt = Interrupt::new();
+        let cue = Cue::new(place.scratch.0.join("cue"));
+        let mut lane = live(&place, &interrupt);
+        let mut served = served(&mut lane, &place, &cue, "20");
+        let pid = served.supervised.pid();
+        assert_eq!(holding(&place), [true, false], "{row}: behind the start");
+        let (status, acted) = lane.kill(
+            &served.case,
+            &mut served.entry,
+            &mut served.supervised,
+            None,
+            30.0,
+        );
+        assert!(acted.is_ok(), "{row}: {acted:?}");
+        assert_eq!(status, Some(-libc::SIGKILL), "{row}");
+        assert_eq!(holding(&place), [true, true], "{row}: behind the kill");
+        let killed = place.custody.join(KILLED);
+        match row {
+            "gone" => fs::remove_file(&killed).expect("the kill marker is removed"),
+            "no record" => fs::write(&killed, "no record").expect("the kill marker is written"),
+            "another boot" => {
+                let record = fs::read_to_string(&killed).expect("the kill marker reads");
+                assert!(record.contains(BOOT), "{record}");
+                fs::write(&killed, record.replace(BOOT, another))
+                    .expect("the kill marker is written");
+            }
+            _ => {}
+        }
+        let ended = lane.end(&mut served.supervised, &mut served.entry);
+        assert!(ended.is_ok(), "{row}: {ended:?}");
+        match found {
+            None => {
+                assert_eq!(
+                    holding(&place),
+                    [false, true],
+                    "{row}: behind the ending step"
+                );
+                assert_eq!(
+                    place.markers(),
+                    [format!("{pid}.json"), KILLED.to_owned()],
+                    "{row}"
+                );
+                assert!(lane.held().is_empty(), "{row}: {:?}", lane.held());
+            }
+            Some(found) => {
+                assert_eq!(
+                    holding(&place),
+                    [true, false],
+                    "{row}: behind the ending step"
+                );
+                let why = format!(
+                    "the lane sent the case's kill, and its kill marker killed-e1.json {found}"
+                );
+                assert_eq!(lane.held(), [fenced(&why)], "{row}");
+            }
+        }
+    }
 }

@@ -257,6 +257,9 @@ pub struct Lane<'a, C: Clocks> {
     pub(super) first_failure: Option<Text>,
     pub(super) running: Option<u32>,
     pub(super) guarded: Option<u32>,
+    /// A line for the role's error stream for each cause that the ending step could not write
+    /// into a fence it left standing: the line names the file, and the role fails for none.
+    pub(super) unwritten: Vec<Text>,
     pub(super) claim: Vec<u8>,
     pub(super) id: u64,
     pub(super) relayed: Vec<(PathBuf, u64)>,
@@ -271,8 +274,8 @@ pub struct Lane<'a, C: Clocks> {
 }
 
 impl<C: Clocks> Drop for Lane<'_, C> {
-    /// A lane whose case is open, or whose sentinel stands as the only guard of a group its ending
-    /// step did not reap, keeps its custody directory claimed for the rest of the process.
+    /// A lane whose case is open, or whose last case's fence the end of its ending step did not
+    /// lift, keeps its custody directory claimed for the rest of the process.
     fn drop(&mut self) {
         if self.running.is_none() && self.guarded.is_none() {
             let mut claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
@@ -388,6 +391,7 @@ impl<'a, C: Clocks> Lane<'a, C> {
             first_failure: None,
             running: None,
             guarded: None,
+            unwritten: Vec::new(),
             claim,
             id: LANES.fetch_add(1, Ordering::Relaxed),
             relayed: Vec::new(),
@@ -409,9 +413,16 @@ impl<'a, C: Clocks> Lane<'a, C> {
     /// well, with the lane's sentence that its stop is not proven and that error, which no entry
     /// holds. A row under group 0 names no
     /// group: it carries the custody text of a marker with a null `pgid`, a silent controller's
-    /// or an unproven device stop's, which holds the host whatever process lives on it.
+    /// or that of a case's fence that the end of its ending step left standing, which holds the
+    /// host whatever process lives on it.
     pub fn held(&self) -> &[(u32, Text)] {
         &self.held
+    }
+
+    /// The lines for the role's error stream, one for each cause that an ending step could not
+    /// write into the fence it left standing.
+    pub fn unwritten(&self) -> &[Text] {
+        &self.unwritten
     }
 
     pub fn fail(&mut self, reason: Text) {

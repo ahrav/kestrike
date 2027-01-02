@@ -641,11 +641,12 @@ fn each_walk_reads_the_table_as_it_stands_then() {
 
 /// `reaped_at` puts at `record` a link to the record of a process of the kernel's table that
 /// has been reaped. It starts a child, opens the child's record while the child is unreaped,
-/// reaps the child and links `record` to that descriptor, which stays open while the test
-/// process lives. A read through the link opens the same record, and the kernel fails it with
-/// `ESRCH`: the process is gone, and its number names nothing the read could reach.
-fn reaped_at(record: &Path) {
-    use std::os::fd::IntoRawFd;
+/// reaps the child and links `record` to that descriptor, which it returns open: the link reads
+/// while the caller keeps the file. A read through the link opens the same record, and the
+/// kernel fails it with `ESRCH`: the process is gone, and its number names nothing the read
+/// could reach.
+fn reaped_at(record: &Path) -> fs::File {
+    use std::os::fd::AsRawFd;
     let mut child = std::process::Command::new("/bin/sh")
         .args(["-c", ":"])
         .spawn()
@@ -653,12 +654,12 @@ fn reaped_at(record: &Path) {
     let kept = fs::File::open(format!("/proc/{}/stat", child.id()));
     let kept = kept.expect("the child's record opens");
     child.wait().expect("the child is reaped");
-    let kept = kept.into_raw_fd();
     fs::remove_file(record).expect("the record is removed");
-    std::os::unix::fs::symlink(format!("/proc/self/fd/{kept}"), record)
+    std::os::unix::fs::symlink(format!("/proc/self/fd/{}", kept.as_raw_fd()), record)
         .expect("the link takes the record's name");
     let read = fs::read(record).expect_err("the read of a reaped process's record fails");
     assert_eq!(read.raw_os_error(), Some(libc::ESRCH), "{read}");
+    kept
 }
 
 /// A member that ran at the walk ahead of the limit and whose record cannot be read at the limit,
@@ -687,38 +688,51 @@ fn reaped_at(record: &Path) {
 /// `ENOENT` alone for absence.
 #[test]
 fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refuses_the_proof() {
-    type Change = fn(&Path);
+    // A change gives back the file whose descriptor its link names, and the row keeps it
+    // until its proof has returned.
+    type Change = fn(&Path) -> Option<fs::File>;
+    // A row's name, its change and, where the proof is refused, the path under the table of
+    // the read that failed with the kernel's number for it.
+    type Row = (&'static str, Change, Option<(&'static str, i32)>);
     let member: Change = |proc| {
         let record = proc.join("9/stat");
         fs::remove_file(&record).expect("the member's record is removed");
         fs::create_dir(&record).expect("a directory takes the record's name");
+        None
     };
     let task: Change = |proc| {
         restate(proc, 9, "T", 7);
         let record = proc.join("9/task/9/stat");
         fs::remove_file(&record).expect("the task's record is removed");
         fs::create_dir(&record).expect("a directory takes the task record's name");
+        None
     };
     let tasks: Change = |proc| {
         restate(proc, 9, "T", 7);
         let list = proc.join("9/task");
         fs::remove_dir_all(&list).expect("the task list is removed");
         fs::write(&list, "").expect("a file takes the task list's name");
+        None
     };
-    let gone: Change = |proc| fs::remove_dir_all(proc.join("9")).expect("the member goes");
+    let gone: Change = |proc| {
+        fs::remove_dir_all(proc.join("9")).expect("the member goes");
+        None
+    };
     let record_gone: Change = |proc| {
         fs::remove_file(proc.join("9/stat")).expect("the member's record is removed");
+        None
     };
     let task_gone: Change = |proc| {
         restate(proc, 9, "T", 7);
         fs::remove_file(proc.join("9/task/9/stat")).expect("the task's record is removed");
+        None
     };
-    let record_reaped: Change = |proc| reaped_at(&proc.join("9/stat"));
+    let record_reaped: Change = |proc| Some(reaped_at(&proc.join("9/stat")));
     let task_reaped: Change = |proc| {
         restate(proc, 9, "T", 7);
-        reaped_at(&proc.join("9/task/9/stat"));
+        Some(reaped_at(&proc.join("9/task/9/stat")))
     };
-    let rows: [(&str, Change, Option<(&str, i32)>); 8] = [
+    let rows: [Row; 8] = [
         ("member", member, Some(("9/stat", libc::EISDIR))),
         ("task", task, Some(("9/task/9/stat", libc::EISDIR))),
         ("tasks", tasks, Some(("9/task", libc::ENOTDIR))),
@@ -741,9 +755,10 @@ fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refu
         );
         let table = proc.clone();
         let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+        let mut kept = Vec::new();
         clocks.on_read = RefCell::new(Box::new(move |at| {
             if at == 1 {
-                change(&table);
+                kept.extend(change(&table));
             }
         }));
         let proved = stopped(7, Duration::from_secs(10), &proc, &mut clocks);

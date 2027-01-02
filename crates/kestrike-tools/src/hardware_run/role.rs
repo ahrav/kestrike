@@ -580,6 +580,13 @@ impl<'a> Execution<'a> {
                 ),
             )?;
         }
+        // A cause that the lane could not write into a fence it left standing fails nothing:
+        // the file at the fence's name holds the host all the same. The error stream names the
+        // file.
+        let unwritten = self.lane.as_ref().map_or(&[][..], |lane| lane.unwritten());
+        for line in unwritten {
+            answer(err, line)?;
+        }
         Ok(if self.held().is_empty() {
             code
         } else {

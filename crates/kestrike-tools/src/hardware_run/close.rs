@@ -1,46 +1,27 @@
 //! A stopped group can receive SIGKILL only after the controller acknowledges the case's ID.
 //!
-//! The end of a case's process group does not show its device functions stopped. Where a close
-//! leaves that stop unproven, [`Lane::close`] writes the marker `device-<episode>-<pgid>.json`
-//! with a null `pgid` in the custody directory. It does so on three roads: for a case whose kill
-//! the watch withheld at the role's kill point for what it read of the case's output, at the
-//! close's start and ahead of SIGTERM; for a ready case that outlives its grace behind SIGTERM,
-//! ahead of the group's SIGSTOP; and for a ready case that ends inside that grace with no clean
-//! close, ahead of the group's SIGSTOP as well. A marker whose write at the close's start failed
-//! is written once more on the later of those roads that applies, for its first cause. On one
-//! road more, where the close's own stop proof returns an error, the close writes the marker
-//! ahead of that error's return, whatever the case declares of its close, with the error in its
-//! cause. On another, where the wait of a ready case's grace ends with an error, of the clock,
-//! of the sleep or of the read of the leader's status, the close does not know the outcome of
-//! the grace, and it writes the marker ahead of that error's return, with the error in its
-//! cause. A
-//! marker counts as written only where its write passed. A close that reads clean and leaves
-//! no written marker leaves the write to the ending step, which makes it through
-//! [`Lane::unconfirmed`] where it fails or holds the group and the close attempted no marker.
-//! A marker whose last write failed at the close is written once more by the ending step at
-//! each of its ends, a pass among them, through [`Lane::outstanding`], for its first cause.
-//! Where the ending step's
-//! hold of the case's group returns an error, so that custody of the group is not established,
-//! and the case has no marker, the step writes the marker
-//! through [`Lane::unheld`]. The marker names no
-//! process group, so, once written, it holds the host whatever becomes of the group, and the
-//! lane holds a row of it under group 0, by which the role exits 4 where its lines are written
-//! and 1 where one of them cannot be. An acknowledged containment attempts the marker's removal
-//! and leaves no row where that removal leaves no file; a removal that fails leaves the file,
-//! which still holds the host, and the marker's row. An
-//! operator's removal of the file releases this hold alone. A reboot releases it where the next
-//! reading of the custody directory reads the marker, the boot identity it records and the
-//! present one: a marker or a boot identity that cannot be read still holds.
+//! The end of a case's process group does not show its device functions stopped. The lane's
+//! fence, the sentinel `starting-<supervisor>.json` that [`Lane::supervise`] writes ahead of a
+//! case's start, holds the host from then on, and a close takes nothing away: [`Lane::end`]
+//! alone lifts the fence, at its end, for what the case's handle was shown. A close shows two
+//! things. It shows that it read the case clean: an exit 0 inside the grace with no other
+//! member read in the group, behind no withheld kill. And it shows that the controller
+//! acknowledged the case's containment, with exit 0 and the exact answer. On every other road
+//! the close leaves the fence as it stands, with no act. Where it knows why the stop of the
+//! case's device functions is not shown, it leaves the cause with the handle, for the row of a
+//! fence that stays: a kill that the watch withheld, a grace that the case outlived or whose
+//! wait ended with an error, an end inside the grace with no clean close, a containment that
+//! ended with an error, that left members running or that no controller acknowledged, and an
+//! error of the close itself. The first cause that a road leaves stands.
 
 use std::io;
 use std::time::Duration;
 
-use super::controller::{ask_marked, mark_host};
+use super::controller::ask_marked;
 use super::held::{Held, held};
+use super::supervise::Shown;
 use super::{Case, Error, Lane, Supervised};
-use crate::hardware_host::{
-    Clocks, Leader, POLL, group_dumping, send, stop_proved, stopped, unmark_sentinel,
-};
+use crate::hardware_host::{Clocks, Leader, POLL, group_dumping, send, stop_proved, stopped};
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -50,8 +31,9 @@ use crate::text::{Text, strip_str, text};
 const KILL_SECONDS: f64 = 20.0;
 
 /// Why the stop of a case's device functions is unproven where its leader stands behind its
-/// grace.
-const OUTLIVED: &str = "the ready case outlived its grace behind SIGTERM";
+/// grace. A fence that stays with this cause alone carries the release by a shown stop of the
+/// device functions.
+pub(super) const OUTLIVED: &str = "the ready case outlived its grace behind SIGTERM";
 
 /// Why that stop is unproven where the leader of a ready case ended inside its grace and the
 /// close is not shown clean: the leader ended with another status than 0, left a member of its
@@ -61,37 +43,38 @@ const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with
 /// Why that stop is unproven where a close read clean, the leader's exit 0 inside its grace with
 /// no other member read in its group, and the ending step then returned an error or held the
 /// group.
-const UNCONFIRMED: &str = "the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group";
+pub(super) const UNCONFIRMED: &str = "the close read the ready case's exit 0 inside its grace behind SIGTERM and no other member of its group, and the ending step failed or held the group";
 
 /// Why that stop is unproven where the ending step's hold of the case's group returned an
-/// error, which follows these words in the marker, and the case had no marker.
-const UNHELD: &str = "the ending step did not prove the stop of the case's process group";
-
-/// Why that stop is unproven where the close's own stop proof returned an error, which follows
-/// these words in the marker, and no marker had been attempted for the case.
-const UNSTOPPED: &str = "the close did not prove the stop of the case's process group";
+/// error, which follows these words.
+pub(super) const UNHELD: &str =
+    "the ending step did not prove the stop of the case's process group";
 
 /// Why that stop is unproven where the wait of a ready case's grace ended with an error, which
-/// follows these words in the marker: the close does not know whether the leader ended inside
-/// its grace.
+/// follows these words: the close does not know whether the leader ended inside its grace.
 const UNKNOWN: &str = "the outcome of the ready case's grace behind SIGTERM is not known";
 
-/// The device marker of one case: its name, the sentence of the cause it was first written
-/// for, and its row for [`Lane::left`], whose `failure` stands where the write failed.
-#[derive(Debug)]
-pub(super) struct Device {
-    name: String,
-    unproven: Text,
-    left: super::controller::Left,
-}
+/// Why that stop is unproven where the containment of the case's group, a close's or the one
+/// behind an exit with survivors, returned an error, which follows these words: the error of
+/// its stop proof, or of a read, a signal or a wait ahead of it or behind it.
+const UNCONTAINED: &str = "the containment of the case's process group ended with an error";
 
-impl Device {
-    /// A marker counts as written only where its write passed: behind a write that failed the
-    /// lane counts on no file, and each later marking point writes the marker once more.
-    pub(super) fn written(&self) -> bool {
-        self.left.failure.is_none()
-    }
-}
+/// Why that stop is unproven where the containment's stop proof ran to its limit with members
+/// of the group still running, so that no controller was asked.
+const RUNNING: &str =
+    "members of the case's process group still ran at the limit of its stop proof";
+
+/// Why that stop is unproven where the containment returned with no acknowledgement: no
+/// controller was named, or the one that was asked did not answer with exit 0 and the exact
+/// words.
+const UNACKNOWLEDGED: &str = "no controller acknowledged the case's containment";
+
+/// Why that stop is unproven where the close returned an error ahead of each of its other
+/// causes, which follows these words.
+const UNCLOSED: &str = "the close ended with an error";
+
+/// What the containment records as its answer where its stop proof left members running.
+const NOT_ASKED: &str = "not asked: the group had not stopped";
 
 /// How the grace and the containment of a close ended.
 enum Closed {
@@ -119,60 +102,24 @@ impl<C: Clocks> Lane<'_, C> {
     /// stop of its device functions as unproven, with the port and the PCI functions that the
     /// entry's `mappings` holds. The custody text of its group, held or left killed, carries
     /// that sentence behind its own words and ahead of the clause that a failed marker write
-    /// adds. For such a case `close` also writes the marker `device-<episode>-<pgid>.json` ahead
-    /// of the group's SIGSTOP, with the custody text `unknown: <device_stop>; the host is left
-    /// for an operator`.
-    ///
-    /// `close` writes that marker on two roads more, with a sentence of the same form that names
-    /// another cause, and leaves no `device_stop` and no other member in `entry` for them. For a
-    /// case whose kill the watch withheld at the role's kill point, for a custody notice in the
-    /// case's output or for an output it could not read, `close` writes the marker at its
-    /// start, ahead of SIGTERM and whatever the case declares of its close, with the cause `the
-    /// case's kill was withheld at its kill point: <what the watch read>`; the marker then
-    /// stands through a clean exit inside the grace, behind which `close` asks no containment,
-    /// and a later road of the same close leaves its words as they are. For a ready case that
-    /// ends inside its grace with no clean close, its leader ended with another status than 0,
-    /// a member left in its group or a census of the group that failed, `close` writes the
-    /// marker ahead of the group's SIGSTOP with the cause `the ready case ended inside its
-    /// grace behind SIGTERM with no clean close`. A marker whose write at the start failed is
-    /// written once more at the later of these points that the close reaches, the reading that
-    /// finds the grace spent or the end inside the grace with no clean close, with the cause of
-    /// the withheld kill; a close that reaches neither, as one behind a clean exit, makes no
-    /// second write and leaves it to the ending step.
-    ///
-    /// Where the stop proof of the close's containment returns an error, `close` writes the
-    /// marker ahead of that error's return, whatever the case declares of its close and whether
-    /// or not it reported ready: the proof then shows no member stopped, and no controller is
-    /// asked. The cause is `the close did not prove the stop of the case's process group:
-    /// <error>`. A written marker stands as it is there, and one whose write failed is written
-    /// once more for its first cause.
-    ///
-    /// Where the wait of the grace ends with an error, `close` does not know whether the leader
-    /// ended inside its grace. It leaves `grace` unwritten, writes the marker where no written
-    /// one stands, with the cause `the outcome of the ready case's grace behind SIGTERM is not
-    /// known (<error>)`, leaves `device_stop` in `entry` with the sentence of that cause, asks
+    /// adds. Where the wait of the grace ends with an error, `close` does not know whether the
+    /// leader ended inside its grace: it leaves `grace` unwritten, leaves `device_stop` with a
+    /// sentence that says that the outcome of the grace is not known and gives the error, asks
     /// no controller and returns that error, the first it met.
     ///
-    /// A close that read clean and that no written marker covers is not final: `close`
-    /// notes it in `supervised`, and [`Lane::end`] writes the marker where it fails or holds the
-    /// group, with the first cause where a marker's write at the close failed. A marker whose
-    /// last write failed is outstanding at the close's return, whatever the close read:
-    /// [`Lane::end`] writes it once more on each of its ends, for its first cause. `close` leaves the
-    /// marker as it stands at its return in `supervised` on every road, for the ending step.
+    /// `close` writes no marker and removes none. The fence that [`Lane::supervise`] wrote
+    /// ahead of the case's start stands through every return of `close`, an error among them,
+    /// and [`Lane::end`] lifts it for what `close` leaves with `supervised`: that it read the
+    /// case clean, an exit 0 inside the grace with no member read in the group and no kill
+    /// withheld, or that the controller acknowledged the case's containment. On each other
+    /// road `close` leaves the first cause it knows for which the stop of the case's device
+    /// functions is not shown, for the row of the fence: the kill that the watch withheld, with
+    /// what it read; the grace that the case outlived; the grace whose outcome is not known;
+    /// the end inside the grace with no clean close; the containment that returned an error,
+    /// that left members running at the limit of its stop proof, or that no controller
+    /// acknowledged; and an error of `close` ahead of those.
     ///
-    /// Unless the controller acknowledges the case's containment, the lane
-    /// holds one row of the marker's text under group 0 on each return of `close` behind the
-    /// marker's write, an error among them; where
-    /// the marker's last write failed, the row carries the instruction to take the host offline
-    /// and that write's sentence fails the
-    /// role. An acknowledged containment ends the lane's own hold: `close` attempts the marker's
-    /// removal and, where that leaves no file, holds no row for it, also where the group
-    /// outlives its
-    /// SIGKILL and keeps its own custody. Where the removal fails, the file
-    /// stands and still holds the host at the next reading of the custody directory, and the
-    /// lane keeps the marker's row. No other
-    /// step of the lane removes the marker: the end
-    /// of the case's group and the ending step's reap leave it. The lane takes the controller's answer
+    /// The lane takes the controller's answer
     /// `contained <case id>` for the containment of the case's device functions as well as of
     /// its process group. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
@@ -180,9 +127,7 @@ impl<C: Clocks> Lane<'_, C> {
     ///
     /// # Errors
     /// `close` returns an error if the handle is ineligible or a group signal, census, clock read,
-    /// sleep, or status read fails. An error of the grace or the containment is the role's
-    /// failure where the role has none yet, ahead of the failure of a marker's write, which
-    /// the marker's row names.
+    /// sleep, or status read fails.
     pub fn close(
         &mut self,
         case: &Case,
@@ -203,53 +148,31 @@ impl<C: Clocks> Lane<'_, C> {
         supervised.claim_close(case, entry)?;
         // A custody notice, and an output that may hide one, say that the stop of the case's
         // device functions is not shown, whatever the close then finds of the case's process.
-        let mut device = supervised.kill_withheld().map(|read| {
-            let why = format!("the case's kill was withheld at its kill point: {read}");
-            self.mark_device(&case.id, child.id(), device_stop(entry, &why))
-        });
-        let closed = self.closed(case, entry, child, controller, seconds, &mut device);
-        let acknowledged = matches!(
-            entry.get("containment"),
-            Some(Value::Object(containment))
-                if containment.get("acknowledged") == Some(&Value::Bool(true))
-        );
-        // A removal that fails leaves the file, which still holds the host, so its row stays.
-        if acknowledged
-            && let Some(marked) = &device
-            && unmark_sentinel(&self.marks.directory, &marked.name)
-        {
-            device = None;
+        let withheld = supervised.kill_withheld();
+        if let Some(read) = withheld {
+            supervised.leave(|| format!("the case's kill was withheld at its kill point: {read}"));
         }
-        // The close's own error is the first fault: it is the role's failure ahead of the
-        // failure of a marker's write, which the row of that write names.
-        if let Err(error) = &closed {
-            self.fail(Text::from(error.to_string()));
+        let closed = self.closed(case, entry, supervised, child, controller, seconds);
+        match &closed {
+            Ok(Closed::Clean) if withheld.is_none() => supervised.show(Shown::Clean),
+            Ok(Closed::Contained(true)) => supervised.keep_in_custody(),
+            Ok(Closed::Clean | Closed::Contained(false)) => {}
+            Err(error) => supervised.leave(|| format!("{UNCLOSED}: {error}")),
         }
-        if let Some(device) = &device {
-            self.left(device.left.clone());
-        }
-        let written = device.as_ref().is_some_and(Device::written);
-        supervised.keep_device(device);
-        match closed? {
-            Closed::Clean if !written => supervised.await_the_end(),
-            Closed::Contained(true) => supervised.keep_in_custody(),
-            Closed::Clean | Closed::Contained(false) => {}
-        }
-        Ok(())
+        closed.map(drop)
     }
 
-    /// The grace and the containment of [`Lane::close`], behind its claim. `device` holds the
-    /// device marker where one is written: on entry the one of a withheld kill,
-    /// and on each return, an error among them, the one the close wrote where it found the stop
-    /// of the case's device functions unproven and no written marker stood.
+    /// The grace and the containment of [`Lane::close`], behind its claim. On each return that
+    /// is no clean close it has left with `supervised` the cause it knows for which the stop of
+    /// the case's device functions is not shown, or what [`Lane::contained`] was shown.
     fn closed(
         &mut self,
         case: &Case,
         entry: &mut Object,
+        supervised: &Supervised,
         child: &std::process::Child,
         controller: Option<&Text>,
         seconds: f64,
-        device: &mut Option<Device>,
     ) -> Result<Closed, Error> {
         let mut exit = None;
         let mut outlived = false;
@@ -275,9 +198,10 @@ impl<C: Clocks> Lane<'_, C> {
             exit = match waited {
                 Ok(exit) => exit,
                 Err(error) => {
-                    let unproven = device_stop(entry, &format!("{UNKNOWN} ({error})"));
-                    self.lay(&case.id, child.id(), device, &unproven);
+                    let unknown = format!("{UNKNOWN} ({error})");
+                    let unproven = device_stop(entry, &unknown);
                     entry.insert("device_stop", Value::String(unproven));
+                    supervised.leave(|| unknown);
                     return Err(error);
                 }
             };
@@ -290,8 +214,8 @@ impl<C: Clocks> Lane<'_, C> {
         };
         entry.insert("grace", Value::String(Text::from(grace)));
         if outlived {
+            supervised.leave(|| OUTLIVED.to_owned());
             let unproven = device_stop(entry, OUTLIVED);
-            self.lay(&case.id, child.id(), device, &unproven);
             entry.insert("device_stop", Value::String(unproven));
         }
         // A clean close is an exit 0 inside the grace that left no member of the group.
@@ -303,126 +227,47 @@ impl<C: Clocks> Lane<'_, C> {
             return Ok(Closed::Clean);
         }
         if exit.is_some() {
-            self.lay(&case.id, child.id(), device, &device_stop(entry, UNCLEAN));
+            supervised.leave(|| UNCLEAN.to_owned());
         }
         clean?;
+        self.contained(case, entry, supervised, child, controller, seconds)
+            .map(Closed::Contained)
+    }
+
+    /// The containment of a case's group for [`Lane::close`] and [`Lane::contain_or_hold`],
+    /// with what it leaves with `supervised`. Where the entry records the controller's
+    /// acknowledgement, also behind an error of the steps that follow it, it shows that
+    /// acknowledgement. Otherwise it leaves the cause for which the stop of the case's device
+    /// functions is not shown: the error that the containment returned, whatever its step; the
+    /// members that still ran at the limit of its stop proof; or the acknowledgement that no
+    /// controller gave.
+    fn contained(
+        &mut self,
+        case: &Case,
+        entry: &mut Object,
+        supervised: &Supervised,
+        child: &std::process::Child,
+        controller: Option<&Text>,
+        seconds: f64,
+    ) -> Result<bool, Error> {
         let contained = self.contain_group(case, entry, child, controller, seconds);
-        // A proof that returned an error left no `stopped` in the entry: nothing shows the group
-        // stopped and no controller was asked, whatever the case declares of its close.
-        if let Err(error) = &contained
-            && entry.get("stopped").is_none()
-        {
-            let why = format!("{UNSTOPPED}: {error}");
-            self.lay(&case.id, child.id(), device, &device_stop(entry, &why));
-        }
-        contained.map(Closed::Contained)
-    }
-
-    /// `lay` writes the device marker at a point that finds the stop of the case's device
-    /// functions unproven. Where `device` holds none, it writes one for the cause
-    /// `unproven`. Where the marker's earlier write failed, it writes once more, for the cause
-    /// of that first write, and the row of this write takes the place of the earlier one. A
-    /// marker that was written keeps its words.
-    fn lay(&self, case: &Text, pgid: u32, device: &mut Option<Device>, unproven: &Text) {
-        let unproven = match device {
-            None => unproven.clone(),
-            Some(first) if !first.written() => first.unproven.clone(),
-            Some(_) => return,
+        let recorded = match entry.get("containment") {
+            Some(Value::Object(containment)) => Some(containment),
+            _ => None,
         };
-        *device = Some(self.mark_device(case, pgid, unproven));
-    }
-
-    /// `unconfirmed` is the marking point of an ending step that failed or held the group `pgid`
-    /// behind a close that read clean and attempted no marker: the
-    /// close's census can miss a member, so its clean result is final only behind an ending
-    /// step that passes and holds no row for the group. [`Lane::end`] calls it for the case
-    /// `case`, and it writes the marker as [`Lane::lay_at_the_end`] states.
-    pub(super) fn unconfirmed(
-        &mut self,
-        case: &Text,
-        pgid: u32,
-        entry: &Object,
-        device: &mut Option<Device>,
-    ) {
-        self.lay_at_the_end(case, pgid, device, &device_stop(entry, UNCONFIRMED));
-    }
-
-    /// `unheld` is the marking point of an ending step whose hold of the group `pgid` returned
-    /// `error`, so that custody of the group is not established: the group's own marker goes with
-    /// the group, and nothing then holds the host for the case's device functions. The ending
-    /// step's hold calls it for the case `case`, and it writes the marker as
-    /// [`Lane::lay_at_the_end`] states, with `error` behind the words of its cause.
-    pub(super) fn unheld(
-        &mut self,
-        case: &Text,
-        pgid: u32,
-        entry: &Object,
-        device: &mut Option<Device>,
-        error: &dyn std::fmt::Display,
-    ) {
-        let why = format!("{UNHELD}: {error}");
-        self.lay_at_the_end(case, pgid, device, &device_stop(entry, &why));
-    }
-
-    /// `lay_at_the_end` writes the device marker at a marking point of the ending step, for
-    /// the cause `unproven`, where `device` holds none, and holds its row under group 0. A
-    /// marker in `device` stands as it is, with its row: a written one takes no second write,
-    /// and one whose write failed is [`Lane::outstanding`]'s to write once more.
-    fn lay_at_the_end(
-        &mut self,
-        case: &Text,
-        pgid: u32,
-        device: &mut Option<Device>,
-        unproven: &Text,
-    ) {
-        if device.is_none() {
-            let marked = self.mark_device(case, pgid, unproven.clone());
-            self.left(marked.left.clone());
-            *device = Some(marked);
-        }
-    }
-
-    /// `outstanding` is the last marking point of a marker in `device` whose write failed
-    /// ahead of the ending step: the step writes it once more at its end, whatever that end
-    /// is, a pass with no row for the group `pgid` among them, for the marker's first cause.
-    /// A write that failed frees no host that the same write would hold had it passed. The
-    /// row of this write takes the place of the earlier write's among the lane's rows, so one
-    /// row stands for the marker. With no marker in `device`, and with a written one, it
-    /// writes nothing. [`Lane::end`] calls it for the case `case`.
-    pub(super) fn outstanding(&mut self, case: &Text, pgid: u32, device: &mut Option<Device>) {
-        let Some(first) = device.take_if(|first| !first.written()) else {
-            return;
-        };
-        let marked = self.mark_device(case, pgid, first.unproven);
-        let earlier =
-            |(group, custody): &(u32, Text)| *group == 0 && *custody == first.left.custody;
-        match self.held.iter().position(earlier) {
-            Some(row) => {
-                if let Some(failure) = &marked.left.failure {
-                    self.fail(failure.clone());
+        let member = |name: &str| recorded.and_then(|containment| containment.get(name));
+        if member("acknowledged") == Some(&Value::Bool(true)) {
+            supervised.show(Shown::Acknowledged);
+        } else {
+            supervised.leave(|| match &contained {
+                Err(error) => format!("{UNCONTAINED}: {error}"),
+                Ok(_) if member("answer") == Some(&Value::String(Text::from(NOT_ASKED))) => {
+                    RUNNING.to_owned()
                 }
-                self.held[row].1 = marked.left.custody.clone();
-            }
-            None => self.left(marked.left.clone()),
+                Ok(_) => UNACKNOWLEDGED.to_owned(),
+            });
         }
-        *device = Some(marked);
-    }
-
-    /// `mark_device` writes the marker `device-<episode>-<pgid>.json` for the case `case`, the
-    /// stop of whose device functions the sentence `unproven` names as not shown, and returns
-    /// the marker with the row for [`Lane::left`].
-    fn mark_device(&self, case: &Text, pgid: u32, unproven: Text) -> Device {
-        let name = format!("device-{}-{pgid}", self.marks.episode);
-        let custody = text!("unknown: ", &unproven, "; the host is left for an operator");
-        let release =
-            Text::from("the case's device functions are shown stopped or the host is contained");
-        let id = Value::String(case.clone());
-        let (_, left) = mark_host(&self.marks, &name, "device", &id, custody, release, None);
-        Device {
-            name,
-            unproven,
-            left,
-        }
+        contained
     }
 
     /// Stops the group after a natural exit with survivors. For a supervision stop or withheld kill,
@@ -460,7 +305,7 @@ impl<C: Clocks> Lane<'_, C> {
             )));
         }
         supervised.claim_close(case, entry)?;
-        if self.contain_group(case, entry, child, controller, seconds)? {
+        if self.contained(case, entry, supervised, child, controller, seconds)? {
             supervised.keep_in_custody();
         }
         Ok(())
@@ -495,14 +340,7 @@ impl<C: Clocks> Lane<'_, C> {
         let (containment, acknowledged) = if running.is_empty() {
             self.contain(case, &leader, controller, seconds)
         } else {
-            (
-                report(
-                    Value::Null,
-                    false,
-                    Text::from("not asked: the group had not stopped"),
-                ),
-                false,
-            )
+            (report(Value::Null, false, Text::from(NOT_ASKED)), false)
         };
         entry.insert("containment", Value::Object(containment));
         if acknowledged {
@@ -589,12 +427,7 @@ impl<C: Clocks> Lane<'_, C> {
 }
 
 /// The sentence that names the stop of a case's device functions as unproven, for the cause
-/// `why`: a ready case that outlived its grace behind SIGTERM, a case whose kill the watch
-/// withheld, a ready case that ended inside its grace with no clean close, a ready case the
-/// wait of whose grace ended with an error, a close whose stop
-/// proof returned an error, a close that read
-/// clean and that the ending step did not confirm, or an ending step whose hold of the case's
-/// group returned an error. The lane cannot
+/// `why`, which a road of the lane left or the end of the ending step gives. The lane cannot
 /// tell a process that holds itself because a device function's stop is not shown from another,
 /// and the end of a process shows nothing of a device. The sentence names the port by the
 /// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by
@@ -602,7 +435,7 @@ impl<C: Clocks> Lane<'_, C> {
 /// other `functions` reads `unreadable`: the sentence is built ahead of the group's stop, so it
 /// reads the kind of each item of the outer array and descends into no value. An entry whose
 /// `mappings` is no object names no port.
-fn device_stop(entry: &Object, why: &str) -> Text {
+pub(super) fn device_stop(entry: &Object, why: &str) -> Text {
     let named = match entry.get("mappings") {
         Some(Value::Object(mappings)) => {
             let port = match mappings.get("address") {

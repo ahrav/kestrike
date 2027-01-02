@@ -1056,4 +1056,4 @@ pub fn sweep(
 
 #[cfg(test)]
 #[path = "sweep_tests.rs"]
-mod tests;
+pub(super) mod tests;

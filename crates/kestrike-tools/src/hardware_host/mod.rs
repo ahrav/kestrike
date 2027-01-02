@@ -89,7 +89,9 @@ mod stop;
 pub(crate) mod within;
 
 pub use clock::{Clocks, System};
-pub use custody::{BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict};
+pub use custody::{
+    BOOT_ID, CustodyError, boot_id, held_custody, held_custody_strict, holds_with_no_group,
+};
 pub(crate) use custody::{group_census, holds_memory, is_pid_name, pid, stat_fields};
 pub use facts::{
     FactsError, Kernel, LOG_BYTES, RECEIPT_BYTES, TRANSCRIPT_BYTES, device_identities, host_facts,

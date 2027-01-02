@@ -8,7 +8,7 @@
 
 use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure, recorded};
-use super::supervise::Supervised;
+use super::supervise::{Shown, Supervised};
 use crate::hardware_host::{
     Clocks, Leader, POLL, group_alive, group_census, send, unmark_sentinel, write_custody_marker,
 };
@@ -124,6 +124,9 @@ impl<C: Clocks> Lane<'_, C> {
             return Ok(Sent::Status(ended));
         }
         send(&leader, libc::SIGKILL).map_err(Error::Custody)?;
+        // The kill marker holds the host from here on, and nothing in the lane removes it
+        // behind a sent kill: the end of the ending step passes the fence's hold on to it.
+        supervised.show(Shown::Killed);
         let delivered = Delivered::new();
         let mut signals = Record::new(&delivered);
         let mut fields = Object::new();

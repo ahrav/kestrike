@@ -564,9 +564,44 @@ fn live<'a, C: crate::hardware_host::Clocks>(
     }
 }
 
+/// The name of the lane's fence in a case of this process: the sentinel of the start.
+fn fence() -> String {
+    format!("starting-{}.json", std::process::id())
+}
+
+/// The row under group 0 of a fence that stays for the cause `why`, over an entry that names
+/// no mappings file.
+fn fenced(why: &str) -> (u32, Text) {
+    let row = format!(
+        "unknown: the stop of the case's device functions is unproven: {why}; no mappings file \
+         names its port; the host is left for an operator"
+    );
+    (0, Text::from(row))
+}
+
+/// The cause of a fence that stays where the ending step holds the case's group and no road
+/// of the lane left another.
+const GROUP_HELD: &str = "the ending step holds the case's process group";
+
+/// The cause of a fence that stays where the ending step ended with `error` and no road of
+/// the lane left another.
+fn step_failed(error: &dyn std::fmt::Display) -> String {
+    format!("the ending step ended with an error: {error}")
+}
+
+/// The `custody` that the fence in the custody directory of `place` holds.
+fn fence_custody(place: &Place) -> Value {
+    let fence = fs::read_to_string(place.custody.join(fence())).expect("the fence reads");
+    let Value::Object(fence) = json::parse(&fence).expect("the fence is JSON") else {
+        panic!("the fence is an object");
+    };
+    member(&fence, "custody")
+}
+
 /// `held_at_the_end` asserts that `run.armed()` is true, calls `lane.end`, and checks that it left
-/// the group stopped under its marker with the leader in the `/proc` state `leader`, the sentinel
-/// gone, and `seconds` recorded.
+/// the group stopped under its marker with the leader in the `/proc` state `leader`, the fence
+/// standing beside that marker with its row ahead of the group's and its cause in the file, and
+/// `seconds` recorded.
 fn held_at_the_end<C: crate::hardware_host::Clocks>(
     lane: &mut Lane<'_, C>,
     reaped: &mut Reaped,
@@ -580,7 +615,10 @@ fn held_at_the_end<C: crate::hardware_host::Clocks>(
     }
     let pid = reaped.0.pid();
     let custody = format!("held: process group {pid} stopped until an operator contains it");
-    assert_eq!(lane.held(), [(pid, Text::from(custody.as_str()))]);
+    assert_eq!(
+        lane.held(),
+        [fenced(GROUP_HELD), (pid, Text::from(custody.as_str()))]
+    );
     assert_eq!(member(entry, "custody"), string(&custody));
     assert_eq!(state(pid), leader, "the leader's state under its hold");
     let marker = fs::read_to_string(place.custody.join(format!("{pid}.json"))).expect("the marker");
@@ -590,8 +628,13 @@ fn held_at_the_end<C: crate::hardware_host::Clocks>(
     assert_eq!(member(&marker, "custody"), string(&custody));
     assert_eq!(
         place.markers(),
-        [format!("{pid}.json")],
-        "the sentinel went"
+        [format!("{pid}.json"), fence()],
+        "the fence stands beside the group's marker"
+    );
+    assert_eq!(
+        fence_custody(place),
+        Value::String(fenced(GROUP_HELD).1),
+        "the fence holds its cause"
     );
     assert!(matches!(entry.get("seconds"), Some(Value::Float(_))));
 }
@@ -894,8 +937,9 @@ fn a_group_marker_that_cannot_be_written_keeps_the_sentinel() {
     let pid = reaped.0.pid();
     assert_eq!(
         place.markers(),
-        [format!("{pid}.json")],
-        "the reap released the guard, and the next case's marker took the sentinel's place"
+        [format!("{pid}.json"), fence()],
+        "the reap released the guard, and the next case's marker stands beside the fence of \
+         its own start"
     );
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step reaps the next case: {error}");
@@ -1448,9 +1492,12 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
     let pid = reaped.0.pid();
     assert_eq!(state(pid), "T", "the ending step's hold stopped the group");
     assert_eq!(member(&entry, "stop"), string("lane error"));
-    assert!(
-        lane.held().is_empty(),
-        "a hold that fails for a member its entry lacks leaves the held list as it stood"
+    let failed = ending.expect_err("the ending step fails");
+    assert_eq!(
+        lane.held(),
+        [fenced(&step_failed(&failed))],
+        "a hold that fails for a member its entry lacks adds no row for the group, and the \
+         fence stays with its row"
     );
     assert_eq!(place.markers(), [sentinel], "the sentinel guards the host");
 }
@@ -1460,8 +1507,8 @@ fn a_marker_that_fails_by_another_error_leaves_the_case_to_the_ending_step() {
 /// member, so the group's marker is not written with a list that leaves it out. The sentinel
 /// stays and guards the host, and the case goes to the ending step, whose hold stops the group,
 /// meets the same record and sends no kill. That hold did not establish custody of the group, so
-/// the lane holds a row for the group that names the read that failed and lays the device's
-/// marker, whose row names it as well.
+/// the lane holds a row for the group that names the read that failed, and the fence stays: its
+/// row names that read as well, and the sentinel holds the same words.
 #[test]
 fn a_start_whose_census_cannot_read_a_record_keeps_the_sentinel_and_writes_no_group_marker() {
     let place = Place::new("run-census-unread");
@@ -1518,21 +1565,20 @@ fn a_start_whose_census_cannot_read_a_record_keeps_the_sentinel_and_writes_no_gr
         "unknown: the stop of process group {pid} is not proven: {fault}; the group is left for \
          an operator"
     );
-    let device = format!(
-        "unknown: the stop of the case's device functions is unproven: the ending step did not \
-         prove the stop of the case's process group: {fault}; no mappings file names its port; \
-         the host is left for an operator"
-    );
+    let fence = fenced(&format!(
+        "the ending step did not prove the stop of the case's process group: {fault}"
+    ));
     assert_eq!(
         lane.held(),
-        [(pid, Text::from(unproven)), (0, Text::from(device))],
-        "the hold that proved no stop leaves the group's custody unknown and marks the host"
+        [fence.clone(), (pid, Text::from(unproven))],
+        "the hold that proved no stop leaves the group's custody unknown, and the fence stays"
     );
     assert_eq!(
         place.markers(),
-        [format!("device-e1-{pid}.json"), sentinel],
-        "the sentinel and the device's marker guard the host, and no marker of the group is written"
+        [sentinel],
+        "the sentinel guards the host, and no marker of the group is written"
     );
+    assert_eq!(fence_custody(&place), Value::String(fence.1));
 }
 
 #[test]
@@ -1703,7 +1749,12 @@ fn reaped_elsewhere_alone() {
         Value::Null,
         "the ending step held nothing"
     );
-    assert!(lane.held().is_empty());
+    let gone = Error::Process(std::io::Error::from_raw_os_error(libc::ECHILD));
+    assert_eq!(
+        lane.held(),
+        [fenced(&step_failed(&gone))],
+        "the fence stays behind a step that read no end of the case"
+    );
 }
 
 fn beside(leader: u32) -> Vec<String> {
@@ -2095,7 +2146,12 @@ fn an_exited_leader_whose_member_cannot_be_held_is_left_unreaped_with_its_member
         Some(Held::Ended(0)),
         "the leader stays unreaped"
     );
-    assert!(lane.held().is_empty());
+    let failed = ending.expect_err("the ending step fails");
+    assert_eq!(
+        lane.held(),
+        [fenced(&step_failed(&failed))],
+        "the hold adds no row for the group, and the fence stays"
+    );
     assert_eq!(
         beside(pid),
         ["T"],
@@ -2170,18 +2226,25 @@ fn a_failed_ending_step_behind_a_written_marker_refuses_the_lane_s_next_case() {
     let marker = format!("{pid}.json");
     assert_eq!(
         place.markers(),
-        std::slice::from_ref(&marker),
-        "the marker was written"
+        [marker.clone(), fence()],
+        "the marker was written, and the fence stands beside it"
     );
     assert!(run.armed(), "the role arms its parent-death signal");
     let ending = lane.end(&mut reaped.0, &mut Object::new());
     assert!(matches!(ending, Err(Error::Custody(_))), "{ending:?}");
-    assert!(
-        lane.held().is_empty(),
-        "a hold that fails for a member its entry lacks adds no row"
+    let failed = ending.expect_err("the ending step fails");
+    assert_eq!(
+        lane.held(),
+        [fenced(&step_failed(&failed))],
+        "a hold that fails for a member its entry lacks adds no row for the group, and the \
+         fence stays with its row"
     );
     refused_as_busy(&mut lane, "run-marked-unheld-next");
-    assert_eq!(place.markers(), [marker], "the first group's marker stands");
+    assert_eq!(
+        place.markers(),
+        [marker, fence()],
+        "the first group's marker and the fence stand"
+    );
     assert_eq!(
         held(pid).ok(),
         Some(Held::Running),
@@ -2211,7 +2274,11 @@ fn an_earlier_row_with_the_leader_s_number_is_no_custody_of_the_present_case() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
-    assert_eq!(lane.held().len(), 2, "the present hold adds its own row");
+    assert_eq!(
+        lane.held().len(),
+        3,
+        "the present hold adds its own row, and the fence that stays its row"
+    );
     assert_eq!(state(pid), "T", "the present case's leader is stopped");
 }
 
@@ -2577,15 +2644,20 @@ fn withheld_at_the_kill_point(
 /// row rejects a read that looks for a notice only behind the readiness line of a stream, and its
 /// fourth a read of standard error alone. Its first, second and fourth rows reject a watch that
 /// keeps what it read of the output on the turn it noted the readiness: the notice stands in no
-/// stream on that turn, so such a watch finds none when the kill point falls due.
+/// stream on that turn, so such a watch finds none when the kill point falls due. In its last
+/// row the role writes the notice in the lane's last sleep ahead of the turn the kill point
+/// falls due, with the files of both streams standing whole at their names: that row rejects a
+/// watch that reads the output anew only where a stream's file changed, and otherwise uses
+/// what it read on the turn ahead of the due one, on which no notice stood.
 #[test]
 fn the_kill_point_withholds_the_kill_of_a_case_whose_output_holds_a_custody_notice() {
     const ENDS: &str = "none of them proves the device contained\n";
-    for (label, mode, on_error, notice_first) in [
-        ("run-kill-held", "ready-held", true, false),
-        ("run-kill-held-two", "ready-held-two", true, false),
-        ("run-kill-held-first", "held-ready", true, true),
-        ("run-kill-held-out", "ready-held-out", false, false),
+    for (label, mode, on_error, notice_first, at) in [
+        ("run-kill-held", "ready-held", true, false, 0),
+        ("run-kill-held-two", "ready-held-two", true, false, 0),
+        ("run-kill-held-first", "held-ready", true, true, 0),
+        ("run-kill-held-out", "ready-held-out", false, false, 0),
+        ("run-kill-held-late", "ready-held", true, false, 1),
     ] {
         let place = Place::new(label);
         let noticed = if on_error {
@@ -2593,13 +2665,14 @@ fn the_kill_point_withholds_the_kill_of_a_case_whose_output_holds_a_custody_noti
         } else {
             place.stdout()
         };
-        let (steps, sleeps) = if notice_first {
+        let (mut steps, sleeps) = if notice_first {
             let steps = Steps::printed(noticed, ENDS, place.stderr(), "READY\n");
             (steps, 3)
         } else {
             let steps = Steps::printed(place.stdout(), "READY\n", noticed, ENDS);
             (steps, 2)
         };
+        steps.at = at;
         let sentence = "kill withheld: the case's output holds a custody notice";
         withheld_at_the_kill_point(&place, mode, steps, sleeps, sentence);
     }
@@ -3268,8 +3341,8 @@ fn the_reap_behind_an_empty_census_sends_the_group_no_signal() {
     }
     assert_eq!(
         markers,
-        [format!("{pid}.json")],
-        "the group's marker remains"
+        [format!("{pid}.json"), fence()],
+        "the group's marker and the fence remain"
     );
     refused_as_busy(&mut lane, "run-reap-silent-next");
 
@@ -3334,21 +3407,20 @@ fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
         "unknown: the stop of process group {pid} is not proven: {fault}; the group is left for \
          an operator"
     );
-    let device = format!(
-        "unknown: the stop of the case's device functions is unproven: the ending step did not \
-         prove the stop of the case's process group: {fault}; no mappings file names its port; \
-         the host is left for an operator"
-    );
+    let fence = fenced(&format!(
+        "the ending step did not prove the stop of the case's process group: {fault}"
+    ));
     assert_eq!(
         lane.held(),
-        [(pid, Text::from(unproven)), (0, Text::from(device))],
-        "the hold that proved no stop leaves the group's custody unknown and marks the host"
+        [fence.clone(), (pid, Text::from(unproven))],
+        "the hold that proved no stop leaves the group's custody unknown, and the fence stays"
     );
-    assert!(
-        place.markers().contains(&format!("device-e1-{pid}.json")),
-        "the device marker stands: {:?}",
-        place.markers()
+    assert_eq!(
+        place.markers(),
+        [format!("{pid}.json"), self::fence()],
+        "the fence stands beside the group's marker"
     );
+    assert_eq!(fence_custody(&place), Value::String(fence.1));
 }
 
 #[test]
@@ -3400,7 +3472,11 @@ fn a_noted_marker_guards_the_lane_through_a_passing_hold_and_keeps_its_claim() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
-    assert_eq!(lane.held().len(), 1, "the hold passed");
+    assert_eq!(
+        lane.held().len(),
+        2,
+        "the hold passed, and the fence that stays has its row"
+    );
     interrupt.record(libc::SIGTERM);
     let next = Run::new(&place, "exit");
     match lane.supervise(
@@ -3419,9 +3495,9 @@ fn a_noted_marker_guards_the_lane_through_a_passing_hold_and_keeps_its_claim() {
         Ok(next) => panic!("the next case is refused, not started as {}", next.pid()),
     }
     assert_eq!(
-        fs::read(&sentinel).ok(),
-        Some(written),
-        "the sentinel's bytes stand"
+        fence_custody(&place),
+        Value::String(fenced(GROUP_HELD).1),
+        "the sentinel stands, with the cause of the fence that the passing hold left"
     );
     assert_eq!(state(reaped.0.pid()), "T", "the first group stays stopped");
     drop(lane);
@@ -3575,8 +3651,8 @@ fn a_leader_that_exits_inside_the_reap_s_last_sleep_is_reaped_and_the_lane_start
     let mut reaped = started(&mut lane, &place, &next, "60", &mut entry);
     assert_eq!(
         place.markers(),
-        [format!("{}.json", reaped.0.pid())],
-        "the next case's marker took the sentinel's place"
+        [format!("{}.json", reaped.0.pid()), fence()],
+        "the next case's marker stands beside the fence of its own start"
     );
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("behind the reap the next case runs and ends: {error}");
@@ -3609,9 +3685,17 @@ fn a_leader_that_runs_at_the_check_behind_the_reap_s_bound_stays_unreaped_under_
         other => panic!("a leader that runs at the last check is an error, not {other:?}"),
     }
     assert_eq!(
-        sentinel_alone(&place),
-        standing,
-        "the sentinel stands alone with its bytes behind the failed ending step"
+        sentinel_alone(&place).0,
+        standing.0,
+        "the sentinel stands alone behind the failed ending step"
+    );
+    let outlived = Error::Process(std::io::Error::other(
+        "the case's leader outlived the reap's bound",
+    ));
+    assert_eq!(
+        fence_custody(&place),
+        Value::String(fenced(&step_failed(&outlived)).1),
+        "the sentinel holds the step's error as the cause of the fence that stays"
     );
     assert_eq!(
         lane.clocks.slept,
@@ -3710,8 +3794,16 @@ fn a_member_left_behind_the_leader_reaped_at_the_last_check_fails_the_end_under_
     );
     assert_eq!(lane.guarded, Some(pid), "the sentinel's guard stands");
     assert_eq!(
-        left, standing,
-        "the sentinel stands alone with its bytes behind the failed ending step"
+        left.0, standing.0,
+        "the sentinel stands alone behind the failed ending step"
+    );
+    let member_left = Error::Process(std::io::Error::other(format!(
+        "a process stands in the case's group {pid} behind its leader's reap"
+    )));
+    assert_eq!(
+        fence_custody(&place),
+        Value::String(fenced(&step_failed(&member_left)).1),
+        "the sentinel holds the step's error as the cause of the fence that stays"
     );
     refused_as_busy(&mut lane, "run-reap-late-member-next");
 }
@@ -3913,11 +4005,14 @@ fn a_leader_that_runs_past_the_reap_s_bound_stays_unreaped_and_fails_the_ending_
         Some(Held::Running),
         "the leader stays unreaped"
     );
-    assert!(lane.held().is_empty());
+    let outlived = Error::Process(std::io::Error::other(
+        "the case's leader outlived the reap's bound",
+    ));
+    assert_eq!(lane.held(), [fenced(&step_failed(&outlived))]);
     assert_eq!(
         place.markers(),
-        [format!("{pid}.json")],
-        "the marker stands"
+        [format!("{pid}.json"), fence()],
+        "the marker and the fence stand"
     );
     refused_as_busy(&mut lane, "run-reap-bound-next");
 }
@@ -3953,7 +4048,7 @@ fn a_panic_behind_the_start_returns_the_case_held_for_its_ending_step() {
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
-    assert_eq!(lane.held().len(), 1);
+    assert_eq!(lane.held().len(), 2, "the group's row and the fence's");
     assert_eq!(state(reaped.0.pid()), "T");
     assert_eq!(
         entry.get("seconds"),
@@ -4111,7 +4206,7 @@ fn a_panic_whose_payload_panics_in_its_drop_returns_the_case_held_for_its_ending
     if let Err(error) = lane.end(&mut reaped.0, &mut entry) {
         panic!("the ending step holds the group: {error}");
     }
-    assert_eq!(lane.held().len(), 1);
+    assert_eq!(lane.held().len(), 2, "the group's row and the fence's");
     assert_eq!(state(reaped.0.pid()), "T");
 }
 
