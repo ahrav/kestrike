@@ -197,22 +197,27 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
         };
         return Err(directory.map_or(FileError::Open, |()| FileError::Kind));
     };
-    read_entry(&above, name, user)
+    let named = named_in(&above, name)?;
+    // The open that reads finds no directory held: behind its walk a load holds two descriptors at its
+    // fullest, as it did when it opened the whole path.
+    drop(above);
+    read_named(&named, user)
 }
 
 /// `read_in` reads the entry `name` of `directory` under the file rules of [`read`]. The caller has already
 /// checked `directory` and its ancestors, so `read_in` resolves `name` relative to the checked `directory`.
 pub(crate) fn read_in(directory: &HeldDirectory, name: &OsStr) -> Result<Vec<u8>, FileError> {
-    read_entry(directory, name, user()?)
+    let user = user()?;
+    read_named(&named_in(directory, name)?, user)
 }
 
-fn read_entry(directory: &HeldDirectory, name: &OsStr, user: u32) -> Result<Vec<u8>, FileError> {
+/// The entry `name` of `directory`, held and not opened.
+fn named_in(directory: &HeldDirectory, name: &OsStr) -> Result<fs::File, FileError> {
     // An `O_PATH` open holds the name's file and runs no open of it, a device's driver least of all; on a
     // link it holds the link itself.
-    let named = directory
+    directory
         .entry(name, libc::O_PATH | libc::O_NOFOLLOW, 0)
-        .map_err(|_| FileError::Open)?;
-    read_named(&named, user)
+        .map_err(|_| FileError::Open)
 }
 
 fn read_named(named: &fs::File, user: u32) -> Result<Vec<u8>, FileError> {

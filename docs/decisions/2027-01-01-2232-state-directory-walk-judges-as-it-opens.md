@@ -23,7 +23,7 @@ and `private_canonical`.
 The walk returns the descriptor it ended at, and these callers act on
 that descriptor where they acted by the path:
 
-- The owner loaders (`read` and `read_entry` in
+- The owner loaders (`read` and `named_in` in
   `crates/kestrike/src/host/config.rs`) read their file as the entry of
   the judged directory under the path's last component.
 - `prepare_state_dir` makes each missing level as an entry of the

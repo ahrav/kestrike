@@ -1813,13 +1813,13 @@ fn a_parent_that_the_kernel_resolves_to_another_directory_is_no_file_s() {
     assert_eq!(loaded, Err(FileError::Open));
 }
 
-/// A load holds no directory twice. Under a bound that leaves three descriptor numbers free, a plain private
-/// file loads, as it did when the loader opened the whole path. A loader that kept the walk's descriptor
-/// beside a duplicate of it would hold two for the parent and one for the file, and its open that reads
-/// would find no number free.
+/// A load wants no more descriptors at once than it did when the loader opened the whole path. Under a bound
+/// that leaves two descriptor numbers free, the fewest with which that loader read a plain private file, the
+/// file loads. A loader that kept the walk's descriptor beside a duplicate of it, or held the file's
+/// directory through the open that reads, would find no number free for that open.
 #[test]
-fn a_load_under_a_bound_of_three_free_descriptors_reads_its_file() {
-    let id = "host::config::tests::a_load_under_a_bound_of_three_free_descriptors_reads_its_file";
+fn a_load_under_a_bound_of_two_free_descriptors_reads_its_file() {
+    let id = "host::config::tests::a_load_under_a_bound_of_two_free_descriptors_reads_its_file";
     crate::exact_child::run(id, Duration::from_secs(60), || {
         let scratch = Scratch::new("owner-config");
         let file = scratch.file("owner.conf", b"kept\n", 0o600);
@@ -1848,7 +1848,7 @@ fn a_load_under_a_bound_of_three_free_descriptors_reads_its_file() {
         }
         let last = filled.last().unwrap().as_raw_fd();
         let bound = libc::rlimit {
-            rlim_cur: libc::rlim_t::try_from(last + 4).unwrap(),
+            rlim_cur: libc::rlim_t::try_from(last + 3).unwrap(),
             ..limit
         };
         // SAFETY: `bound` is one initialized record; the lowered limit stays inside this one-case child.
@@ -1860,10 +1860,9 @@ fn a_load_under_a_bound_of_three_free_descriptors_reads_its_file() {
         assert_eq!(
             loaded,
             kept,
-            "with the numbers {}, {} and {} free",
+            "with the numbers {} and {} free",
             last + 1,
-            last + 2,
-            last + 3
+            last + 2
         );
     });
 }
