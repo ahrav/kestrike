@@ -190,9 +190,10 @@ thread_local! {
     /// the checker, while the marks still say which GETs took a fragment.
     static UNARMED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A case's planted defect: the clients take no terminal of an
-    /// invalidate from a driver, so a partition collects none. For the
-    /// partitions that is a driver that never ends an accepted invalidate.
-    static ENDLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// operation of this kind from a driver, so a partition collects none.
+    /// For the partitions that is a driver that never ends an accepted
+    /// operation of the kind.
+    static ENDLESS: std::cell::Cell<Option<Unended>> = const { std::cell::Cell::new(None) };
     /// A case's planted defect: each terminal that the clients hand a
     /// partition names this endpoint, in the place of the one its driver
     /// wrote.
@@ -406,20 +407,35 @@ pub(super) fn keeping() -> Keeping {
     Keeping
 }
 
-/// The planted defect of [`endless`], taken out again where this drops.
+/// The kind of operation that the planted defect of [`never_ending`]
+/// leaves with no terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unended {
+    Gets,
+    Uploads,
+    Invalidates,
+}
+
+/// The planted defect of [`never_ending`], taken out again where this
+/// drops.
 pub(super) struct Endless;
 
 impl Drop for Endless {
     fn drop(&mut self) {
-        ENDLESS.set(false);
+        ENDLESS.set(None);
     }
 }
 
 /// Plants, for the clients that run on this thread while the returned
-/// guard lives, a driver that never ends an accepted invalidate.
-pub(super) fn endless() -> Endless {
-    ENDLESS.set(true);
+/// guard lives, a driver that never ends an accepted operation of `kind`.
+pub(super) fn never_ending(kind: Unended) -> Endless {
+    ENDLESS.set(Some(kind));
     Endless
+}
+
+/// [`never_ending`] for an accepted invalidate.
+pub(super) fn endless() -> Endless {
+    never_ending(Unended::Invalidates)
 }
 
 /// The planted defect of [`unarmed`], taken out again where this drops.
@@ -484,14 +500,20 @@ impl<'m> Clients<'m> {
         now: u64,
     ) -> Result<Handle, Refused> {
         let invalidate = matches!(submit.request, Request::Invalidate { .. });
+        let kind = match submit.request {
+            Request::Get => Unended::Gets,
+            Request::Put { .. } => Unended::Uploads,
+            Request::Invalidate { .. } => Unended::Invalidates,
+        };
         let id = self.drivers[client].submit(submit, now)?;
         // Under the planted defect the first accepted invalidate keeps its
         // entry.
         if invalidate && KEEPING.get() == Some(None) {
             KEEPING.set(Some(Some(Handle { client, id })));
         }
-        // Under the planted defect no turn takes an invalidate's terminal.
-        if !(invalidate && ENDLESS.get()) {
+        // Under the planted defect no turn takes a terminal of an
+        // operation of its kind.
+        if ENDLESS.get() != Some(kind) {
             self.pending[client].push(id);
         }
         self.called(client, now);

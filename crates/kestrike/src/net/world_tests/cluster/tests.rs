@@ -5436,6 +5436,63 @@ fn a_driver_that_never_ends_an_accepted_invalidate_does_not_heal() {
     }
 }
 
+/// A get and an upload that a driver accepted and that never end hold the
+/// run as an invalidate does, and such a run counts as no pass. The wrong
+/// form is a driver that never ends an accepted operation of the kind: the
+/// clients take no terminal of it, so its partition never collects one.
+/// On root 3 of the broad profile, plain and with its faults sustained,
+/// the run heals no phase: a sustained fault phase keeps its faults for
+/// the outstanding operation, and a plain one leaves for the drain, which
+/// holds its probes for it. No failure falls, the controller's
+/// no-progress limit ends the run, and the bundle's judge ends it
+/// inconclusive. The same runs without the plant heal every phase and
+/// count. A drain and a fault phase that read the invalidates alone, or
+/// nothing, would heal the phase and probe with the operation outstanding.
+#[test]
+fn a_driver_that_never_ends_an_accepted_get_or_upload_does_not_heal() {
+    use super::clients::Unended;
+    use crate::sim::turn::{End, Limit};
+    static SUSTAINED: Shape = Shape {
+        sustained: true,
+        ..PROFILES[0]
+    };
+    for (shape, unended) in [
+        (&PROFILES[0], Unended::Gets),
+        (&PROFILES[0], Unended::Uploads),
+        (&SUSTAINED, Unended::Gets),
+        (&SUSTAINED, Unended::Uploads),
+    ] {
+        let named = (shape.sustained, unended);
+        let ran = {
+            let _endless = super::clients::never_ending(unended);
+            run_root(shape, 3)
+        };
+        assert_eq!(
+            (ran.report.end, &ran.failure, ran.reached.healthy),
+            (End::Inconclusive(Limit::NoProgress), &None, 0),
+            "{named:?}: {:?}",
+            ran.reached
+        );
+        assert_eq!(
+            ran.draining, !shape.sustained,
+            "{named:?}: a sustained phase holds in its faults, and a plain one in its drain"
+        );
+        assert_eq!(
+            ended_as(&ran),
+            Some(Outcome::Inconclusive),
+            "{named:?}: {:?}",
+            ran.judged()
+        );
+        let plain = run_root(shape, 3);
+        assert_eq!(
+            (&plain.failure, plain.report.end, plain.reached.healthy),
+            (&None, End::Done, u64::from(shape.phases)),
+            "{named:?}: the sibling heals every phase"
+        );
+        assert!(plain.judged().counts(), "{named:?}: {:?}", plain.judged());
+    }
+}
+
 thread_local! {
     /// Whether a case stands inside the submit it sends off its route,
     /// which the key function it gives the drivers reads.
