@@ -94,9 +94,9 @@ struct Turns {
     span_first: u64,
     /// The longest turn of the span, in microseconds, among its turns that returned; zero in a span of which none has.
     longest_us: u64,
-    /// Each report the table handed back from a turn's publication, in the table's order: its kind by its variant's name, and the entry and the generation of the key it was made under.
+    /// Each report the table handed back from a turn's publication, in the table's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch.
     #[cfg(test)]
-    refused_as: Vec<(&'static str, u32, u64)>,
+    refused_as: Vec<(&'static str, table::Started)>,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
@@ -255,16 +255,16 @@ impl Shell {
         turns.refused_reports
     }
 
-    /// Notes `refused`, the reports the table handed back from a turn's publication: each by its kind and by the entry and the generation of the key it was made under, in the table's order.
+    /// Notes `refused`, the reports the table handed back from a turn's publication: each by its kind and by the whole key it was made under, in the table's order.
     #[cfg(test)]
-    pub(crate) fn refused_as(&self, refused: impl Iterator<Item = (&'static str, u32, u64)>) {
+    pub(crate) fn refused_as(&self, refused: impl Iterator<Item = (&'static str, table::Started)>) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.refused_as.extend(refused);
     }
 
     /// The reports the table handed back over every finished turn, as [`refused_as`](Self::refused_as) noted them.
     #[cfg(test)]
-    pub(crate) fn refused_kinds(&self) -> Vec<(&'static str, u32, u64)> {
+    pub(crate) fn refused_kinds(&self) -> Vec<(&'static str, table::Started)> {
         let turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
         turns.refused_as.clone()
     }

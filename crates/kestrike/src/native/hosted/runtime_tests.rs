@@ -49,7 +49,7 @@ use crate::bind::{Mappings, OwnerLock};
 use crate::native::burst_tests::Containment;
 use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{BurstError, Link, PortError, RecoveryStage, RecoveryWatch, WireError};
-use crate::net::driver::table::Table;
+use crate::net::driver::table::{Started, Table};
 use crate::net::driver::{DriverError, INVALIDATED_INBOX, Limits, Outcome, Request};
 use crate::net::driver_tests::{Linked, heap_arena, linked, linked_client, linked_under, scenario};
 use crate::net::link::{Counts, rx_drawn_stands};
@@ -4198,8 +4198,8 @@ struct Keyed {
     /// The get's ticket, whose entry and generation are its start's key.
     ticket: Ticket,
     outcome: Outcome,
-    /// The count of refused reports, a start the table would not take back among them, and each report the table handed back from a publication, in the table's order ([`Runtime::refused_as`]).
-    refused: (u64, Vec<(&'static str, u32, u64)>),
+    /// The count of refused reports, a start the table would not take back among them, and each report the table handed back from a publication, in the table's order, by its variant and the whole key it was made under ([`Runtime::refused_as`]).
+    refused: (u64, Vec<(&'static str, Started)>),
     /// The starts the table took back from the polling side.
     returned: u64,
 }
@@ -4385,7 +4385,7 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
     assert_eq!(report.outcome, Outcome::Stopped);
 }
 
-/// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, each by what it is and under the start's own key, and the get ends at its own deadline.
+/// A terminal over another buffer than its start's reaches no request: the table hands it back and then refuses the retirement behind it, since the entry still owes its terminal, the shell counts both, each by what it is and under the start's own key, and the get ends at its own deadline. THE KEY IS THE WHOLE START'S: the entry and the generation of the get's ticket, and the dispatch number 1, since the get's start is the first its table hands out and a table numbers its starts from 1.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4398,8 +4398,12 @@ fn a_terminal_over_another_buffer_than_its_start_s_is_refused_by_the_table_and_c
         Outcome::Expired,
         "the terminal the table handed back reached no ticket"
     );
-    let (entry, generation) = (lost.ticket.entry, lost.ticket.generation);
-    let both = vec![("Ended", entry, generation), ("Retired", entry, generation)];
+    let started = Started {
+        entry: lost.ticket.entry,
+        generation: lost.ticket.generation,
+        dispatch: 1,
+    };
+    let both = vec![("Ended", started), ("Retired", started)];
     assert_eq!(
         lost.refused,
         (2, both),
@@ -4456,7 +4460,7 @@ fn the_table_refuses_no_report_of_a_polling_side_that_answers_under_its_start_s_
     assert_eq!(answered.refused, (0, Vec::new()));
 }
 
-/// A terminal and a retirement reported under another key than their start's reach no request: the table hands the terminal back and refuses the retirement, the shell counts both, each by what it is and under the key of the request its entry held before, and the get ends at its own deadline.
+/// A terminal and a retirement reported under another key than their start's reach no request: the table hands the terminal back and refuses the retirement, the shell counts both, each by what it is and under the key the plant made it under, and the get ends at its own deadline. That key is the start's own but for its generation, which is one below the ticket's. The table gave that generation to no request: its entries begin at generation 1, and the get is its entry's first, as the case asks of its ticket. The dispatch number is the start's own, 1, the first of its table.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4469,8 +4473,16 @@ fn a_terminal_and_a_retirement_under_another_key_are_refused_by_the_table_and_co
         Outcome::Expired,
         "the terminal the table handed back reached no ticket"
     );
-    let (entry, earlier) = (lost.ticket.entry, lost.ticket.generation - 1);
-    let both = vec![("Ended", entry, earlier), ("Retired", entry, earlier)];
+    assert_eq!(
+        lost.ticket.generation, 1,
+        "the get is the first request of its entry"
+    );
+    let unissued = Started {
+        entry: lost.ticket.entry,
+        generation: 0,
+        dispatch: 1,
+    };
+    let both = vec![("Ended", unissued), ("Retired", unissued)];
     assert_eq!(
         lost.refused,
         (2, both),

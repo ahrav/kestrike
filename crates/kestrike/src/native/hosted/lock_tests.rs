@@ -1333,7 +1333,7 @@ fn a_wait_woken_with_its_condition_unchanged_waits_again() {
     );
 }
 
-/// A START THE TABLE REFUSES TO TAKE BACK LEAVES ITS REQUEST'S DEADLINE. A queued get is handed out, and its start comes back under the key of an earlier request of its entry, which the table refuses. A wait entered behind that refusal is asked to the request's own deadline at each park, which the timer holds it to: it reads the request pending one microsecond short of that deadline, parks again, and returns the expiry stamped at its clock read behind it. A refused return that moved the request's deadline, to its attempt among others, has the wait ask for another time or return an expiry stamped ahead of the deadline; a take alone does not tell the two apart where it answers `Pending` from the entry's mark.
+/// A START THE TABLE REFUSES TO TAKE BACK LEAVES ITS REQUEST'S DEADLINE. A queued get is handed out, and its start comes back under a key the table gave to no request, the generation below the start's own in a table whose entries begin at the first, which the table refuses. A wait entered behind that refusal is asked to the request's own deadline at each park, which the timer holds it to: it reads the request pending one microsecond short of that deadline, parks again, and returns the expiry stamped at its clock read behind it. A refused return that moved the request's deadline, to its attempt among others, has the wait ask for another time or return an expiry stamped ahead of the deadline; a take alone does not tell the two apart where it answers `Pending` from the entry's mark.
 #[test]
 fn a_wait_behind_a_start_the_table_refused_to_take_back_ends_at_the_request_s_own_deadline() {
     let hand = Arc::new(Hand::default());
@@ -1347,12 +1347,12 @@ fn a_wait_behind_a_start_the_table_refused_to_take_back_ends_at_the_request_s_ow
     let Some(Work::Start { started, submit }) = work.pop() else {
         panic!("the request starts");
     };
-    let mut earlier = started;
-    earlier.generation -= 1;
-    let kept = lock.unstarted(earlier, submit);
+    let mut unissued = started;
+    unissued.generation -= 1;
+    let kept = lock.unstarted(unissued, submit);
     assert!(
         kept.is_err(),
-        "the table takes back no start under the key of another request"
+        "the table takes back no start under a key it gave to no request"
     );
     let expired = done(lock.wait(tickets[0]));
     assert_eq!(

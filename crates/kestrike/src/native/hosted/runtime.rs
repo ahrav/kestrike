@@ -289,9 +289,9 @@ impl Runtime {
         self.shell.refused_reports()
     }
 
-    /// Each report the table handed back from a publication of the polling thread's, in the table's order: its kind by its variant's name, and the entry and the generation of the key it was made under. A start the table would not take back is counted with the refused reports and is none of these.
+    /// Each report the table handed back from a publication of the polling thread's, in the table's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch. A start the table would not take back is counted with the refused reports and is none of these.
     #[cfg(test)]
-    pub(crate) fn refused_as(&self) -> Vec<(&'static str, u32, u64)> {
+    pub(crate) fn refused_as(&self) -> Vec<(&'static str, Started)> {
         self.shell.refused_kinds()
     }
 
@@ -2341,8 +2341,7 @@ impl Polling {
                 Report::Ended { started, .. } => ("Ended", *started),
                 Report::Retired { started } => ("Retired", *started),
             };
-            let keyed = |(kind, started): (_, Started)| (kind, started.entry, started.generation);
-            shell.refused_as(self.reports.iter().map(kind).map(keyed));
+            shell.refused_as(self.reports.iter().map(kind));
         }
         self.reports.clear();
         if refused > 0 {
