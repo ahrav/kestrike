@@ -4693,7 +4693,14 @@ start, first sets the three signals to ignored, so a second signal
 leaves the exit trap whole. One limit stands: where errexit ends the script while the answer's
 directory stands, a signal that Bash reads behind that decision and ahead of the exit trap's first
 command runs its trap inside the exit trap, the trap ends the script there with the signal's code,
-and the answer's directory stays. The answer of
+and the answer's directory stays. The script builds `campaign-supervisor` with `CARGO_TARGET_DIR` and
+`CARGO_BUILD_BUILD_DIR` at `target/reach-measure` of the checkout it measures, so the program that
+it starts for the archive and for each freeze is the one that build left: no other checkout builds
+into that directory, as one can into a target directory that the environment names, where its build
+would replace the program behind the script's build. The directory stays behind the run, as the
+launcher's `target/tools` does. The first measurement of a checkout compiles the supervisor there,
+and a later one finds it built. Two checkouts that share one `target` through a link share this
+directory too, and the script does not see that. The answer of
 `campaign-executable` goes to a file in a directory that `mktemp` makes with mode 0700 under `TMPDIR`,
 ahead of `STATE` and `SCRATCH`. `mktemp` runs with the three signals ignored, so a signal to the
 script's group leaves it to print the name of the directory it made, which the exit trap then
@@ -4717,7 +4724,14 @@ line, and prints the one executable a `compiler-artifact` message names for the 
 exits 1 where a line is no JSON object or the messages name none or several. `reach-measure batches`
 judges the run's batches. It first holds the archive's build record `BUILD` to the commit `COMMIT`, a
 clean tree and the flags `FLAGS`. The run's record states `RESTARTS` as the setting of each profile
-of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. For each
+of `RECOVERY`, `LONG` as that of `cluster-long` and `EXTENT` as that of `cluster-extent`. Each of those
+settings is one or more counts `key=value` with a comma between them. Where such a name is a
+profile of `PROFILES`, the tool holds each of its counts to the line `key = value` of
+`SCRATCH/manifests/<name>.manifest`, the manifest that the pool handed that profile's batches: a
+manifest that states another value for a key, or none, ends the tool behind the last batch with
+exit 2 and `measure.sh: the sweep <name> ran under <key> = <value> where the run states
+<key>=<value> (<manifest>)`, with `no <key>` for a key that the manifest lacks, and no file
+written. For each
 profile of `PROFILES` and each batch of `WIDTH` roots up to `LAST`, it requires exactly one nonempty
 profile file `<profile>-<first>-<id>.profraw` under `SCRATCH/prof`, the batch's roots and
 no other among the blocks an `end:` line closes in `SCRATCH/out/<profile>-<first>.out`, each of `code`,
@@ -4735,8 +4749,16 @@ a command line of another form. The case
 `tools::reach_measure::tests::each_recorded_step_ends_as_the_program_did_and_leaves_its_files` compares
 both words with 91 rows recorded from the script's two inline programs, and the cases of
 `verification/reach/tool/tests/measure.rs` run the script over the tool through a stand-in launcher that
-starts this checkout's. Two differences stand: a last root or a width outside 64 bits is refused, and a
-profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob.
+starts this checkout's. Four differences stand: a last root or a width outside 64 bits is refused; a
+profile name is matched as it stands, where the program read `*`, `?` and `[` in it as a glob; the
+record holds a member for `cluster-extent`, the operand `EXTENT`, which the program did not take and
+which the replay takes out of each record ahead of its comparison; and the tool refuses a run whose
+profile ran under another count than the run states, where the program copied the operand and read
+no count from a manifest, so the replay states the count in the manifest of the one row whose
+recovery profile has batches. For a name that had no batch, one of `RECOVERY`, `cluster-long` or
+`cluster-extent` outside `PROFILES`, the count in the record is the operand as stated, held against
+nothing, and the script reaches that in no run: its recovery names come from the listing that gives
+its profiles, and the supervisor refuses the freeze of a profile that the listing lacks.
 
 ### The GenMC recipe's record
 
