@@ -3190,6 +3190,8 @@ fn each_planted_opening_fails_its_own_clause() {
     const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
     // A test of the C crate, the cases of the shipped library: a file whose cases start a build of that crate.
     const SHIPPED_CASES: &str = "crates/kestrike-c/tests/shipped/mod.rs";
+    // The last setting of that build's command, in the function each of those cases takes the library from.
+    const SHIPPED_BUILD: &str = "        .env(\"CARGO_BUILD_BUILD_DIR\", &target)\n";
     const ENTERS: &str = "fn main() -> ExitCode {";
     const HOST: &str = "impl HostGate {\n";
     const LAB_CONSTRUCTOR: &str = "    #[cfg(kestrike_lab)]\n    pub fn lab";
@@ -3219,7 +3221,9 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let in_the_build =
+        format!("{SHIPPED_BUILD}        .env(\"RUSTFLAGS\", \"--cfg kestrike_lab\")\n");
+    let plants: [(&str, &str, &str, &str); 172] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -4125,6 +4129,12 @@ fn each_planted_opening_fails_its_own_clause() {
             SHIPPED_CASES,
             "",
             "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");\n    build\n}\n",
+            "clause 4: crates/kestrike-c/tests/shipped/mod.rs holds kestrike_lab, and the file can set a cfg",
+        ),
+        (
+            SHIPPED_CASES,
+            SHIPPED_BUILD,
+            &in_the_build,
             "clause 4: crates/kestrike-c/tests/shipped/mod.rs holds kestrike_lab, and the file can set a cfg",
         ),
         (
