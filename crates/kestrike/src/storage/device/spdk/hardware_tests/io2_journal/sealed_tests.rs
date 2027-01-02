@@ -74,7 +74,7 @@ const LATER: [(&str, &str); 19] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
-        "f67712fec3aa292ee55ebb1e24183bf3ab8a4ffcf69aec07869c0b5aca9fff37",
+        "4dc89a99c223f4bba2137165a344b03c5d3d2248534ff5b1f1ec9a4797bd702e",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.start.rs",

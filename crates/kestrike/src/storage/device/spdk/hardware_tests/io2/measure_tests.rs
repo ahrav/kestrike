@@ -6938,7 +6938,7 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     }
 }
 
-/// A release that finds the state directory's owner lock held is asked again inside its bound, where `held_in` takes that lock in the directory it is given and `refused` reads the refusal that an acquisition beside it ends with. The binder asks for the lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both trees hold the lock of the file `bind.lock` and read it here; the lock of this tree refuses for a second reason, whose case stands in `cell_form.rs`.
+/// A release that finds the state directory's owner lock held is asked again inside its bound, where `held_in` takes that lock in the directory it is given and `refused` reads the refusal that an acquisition beside it ends with. The binder asks for the lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Behind the last ask the lock is free again: an acquisition succeeds. Both trees hold the lock of the file `bind.lock` and read it here; the lock of this tree refuses for a second reason, whose case stands in `cell_form.rs`.
 pub(super) fn asked_again_beside(
     held_in: impl Fn(&Path) -> OwnerLock,
     refused: impl Fn(&std::io::Error),
@@ -6980,6 +6980,7 @@ pub(super) fn asked_again_beside(
     let left = entries(state.path());
     let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
     assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
+    drop(OwnerLock::acquire(state.path()).expect("the lock is free behind the last ask"));
 }
 
 /// A release is asked again beside a holder of the lock of the file `bind.lock`. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
