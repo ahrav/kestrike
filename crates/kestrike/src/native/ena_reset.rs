@@ -8,7 +8,7 @@
 //! - The reset requires the bus-master enable bit to read clear.
 //! - [`kernel_reset_behind`] verifies the reset by reading the device registers after the write to sysfs `reset` returns.
 //! - NO WAIT OF A RESET PANICS: each pause of [`own_reset_behind`] and of [`kernel_reset_behind`] is [`crate::bind::idle`], which hands the answer of its system call back where the standard library's sleep panics on it. A pause that the host's system call policy turns down ends that reset as not shown, with the system's error as its reason ([`WAIT`]), so a stop that cannot wait still comes to its second reset and to its loss.
-//! - NO RESET ASKS THE ALLOCATOR FOR ITS REASON: a step that is not shown answers with a value of fixed size ([`Why`]), so [`own_reset_behind`] and [`kernel_reset_behind`], the two resets of a port's stop, ask the allocator for nothing of their own, shown or not, and the second is tried where the process can get no memory. [`reset_shown`], [`reset_awaited`] and [`reset_behind`] write the reason out for the callers that keep it as text.
+//! - NO RESET ASKS THE ALLOCATOR FOR ITS REASON: a step that is not shown answers with a value of fixed size ([`Why`]), so [`own_reset_behind`] and [`kernel_reset_behind`], the two resets of a port's stop, ask the allocator for nothing of their own, shown or not, and the second is tried where the process can get no memory. [`reset_behind`] writes the reason out for a caller that keeps it as text, and so does each other caller of [`reset_shown`] and of [`reset_awaited`] that wants text.
 
 use std::io;
 use std::time::Duration;
@@ -124,23 +124,8 @@ pub(crate) enum At {
     ReadBack,
 }
 
-/// [`reset_walked`], with the reason written out.
-#[cfg(any(test, kestrike_lab))]
-pub(crate) fn reset_shown(
-    command: impl Fn() -> io::Result<u16>,
-    pending: impl Fn() -> io::Result<()>,
-    registers: &(impl DeviceRegisters + ?Sized),
-    mut pause: impl FnMut(Duration),
-) -> Result<(), (At, String)> {
-    let pause = |interval| {
-        pause(interval);
-        Ok(())
-    };
-    reset_walked(command, pending, registers, pause).map_err(|(at, why)| (at, why.to_string()))
-}
-
 /// Checks the function and the device fit for a reset, writes the reset, waits for the device to show it begun and ended, and reads the result back. The step that is not shown answers with where it stood and why, as a value. A `pause` that answers an error ends the walk at the reset, not shown, with that error ([`WAIT`]).
-fn reset_walked(
+pub(crate) fn reset_shown(
     command: impl Fn() -> io::Result<u16>,
     pending: impl Fn() -> io::Result<()>,
     registers: &(impl DeviceRegisters + ?Sized),
@@ -175,7 +160,7 @@ fn reset_walked(
         return Err((At::Standing(timeout), why));
     }
     let mut wait =
-        |set| awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
+        |set| reset_awaited(registers, timeout, set, &mut pause).map_err(|why| (At::Reset, why));
     (registers.control(DEV_RESET))
         .map_err(|error| (At::Reset, Why::Failed("the reset's write", error)))?;
     wait(true)?;
@@ -185,23 +170,8 @@ fn reset_walked(
     read_back(command, pending, registers).map_err(|why| (At::ReadBack, why))
 }
 
-/// [`awaited`], with the reason written out.
-#[cfg(any(test, kestrike_lab))]
-pub(crate) fn reset_awaited(
-    registers: &(impl DeviceRegisters + ?Sized),
-    timeout: Duration,
-    set: bool,
-    mut pause: impl FnMut(Duration),
-) -> Result<(), String> {
-    let pause = |interval| {
-        pause(interval);
-        Ok(())
-    };
-    awaited(registers, timeout, set, pause).map_err(|why| why.to_string())
-}
-
 /// Waits until `DEV_STS` reads reset in progress as `set` says, through pauses that sum to `timeout`. A pause that answers an error ends the wait there with that error ([`WAIT`]): the register is not read behind a pause that was not made.
-fn awaited(
+pub(crate) fn reset_awaited(
     registers: &(impl DeviceRegisters + ?Sized),
     timeout: Duration,
     set: bool,
@@ -249,12 +219,12 @@ pub(crate) fn reset_behind(
     own_reset_behind(command, registers).map_err(|why| io::Error::other(why.to_string()))
 }
 
-/// Resets the device through `registers` behind `command`, a command register that reads bus mastering off, and reads the reset back ([`reset_walked`]), with [`crate::bind::idle`] for each pause (NO WAIT OF A RESET PANICS). It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
+/// Resets the device through `registers` behind `command`, a command register that reads bus mastering off, and reads the reset back ([`reset_shown`]), with [`crate::bind::idle`] for each pause (NO WAIT OF A RESET PANICS). It asks the allocator for nothing, shown or not (NO RESET ASKS THE ALLOCATOR FOR ITS REASON).
 pub(crate) fn own_reset_behind(
     command: &Command,
     registers: &(impl DeviceRegisters + ?Sized),
 ) -> Result<(), Why> {
-    reset_walked(
+    reset_shown(
         || command.command(),
         || command.no_request_pending(),
         registers,

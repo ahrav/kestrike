@@ -218,8 +218,13 @@ fn walked(planted: &Planted, commands: [u16; 2]) -> (Result<(), String>, Vec<Act
     let mut pauses = 0;
     let asked = Cell::new(0);
     let command = || Ok(commands[asked.replace(1)]);
-    let shown = reset_shown(command, || Ok(()), planted, |_| pauses += 1);
-    (shown.map_err(|(_, why)| why), planted.card.acts(), pauses)
+    let pause = |_| {
+        pauses += 1;
+        Ok(())
+    };
+    let shown = reset_shown(command, || Ok(()), planted, pause);
+    let shown = shown.map_err(|(_, why)| why.to_string());
+    (shown, planted.card.acts(), pauses)
 }
 
 #[test]
@@ -329,7 +334,7 @@ fn a_pause_that_answers_an_error_ends_the_walk_not_shown_at_either_wait() {
                 false => Ok(()),
             }
         };
-        let walked = super::reset_walked(|| Ok(QUIET), || Ok(()), &planted, pause);
+        let walked = reset_shown(|| Ok(QUIET), || Ok(()), &planted, pause);
         let (at, why) = walked.expect_err("a pause was turned down");
         assert_eq!(at, super::At::Reset, "{made}");
         let why = crate::native::pci::Unallocated(&why).to_string();
