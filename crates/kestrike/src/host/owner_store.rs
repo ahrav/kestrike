@@ -559,7 +559,9 @@ pub fn lab_store<'l, S: Store + Send>(
 
 /// [`seeded`] for a lab build's `reset --config FILE fresh`, behind the reset that removed the session's
 /// watermark log: `owner` is the configuration's own host number with its instance, `layout` the plan's and
-/// `keys` the configuration's `keys_max`.
+/// `keys` the configuration's `keys_max`. Each request of the seed's session takes `call_us` microseconds or
+/// longer, as each request of [`lab_store`]'s client does (STORE-PACED of the configuration): the seed makes
+/// a cycle's first records, so a file that states a pace has them made under it.
 ///
 /// # Errors
 ///
@@ -569,6 +571,7 @@ pub fn lab_seed<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
     store: S,
+    call_us: u64,
     owner: (Host, InstanceId),
     (layout, keys): (Layout, u64),
 ) -> Result<String, String> {
@@ -577,7 +580,7 @@ pub fn lab_seed<S: Store>(
         layout,
         keys,
     };
-    seeded(lock, nvme, store, &seed)
+    seeded(lock, nvme, Paced::over(store, call_us), &seed)
 }
 
 /// The three refusals of MAPPING-BEFORE-STORE for `nvme` under `lock`, for a lab build's

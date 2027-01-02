@@ -796,12 +796,12 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         // Read right behind the first turned-down open, so that a sweep by a later open or seed is not
         // taken for this one's.
         let swept = !staged.exists();
-        let unsown = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
+        let unsown = lab_seed(&mut lock, &nvme, store(), 0, own_host(), seed);
         let early = (read_own(&log), table.calls());
         if refusal.is_none() {
             first_log(&state);
         }
-        let seeded = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
+        let seeded = lab_seed(&mut lock, &nvme, store(), 0, own_host(), seed);
         let layout = lab_layout(&mut store(), &nvme);
         // The view the open returns reads the directory's record while the client lives: a lane thread of a
         // scope the lock outlives owns the client until the caller's read is done, which the closed channel
@@ -826,7 +826,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         // A session's bump stands between the two seeds, so the second seed ends with the used table's no.
         let version = refusal.is_none().then(|| bumped(&table));
         let writes = table.calls().1;
-        let again = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
+        let again = lab_seed(&mut lock, &nvme, store(), 0, own_host(), seed);
         let kept = (table.keys(), table.calls().1 - writes);
         // STORE-PACED: a session opened with a pace of 300 ms takes that long or longer for its one read of
         // the shard's record, and of five reads of a session opened with none the fastest answers sooner:
@@ -2143,7 +2143,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let (nvme, table) = (mapping(DeviceKind::Ebs, 0x8061), tabled(&state));
     let seed = (seed_layout(), 1024);
-    let seeded = lab_seed(&mut lock, &nvme, Dynamo(table.clone()), own_host(), seed);
+    let seeded = lab_seed(&mut lock, &nvme, Dynamo(table.clone()), 0, own_host(), seed);
     assert_eq!(seeded, Ok(SEEDED.to_owned()));
     let records = (table.keys(), table.calls());
     assert_eq!(records.0.len(), 3, "{records:?}");
@@ -2252,7 +2252,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// and writes the table nothing. Over a table whose shard record
 /// names another owner, as a second host's seed finds it, the word fails behind its reset with the seed's
 /// refusal: the local record is gone, a watermark log stands, and the table's records are the other
-/// host's.
+/// host's. Under a file that states a pace the word's seed takes that pace for each of its requests or
+/// longer, as a session's requests do.
 #[test]
 fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other_word_seeds() {
     let _locks = locking();
@@ -2600,6 +2601,23 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
         (asked.0 + 1, asked.1),
         "one read and no write"
     );
+    // STORE-PACED, by the command: under a file that states a pace the word's seed takes that pace for
+    // each of its requests or longer. The file is the fixture's with a store call of 400 ms ([`served`])
+    // and the key `store_call_us` at 300 ms. Over a table that no cycle used the seed makes seven
+    // requests, which the kernel crate's case of the seed holds, so the word takes seven times the pace
+    // or longer. A seed word that handed the seed its store without the pace ends in a small part of
+    // that.
+    table.rows().items.clear();
+    let text = std::fs::read_to_string(&path).expect("the configuration");
+    let paced = format!("{}store_call_us=300000\n", served(&text));
+    std::fs::write(&path, paced).expect("the configuration");
+    let began = Instant::now();
+    let (status, out, err) = fresh();
+    let took = began.elapsed();
+    std::fs::write(&path, text).expect("the configuration");
+    assert_eq!((status, err.as_str()), (Some(DONE), ""), "{out}");
+    assert!(out.ends_with(&format!("; {SEEDED}\n")), "{out}");
+    assert!(took >= 7 * PACE, "seven requests of the pace: {took:?}");
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -2631,6 +2649,7 @@ fn seed_records(state: &Path) {
         &mut lock,
         &nvme,
         Dynamo(table.clone()),
+        0,
         own_host(),
         (layout, 1024),
     );

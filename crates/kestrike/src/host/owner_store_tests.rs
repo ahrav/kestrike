@@ -222,6 +222,19 @@ fn a_seed_over_a_table_that_a_cycle_used_ends_with_a_no_and_over_one_no_cycle_us
         [2, 1, 1],
         "the other writer's two and the seed's two"
     );
+    // STORE-PACED: the seed's whole session runs over the store it is handed, so over a store with a pace
+    // the seed of a table that no cycle used takes that pace for each of its seven requests or longer: the
+    // two reads of the shard's record ahead of its create, the creates of the volume's record, of the page
+    // and of the shard's record, the read of the volume's record and the grouped read of the declared
+    // page. A door that handed the seed its store without the pace ends sooner.
+    cycle_reset(&mut lock);
+    let least = std::time::Duration::from_millis(20);
+    let paced = crate::soak::store::Paced::over(Shared::new(), 20_000);
+    let began = std::time::Instant::now();
+    let seeded = seeded(&mut lock, &nvme, paced, &seed(7));
+    let took = began.elapsed();
+    assert!(seeded.is_ok(), "{seeded:?}");
+    assert!(took >= 7 * least, "seven requests of 20 ms each: {took:?}");
 }
 
 /// The premise of the cycle's words, held by a case: over records that are made anew in a table that a

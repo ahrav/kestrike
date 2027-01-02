@@ -57,7 +57,8 @@
 //!   directory records otherwise than the plan read it, and a record of another instance or boot than the
 //!   pair read ahead of the lock), each with nothing removed by the reset: the lock's acquisition sweeps the
 //!   directory's staging entries, and what it removed is told on lines of its own. It then runs the reset above and, behind
-//!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded: the
+//!   a reset that ran to its end, the seed (`lab_seed`), over the watermark log the reset recorded and with
+//!   each of its requests under the configuration's `store_call_us`, as a session's are: the
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
@@ -363,8 +364,9 @@ impl<S: Store + Send> Lab<'_, S> {
 
     /// `reset`, and behind a reset that ran to its end the seed of `reset --config FILE fresh`
     /// (`lab_seed`), under the same hold of the owner lock: the volume's
-    /// record with the plan's layout and the shard's with the configuration's own host as its owner. A
-    /// reset that ended short seeds nothing.
+    /// record with the plan's layout and the shard's with the configuration's own host as its owner, each
+    /// request of the seed under the least time of a store call that the configuration states
+    /// (`store_call_us`). A reset that ended short seeds nothing.
     fn reset(&mut self, path: &Path, fresh: bool) -> u8 {
         // The places `init` admits: a reset removes every regular file of the store directory, and neither the
         // configuration nor its key file stood there at the admission. The admitted value is what resets.
@@ -394,7 +396,8 @@ impl<S: Store + Send> Lab<'_, S> {
         let seeded = seed
             .filter(|_| ended.is_ok())
             .map(|((nvme, owner, layout, store), _)| {
-                lab_seed(&mut lock, &nvme, store, owner, (layout, config.keys_max))
+                let seed = (layout, config.keys_max);
+                lab_seed(&mut lock, &nvme, store, config.store_call_us, owner, seed)
             });
         drop(lock);
         self.swept("reset", &swept, &config.state);

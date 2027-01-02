@@ -17,7 +17,8 @@
 //!   its lane and behind the lane's end, in its role reads, its sequence and its park. While the owner serves, the
 //!   thread `store-lane` holds the client and makes every request. `lab_seed` is the seed of a cycle's start, behind the reset: it
 //!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
-//!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
+//!   the host number it is given as the shard's owner, and each request of its session takes at least the
+//!   microseconds that its caller gives, as those of `lab_store`'s client do. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
 //!   the seed's three mapping refusals alone, under the lock and with no log and no store read, and holds
 //!   the mappings record they read to the host's instance and boot, for the
