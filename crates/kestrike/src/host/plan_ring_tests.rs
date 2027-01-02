@@ -486,7 +486,6 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
         key[..8].copy_from_slice(&n.to_le_bytes());
         key
     };
-    let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published) = (None, 0_u64);
     let mut refused = std::collections::BTreeMap::new();
     let (mut fetch, mut members, mut next, mut complete) = (None, None::<u64>, 0_u64, 0_u64);
@@ -494,6 +493,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
         if published < total {
             let client = &mut round.clients[0];
             let named = (key(published), 0);
+            let object = ring_object(published, 0);
             let fill = (&object[..], 86_400_000);
             match put_for(client, &mut upload, named, fill, round.now).0 {
                 Some(UploadOutcome::Published) => published += 1,
@@ -512,7 +512,7 @@ fn kept_through_the_ring(payload: u64, keys: u64, total: u64, work: usize, recor
         let Some((outcome, bytes)) = get(client, &mut fetch, key(n), round.now) else {
             return;
         };
-        let whole = matches!(outcome, Fetched::Complete) && bytes.len() == object.len();
+        let whole = matches!(outcome, Fetched::Complete) && bytes == ring_object(n, 0);
         (complete, next) = (complete + u64::from(whole), next + 1);
     };
     MAINTAIN_TIMES.set(work);
@@ -561,16 +561,11 @@ fn an_owner_over_a_volume_record_of_16384_delta_blocks_evicts_through_four_of_it
          that wait for their certified end: {kept:?}"
     );
     let refused: u64 = kept.refused.values().sum();
-    // A publication that the suffix log refuses while the log is required and not yet open reads `Contended`. A
-    // history here holds at most one such publication, so a second `Contended` would be another cause.
-    let unopened = kept.refused.get("Failed(Contended)").copied().unwrap_or(0);
     assert!(
         refused * 1_000 <= kept.published
-            && unopened <= 1
-            && (kept.refused.keys())
-                .all(|kind| kind == "Failed(ObjectPressure)" || kind == "Failed(Contended)"),
+            && (kept.refused.keys()).all(|kind| kind == "Failed(ObjectPressure)"),
         "a pass starts ahead of the capacity by the blocks it lets in, so the log refuses fewer than one PUT \
-         in a thousand, each `Failed(ObjectPressure)` or, at most once, `Failed(Contended)`: {kept:?}"
+         in a thousand, each `Failed(ObjectPressure)`: {kept:?}"
     );
     assert_eq!(
         kept.complete, kept.members,
@@ -3160,10 +3155,11 @@ struct Outage {
     /// The PUTs and INVALIDATEs the client sent between those rounds, and the PUTs that ended `Unknown`.
     asked_away: (u64, u64),
     unknown_away: u64,
-    /// The PUTs published, the INVALIDATEDs and the whole GETs the client took between those rounds.
+    /// The PUTs published, the INVALIDATEDs and the complete GETs of an object's length the client took between
+    /// those rounds.
     answered_away: (u64, u64, u64),
     /// The rounds from the store's return to the round in which every block that waited is durable, and to the
-    /// first PUT published, the first INVALIDATED and the first whole GET behind it.
+    /// first PUT published, the first INVALIDATED and the first complete GET of an object's length behind it.
     drained: Option<u64>,
     published: Option<u64>,
     invalidated: Option<u64>,
@@ -3462,7 +3458,6 @@ fn a_restart_over_a_volume_record_of_16384_delta_blocks_loads_warm_by_its_record
         key[..8].copy_from_slice(&n.to_le_bytes());
         key
     };
-    let object = vec![0x5A_u8; 1024];
     let (mut upload, mut published, mut waited) = (None, 0_u64, 0_u32);
     let mut cut = None::<Volume>;
     let script = &mut |round: &mut Round<'_, '_>| {
@@ -3471,6 +3466,7 @@ fn a_restart_over_a_volume_record_of_16384_delta_blocks_loads_warm_by_its_record
         }
         if published < OBJECTS {
             let client = &mut round.clients[0];
+            let object = ring_object(published, 0);
             let fill = (&object[..], 86_400_000);
             let outcome = put_for(client, &mut upload, (key(published), 0), fill, round.now).0;
             if outcome == Some(UploadOutcome::Published) {
@@ -3511,7 +3507,7 @@ fn a_restart_over_a_volume_record_of_16384_delta_blocks_loads_warm_by_its_record
         let Some((outcome, bytes)) = get(client, &mut fetch, key(next), round.now) else {
             return;
         };
-        let whole = matches!(outcome, Fetched::Complete) && bytes == object;
+        let whole = matches!(outcome, Fetched::Complete) && bytes == ring_object(next, 0);
         (complete, next) = (complete + u64::from(whole), next + 1);
     };
     let restart = (Role::Restart, &cut);
