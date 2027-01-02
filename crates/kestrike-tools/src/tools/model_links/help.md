@@ -8,9 +8,11 @@ it the root is the checkout top level the tool is given, which `scripts/tool.sh`
 checkout and the pre-push hook to the tip's worktree. The root is resolved with each
 link followed and a missing part kept as written. The registry's `models` list enrolls each model by
 repository path with the row kinds it enrolls; `action` is the one kind. Its `rows` list maps one item
-of one enrolled model per row, keyed by `model`, `kind` and `name`. A row holds either `anchors`, a
-non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code
-site, and a `note` with the reviewer's reasoning.
+of one enrolled model per row, keyed by `model`, `kind` and `name`. A row names its code either by `anchors`, a
+non-empty list of `{path, quote, digest?}`, or by `abstraction`, the stated reason the action has no code
+site, and holds a `note` with the reviewer's reasoning. Each row of a TLA+ model also holds the action's
+own anchor in `anchors`, beside an `abstraction` too: its `path` is the row's model, its `quote` the name
+of the action and its `digest` that of the action's definition. A row of a Quint model holds none.
 
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
 - an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
@@ -34,8 +36,22 @@ site, and a `note` with the reviewer's reasoning.
   then fails its completing cases, which report no step of that name;
 - an action without a row, a row for a name that is no action, a model that is not enrolled or a
   kind the model does not enroll, two rows for one name, and a row with both or neither of an anchor
-  list and an abstraction text;
-- an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
+  on a code site and an abstraction text;
+- a row of a TLA+ model that records no digest of its action's definition, or another one than the
+  current, which the check prints behind the row and the action; and an own anchor that quotes another
+  name than the row's. The digest is the SHA-256 of the UTF-8 bytes of one text, made of the action's
+  definition and of each definition of the same module that it reaches by name, through any number of
+  steps, in the order of their names. Comments drop, and so do the blanks that carry no meaning: each
+  definition is written as its TLA+ tokens with one blank between two. The layout of a list of conjuncts
+  or disjuncts carries meaning, so each item of such a list stands in brackets. Definitions of an extended
+  or an instanced module, the module's constants, variables and assumptions and the configuration stay
+  out. TLA+ refuses a local binding of a name that stands defined or declared above it, and a use of a
+  name above its definition unless a `RECURSIVE` line declares it. A name therefore reaches the
+  definitions above the one that holds it and those that the module declares `RECURSIVE`; any other name
+  is bound locally, as by a `LET`, a quantifier or a parameter, or is no definition of the module. The
+  name of a field, behind a `.` or ahead of a `|->`, reaches nothing, and neither does a name inside a
+  string or the field of `[f : S]`;
+- an anchor on a code site whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
   a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
   the tool's `code_text`, so a quote that occurs only in a comment is absent and a
@@ -46,7 +62,7 @@ site, and a `note` with the reviewer's reasoning.
   message string is absent and a string that repeats a header is not a second place. An occurrence
   that holds the opening quote of a literal that is not raw, as a quoted whole literal does, the
   `r` of a raw literal, or any code beside a literal is counted;
-- a digest on an anchor whose path names no `.rs` file;
+- a digest on an anchor whose path names no `.rs` file, the action's own anchor aside;
 - a digest on a quote that is followed by no item body of its own. A digested quote ends before its
   item's body `{`: its own braces balance, as a match-arm pattern's do, and it closes no brace or
   bracket it did not open, and ends with no closed block. Bracket depth counts `(` and `[` from the
@@ -113,9 +129,16 @@ file or at its next look at a leased file, prints no further line and
 exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
-names one place, every digest equals the one recorded in its row and each action set equals the
-runner's coverage, or for a Quint model the actions of its reached recipes. That is a reviewed mapping only when the person who recorded each digest read
-the item and the row. A digest can be pasted without reading the item, and no check enforces the
-reading. Whether a pairing is right and whether a model matches or refines the code stay outside the
-check, which validates no trace. No performance threshold applies beyond the time limit of the job
-that runs the check.
+on a code site names one place, every digest equals the one recorded in its row and each action set
+equals the runner's coverage, or for a Quint model the actions of its reached recipes. For an action of a
+TLA+ model it also shows that its definition and each one that it reaches in its module read, token by
+token and in the same lists, as they did when the row's digest was recorded. A change of a definition of an extended or an
+instanced module, of the module's constants, variables or assumptions or of the configuration changes
+no digest. That is a reviewed mapping only when the person who recorded each digest read the item and the
+row, and for an action whose digest changed the old text and the new one beside each other, of its
+definition and of each one that it reaches: `git diff BASE -- tla/<file>` prints where they differ, with
+the commit that recorded the old digest as `BASE`. A digest can be pasted without reading the item or the
+texts, and no check enforces the reading. No row holds the text of an action of a Quint model, nor the
+text of `Next`, which names the actions. Whether a pairing is right and whether a model matches or refines
+the code stay outside the check, which validates no trace. No performance threshold applies beyond the
+time limit of the job that runs the check.
