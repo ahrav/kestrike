@@ -1,0 +1,19 @@
+{
+  "id": "escape-b-sessions-with-every-owner-an-undeclared-shard-gets-no-route-with-places-spare",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/client.rs",
+    "function": "Inbox::dispatch and merges"
+  },
+  "defect": "For a shard that no slot declares the table holds no route of it with places spare, since a client of the request driver hands the shard routes the frames of its slot's declared shard alone (Client::declare in the site's file). A route stands for each declared shard that is announced, as the sentence has it.",
+  "property": {
+    "text": "the route table of slots plus endpoints, in which the build held a place for each declared shard, holds a route for each shard announced where the endpoints announce no more undeclared shards than its spare places",
+    "place": "obligation",
+    "pointer": "b-sessions-with-every-owner"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older clause of the record's invariant, word for word. The record holds today the clause that the row contract-change-b-sessions-with-every-owner-the-declared-shard-alone put in its place, \"the route table of slots plus endpoints, in which the build held a place for each declared shard, counts those places alone and has refused no frame, the READY of another shard taking no place and raising no route\". The case net::driver_tests::owners::an_endpoint_whose_ready_names_another_shard_holds_its_slots_fault_and_every_declared_slot_serves plays the input: an endpoint's READY announces shard 11, which no slot declares, and the case reads no route of that shard in a table that holds two of its five places. The row escape-b-sessions-with-every-owner-two-undeclared-shards-take-no-place-and-are-no-counted-refusal holds the record's second older sentence. The row stays open for its catch or exclusion."
+}

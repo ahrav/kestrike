@@ -1,0 +1,19 @@
+{
+  "id": "escape-b-rekey-quiescent-a-holder-of-an-undeclared-shard-is-dropped-ahead-of-the-commit",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/client.rs",
+    "function": "Inbox::dispatch and merges"
+  },
+  "defect": "Ahead of the commit, for a shard that no slot declares: the client drops that HOLDER at its declared shard, the poll that takes it counts it unrouted and the table holds no route of its shard, so no HOLDER of the same kind was taken ahead of the commit. Behind the commit the clause is kept and the HOLDER names no route.",
+  "property": {
+    "text": "a HOLDER sealed under the old key names no route where the same kind was taken ahead of the commit",
+    "place": "obligation",
+    "pointer": "b-rekey-quiescent"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older clause of the record's invariant, word for word. The record holds today the clause that the row contract-change-b-rekey-quiescent-the-unrouted-count put in its place, \"a HOLDER sealed under the old key for a shard no slot declares is dropped at the client's declared shard and counted unrouted by the poll that takes it ahead of the commit, no poll behind the commit counts one, and the table holds a route of its shard neither time\". The case net::driver_tests::owners::rekeys::behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key plays the input: ahead of the commit it seals a HOLDER of shard 21, which no slot declares, under the old key, and reads one unrouted frame and no route of that shard. A client of the request driver hands the shard routes the frames of its slot's declared shard alone (Client::declare in the site's file). The row stays open for its catch or exclusion."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "escape-b-sessions-with-every-owner-two-undeclared-shards-take-no-place-and-are-no-counted-refusal",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/client.rs",
+    "function": "Inbox::dispatch and merges"
+  },
+  "defect": "For the two announcements: the endpoint's READY or ownership frame of the first shard takes no place, the table of two counting one place behind it and holding no route of that shard, and its READY of the second reaches no route and is no refusal that the table counts. The endpoint, once it announces its slot's shard, serves its slot's next put under the declared shard, as the sentence has it.",
+  "property": {
+    "text": "an endpoint that announces two shards no slot declares, by its READYs or by an ownership frame and a READY, and then announces its slot's shard is given the one spare place of a table of two for the first, is refused a route for the second, a refusal the table counts, and serves its slot's next put under the declared shard",
+    "place": "obligation",
+    "pointer": "b-sessions-with-every-owner"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property's text is an older sentence of the record's invariant, word for word. The record holds today the clause that the row contract-change-b-sessions-with-every-owner-the-declared-shard-alone put in its place, which opens \"an endpoint that announces two shards no slot declares, by its READYs or by an ownership frame and a READY, is given a place of the table for neither\". Two cases play the input over a table of two routes: net::driver_tests::owners::an_endpoint_that_announces_two_undeclared_shards_and_then_its_slots_shard_serves_the_slot, in which the first shard is announced by a READY, and net::driver_tests::owners::a_holder_of_one_undeclared_shard_and_a_ready_of_another_leave_the_declared_shard_its_route, in which it is announced by a HOLDER. In both, a frame of no session brings each of the two shards to the table from outside the driver, the first taking the spare place and the second being refused by the full table; neither is the endpoint's own announcement. The row escape-b-sessions-with-every-owner-an-undeclared-shard-gets-no-route-with-places-spare holds the record's first older sentence. The row stays open for its catch or exclusion."
+}
