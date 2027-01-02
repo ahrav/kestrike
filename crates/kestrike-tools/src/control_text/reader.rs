@@ -294,7 +294,7 @@ impl<'a> Reader<'a> {
     /// refuses. `FileTooLarge` with the file of the
     /// scope that takes the reader past the source it retains over its walks and builds,
     /// 1 GiB of texts, of masks and of what the index of a name's declarations copies: the
-    /// reader then keeps none of the lookup's scopes, and the texts that the walk read on the
+    /// reader then keeps none of that walk's final scopes, and the texts that the walk read on the
     /// way stay read and charged. Otherwise the path and error of a failed module lookup.
     pub fn control_text_in(
         &mut self,

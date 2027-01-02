@@ -192,10 +192,13 @@ fn included(path: &Path, under: &Path, words: &Held, step: impl FnOnce()) -> io:
 }
 
 /// The checkout's hold on `file`, the entry that a lookup has open for the root or the
-/// module file at `path`: the containment check of [`contained`] with the checkout's `top`,
-/// through whatever links either path holds. The check is of the descriptor the lookup
-/// reads through and opens no entry at `path` anew, so the file it holds to the checkout is
-/// the file the lookup reads; a holder of declarations asks it once for a file. A sibling
+/// module file at `path`. On Linux it is the containment check of [`contained`] with the
+/// checkout's `top`, through whatever links either path holds: the check is of the
+/// descriptor the lookup reads through and opens no entry at `path` anew, so the file it
+/// holds to the checkout is the file the lookup reads. That guarantee is Linux's. On
+/// another host the check resolves `path` anew and is of the file that the name stands for
+/// then, which a rename behind the lookup's open makes another file than the one read. A
+/// holder of declarations asks the check once for a file. A sibling
 /// file that a root includes is not asked here: the
 /// splice holds it to its root's package, and the package is not held to the checkout.
 ///

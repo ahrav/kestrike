@@ -1252,6 +1252,11 @@ fn a_strict_walk_refuses_a_file_that_resolves_outside_its_checkout() {
 /// refused with the module's path, whatever stands at the path then, and so is one whose
 /// last name is removed, since the kernel spells no place for it. Each walk here has a
 /// holder of its own: one holder asks for a file that its checkout holds once.
+///
+/// The rows that move a name behind the open run on Linux alone. On another host the check
+/// resolves the module's path anew and is of the file that the name stands for then: there
+/// it passes the text put at the path of a file moved out of the checkout, while the walk
+/// reads the file it opened. The walk of a file that stands still runs on every host.
 #[test]
 fn a_walk_holds_a_module_file_to_its_checkout_as_the_file_its_open_found() {
     use super::Root;
@@ -1268,41 +1273,45 @@ fn a_walk_holds_a_module_file_to_its_checkout_as_the_file_its_open_found() {
         let first = Input::Root(root, directory.clone(), source.clone());
         walk_with(first, &["named"], &mut Declared::default(), step)
     };
-    // Each step acts once, at the open of the module's flat file.
-    fn at_open<'a>(flat: &'a Path, act: &'a dyn Fn()) -> impl FnMut(&Path) + 'a {
-        let mut acted = false;
-        move |path: &Path| {
-            if path == flat && !acted {
-                acted = true;
-                act();
-            }
-        }
-    }
     assert_eq!(walked(&mut |_| {}).unwrap(), ["first"]);
 
-    let kept = directory.join("kept.rs");
-    let moved = walked(&mut at_open(&flat, &|| {
-        fs::rename(&flat, &kept).unwrap();
-        fs::write(&flat, "later").unwrap();
-    }));
-    assert_eq!(moved.unwrap(), ["first"]);
+    #[cfg(target_os = "linux")]
+    {
+        // Each step acts once, at the open of the module's flat file.
+        fn at_open<'a>(flat: &'a Path, act: &'a dyn Fn()) -> impl FnMut(&Path) + 'a {
+            let mut acted = false;
+            move |path: &Path| {
+                if path == flat && !acted {
+                    acted = true;
+                    act();
+                }
+            }
+        }
 
-    let outside = scratch.0.join("outside.rs");
-    let refused = walked(&mut at_open(&flat, &|| {
-        fs::rename(&flat, &outside).unwrap();
-        fs::write(&flat, "later").unwrap();
-    }))
-    .unwrap_err();
-    assert_eq!(refused.path(), flat);
-    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
-    let told = refused.error().to_string();
-    assert!(told.contains("resolves outside the checkout"), "{told}");
+        let kept = directory.join("kept.rs");
+        let moved = walked(&mut at_open(&flat, &|| {
+            fs::rename(&flat, &kept).unwrap();
+            fs::write(&flat, "later").unwrap();
+        }));
+        assert_eq!(moved.unwrap(), ["first"]);
 
-    let gone = walked(&mut at_open(&flat, &|| fs::remove_file(&flat).unwrap()));
-    let refused = gone.unwrap_err();
-    assert_eq!(refused.path(), flat);
-    let told = refused.error().to_string();
-    assert!(told.contains("the entry has no link left"), "{told}");
+        let outside = scratch.0.join("outside.rs");
+        let refused = walked(&mut at_open(&flat, &|| {
+            fs::rename(&flat, &outside).unwrap();
+            fs::write(&flat, "later").unwrap();
+        }))
+        .unwrap_err();
+        assert_eq!(refused.path(), flat);
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+        let told = refused.error().to_string();
+        assert!(told.contains("resolves outside the checkout"), "{told}");
+
+        let gone = walked(&mut at_open(&flat, &|| fs::remove_file(&flat).unwrap()));
+        let refused = gone.unwrap_err();
+        assert_eq!(refused.path(), flat);
+        let told = refused.error().to_string();
+        assert!(told.contains("the entry has no link left"), "{told}");
+    }
 }
 
 /// One build holds one module of a name, the last module of an id among them. A declaration

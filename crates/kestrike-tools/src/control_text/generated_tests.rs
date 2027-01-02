@@ -879,11 +879,13 @@ fn the_entry_names_and_the_declarations_are_each_refused_one_byte_past_their_cei
     assert_eq!(declared(held - 1), Err(by_names(held - 1)));
 }
 
-/// The build script writes the two module lists, so a tools package with no regular file
-/// `build.rs` at its top has no list to include. A read refuses each including file of such
-/// a package with the file's path: with no entry at the script's place, with a directory
-/// there and with a link to a script. It asks for the file at the script's default place
-/// and reads no line of it. A lookup that stops above the including file answers.
+/// The build script writes the two module lists. A read refuses each including file of a
+/// tools package with no regular file `build.rs` at its top, with the file's path: with no
+/// entry at the script's place, with a directory there and with a link to a script. The
+/// refusal is the reader's and says nothing of the build: the reader asks for the file at
+/// the script's default place and reads neither the manifest's `build` key nor a line of
+/// the script, so it refuses a package that a script at another place, or one behind a
+/// link, builds with its lists. A lookup that stops above the including file answers.
 #[test]
 fn a_strict_read_refuses_a_generated_include_of_a_package_with_no_regular_build_script() {
     let top = planted("generated-no-script");
