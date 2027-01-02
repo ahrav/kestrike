@@ -209,7 +209,7 @@ impl Screen for Scripted {
                 for mut message in messages {
                     if let Msg::Fetched(fetch) = &mut message {
                         self.taken.push(self.requested.try_recv().is_ok());
-                        fetch.completed = Instant::now();
+                        fetch.completed = Clocks::now();
                     }
                     tx.try_send(message).expect("the queue has room");
                 }

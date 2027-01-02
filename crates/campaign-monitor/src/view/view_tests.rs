@@ -11,7 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::poll::Fetch;
+use crate::poll::{Clocks, Fetch};
 use crate::state::JobFilter;
 use crate::state::tests::{Monitor, four_finishes, key, parsed};
 use crate::tui::theme::{ColorDepth, Glyphs};
@@ -888,7 +888,7 @@ fn the_header_keeps_the_age_and_a_fetch_error_ahead_of_a_long_source() {
 fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
     app.fetch_ms = Some(60_000);
-    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(298));
+    app.fetched_at = Some(Clocks::now() - Duration::from_secs(298));
     let stale = |app: &App| {
         let line = header::summary(app, &theme(), 200).0;
         line.spans
@@ -899,7 +899,7 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
             .contains("STALE")
     };
     assert!(!stale(&app), "60 s fetches poll every 240 s");
-    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(400));
+    app.fetched_at = Some(Clocks::now() - Duration::from_secs(400));
     assert!(stale(&app));
 }
 
@@ -2128,7 +2128,7 @@ fn the_header_drops_the_controller_before_the_counts_and_a_pending_refresh() {
 #[test]
 fn a_failed_fetch_does_not_add_its_duration_to_the_snapshot_age() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
-    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(20));
+    app.fetched_at = Some(Clocks::now() - Duration::from_secs(20));
     app.fail("timed out", Duration::from_secs(300));
     let line = header::summary(&app, &theme(), 200).0;
     let age = line
@@ -2200,6 +2200,11 @@ fn a_group_targets_its_first_unresolved_finding() {
     assert!(shown.contains("<id> = a-0002"), "{shown}");
 }
 
+/// The host slept for three minutes behind a fetch: the boot clock and the wall
+/// clock went on, and the monotonic clock did not. A wall clock that is ahead or
+/// back by itself leaves the age and `STALE` as they were. Without a boot clock
+/// the larger of the two others counts. Rejects an age by the monotonic clock
+/// alone, and one that takes the wall clock where there is a boot clock.
 #[test]
 fn the_header_age_counts_from_fetch_completion_on_either_clock() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
@@ -2213,20 +2218,37 @@ fn the_header_age_counts_from_fetch_completion_on_either_clock() {
             .content
             .to_string()
     };
-    let mut next = app.shown();
-    next.observed_ms += 1;
-    let mut fetch = Fetch::now(Ok(app.derive(next)), Duration::ZERO);
-    fetch.completed = std::time::Instant::now()
-        .checked_sub(Duration::from_secs(120))
-        .unwrap();
-    app.apply(fetch);
-    assert!(age(&app).contains("2m"), "{}", age(&app));
-    let mut next = app.shown();
-    next.observed_ms += 1;
-    let mut fetch = Fetch::now(Ok(app.derive(next)), Duration::ZERO);
-    fetch.completed_wall = std::time::SystemTime::now() - Duration::from_secs(180);
-    app.apply(fetch);
-    assert!(age(&app).contains("3m"), "{}", age(&app));
+    let mut returned = |completed: Clocks| {
+        let mut next = app.shown();
+        next.observed_ms += 1;
+        let mut fetch = Fetch::now(Ok(app.derive(next)), Duration::ZERO);
+        fetch.completed = completed;
+        app.apply(fetch);
+        age(&app)
+    };
+    let (now, step) = (Clocks::now(), Duration::from_secs(180));
+    let aged = returned(Clocks {
+        awake: now.awake - Duration::from_secs(120),
+        boot: None,
+        ..now
+    });
+    assert!(aged.contains("2m"), "{aged}");
+    let aged = returned(Clocks {
+        wall: now.wall - step,
+        boot: None,
+        ..now
+    });
+    assert!(aged.contains("3m"), "{aged}");
+    let slept = returned(Clocks {
+        awake: now.awake,
+        ..now - step
+    });
+    assert!(slept.contains("3m"), "{slept}");
+    assert!(slept.contains("STALE"), "{slept}");
+    for wall in [now.wall - step, now.wall + step] {
+        let set = returned(Clocks { wall, ..now });
+        assert!(set.ends_with("s old"), "{set}");
+    }
 }
 
 #[test]
@@ -2590,7 +2612,7 @@ fn the_header_summary_keeps_counts_and_age_and_adds_the_error_when_it_fits() {
 #[test]
 fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
-    app.fetched_at = std::time::Instant::now().checked_sub(Duration::from_secs(3_630));
+    app.fetched_at = Some(Clocks::now() - Duration::from_secs(3_630));
     key(&mut app, KeyCode::Char('p').into());
     let mut next = app.shown();
     next.observed_ms += 1;
@@ -2623,8 +2645,7 @@ fn an_unchanged_file_while_paused_is_not_advertised_as_a_newer_snapshot() {
     let mut app = Monitor::new();
     let snapshot = parsed(json!({}));
     let mut first = Fetch::now(Ok(app.derive(snapshot.clone())), Duration::ZERO);
-    first.completed -= Duration::from_secs(90);
-    first.completed_wall -= Duration::from_secs(90);
+    first.completed = first.completed - Duration::from_secs(90);
     app.apply(first);
     let top = |app: &App| screen(app, 180, 24).lines().next().unwrap().to_owned();
     let p = |app: &mut App| key(app, KeyCode::Char('p').into());

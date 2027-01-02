@@ -54,7 +54,7 @@ impl Monitor {
     /// Takes the end of `fetch` and applies it, as the run loop does where no
     /// message comes between the two.
     pub(crate) fn take(&mut self, fetch: Fetch) {
-        self.app.returned(fetch.completed);
+        self.app.returned(fetch.completed.awake);
         self.app.apply(fetch);
     }
 
@@ -1054,10 +1054,9 @@ fn an_unchanged_observation_keeps_the_age_of_its_first_fetch() {
     let mut app = Monitor::new();
     let first = snapshot(vec![settled(1, "p", "pass")]);
     let derived = app.derive(first.clone());
-    let now = Instant::now();
+    let now = Clocks::now();
     let mut fetch = Fetch::now(Ok(derived), Duration::ZERO);
     fetch.completed = now - Duration::from_secs(100);
-    fetch.completed_wall = SystemTime::now() - Duration::from_secs(100);
     app.apply(fetch);
     assert!(app.age(now).unwrap().1, "100 s without a fetch is stale");
     app.feed(first, Duration::ZERO);
@@ -1082,13 +1081,11 @@ fn resuming_a_repeated_held_observation_keeps_its_first_fetch_age() {
     let mut next = app.shown();
     next.observed_ms += 1;
     press(&mut app, KeyCode::Char('p'));
-    let first = Instant::now() + Duration::from_secs(16);
-    let wall = SystemTime::now() + Duration::from_secs(16);
+    let first = Clocks::now() + Duration::from_secs(16);
     for seconds in [0, 15, 30, 45] {
         let took = Duration::from_secs(u64::from(seconds == 0));
         let mut fetch = Fetch::now(Ok(app.derive(next.clone())), took);
         fetch.completed = first + Duration::from_secs(seconds);
-        fetch.completed_wall = wall + Duration::from_secs(seconds);
         app.apply(fetch);
     }
     assert_ne!(app.shown().observed_ms, next.observed_ms);
@@ -1957,7 +1954,7 @@ fn the_age_shows_whole_seconds_then_whole_minutes() {
 #[test]
 fn the_age_tick_is_due_when_the_shown_age_or_staleness_next_changes() {
     let mut app = Monitor::new();
-    let now = Instant::now();
+    let now = Clocks::now();
     assert!(app.next_age_change(now).is_none());
     let shown = loaded(Vec::new()).shown();
     app.feed(shown, Duration::ZERO);
@@ -1966,8 +1963,14 @@ fn the_age_tick_is_due_when_the_shown_age_or_staleness_next_changes() {
     let (age, stale) = app.age(at).unwrap();
     assert_eq!((age_text(age), stale), ("12s".to_owned(), false));
     let tick = app.next_age_change(at).unwrap();
-    assert!(tick <= fetched + Duration::from_millis(13_000), "{tick:?}");
-    assert_ne!(age_text(app.age(tick).unwrap().0), "12s");
+    assert!(
+        tick <= fetched.awake + Duration::from_millis(13_000),
+        "{tick:?}"
+    );
+    assert_ne!(
+        age_text(app.age(fetched + (tick - fetched.awake)).unwrap().0),
+        "12s"
+    );
     // A 15 s poll of a 5 ms fetch is due 30 s after it returned. Once the
     // age reads in minutes, the tick still lands on the stale turn.
     app.fetch_ms = Some(0);
@@ -1975,12 +1978,15 @@ fn the_age_tick_is_due_when_the_shown_age_or_staleness_next_changes() {
     let at = fetched + Duration::from_millis(29_500);
     assert!(!app.age(at).unwrap().1);
     let tick = app.next_age_change(at).unwrap();
-    assert!(tick <= fetched + Duration::from_millis(30_001), "{tick:?}");
+    assert!(
+        tick <= fetched.awake + Duration::from_millis(30_001),
+        "{tick:?}"
+    );
     let at = fetched + Duration::from_secs(70);
     assert!(app.age(at).unwrap().1, "70 s after a 15 s poll is stale");
     assert_eq!(
         app.next_age_change(at),
-        Some(fetched + Duration::from_secs(120))
+        Some(fetched.awake + Duration::from_secs(120))
     );
 }
 
@@ -2034,8 +2040,8 @@ fn keys_that_cannot_act_flash_the_reason() {
 fn a_flash_expires_after_its_deadline_and_wakes_the_loop() {
     let mut app = loaded(Vec::new());
     app.notify(Level::Info, "hello");
-    let now = Instant::now();
-    let until = app.flash_at(now).unwrap().until;
+    let now = Clocks::now();
+    let until = app.flash_at(now.awake).unwrap().until;
     assert!(app.next_change(now).unwrap() <= until);
     assert!(app.flash_at(until).is_none());
 }

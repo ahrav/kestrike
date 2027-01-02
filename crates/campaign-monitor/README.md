@@ -40,17 +40,19 @@ So a step of the wall clock brings no poll early or late. On another system the
 interval counts the larger of the time awake and the time by the wall clock, and
 a step forward ends it early. The duration that the header shows as `fetch` is
 the time awake. The header shows the snapshot age and turns `STALE` when the
-next snapshot is overdue. The age counts from the fetch, also by the wall
-clock, so behind a step forward it can read old until the next poll.
+next snapshot is overdue. The age counts from the fetch, by the same clock as
+the interval: a sleep counts, and a step of the wall clock does not. On another
+system it counts as the interval does there, and a step forward makes it read
+older until the next poll.
 Where a source gives one observation several times with no other between, it
 counts from the first of them. Behind a pause it counts from the first of the
 reads in a row that gave the snapshot which the resume shows; where that is the
 one shown before, its age goes on. For a saved
-snapshot it counts from the observation where that is longer ago, so an old
-file reads as old at the first frame, and as `STALE` where that age is
-overdue. Where the terminal is narrow, the header leaves out words and keeps
-the counts behind their marks (`!!` critical, `!` warning), the age, `STALE`
-and `PAUSED`. Below 60x16
+snapshot it counts from the observation, by the wall clock, where that is longer
+ago, so an old file reads as old at the first frame, and as `STALE` where that
+age is overdue. Where the terminal is narrow, the header leaves out words and
+keeps the counts behind their marks (`!!` critical, `!` warning), the age,
+`STALE` and `PAUSED`. Below 60x16
 the monitor shows only the severity counts and the worst signal, and ahead
 of the first snapshot that it waits, that it holds that one while paused, or
 why the fetch failed.

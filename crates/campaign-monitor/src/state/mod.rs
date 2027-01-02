@@ -19,7 +19,7 @@ mod update;
 
 use std::cell::Cell;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 pub use derived::Derived;
 pub use fetched::age_text;
@@ -29,7 +29,7 @@ pub(crate) use update::replay_command;
 pub use update::{Effect, FLASH_FOR, Flash, Level};
 
 use crate::outcome::Outcome;
-use crate::poll::Fetch;
+use crate::poll::{Clocks, Fetch};
 use crate::signals::{Severity, Signal};
 use crate::snapshot::{FailureGroup, FindingRow, Job};
 use crate::source::Source;
@@ -53,10 +53,9 @@ pub struct App {
     pub(crate) error: Option<String>,
     /// Whether the latest fetch failed.
     latest_failed: bool,
-    /// When the fetch of the snapshot shown returned, on the monotonic and
-    /// wall clocks, and how long that fetch took.
-    pub(crate) fetched_at: Option<Instant>,
-    pub(crate) fetched_wall: Option<SystemTime>,
+    /// When the fetch of the snapshot shown returned, and how long that fetch
+    /// took.
+    pub(crate) fetched_at: Option<Clocks>,
     pub(crate) snapshot_fetch_ms: Option<u64>,
     /// How long the latest fetch took awake, failed ones included; the
     /// poller sizes its next wait by it.
@@ -114,7 +113,6 @@ impl App {
             error: None,
             latest_failed: false,
             fetched_at: None,
-            fetched_wall: None,
             snapshot_fetch_ms: None,
             fetch_ms: None,
             refresh_asked: None,

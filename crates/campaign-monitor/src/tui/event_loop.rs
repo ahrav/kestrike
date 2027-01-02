@@ -28,7 +28,7 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, Ke
 
 use crate::cli::Options;
 use crate::history::History;
-use crate::poll::{self, Fetch};
+use crate::poll::{self, Clocks, Fetch};
 use crate::source::{InFlight, keep_late};
 use crate::state::{App, Effect, Level};
 use crate::tui::keymap::{Action, Context, Dispatch, Keymap, key_label};
@@ -366,9 +366,9 @@ fn draw(
         }
     }
     screen.draw(|frame| view::draw(frame, app, &ui.theme, &ui.keymap))?;
-    let at = Instant::now();
+    let at = Clocks::now();
     Ok(Drawn {
-        at,
+        at: at.awake,
         tick: app.next_change(at),
     })
 }
@@ -483,7 +483,7 @@ fn handle(
         Msg::InputError(error) => return Err(error),
         Msg::Terminate(signal) => Handled::Quit(Some(signal)),
         Msg::Fetched(fetch) => {
-            app.returned(fetch.completed);
+            app.returned(fetch.completed.awake);
             arrived.push(fetch);
             changed(false)
         }

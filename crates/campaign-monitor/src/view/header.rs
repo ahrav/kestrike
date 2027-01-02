@@ -7,6 +7,7 @@ use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Tabs};
 
+use crate::poll::Clocks;
 use crate::signals::{Severity, duration};
 use crate::snapshot::{Controller, JobState, Snapshot};
 use crate::state::{App, Tab, age_text};
@@ -59,7 +60,7 @@ fn required(app: &App, t: &Theme, short: bool, note: bool) -> Vec<Span<'static>>
         kept.push(count(Severity::Critical, d.critical, word(" critical")));
         kept.push(count(Severity::Warning, d.warnings, word(" warning")));
     }
-    if let Some((age, stale)) = app.age(std::time::Instant::now()) {
+    if let Some((age, stale)) = app.age(Clocks::now()) {
         let (style, mark) = if stale {
             (t.error, " STALE")
         } else {

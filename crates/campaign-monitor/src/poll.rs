@@ -12,19 +12,16 @@ use crate::snapshot::Snapshot;
 use crate::state::derived::Derived;
 
 /// One poller result: the derived snapshot or the fetch error, how long
-/// the fetch took, and when it returned on the monotonic and the wall
-/// clock. The wall clock keeps counting while the machine sleeps, which the
-/// monotonic clock does not on Linux and Apple targets.
+/// the fetch took, and the host's clocks when it returned.
 pub struct Fetch {
     pub result: Result<Arc<Derived>, String>,
-    /// How long the fetch took, time the machine slept during it included.
-    /// The age of its snapshot counts it.
+    /// How long the fetch took by [`Clocks::since`], time the machine slept
+    /// during it included. The age of its snapshot counts it.
     pub elapsed: Duration,
     /// How long the fetch took on the monotonic clock. The next wait is
     /// sized by it: a machine that slept asked nothing of the source.
     pub awake: Duration,
-    pub completed: Instant,
-    pub completed_wall: SystemTime,
+    pub completed: Clocks,
 }
 
 impl Fetch {
@@ -34,8 +31,7 @@ impl Fetch {
             result,
             elapsed,
             awake: elapsed,
-            completed: Instant::now(),
-            completed_wall: SystemTime::now(),
+            completed: Clocks::now(),
         }
     }
 }
@@ -46,24 +42,36 @@ pub fn poll_wait(interval: Duration, elapsed: Duration) -> Duration {
     interval.max(elapsed.saturating_mul(4))
 }
 
-/// The host's clocks at one moment, as the pause reads them.
+/// The host's clocks at one moment.
 #[derive(Clone, Copy)]
-struct Clocks {
+pub struct Clocks {
     /// Stands still while the host sleeps, on Linux and Apple targets.
-    awake: Instant,
-    /// Goes on while the host sleeps, and nobody sets it. `None` where
-    /// [`since_boot`] knows no such clock.
-    boot: Option<Duration>,
+    pub awake: Instant,
+    /// The time since the host started: goes on while the host sleeps, and
+    /// nobody sets it. `None` where the system has no such clock known here.
+    pub boot: Option<Duration>,
     /// The wall clock: goes on while the host sleeps, and can be set.
-    wall: SystemTime,
+    pub wall: SystemTime,
 }
 
 impl Clocks {
-    fn now() -> Self {
+    pub fn now() -> Self {
         Self {
             awake: Instant::now(),
             boot: since_boot(),
             wall: SystemTime::now(),
+        }
+    }
+
+    /// The time from `then` to this reading. Where both have the boot clock it
+    /// is the time by that one, so a sleep of the host counts and a step of the
+    /// wall clock does not. Else it is the larger of the time awake and the time
+    /// by the wall clock, and a forward step of that one counts as time.
+    pub fn since(&self, then: &Self) -> Duration {
+        match (then.boot, self.boot) {
+            (Some(then), Some(now)) => now.saturating_sub(then),
+            _ => (self.awake.saturating_duration_since(then.awake))
+                .max(self.wall.duration_since(then.wall).unwrap_or_default()),
         }
     }
 }
@@ -100,10 +108,8 @@ fn since_boot() -> Option<Duration> {
 /// What is left at `now` of the pause that began at `began`, after a fetch that
 /// took `elapsed`; `None` once it is over. The pause is [`poll_wait`] of
 /// `interval`, or four times the fetch alone once a refresh is `asked`. The
-/// four-fetch floor counts the time awake. The interval counts the time by the
-/// boot clock, so a sleep of the host counts and a step of the wall clock does
-/// not. Where there is no boot clock, it counts the larger of the time awake and
-/// the time by the wall clock, and a forward step of that one ends it early.
+/// four-fetch floor counts the time awake, and the interval [`Clocks::since`]:
+/// where there is no boot clock, a forward step of the wall clock ends it early.
 fn left(
     interval: Duration,
     elapsed: Duration,
@@ -116,11 +122,7 @@ fn left(
     let left = if asked {
         floor
     } else {
-        let slept = match (began.boot, now.boot) {
-            (Some(began), Some(now)) => now.saturating_sub(began),
-            _ => awake.max(now.wall.duration_since(began.wall).unwrap_or_default()),
-        };
-        floor.max(poll_wait(interval, elapsed).checked_sub(slept))
+        floor.max(poll_wait(interval, elapsed).checked_sub(now.since(began)))
     };
     left.filter(|left| !left.is_zero())
 }
@@ -157,9 +159,9 @@ pub fn pause(
 /// before a fetch returned is answered by it and leaves the channel before
 /// the derivation; a later one, including one made during the derivation
 /// or while the send waits for room, shortens the next pause. A result's
-/// fetch time is the larger of the monotonic and wall clock readings, so
-/// time the machine slept during it counts there; the pause behind it is
-/// sized by the monotonic reading alone.
+/// fetch time is the one of [`Clocks::since`], so time the machine slept
+/// during it counts there; the pause behind it is sized by the monotonic
+/// reading alone.
 pub fn poll<E>(
     fetch: impl FnMut() -> Result<Snapshot, String>,
     history: History,
@@ -168,14 +170,20 @@ pub fn poll<E>(
     requested: &Receiver<Instant>,
     interval: Duration,
 ) {
-    let clock = || (Instant::now(), SystemTime::now());
-    poll_on(clock, fetch, history, results, wrap, requested, interval);
+    poll_on(
+        Clocks::now,
+        fetch,
+        history,
+        results,
+        wrap,
+        requested,
+        interval,
+    );
 }
 
-/// [`poll`] with the monotonic and the wall clock around each fetch read by
-/// `clock`.
+/// [`poll`] with the clocks around each fetch read by `clock`.
 fn poll_on<E>(
-    clock: impl Fn() -> (Instant, SystemTime),
+    clock: impl Fn() -> Clocks,
     mut fetch: impl FnMut() -> Result<Snapshot, String>,
     mut history: History,
     results: &SyncSender<E>,
@@ -184,22 +192,20 @@ fn poll_on<E>(
     interval: Duration,
 ) {
     loop {
-        let (started, wall) = clock();
+        let started = clock();
         let fetched = fetch();
-        let (returned, returned_wall) = clock();
-        let awake = returned.saturating_duration_since(started);
-        let elapsed = awake.max(returned_wall.duration_since(wall).unwrap_or_default());
+        let returned = clock();
+        let awake = (returned.awake).saturating_duration_since(started.awake);
         let mut asked = false;
         while let Ok(at) = requested.try_recv() {
-            asked |= at > returned;
+            asked |= at > returned.awake;
         }
         let result = fetched.map(|snapshot| Arc::new(Derived::observe(snapshot, &mut history)));
         let done = Fetch {
             result,
-            elapsed,
+            elapsed: returned.since(&started),
             awake,
             completed: returned,
-            completed_wall: returned_wall,
         };
         if results.send(wrap(done)).is_err() || !pause(requested, interval, awake, asked) {
             return;
@@ -210,6 +216,35 @@ fn poll_on<E>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The reading `passed` later, on a host that stays awake and whose clocks
+    /// nobody sets.
+    impl std::ops::Add<Duration> for Clocks {
+        type Output = Self;
+
+        fn add(self, passed: Duration) -> Self {
+            Self {
+                awake: self.awake + passed,
+                boot: self.boot.map(|boot| boot + passed),
+                wall: self.wall + passed,
+            }
+        }
+    }
+
+    /// The reading `passed` earlier, on such a host. A host that started later
+    /// than that has no time of its boot clock to give, and the two others stand
+    /// for it.
+    impl std::ops::Sub<Duration> for Clocks {
+        type Output = Self;
+
+        fn sub(self, passed: Duration) -> Self {
+            Self {
+                awake: self.awake - passed,
+                boot: self.boot.and_then(|boot| boot.checked_sub(passed)),
+                wall: self.wall - passed,
+            }
+        }
+    }
 
     #[test]
     fn the_poll_waits_for_the_interval_or_four_fetches_whichever_is_longer() {
@@ -407,9 +442,62 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The machine sleeps for an hour during a fetch that then fails: the
-    /// wall clock goes an hour ahead and the monotonic clock stands still.
-    /// Rejects a pace that counts the sleep as time of the fetch, which
+    /// A fetch of two seconds awake, in which the host sleeps, or its wall clock
+    /// is set forward or back. Rejects a fetch time that counts a step of the
+    /// wall clock, or that loses a sleep with a step back. The time awake, by
+    /// which the next wait is sized, is the same in each.
+    #[test]
+    fn a_fetch_takes_the_time_asleep_and_no_step_of_the_wall_clock() {
+        let seconds = Duration::from_secs;
+        for (slept, forward, back, took) in [
+            (0, 0, 0, 2),
+            (0, 300, 0, 2),
+            (0, 0, 300, 2),
+            (600, 0, 0, 602),
+            (600, 300, 0, 602),
+            (600, 0, 86_400, 602),
+        ] {
+            let (results, received) = std::sync::mpsc::sync_channel(1);
+            // Without a sender the poller ends at its first pause.
+            let (_, requested) = std::sync::mpsc::sync_channel(1);
+            let mut start = Clocks::now();
+            start.boot = Some(seconds(50_000));
+            let fetched = std::cell::Cell::new(false);
+            let clock = || {
+                let mut read = start;
+                if fetched.get() {
+                    read = start + seconds(2 + slept);
+                    read.awake = start.awake + seconds(2);
+                    read.wall = read.wall + seconds(forward) - seconds(back);
+                }
+                read
+            };
+            let fetch = || {
+                fetched.set(true);
+                Err("no source".into())
+            };
+            let history = History::in_memory();
+            poll_on(
+                clock,
+                fetch,
+                history,
+                &results,
+                |fetch| fetch,
+                &requested,
+                Duration::ZERO,
+            );
+            let fetch: Fetch = received.try_recv().unwrap();
+            assert_eq!(
+                (fetch.elapsed, fetch.awake),
+                (seconds(took), seconds(2)),
+                "slept {slept}, set forward {forward}, set back {back}"
+            );
+        }
+    }
+
+    /// The machine sleeps for an hour during a fetch that then fails: the boot
+    /// clock and the wall clock go an hour ahead and the monotonic clock stands
+    /// still. Rejects a pace that counts the sleep as time of the fetch, which
     /// holds the next fetch and `STALE` back for hours, a refresh included,
     /// and a fetch time without the sleep, which the age needs.
     #[test]
@@ -422,8 +510,13 @@ mod tests {
             let hour = Duration::from_secs(3_600);
             poll_on(
                 || {
-                    let ahead = hour * u32::from(slept.load(Ordering::SeqCst));
-                    (Instant::now(), SystemTime::now() + ahead)
+                    let mut read = Clocks::now();
+                    if slept.load(Ordering::SeqCst) {
+                        let awake = read.awake;
+                        read = read + hour;
+                        read.awake = awake;
+                    }
+                    read
                 },
                 || {
                     slept.store(true, Ordering::SeqCst);
@@ -445,7 +538,7 @@ mod tests {
         let failed = received.recv_timeout(patience).unwrap();
         let counted = failed.elapsed;
         app.apply(failed);
-        let (_, stale) = app.age(Instant::now() + Duration::from_secs(60)).unwrap();
+        let (_, stale) = app.age(Clocks::now() + Duration::from_secs(60)).unwrap();
         refresh.send(Instant::now()).unwrap();
         let fetched_again = received.recv_timeout(patience).is_ok();
         drop(received);

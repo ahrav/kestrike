@@ -3,10 +3,10 @@
 //! snapshot from its observation where that is longer ago.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::{App, Mark, Tab};
-use crate::poll::{Fetch, poll_wait};
+use crate::poll::{Clocks, Fetch, poll_wait};
 use crate::state::derived::Derived;
 
 impl App {
@@ -55,7 +55,6 @@ impl App {
                 {
                     fetch.elapsed = held.elapsed;
                     fetch.completed = held.completed;
-                    fetch.completed_wall = held.completed_wall;
                 }
             }
             return self.held.replace(fetch).and_then(|held| held.result.ok());
@@ -72,7 +71,6 @@ impl App {
         let again = (self.derived.as_ref()).is_some_and(|shown| same_observation(shown, &derived));
         if !again {
             self.fetched_at = Some(fetch.completed);
-            self.fetched_wall = Some(fetch.completed_wall);
             self.snapshot_fetch_ms = Some(millis(fetch.elapsed));
         }
         let replaced = self.derived.replace(derived);
@@ -92,14 +90,13 @@ impl App {
     }
 
     /// How old the snapshot shown is at `now`, in milliseconds, and whether
-    /// it is stale. The monotonic clock stops while the machine sleeps and
-    /// the wall clock can step, so the time since the snapshot's fetch
-    /// returned takes the larger reading. Adding that fetch's own duration
-    /// bounds how long before receipt the source took the snapshot. Nothing
-    /// bounds that for a saved snapshot, so its age is at least this host's
-    /// clock less its observation time, and an old file is stale at once. A
-    /// live source can run on a host whose clock differs, so there the
-    /// observation time does not count.
+    /// it is stale. The age counts [`Clocks::since`] the snapshot's fetch
+    /// returned, as the pause does. Adding that fetch's own duration bounds how
+    /// long before receipt the source took the snapshot. Nothing bounds that
+    /// for a saved snapshot, so its age is at least this host's wall clock less
+    /// its observation time, and an old file is stale at once. A live source
+    /// can run on a host whose clock differs, so there the observation time
+    /// does not count.
     ///
     /// The next snapshot is due one poll wait and one more fetch, both sized
     /// by the latest fetch, after this one returned, plus 5 s of slack; `due`
@@ -108,14 +105,14 @@ impl App {
     /// due. That floor is one of the age: a fetch that the machine slept
     /// through counts whole in it, so its snapshot can be due sooner than two
     /// intervals after the fetch returned.
-    pub fn age(&self, now: Instant) -> Option<(u64, bool)> {
+    pub fn age(&self, now: Clocks) -> Option<(u64, bool)> {
         self.age_and_due(now).map(|(age, due)| (age, age > due))
     }
 
     /// When the screen next changes without input: the shown age changes
     /// or the flash expires, whichever comes first.
-    pub fn next_change(&self, now: Instant) -> Option<Instant> {
-        let flash = self.flash_at(now).map(|flash| flash.until);
+    pub fn next_change(&self, now: Clocks) -> Option<Instant> {
+        let flash = self.flash_at(now.awake).map(|flash| flash.until);
         match (self.next_age_change(now), flash) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -124,27 +121,26 @@ impl App {
 
     /// When the shown age next changes: its displayed [`age_text`], or its
     /// turn to stale, whichever comes first. `None` without a snapshot.
-    pub fn next_age_change(&self, now: Instant) -> Option<Instant> {
+    pub fn next_age_change(&self, now: Clocks) -> Option<Instant> {
         let (age, due) = self.age_and_due(now)?;
         let mut wait = age_text_lasts(age);
         if age <= due {
             wait = wait.min(due - age + 1);
         }
-        Some(now + Duration::from_millis(wait))
+        Some(now.awake + Duration::from_millis(wait))
     }
 
-    pub(super) fn age_and_due(&self, now: Instant) -> Option<(u64, u64)> {
+    pub(super) fn age_and_due(&self, now: Clocks) -> Option<(u64, u64)> {
         let (derived, fetched) = (self.derived.as_ref()?, self.fetched_at?);
         let latest = self.fetch_ms.unwrap_or(0);
         let own = self.snapshot_fetch_ms.unwrap_or(0);
-        let since = |then| SystemTime::now().duration_since(then).map_or(0, millis);
         let observed = if self.saved {
-            since(UNIX_EPOCH).saturating_sub(derived.snapshot.observed_ms)
+            let wall = now.wall.duration_since(UNIX_EPOCH).map_or(0, millis);
+            wall.saturating_sub(derived.snapshot.observed_ms)
         } else {
             0
         };
-        let age = millis(now.saturating_duration_since(fetched))
-            .max(self.fetched_wall.map_or(0, since))
+        let age = millis(now.since(&fetched))
             .saturating_add(own)
             .max(observed);
         let wait = millis(poll_wait(self.interval, Duration::from_millis(latest)));
