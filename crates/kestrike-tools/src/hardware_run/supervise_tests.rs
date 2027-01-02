@@ -2755,7 +2755,7 @@ fn searched(place: &Place) -> super::Search {
 /// then removed, and standard output gets the line `READY`: no later turn notes a readiness,
 /// since the search reads the file it holds and looks at the path no more. A search that looks
 /// the file up anew at each turn, and reads the streams on a turn that finds no entry, notes
-/// the stream's line.
+/// the stream's line. The case reaches the module's private `Search`.
 #[test]
 fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counting() {
     let place = Place::new("run-ready-gone");
@@ -2780,7 +2780,7 @@ fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counti
 /// the file's path: the look finds an entry and holds nothing. The directory is then removed,
 /// and standard output gets the line `READY`: no later turn notes a readiness. A search that
 /// lets the streams count again once no entry stands and no file is held notes the stream's
-/// line.
+/// line. The case reaches the module's private `Search`.
 #[test]
 fn an_entry_that_was_never_held_and_is_gone_again_keeps_the_streams_from_counting() {
     let place = Place::new("run-ready-entry-gone");
@@ -3012,7 +3012,7 @@ fn a_full_descriptor_table_at_a_turn_takes_no_readiness_from_a_case_that_makes_n
 /// nothing, and the look at the file's path shows no entry, which it asks with no descriptor.
 /// With the table free again, the next turn notes the stream's line. A look that opens the path
 /// to learn whether an entry stands takes the open's failure for an entry, and the streams of
-/// that case count no more: it is never ready.
+/// that case count no more: it is never ready. The case reaches the module's private `Search`.
 #[test]
 fn a_full_descriptor_table_alone() {
     if started_again(FULL_TABLE).is_none() {
@@ -3066,7 +3066,8 @@ fn searchable(directory: &Path, open: bool) {
 /// output holds the line `READY`. While the file's directory cannot be searched the turn
 /// finds nothing and leaves the stream's place where it was; once it can be searched again
 /// the next turn notes the stream's line, as a search that never looked would. A look that
-/// takes its failure for an entry leaves this case unready for good.
+/// takes its failure for an entry leaves this case unready for good. The case reaches the
+/// module's private `Search`.
 #[test]
 fn a_first_look_that_fails_reads_no_stream_and_the_next_turn_notes_the_stream_s_line() {
     let place = Place::new("run-ready-first-look");
@@ -3095,7 +3096,7 @@ fn a_first_look_that_fails_reads_no_stream_and_the_next_turn_notes_the_stream_s_
 /// The stream is then cut, so only the kept string can count, and the directory can be
 /// searched again: the next turn's look shows no entry, and the string counts there. A search
 /// that drops the string of a turn whose second look failed never notes it, since the
-/// stream's place has passed it.
+/// stream's place has passed it. The case reaches the module's private `Search`.
 #[test]
 fn a_second_look_that_fails_keeps_the_stream_s_line_for_the_next_turn_s_look() {
     let place = Place::new("run-ready-second-look");
@@ -3121,7 +3122,7 @@ fn a_second_look_that_fails_keeps_the_stream_s_line_for_the_next_turn_s_look() {
 /// directory can be searched again the next turn's look finds the file: the kept string is
 /// dropped, the file holds no line, and no turn notes a readiness until the file holds the
 /// line `READY`. A search that counts the kept string once a look works notes the forwarded
-/// line of a case whose file stood unseen.
+/// line of a case whose file stood unseen. The case reaches the module's private `Search`.
 #[test]
 fn a_file_found_behind_a_failed_second_look_drops_the_stream_s_line() {
     let place = Place::new("run-ready-pending-dropped");
@@ -3249,7 +3250,8 @@ fn the_readiness_file_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
 /// resolve it in its own working directory and the lane in the lane's, so a case that made
 /// its file would be read from its transcripts. The refusal names the case, carries the code
 /// of a rejected start, writes no sentinel and starts no child: the role's directory holds no
-/// `ran`. A lane that starts such a case runs the role.
+/// `ran`. A lane that starts such a case runs the role. The case starts no program and reaches
+/// `Place` and `live`, the crate's own support for a lane's cases.
 #[test]
 fn a_relative_path_of_the_readiness_file_is_refused_ahead_of_the_start() {
     let place = Place::new("run-ready-relative");
