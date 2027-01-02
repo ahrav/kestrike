@@ -140,8 +140,7 @@ impl Ports {
         }
         *self.kept[owner].lock().unwrap() = Some(Kept(port));
         drop(seat);
-        stage.log(Line::Cleaned(owner));
-        stage.leave_to_join(owner, proof);
+        stage.leave_to_join(owner, proof, Some(Line::Cleaned(owner)));
         Ending {
             label: Some(label),
             planned: label == Ended::Stopped,

@@ -3,9 +3,9 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, AtomicU64};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -52,6 +52,9 @@ enum Act {
     Stick(Fault, Comes),
     /// The range holds both roots of a layout with another block length, as a drive that was split otherwise before.
     OtherSplit,
+    /// Ahead of its incarnation the tenure reads the clock until the sibling's range was lent this many times, and
+    /// unwinds there.
+    StrikeBesideStart(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,23 +129,20 @@ struct Carried(World);
 // it starts the range's next incarnation.
 unsafe impl Send for Carried {}
 
-/// The loop's receiver of `Start::proof`, and the sender of the receiver that the body holds in its place.
-type Relay = (Receiver<DeviceStopped>, Sender<DeviceStopped>);
-
 #[derive(Default)]
 struct Range {
     lent: AtomicBool,
     tenures: AtomicU64,
     left: Mutex<Option<(DeviceLease, RangeTenure)>>,
     world: Mutex<Option<Carried>>,
-    /// From the lend of the range's seat to `Rig::ended`, or to the drop of a seat that no body entered with.
-    runs: AtomicBool,
     /// The clock value that the range's owner read last, and `UNREAD` from the lend of its seat to its first read.
     read: AtomicU64,
-    /// `Rig::place`, the first call of a body, ran for the seat that is out.
-    entered: AtomicBool,
-    /// Set by `relayed` where the body's thread begins, and cleared where `Sim::park` reads the loop's join of it.
-    relay: Mutex<Option<Relay>>,
+    /// The thread of the range's last body, from `Rig::place` to the `park` that first reads the thread's end.
+    /// The thread lives while the value lives that `Rig::place` put into its `BODY`.
+    thread: Mutex<Option<Weak<()>>>,
+    /// While set, `Rig::ended` returns no more: the body's thread stands between its end and its return, as a
+    /// thread does that the host's scheduler took off its core there.
+    stays: AtomicBool,
     turns: AtomicU32,
     window_ends: AtomicU64,
     reported: AtomicU64,
@@ -154,31 +154,13 @@ struct Range {
 }
 
 impl Range {
-    /// Keeps `loops`, the receiver of a `Start::proof`, and returns the receiver that the body takes in its place.
-    /// The body drops its receiver at its return, ahead of the loop's join, so the range keeps the loop's: the loop
-    /// drops that channel's sender where it joins the body's thread.
-    fn relayed(&self, loops: Receiver<DeviceStopped>) -> Receiver<DeviceStopped> {
-        let (hand, proof) = mpsc::channel();
-        *self.relay.lock().unwrap() = Some((loops, hand));
-        proof
-    }
-
-    /// Hands each proof that the loop sent on to the body, and returns whether the loop has yet to join the
-    /// body's thread. A range that keeps no relay has none to wait for.
+    /// Whether the loop has yet to join the thread of the range's last body. The thread's locals drop behind the
+    /// release of its result, so the turn of the loop that follows their drop finds the thread finished and joins
+    /// it: the `park` that first reads the drop counts the thread as unjoined once more and forgets it.
     fn unjoined(&self) -> bool {
-        let mut relay = self.relay.lock().unwrap();
-        let joined = relay.as_ref().is_none_or(|(loops, body)| {
-            loop {
-                match loops.try_recv() {
-                    Ok(proof) => _ = body.send(proof),
-                    Err(end) => break end == TryRecvError::Disconnected,
-                }
-            }
-        });
-        if joined {
-            *relay = None;
-        }
-        !joined
+        let mut thread = self.thread.lock().unwrap();
+        let ended = thread.take_if(|lives| lives.strong_count() == 0);
+        ended.is_some() || thread.is_some()
     }
 }
 
@@ -187,6 +169,9 @@ type StuckEnd = (usize, Vec<Stuck>, Option<String>);
 struct Sim {
     clock: AtomicU64,
     ranges: [Range; OWNERS],
+    /// Whether each range runs, which it does from the lend of its seat to `Rig::ended`. `Rig::ended` ends a
+    /// range's running under this lock, and `park` holds it from its reading of the ranges to its step.
+    runs: Mutex<[bool; OWNERS]>,
     closing: AtomicBool,
     rooted: AtomicBool,
     stop: AtomicBool,
@@ -270,6 +255,8 @@ impl<'a> Devices<Reserving, Mux<'a>> for Hands<'_> {
 
 thread_local! {
     static FRAME: RefCell<(Option<Log>, Option<Log>)> = const { RefCell::new((None, None)) };
+    /// What `Rig::place` gives the thread of a body to own, so that the thread's end drops it.
+    static BODY: RefCell<Option<Arc<()>>> = const { RefCell::new(None) };
 }
 
 fn live() -> (usize, usize) {
@@ -291,6 +278,7 @@ impl Sim {
         Self {
             clock: AtomicU64::new(0),
             ranges: Default::default(),
+            runs: Mutex::default(),
             closing: AtomicBool::new(false),
             rooted: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -348,20 +336,28 @@ impl Sim {
 
     /// Steps the clock by `STEP_US` where no range is behind. A range that runs is behind while the value it read
     /// last is not the clock's, and `park` leaves every read in place: the reads of one value count until the clock
-    /// steps. A range that ended is behind while the loop has yet to join its thread, which `Range::unjoined` reads.
+    /// steps. A range that ended is behind while the loop has yet to join the thread of its body, which
+    /// `Range::unjoined` reads. The clock stands from a range's end to that join: `park` holds the lock of `runs`
+    /// from its reading of the ranges to its step, so a step lands ahead of an end or behind its join. `park` takes
+    /// `runs` ahead of a range's `thread`, and the fixture holds no lock where it takes `runs`.
     fn park(&self) {
+        self.park_pausing(&mut || {});
+    }
+
+    /// `park`, with `pause` called between its reading of the ranges and its step.
+    fn park_pausing(&self, pause: &mut dyn FnMut()) {
         let now = self.clock.load(Ordering::Acquire);
-        let behind = |range: &&Range| {
-            let runs = range.runs.load(Ordering::Acquire);
-            let unjoined = range.unjoined();
-            match runs {
-                true => range.read.load(Ordering::Acquire) != now,
-                false => unjoined,
-            }
+        let runs = self.runs.lock().unwrap();
+        let behind = |(range, runs): &(&Range, bool)| match runs {
+            true => range.read.load(Ordering::Acquire) != now,
+            false => range.unjoined(),
         };
-        if self.ranges.iter().filter(behind).count() == 0 {
+        let steps = self.ranges.iter().zip(*runs).filter(behind).count() == 0;
+        pause();
+        if steps {
             self.clock.fetch_add(STEP_US, Ordering::AcqRel);
         }
+        drop(runs);
         std::thread::yield_now();
     }
 
@@ -387,12 +383,9 @@ impl Drop for Seat<'_> {
             arena,
             locked: self.sim.locked(self.range),
         });
-        let range = &self.sim.ranges[self.range];
-        // The loop drops the seat of a start whose thread it could not spawn: no body reads the clock for it.
-        if !range.entered.load(Ordering::Acquire) {
-            range.runs.store(false, Ordering::Release);
-        }
-        range.lent.store(false, Ordering::Release);
+        self.sim.ranges[self.range]
+            .lent
+            .store(false, Ordering::Release);
     }
 }
 
@@ -408,8 +401,7 @@ impl<'s> Holding for Holder<'s> {
         let free = !closing && !held.lent.swap(true, Ordering::AcqRel);
         free.then(|| {
             held.read.store(UNREAD, Ordering::Release);
-            held.entered.store(false, Ordering::Release);
-            held.runs.store(true, Ordering::Release);
+            sim.runs.lock().unwrap()[range] = true;
             Seat {
                 sim,
                 range,
@@ -551,7 +543,10 @@ impl<'s> owner_body::Owner for Rig<'s> {
     type Refusal = String;
 
     fn place(&self, owner: usize, kept: Kept) -> Result<Place<'s>, String> {
-        self.0.ranges[owner].entered.store(true, Ordering::Release);
+        // The first call of a body, on the body's thread.
+        let lives = Arc::new(());
+        *self.0.ranges[owner].thread.lock().unwrap() = Some(Arc::downgrade(&lives));
+        BODY.set(Some(lives));
         self.refuses(owner, Step::Place)?;
         self.0.places.fetch_add(1, Ordering::AcqRel);
         self.0.log(Line::Placed { owner, kept });
@@ -654,9 +649,12 @@ impl<'s> owner_body::Owner for Rig<'s> {
             undone: end.undo.is_none(),
         });
         self.0.ranges[owner].ends.fetch_add(1, Ordering::AcqRel);
-        // The body reads the clock no more. Where its thread keeps a relay, `Sim::park` holds the clock for it
-        // from here to the loop's join.
-        self.0.ranges[owner].runs.store(false, Ordering::Release);
+        // The body reads the clock no more, and `Sim::park` holds the clock from here to the loop's join of the
+        // body's thread.
+        self.0.runs.lock().unwrap()[owner] = false;
+        while self.0.ranges[owner].stays.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
     }
 
     fn tenure<'l>(&self, held: owner_body::Held<'l, '_, '_, Self>) -> Tenure<Probe<'s>, Seat<'s>> {
@@ -692,8 +690,14 @@ fn tenure<'s>(
         at,
         lease: Some(registration.range_attached(at)),
     };
+    if let Act::StrikeBesideStart(starts) = act {
+        let beside = &sim.ranges[(owner + 1) % OWNERS].tenures;
+        while beside.load(Ordering::Acquire) < starts {
+            sim.read(owner);
+        }
+    }
     assert!(
-        act != Act::StrikeBeforeIncarnate,
+        !matches!(act, Act::StrikeBeforeIncarnate | Act::StrikeBesideStart(_)),
         "planted ahead of the incarnation of owner {owner}"
     );
     if act == Act::LeakReader {
@@ -905,10 +909,7 @@ fn policy() -> Policy {
 
 fn ran<'s>(sim: &'s Sim, script: &mut dyn FnMut()) -> (Over, Vec<usize>) {
     let rig = Rig(sim);
-    let body = |mut start: owners::Start<'_, Seat<'s>, Entry>| {
-        start.proof = sim.ranges[start.owner].relayed(start.proof);
-        owner_body::body(&rig, start, &|| false)
-    };
+    let body = |start: owners::Start<'_, Seat<'s>, Entry>| owner_body::body(&rig, start, &|| false);
     let ran = looped(sim, script, |owners| {
         owners::run(owners, &body).expect("a time namespace the cores admit")
     });
@@ -1629,85 +1630,205 @@ fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_bet
     );
 }
 
-/// The loop drops the seat of a start whose thread it could not spawn, and no body reads the clock for that seat:
-/// its drop takes the range out of the clock's count. A body drops its seat ahead of its end, and its range stays
-/// in the count until `Rig::ended`. Each lend sets the mark of a body's entry back, so a later seat of the same
-/// range that gets no body leaves the count as well.
+/// The clock stands from a range's end to the loop's join: a step lands ahead of the end or behind the join. A
+/// `park` reads the ranges and then steps, and an end that was published between the two would stand ahead of
+/// that step. The case pauses a `park` there and ends range 0 in the pause where the lock that an end takes is
+/// free. The `park` holds that lock, so the case ends the range behind the step. A fixture whose `park` lets the
+/// lock go between its reading and its step takes the end in the pause and fails the case at the step. The
+/// case's own thread calls `Rig::place`, so the thread of the range's body lives to the case's end.
 #[test]
-fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_entered_stays_in_it() {
+fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_work() {
     let sim = Sim::new(0);
     let now = || sim.clock.load(Ordering::Acquire);
-    let (mut holder, rig) = (Holder(&sim), Rig(&sim));
-    let unspawned = holder.lend(0);
-    sim.park();
-    assert_eq!(now(), 0, "a seat that is out holds the clock");
-    drop(unspawned);
-    sim.park();
-    assert_eq!(now(), STEP_US, "no thread reads for the dropped seat");
-    let entered = holder.lend(1);
-    let place = owner_body::Owner::place(&rig, 1, Kept::default());
-    drop(entered);
-    sim.park();
+    let rig = Rig(&sim);
+    let _seat = Holder(&sim).lend(0);
+    drop(owner_body::Owner::place(&rig, 0, Kept::default()));
+    sim.read(0);
+    let ended = Cell::new(None);
+    let end = || {
+        owner_body::Owner::ended(&rig, 0, End::default());
+        ended.set(Some(now()));
+    };
+    let held = Cell::new(false);
+    sim.park_pausing(&mut || {
+        held.set(sim.runs.try_lock().is_err());
+        if !held.get() {
+            end();
+        }
+    });
+    assert!(
+        held.get() || ended.get().is_some(),
+        "premise: the park paused, and the pause found the lock of the ranges' running held or ended the range"
+    );
     assert_eq!(
         now(),
         STEP_US,
-        "a body that entered holds the clock behind its seat's drop"
+        "premise: the reading found range 0 at work with the clock's value read, so the park stepped"
     );
-    drop(place);
-    owner_body::Owner::ended(&rig, 1, End::default());
+    if ended.get().is_none() {
+        end();
+    }
     sim.park();
     assert_eq!(
-        now(),
-        2 * STEP_US,
-        "the body ended with no relay to wait on"
-    );
-    drop(holder.lend(1));
-    sim.park();
-    assert_eq!(
-        now(),
-        3 * STEP_US,
-        "the range's next seat got no body, whatever entered with the seat before it"
+        Some(now()),
+        ended.get(),
+        "the clock stands from the range's end: no step lands behind it"
     );
 }
 
-/// A range whose thread keeps a relay holds the clock from its end to the loop's join, whatever it read before
-/// its end. `park` reads the join as the drop of the loop's sender and hands each proof of the loop's on to the
-/// body meanwhile, which waits for one in its teardown.
+/// A range that ended holds the clock while the thread of its body lives, whatever it read before its end, and
+/// once more at the `park` that first reads that thread's end: the turn of the loop behind that `park` joins the
+/// thread, and the `park` behind that turn steps. The body's thread stands in `Rig::ended` until the case has
+/// parked beside it. A fixture that lets a range leave the clock's count at its end fails the first `park`, and
+/// one that steps at the first reading of the thread's end fails the second.
 #[test]
-fn an_ended_range_holds_the_clock_until_the_loop_drops_its_sender_and_its_body_gets_each_proof() {
+fn an_ended_range_holds_the_clock_while_its_body_s_thread_lives_and_for_one_park_behind_its_end() {
     let sim = Sim::new(0);
     let now = || sim.clock.load(Ordering::Acquire);
-    let (loops, proof) = mpsc::channel();
-    let seat = Holder(&sim).lend(0).expect("a free range");
-    let at = RangeTenure {
-        range: 0,
-        tenure: seat.tenure,
-    };
-    let body = sim.ranges[0].relayed(proof);
-    sim.read(0);
-    owner_body::Owner::ended(&Rig(&sim), 0, End::default());
+    let _seat = Holder(&sim).lend(0);
+    sim.ranges[0].stays.store(true, Ordering::Release);
+    let beside = std::thread::scope(|scope| {
+        let body = scope.spawn(|| {
+            let rig = Rig(&sim);
+            drop(owner_body::Owner::place(&rig, 0, Kept::default()));
+            sim.read(0);
+            owner_body::Owner::ended(&rig, 0, End::default());
+        });
+        while sim.runs.lock().unwrap()[0] {
+            std::thread::yield_now();
+        }
+        sim.park();
+        let beside = now();
+        sim.ranges[0].stays.store(false, Ordering::Release);
+        body.join().expect("the body's thread");
+        beside
+    });
+    assert_eq!(
+        beside, 0,
+        "the range read 0 and ended, and the thread of its body lived at the park"
+    );
     sim.park();
     assert_eq!(
         now(),
         0,
-        "the range read 0 and ended, and the loop has yet to join"
+        "the loop joins the thread in its turn behind the park that first reads the thread's end"
     );
-    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
-    let lease = registration_tests::ready(&env, &arena).range_attached(at);
-    loops.send(lease.drained(at)).unwrap();
-    sim.park();
-    assert!(
-        body.try_recv().is_ok(),
-        "the body gets the proof the loop sent"
-    );
-    assert_eq!(now(), 0, "a proof is no join");
-    drop(loops);
     sim.park();
     assert_eq!(
         now(),
         STEP_US,
-        "the loop dropped its sender where it joined"
+        "a turn of the loop stood behind the thread's end"
     );
+}
+
+/// The premise of that hold, on the toolchain that builds the case: a scoped thread reads finished, which is what
+/// the loop asks before it joins, ahead of the drop of the thread's locals, where its body returns and where it
+/// unwinds. The local's drop tells the case that it began and waits for the case's answer, and the case reads
+/// the thread between the two.
+#[test]
+fn a_scoped_thread_reads_finished_ahead_of_the_drop_of_its_locals() {
+    struct Waits(Sender<()>, Receiver<()>);
+
+    impl Drop for Waits {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+            let _ = self.1.recv();
+        }
+    }
+
+    thread_local! {
+        static LOCAL: RefCell<Option<Waits>> = const { RefCell::new(None) };
+    }
+
+    for unwinds in [false, true] {
+        let (drops, dropping) = mpsc::channel();
+        let (goes, waits) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(move || {
+                LOCAL.set(Some(Waits(drops, waits)));
+                if unwinds {
+                    std::panic::resume_unwind(Box::new("a body"));
+                }
+            });
+            let dropped = dropping.recv();
+            dropped.expect("the thread's local drops at the thread's end");
+            let finished = thread.is_finished();
+            goes.send(())
+                .expect("the local's drop waits for this answer");
+            assert!(
+                finished,
+                "the thread's result is released ahead of its locals: unwinds {unwinds}"
+            );
+            assert_eq!(thread.join().is_err(), unwinds);
+        });
+    }
+}
+
+/// The loop can send an owner's proof in a turn that no park follows: the join of another owner, whose body
+/// unwound, unwinds the loop in that turn. The body holds the loop's own receiver of `Start::proof`, so the proof
+/// reaches its teardown with no act of the fixture. Owner 0's second tenure unwinds ahead of its incarnation and
+/// leaves its lease once the loop has started owner 1 again, and that start of owner 1 unwinds past its frame.
+/// The script holds the loop in the park behind that start until the lease is left and owner 1's thread has
+/// ended, so the loop's next turn sends the proof and joins owner 1. A fixture that hands a body its proofs in
+/// `park` leaves owner 0 to wait out its patience, and its end reads unproven.
+#[test]
+fn a_proof_that_the_loop_sent_in_the_turn_that_unwound_it_reaches_the_owner_s_teardown() {
+    let id = format!(
+        "{MODULE}::a_proof_that_the_loop_sent_in_the_turn_that_unwound_it_reaches_the_owner_s_teardown"
+    );
+    crate::exact_child::run(&id, DEADLINE, || {
+        let sim = Sim::new(1 << 40);
+        sim.act(0, &[Act::Serve, Act::StrikeBesideStart(2)]);
+        sim.act(1, &[Act::Serve, Act::StrikeInRegister]);
+        let (mut told, mut held) = ([false; OWNERS], false);
+        let mut script = || {
+            let lent = |owner: usize| sim.ranges[owner].tenures.load(Ordering::Acquire);
+            if !told[0] && sim.turns(0) >= 3 && sim.turns(1) >= 3 {
+                told[0] = true;
+                sim.ranges[0].word.store(true, Ordering::Release);
+            }
+            if !told[1] && lent(0) == 2 {
+                told[1] = true;
+                sim.ranges[1].word.store(true, Ordering::Release);
+            }
+            if lent(1) < 2 || std::mem::replace(&mut held, true) {
+                return;
+            }
+            let began = Instant::now();
+            let left = || sim.ranges[0].left.lock().unwrap().is_some();
+            let ended = || {
+                let thread = sim.ranges[1].thread.lock().unwrap();
+                thread
+                    .as_ref()
+                    .is_some_and(|lives| lives.strong_count() == 0)
+            };
+            while !left() || !ended() {
+                let stands = began.elapsed() > Duration::from_secs(120);
+                assert!(!stands, "the case stands still: {:?}", sim.lines());
+                std::thread::yield_now();
+            }
+        };
+        let run = || ran(&sim, &mut script);
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_err();
+        let text = payload.downcast_ref::<String>().cloned();
+        assert_eq!(
+            text.as_deref(),
+            Some("planted in a maker of owner 1"),
+            "premise: owner 1's end unwinds the loop"
+        );
+        let lines = sim.lines();
+        let ended = ends(&lines, 0);
+        assert_eq!(ended.len(), 2, "{lines:?}");
+        let (_, unwound, noted, unproven, _) = ended[1];
+        assert!(
+            unwound && noted,
+            "premise: owner 0's second tenure unwound: {lines:?}"
+        );
+        assert!(
+            !unproven,
+            "the proof that the loop sent in its last turn reaches the teardown of owner 0: {lines:?}"
+        );
+    });
 }
 
 impl Sim {

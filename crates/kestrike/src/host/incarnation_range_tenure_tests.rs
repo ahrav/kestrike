@@ -39,9 +39,17 @@ impl Fault {
     }
 }
 
-fn run(fault: Fault, comes: Comes) -> Run {
+/// How many turns of the loop owner 0's thread stands behind its end once owner 1 has ended, in a run that holds
+/// it there. A clock that nothing held would step at each of them, a backoff in every ten.
+const LATE: u32 = 1_000;
+
+/// Runs the loop over owner 0's `fault`. Where `late` is set, the thread of owner 0's body stands in
+/// `Rig::ended` until the loop has turned `LATE` times behind owner 1's end.
+fn run(fault: Fault, comes: Comes, late: bool) -> Run {
     let sim = Sim::new(1 << 40);
     sim.renews.store(true, Ordering::Release);
+    sim.ranges[0].stays.store(late, Ordering::Release);
+    let mut waited = 0;
     let stick = Act::Stick(fault, comes);
     let tenures = if fault.ahead_of_live() { 2 } else { 1 };
     match fault.ahead_of_live() {
@@ -64,6 +72,12 @@ fn run(fault: Fault, comes: Comes) -> Run {
         }
         if beside.ended.is_none() && ends(0) == tenures {
             beside.ended = Some(own);
+        }
+        if late && ends(1) > 0 {
+            waited += 1;
+            if waited == LATE {
+                sim.ranges[0].stays.store(false, Ordering::Release);
+            }
         }
         let from = beside.ended.filter(|_| beside.asked.is_none());
         if from.is_some_and(|(turns, window)| own.0 > turns + 10 && own.1 > window) {
@@ -104,7 +118,7 @@ fn stuck_end(run: &Run) -> (Vec<Stuck>, Option<String>) {
 
 fn parks_its_own_owner_alone(name: &str, fault: Fault) {
     crate::exact_child::run(&format!("{MODULE}::{name}"), DEADLINE, || {
-        let run = run(fault, Comes::Never);
+        let run = run(fault, Comes::Never, false);
         let lines = run.sim.lines();
         let (stuck, holds) = stuck_end(&run);
         assert_eq!(
@@ -159,7 +173,7 @@ fn parks_its_own_owner_alone(name: &str, fault: Fault) {
 
 fn starts_again_behind_the_holder_s_proof(name: &str, fault: Fault) {
     crate::exact_child::run(&format!("{MODULE}::{name}"), DEADLINE, || {
-        let run = run(fault, Comes::Behind);
+        let run = run(fault, Comes::Behind, false);
         let lines = run.sim.lines();
         let (stuck, holds) = stuck_end(&run);
         assert_eq!((stuck[0].place, holds), (fault.place(), None));
@@ -216,4 +230,31 @@ fn a_stop_that_hands_no_port_back_parks_its_owner_and_no_owner_starts_again() {
         "a_stop_that_hands_no_port_back_parks_its_owner_and_no_owner_starts_again",
         Fault::PortGone,
     );
+}
+
+/// The loop learns of owner 0's lost port at the join of owner 0's thread. That thread stands between
+/// `Rig::ended` and its return while owner 1 renews, is asked to stop and ends, and the loop turns on. The clock
+/// stands from owner 0's end to its join, so owner 1's backoff runs out on no step ahead of that join, and the
+/// loop starts owner 1 no more. A fixture that lets an ended range leave the clock's count ahead of the join lets
+/// that backoff run out, and owner 1 starts twice.
+#[test]
+fn an_owner_whose_thread_returns_late_behind_its_lost_port_holds_the_clock_and_no_owner_starts_again()
+ {
+    let name = "an_owner_whose_thread_returns_late_behind_its_lost_port_holds_the_clock_and_no_owner_starts_again";
+    crate::exact_child::run(&format!("{MODULE}::{name}"), DEADLINE, || {
+        let run = run(Fault::PortStop, Comes::Never, true);
+        let lines = run.sim.lines();
+        assert_eq!(
+            (run.sim.began(0), run.sim.began(1)),
+            (1, 1),
+            "owner 1 starts once: the thread of owner 0's body, whose join tells the loop of the lost port, had yet \
+             to return while the loop turned {LATE} times behind owner 1's end: {lines:?}"
+        );
+        assert_eq!(
+            (run.over, &run.held[..]),
+            (Over::Done, &[0][..]),
+            "{lines:?}"
+        );
+        settled(&run.sim, &lines);
+    });
 }
