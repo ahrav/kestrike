@@ -42,6 +42,7 @@ fn contained(done: bool, expired: bool) -> usize {
         done,
         expired,
         armed: Some(Duration::ZERO),
+        ..State::default()
     };
     let shared: Shared = Arc::new((Mutex::new(state), Condvar::new()));
     let supervisor = Counting::default();

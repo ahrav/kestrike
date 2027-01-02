@@ -39,7 +39,9 @@
 //! - A start reserves the worker of its teardown watchdog once, ahead of
 //!   its first stage, so ahead of the environment's probe: the thread,
 //!   its name and the state it shares are allocated while no device can
-//!   write, and a reservation that is refused refuses the start there
+//!   write, the reservation returns only once the worker stands in its
+//!   first wait, so the new thread's own start lies there as well, and a
+//!   reservation that is refused refuses the start there
 //!   ([`StartError::Watchdog`]), with nothing mapped and nothing probed.
 //!   A release begins that watchdog's deadline once, where it begins, by
 //!   a stamp of the clock that allocates nothing: ahead
@@ -1202,7 +1204,7 @@ pub(crate) trait Stages<P: Platform> {
         pool: PacketMempool<'a>,
         stopped: DeviceStopped,
     ) -> Result<DeviceStopped, (PacketMempool<'a>, DeviceStopped)>;
-    /// Starts the worker of a teardown watchdog of `deadline` over `supervisor`, idle: the deadline runs from [`Reserved::begin`], which allocates nothing. [`run`] calls this once a start, ahead of its first stage, and a start of several owners where it takes its watchdog.
+    /// Starts the worker of a teardown watchdog of `deadline` over `supervisor`, idle, and returns once that worker stands in its first wait: the deadline runs from [`Reserved::begin`], which allocates nothing. [`run`] calls this once a start, ahead of its first stage, and a start of several owners where it takes its watchdog.
     ///
     /// # Errors
     ///

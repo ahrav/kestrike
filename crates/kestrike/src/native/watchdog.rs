@@ -33,7 +33,8 @@
 //! deadline under the lock: at or past the deadline it latches the expiry
 //! and wakes the worker. The worker contains at most once; after an expiry it
 //! ends and every later arm is refused. [`Reserved`] starts a one-shot
-//! worker idle, and [`Reserved::begin`] stamps the deadline's start under
+//! worker idle and is handed out only once that worker stands in its first
+//! wait, and [`Reserved::begin`] stamps the deadline's start under
 //! the lock and wakes the worker.
 
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -135,13 +136,15 @@ impl Timer for Monotonic {
 
 /// The watchdog's locked state: `done` once the final checkpoint ended the
 /// deadline or the watchdog dropped, `expired` once the worker or one of the
-/// owner's checks decided expiry, and `armed`, the instant on the timer's clock
-/// the running deadline started, `None` while the worker idles.
+/// owner's checks decided expiry, `armed`, the instant on the timer's clock
+/// the running deadline started, `None` while the worker idles, and
+/// `standing` once the worker has come to its first wait.
 #[derive(Default)]
 pub(crate) struct State {
     done: bool,
     expired: bool,
     armed: Option<Duration>,
+    standing: bool,
 }
 
 #[cfg(test)]
@@ -209,6 +212,15 @@ impl Watchdog {
     /// Starts the worker of a deadline that [`Reserved::begin`] starts
     /// later, so the thread exists before the work the deadline bounds.
     ///
+    /// THE RESERVATION RETURNS BEHIND THE WORKER'S FIRST WAIT: a thread asks
+    /// for memory of its own where it starts, on the new thread and at a
+    /// time that no call of its spawner chooses. So this waits, with no
+    /// bound, until the worker has come to its first wait, which the worker
+    /// notes under the state's lock ahead of that wait: by the return the
+    /// thread's start lies behind, and the worker asks for nothing more
+    /// until it is asked to contain. A worker that never comes to its wait
+    /// holds the caller here, ahead of the work the deadline bounds.
+    ///
     /// # Errors
     ///
     /// The OS error when the watchdog thread cannot start.
@@ -227,14 +239,20 @@ impl Watchdog {
         supervisor: Arc<dyn Supervisor>,
         timer: impl Timer,
     ) -> std::io::Result<Reserved> {
-        Self::start(
+        let watchdog = Self::start(
             "teardown-watchdog",
             deadline,
             supervisor,
             Arc::new(timer),
             false,
-        )
-        .map(Reserved)
+        )?;
+        let (lock, wake) = &*watchdog.shared;
+        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.standing {
+            state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);
+        }
+        drop(state);
+        Ok(Reserved(watchdog))
     }
 
     /// Spawns the worker thread `name`. With `armed`, the deadline starts at
@@ -570,6 +588,11 @@ fn run(shared: &Shared, deadline: Duration, timer: &dyn Timer, supervisor: &dyn 
                 None => break,
             },
         };
+        if !state.standing {
+            // The worker has come to its first wait: its thread's start lies behind, and the one who reserved it is told, who takes the lock again only once the wait below has let it go.
+            state.standing = true;
+            wake.notify_all();
+        }
         state = timer.wait(state, wake, timeout);
     }
     state.expired = true;

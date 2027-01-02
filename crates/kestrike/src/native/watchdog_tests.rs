@@ -304,6 +304,8 @@ pub(crate) fn scripted(supervisor: Arc<dyn Supervisor>) -> (Watchdog, Scripted) 
 }
 
 /// The worker starts idle. [`Reserved::begin`] measures `deadline` from the scripted clock's reading at the call.
+///
+/// THE WORKER STANDS IN ITS IDLE WAIT AHEAD OF THE BEGIN: the reservation returns only once the worker has come to its first wait ([`Watchdog::reserve_with`]), so the begin's wake finds it inside that wait. A clock that holds the worker there from its first reading on ([`AtBegin::Crosses`]) so holds it through the gate behind the begin: a worker that first ran behind the begin would read the new time and publish the expiry with no wait, and a gate that reads the published expiry alone would then pass for one that reads the clock.
 pub(crate) fn reserved_for(
     deadline: Duration,
     supervisor: Arc<dyn Supervisor>,
@@ -615,6 +617,55 @@ fn a_reserved_worker_idles_until_its_begin_and_times_a_full_deadline_from_that_r
     let reserved = Watchdog::reserve_with(DEADLINE, observer.clone(), script.clone()).unwrap();
     script.until_waiting(1);
     script.advance(DEADLINE * 2);
+    drop(reserved);
+    assert_eq!(
+        observer.entries(),
+        0,
+        "a worker dropped idle contains nothing"
+    );
+}
+
+/// A scripted timer whose worker is slow on its way into its first wait: the first call of `wait` pauses ahead of the wait it then makes and notes, as a thread that the host runs late comes late to its wait.
+#[derive(Default)]
+struct Late {
+    hold: Hold,
+    came: AtomicBool,
+}
+
+/// How long a [`Late`] timer's worker pauses ahead of its first wait.
+const LATE: Duration = Duration::from_millis(300);
+
+impl Timer for Arc<Late> {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn wait<'a>(
+        &self,
+        state: MutexGuard<'a, State>,
+        wake: &Condvar,
+        timeout: Duration,
+    ) -> MutexGuard<'a, State> {
+        if !self.came.swap(true, Ordering::SeqCst) {
+            thread::sleep(LATE);
+        }
+        self.hold.wait(state, wake, timeout)
+    }
+}
+
+/// THE RESERVATION RETURNS BEHIND THE WORKER'S FIRST WAIT: over a timer whose worker pauses ahead of its first wait, the reservation returns with that wait entered and noted, read at once behind the return, with no wait of the case's own. A thread asks for memory of its own where it starts, so a start that takes its reservation ahead of its probe has that thread's start behind it by the return.
+///
+/// The case rejects a reservation that returns behind its spawn: the worker then still stands in its pause, or has not run, and no wait is noted.
+#[test]
+fn a_reservation_returns_only_behind_its_worker_s_first_wait() {
+    let late = Arc::new(Late::default());
+    let observer = Observer::new(None);
+    let reserved = Watchdog::reserve_with(DEADLINE, observer.clone(), late.clone()).unwrap();
+    assert_eq!(
+        *late.hold.waits.lock().unwrap(),
+        [Duration::MAX],
+        "the worker stands in its idle wait where its reservation returns"
+    );
     drop(reserved);
     assert_eq!(
         observer.entries(),
