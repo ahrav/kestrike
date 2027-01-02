@@ -131,9 +131,6 @@ impl Model {
                 for _ in 1..self.failures {
                     wait_us = (wait_us * 2).min(self.terms.cap_us);
                 }
-                if planned && now_us >= started_us && now_us - started_us >= 50 * S {
-                    wait_us = 0;
-                }
                 // An end that reads earlier than its child's start counts from the start.
                 let ended_us = if now_us < started_us {
                     started_us
@@ -768,25 +765,4 @@ fn control_a_core_whose_backoff_never_doubles_fails_the_reference_model() {
     let until_us = Some(7 * S);
     assert_eq!(flat.core().state, State::Backoff { until_us });
     assert_eq!(sound.step(second), Ok(wake(8 * S)));
-}
-
-#[test]
-fn control_a_core_that_waits_behind_the_planned_end_of_a_fifty_second_run_fails_the_reference_model()
- {
-    assert_eq!(
-        broken(Plant::RollWaits),
-        Err("the core agrees with its reference model")
-    );
-    let rerun = Some(Ended::Rerun);
-    let rolled = super::table_tests::planned_end(3 * S, 53 * S);
-    let mut waits = Modelled::new(Some(Plant::RollWaits), None);
-    let mut sound = Modelled::new(None, None);
-    let begun = (tick(3 * S), start(3 * S, None));
-    assert_eq!(waits.step(begun.0), Ok(begun.1));
-    assert_eq!(sound.step(begun.0), Ok(begun.1));
-    assert_eq!(waits.step(rolled), Err(MODEL));
-    let until_us = Some(54 * S);
-    assert_eq!(waits.core().state, State::Backoff { until_us });
-    assert_eq!(sound.step(rolled), Ok(wake(53 * S)));
-    assert_eq!(sound.step(tick(53 * S)), Ok(start(53 * S, rerun)));
 }

@@ -82,26 +82,36 @@ fn stepped(script: &[(Ends, u64)]) -> (Vec<(u64, u32)>, Vec<u64>) {
 }
 
 #[test]
-fn eight_planned_ends_of_children_that_ran_75_seconds_each_start_the_next_child_at_the_end_s_reading()
+fn eight_planned_ends_of_children_that_ran_75_seconds_each_start_the_next_child_one_second_behind_the_end_s_reading()
  {
     let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 8], 75 * S);
-    assert_eq!(waited, [(0, 0); 8]);
+    assert_eq!(waited, [(1, 0); 8]);
     let apart = microseconds_between_starts(Ends::Planned, 75 * S);
-    assert_eq!(apart, [75 * S; 6]);
+    assert_eq!(apart, [76 * S; 6]);
 }
 
+/// A planned end waits the first backoff whatever the length of its run: on either side of the 50 s of a
+/// roll's least period and of the 60 s of the restart grace, behind an end that reads earlier than its start,
+/// and behind a hand-over, whose close answers with the wake the end set.
 #[test]
-fn a_planned_end_of_a_run_of_fifty_seconds_or_longer_waits_no_time_and_of_a_shorter_run_one_second()
-{
-    for ran_us in [ROLL_US, ROLL_US + 1, GRACE_US, GRACE_US + 1, HOUR_US] {
-        let apart = microseconds_between_starts(Ends::Planned, ran_us);
-        assert_eq!(apart, [ran_us; 6], "runs of {ran_us} us");
-        let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 6], ran_us);
-        assert_eq!(waited, [(0, 0); 6], "runs of {ran_us} us");
-    }
-    for ran_us in [0, 1, S, START_US, ROLL_US - 1] {
+fn a_planned_end_waits_the_first_backoff_at_every_length_of_a_run() {
+    let lengths = [
+        0,
+        1,
+        S,
+        START_US,
+        ROLL_US - 1,
+        ROLL_US,
+        ROLL_US + 1,
+        GRACE_US,
+        GRACE_US + 1,
+        HOUR_US,
+    ];
+    for ran_us in lengths {
         let apart = microseconds_between_starts(Ends::Planned, ran_us);
         assert_eq!(apart, [ran_us + S; 6], "runs of {ran_us} us");
+        let waited = seconds_waited_and_streak_behind_each_end(&[Ends::Planned; 6], ran_us);
+        assert_eq!(waited, [(1, 0); 6], "runs of {ran_us} us");
     }
     for ends in [Ends::Fault, Ends::RerunOfAnotherKind, Ends::RoleChanged] {
         let apart = microseconds_between_starts(ends, ROLL_US);
@@ -110,18 +120,19 @@ fn a_planned_end_of_a_run_of_fifty_seconds_or_longer_waits_no_time_and_of_a_shor
 
     let mut run = Run::under(policy(), None, None);
     let child = started(&mut run, 3 * S);
-    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
-    assert_eq!(run.step(planned_end(child, 53 * S)), wake);
-    assert_eq!(run.step(tick(53 * S - 1)), wake);
-    assert_eq!(started(&mut run, 53 * S), 53 * S);
-    let backdated = planned_end(53 * S, 52 * S);
     let wake = Ok(Some(Output::Wake { at_us: 54 * S }));
+    assert_eq!(run.step(planned_end(child, 53 * S)), wake);
+    assert_eq!(run.step(tick(53 * S)), wake, "the end's own reading");
+    assert_eq!(run.step(tick(54 * S - 1)), wake);
+    assert_eq!(started(&mut run, 54 * S), 54 * S);
+    let backdated = planned_end(54 * S, 53 * S);
+    let wake = Ok(Some(Output::Wake { at_us: 55 * S }));
     assert_eq!(run.step(backdated), wake);
-    let child = started(&mut run, 54 * S);
+    let child = started(&mut run, 55 * S);
     let unpublished = Some(Incarnation::new(child).unwrap());
     let handed = Event::End {
         incarnation: Incarnation::new(child).unwrap(),
-        now_us: 104 * S,
+        now_us: 105 * S,
         label: Some(Ended::Rerun),
         planned: true,
         unpublished,
@@ -134,9 +145,10 @@ fn a_planned_end_of_a_run_of_fifty_seconds_or_longer_waits_no_time_and_of_a_shor
         incarnation: Incarnation::new(child).unwrap(),
         accepted: true,
     };
-    let wake = Ok(Some(Output::Wake { at_us: 104 * S }));
+    let wake = Ok(Some(Output::Wake { at_us: 106 * S }));
     assert_eq!(run.step(taken), wake);
-    assert_eq!(started(&mut run, 104 * S), 104 * S);
+    assert_eq!(run.step(tick(105 * S)), wake, "the end's own reading");
+    assert_eq!(started(&mut run, 106 * S), 106 * S);
 }
 
 #[test]
@@ -147,7 +159,16 @@ fn control_a_core_that_backs_off_zero_behind_every_planned_end_fails_the_backoff
         run.step(planned_end(child, 3 * S + ran_us))
     };
     let at_once = Some(Plant::EveryPlannedAtOnce);
-    for ran_us in [0, S, ROLL_US - 1] {
+    let lengths = [
+        0,
+        S,
+        ROLL_US - 1,
+        ROLL_US,
+        ROLL_US + 1,
+        GRACE_US + 1,
+        HOUR_US,
+    ];
+    for ran_us in lengths {
         assert_eq!(
             script(at_once, ran_us),
             Err("a backoff above zero precedes each start"),
@@ -158,11 +179,6 @@ fn control_a_core_that_backs_off_zero_behind_every_planned_end_fails_the_backoff
         }));
         assert_eq!(script(None, ran_us), wake, "{ran_us}");
     }
-    let wake = Ok(Some(Output::Wake { at_us: 53 * S }));
-    assert_eq!(script(at_once, ROLL_US), wake);
-    assert_eq!(script(None, ROLL_US), wake);
-    let waits = Ok(Some(Output::Wake { at_us: 54 * S }));
-    assert_eq!(script(Some(Plant::RollWaits), ROLL_US), waits);
 }
 
 #[test]
@@ -392,10 +408,11 @@ fn a_start_reads_spaced_with_no_start_before_it_and_fifty_seconds_behind_the_sta
     assert!(!core.spaced(53 * S - 1), "one microsecond inside the 50 s");
     assert!(core.spaced(53 * S), "50 s behind the start before");
     let second = start(&mut core, 14 * S);
-    // The second run lasts 50 s, so its planned end is followed with no wait by a spaced start.
+    // The second run lasts 50 s: its planned end waits the first backoff as every other, and the start behind
+    // it reads spaced at the end's reading already.
     assert_eq!(
         end(&mut core, second, 64 * S),
-        Some(Output::Wake { at_us: 64 * S })
+        Some(Output::Wake { at_us: 65 * S })
     );
     assert!(core.spaced(64 * S), "50 s behind the second start");
     // A core built with the last incarnation its caller knows reads that start as the one before.

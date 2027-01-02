@@ -60,8 +60,6 @@ pub(super) enum Plant {
     WorkingTerms,
     DropsTakeover,
     HidesHold,
-    /// A planned end of a child that ran 50 s or longer gets the first backoff.
-    RollWaits,
     /// Every planned end gets zero backoff.
     EveryPlannedAtOnce,
 }
@@ -172,7 +170,7 @@ impl Subject {
                 self.core.step(event)
             }
             (
-                Some(plant @ (Plant::RollWaits | Plant::EveryPlannedAtOnce)),
+                Some(Plant::EveryPlannedAtOnce),
                 State::Running { started_us, .. },
                 Event::End {
                     now_us,
@@ -181,11 +179,7 @@ impl Subject {
                 },
             ) if own => {
                 let output = self.core.step(event);
-                let wait_us = match plant {
-                    Plant::RollWaits => self.core.policy.backoff_us(self.core.streak),
-                    _ => 0,
-                };
-                let planted = now_us.max(started_us).checked_add(wait_us);
+                let planted = Some(now_us.max(started_us));
                 match &mut self.core.state {
                     State::Backoff { until_us } => {
                         *until_us = planted;
@@ -564,17 +558,17 @@ fn early_rows() -> Vec<Row> {
             (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
-    let rolls = [(50 * S, 100 * S), (50 * S + 1, U), (0, 100 * S)];
-    rows.extend(rolls.map(|(started_us, until_us)| {
+    let rolls = [50 * S, 50 * S + 1, 0];
+    rows.extend(rolls.map(|started_us| {
         let rerun = Some(Ended::Rerun);
         row(
-            "a planned end of a run of 50 s or longer backs off zero, and of a shorter run the first value",
+            "a planned end backs off the first value behind a run of 50 s or longer as behind a shorter one",
             (rules::BACKOFF, Arm::End),
             (
                 core(begun(7, started_us), 7, 3, held),
                 planned_end(7, 100 * S),
             ),
-            (core(backoff(Some(until_us)), 7, 0, rerun), wake(until_us)),
+            (core(backoff(Some(U)), 7, 0, rerun), wake(U)),
         )
     }));
     let changed = Some(Ended::RoleChanged);
@@ -1187,7 +1181,7 @@ fn every_start_but_the_first_follows_a_backoff_above_zero_and_no_count_ends_the_
 
 /// Control of rule 3 and of the table: the planted core `NoBackoff` starts the next incarnation in its answer
 /// to the child's end. The table's first row of a child's end fails, and the judge refuses the start that
-/// answers no tick.
+/// answers no tick, behind a fault and behind a planned end of a run of 50 s alike.
 #[test]
 fn control_a_core_that_starts_at_once_on_a_child_s_end_fails_the_backoff_rule() {
     let plant = Some(Plant::NoBackoff);
@@ -1201,6 +1195,12 @@ fn control_a_core_that_starts_at_once_on_a_child_s_end_fails_the_backoff_rule() 
         Err("a backoff above zero precedes each start")
     );
     assert_eq!(judged(None, None, &script), Ok(()));
+    let rolled = [tick(3 * S), planned_end(3 * S, 53 * S)];
+    assert_eq!(
+        judged(plant, None, &rolled),
+        Err("a backoff above zero precedes each start")
+    );
+    assert_eq!(judged(None, None, &rolled), Ok(()));
 }
 
 /// Rule 5: a stop request asked while nothing ran, while an incarnation runs, during a hand-over and in a
@@ -1347,7 +1347,9 @@ fn refused(pairs: &[(Event, Option<Output>)]) -> Result<(), &'static str> {
 /// the cap, and passes the same run with the wake and the start at the first backoff. Behind an end that reads
 /// earlier than its child's start it refuses a wake one first backoff past the end's reading and passes the
 /// wake one first backoff past the start. It refuses under the same rule a start that answers no tick, here a
-/// first start in answer to a status.
+/// first start in answer to a status. Behind an end under each exit label and by a signal, planned or not, of
+/// a run on either side of 50 s, it refuses a wake at the end's own reading and a start on a tick at that
+/// reading, and passes the wake one first backoff past it.
 #[test]
 fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_rule() {
     let fault = Some(Ended::Fault);
@@ -1380,21 +1382,27 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
         Err("a backoff above zero precedes each start")
     );
     let rerun = Some(Ended::Rerun);
-    let rolled = (planned_end(3 * S, 53 * S), wake(53 * S));
-    let at_once = (tick(53 * S), start(53 * S, rerun));
-    assert_eq!(refused(&[begun, rolled, at_once]), Ok(()));
-    let capped = (planned_end(3 * S, 53 * S), wake(61 * S));
-    assert_eq!(refused(&[begun, capped]), Ok(()));
-    let short = planned_end(3 * S, 53 * S - 1);
-    let waited = (short, wake(54 * S - 1));
-    let due = (tick(54 * S - 1), start(54 * S - 1, rerun));
+    let rolled = planned_end(3 * S, 53 * S);
+    let waited = (rolled, wake(54 * S));
+    let due = (tick(54 * S), start(54 * S, rerun));
     assert_eq!(refused(&[begun, waited, due]), Ok(()));
-    let early = (tick(54 * S - 2), start(54 * S - 2, rerun));
+    assert_eq!(refused(&[begun, (rolled, wake(61 * S))]), Ok(()));
+    let short = planned_end(3 * S, 53 * S - 1);
+    let waited_short = (short, wake(54 * S - 1));
+    let due_short = (tick(54 * S - 1), start(54 * S - 1, rerun));
+    assert_eq!(refused(&[begun, waited_short, due_short]), Ok(()));
     let unowed = [
+        vec![begun, (rolled, wake(53 * S))],
+        vec![begun, waited, (tick(53 * S), start(53 * S, rerun))],
+        vec![begun, waited, (tick(54 * S - 1), start(54 * S - 1, rerun))],
         vec![begun, (short, wake(53 * S - 1))],
-        vec![begun, waited, early],
+        vec![
+            begun,
+            waited_short,
+            (tick(54 * S - 2), start(54 * S - 2, rerun)),
+        ],
         vec![begun, (end(3 * S, 53 * S, fault, None), wake(53 * S))],
-        vec![begun, (planned_end(3 * S, 53 * S), wake(61 * S + 1))],
+        vec![begun, (rolled, wake(61 * S + 1))],
     ];
     for pairs in unowed {
         assert_eq!(
@@ -1402,6 +1410,34 @@ fn control_a_start_short_of_the_backoff_and_a_wake_outside_it_fail_the_backoff_r
             Err("a backoff above zero precedes each start"),
             "{pairs:?}"
         );
+    }
+    for label in LABELS {
+        for planned in [false, true] {
+            for ran_us in [0, 50 * S - 1, 50 * S, 50 * S + 1, 61 * S] {
+                let ended_us = 3 * S + ran_us;
+                let ended = Event::End {
+                    incarnation: inc(3 * S),
+                    now_us: ended_us,
+                    label,
+                    planned,
+                    unpublished: None,
+                };
+                let waits = (ended, wake(ended_us + S));
+                let at_once = (tick(ended_us), start(ended_us, label));
+                let kind = format!("{label:?}, planned {planned}, a run of {ran_us} us");
+                assert_eq!(refused(&[begun, waits]), Ok(()), "{kind}");
+                assert_eq!(
+                    refused(&[begun, (ended, wake(ended_us))]),
+                    Err("a backoff above zero precedes each start"),
+                    "a wake at the end's own reading: {kind}"
+                );
+                assert_eq!(
+                    refused(&[begun, waits, at_once]),
+                    Err("a backoff above zero precedes each start"),
+                    "a start at the end's own reading: {kind}"
+                );
+            }
+        }
     }
 }
 
