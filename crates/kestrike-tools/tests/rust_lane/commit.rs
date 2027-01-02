@@ -4,10 +4,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::pre_push_checks::push::{Run, which};
-use crate::restart::executable;
+use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut as functions_of, lane_script};
 
-use super::fixture::git;
+use super::fixture::{git, git_env};
 use super::tool::supervising;
 use super::{Lane, made};
 
@@ -59,6 +59,7 @@ fn ran(lane: &Lane, start: &Path, between: &str) -> Run {
 
 fn started(lane: &Lane, start: &Path, program: &str, variables: &[(&str, &str)]) -> Run {
     let mut command = lane.command("bash");
+    git_env(&mut command);
     command.args(["-c", program]).current_dir(start);
     command.envs(variables.iter().copied());
     lane.run(command)
@@ -232,15 +233,13 @@ fn a_head_that_moves_or_a_tracked_file_that_changes_during_the_lane_fails_its_ch
 fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     let lane = Lane::new();
     let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
-    let system = which("git");
-    let system = system.display();
+    let system = shell_word(&which("git"));
     let noted = format!(
         "#!/bin/sh\necho \"${{HELD:-none}}\" >> \"$EVIDENCE/held\"\nexec {system} \"$@\"\n"
     );
     made(&lane.path("noted"));
     executable(&lane.path("noted/git"), &noted);
-    let held_reads =
-        "PATH=$NOTED:$PATH\ndeadline() { local limit=$1; shift; HELD=$limit \"$@\"; }\n";
+    let held_reads = "unset HELD\nPATH=$NOTED:$PATH\ndeadline() { local limit=$1; shift; HELD=$limit \"$@\"; }\n";
     let late = "deadline() { return 124; }\n";
 
     let held = checkout(&lane, "held");
@@ -306,6 +305,51 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
         assert!(step.stdout.contains(why), "{name}: {step:?}");
         assert_eq!(record(&root), None, "{name}");
     }
+}
+
+/// An older GNU `grep` takes options from its caller's environment, and a quiet one prints no line that it finds. The
+/// stand-in does so too, and a changed file is named still. It notes a name of the function that reaches its environment:
+/// the listings reach no child, also where the caller exports their names.
+#[test]
+fn a_tracked_change_is_named_under_a_grep_that_takes_its_caller_s_options_and_no_child_gets_a_listing()
+ {
+    let lane = Lane::new();
+    let system = shell_word(&which("grep"));
+    made(&lane.path("older"));
+    executable(
+        &lane.path("older/grep"),
+        &format!(
+            "#!/bin/sh\n[ -z \"$status$marks$others\" ] || echo held >> \"$EVIDENCE/listed\"\nexec {system} $GREP_OPTIONS \"$@\"\n"
+        ),
+    );
+    let older = lane.path("older");
+    let older = older.to_str().expect("the path is text");
+    let variables = [
+        ("OLDER", older),
+        ("GREP_OPTIONS", "--quiet"),
+        ("status", ""),
+        ("marks", ""),
+        ("others", ""),
+    ];
+    let functions = cut(&["commit_changes", "commit_record", "commit_check"]);
+    let root = checkout(&lane, "changed");
+    let change = "PATH=$OLDER:$PATH\necho changed >> tracked.txt\n";
+    let program = format!("{functions}{change}commit_record\n");
+    let step = started(&lane, &root, &program, &variables);
+    let named = step.stderr.ends_with(": git status shows  M tracked.txt\n");
+    assert!(step.code == Some(0) && named, "{step:?}");
+    assert_eq!(record(&root), None);
+    let root = checkout(&lane, "changed-later");
+    let program = format!("{functions}commit_record\n{change}commit_check\n");
+    let step = started(&lane, &root, &program, &variables);
+    let named = step.stdout.contains("git status shows  M tracked.txt");
+    assert!(step.code == Some(1) && named, "{step:?}");
+    assert_eq!(record(&root), None);
+    let listed = ["changed", "changed-later"].map(|name| lane.path(name).join("evidence/listed"));
+    assert!(
+        listed.iter().all(|note| !note.exists()),
+        "a child got a listing"
+    );
 }
 
 /// A startup file can hold a name readonly, can have `local` take a value or an attribute of its caller's, can make a

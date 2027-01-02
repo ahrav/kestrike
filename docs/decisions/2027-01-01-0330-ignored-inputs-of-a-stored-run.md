@@ -50,10 +50,10 @@ as before; a folded directory hides what stands in it. The listing of the four
 names, the last of the lane's three reads, walks no ordinary build cache beside them, but for
 the one of a package with a stale `.git`, or of each package where `crates` holds
 one: Git walks that directory whole. Git's status ahead of it follows the ignore
-rules, so it walks a build directory that no rule ignores. That one read gives the
-tracked changes, the untracked files and the ignored entries, where a status and a
-listing gave them before, so the lane reads Git as often as it did. A walk past 60
-seconds costs the record.
+rules, so it walks a build directory that no rule ignores. Status now supplies
+tracked XY, nonignored others formerly in the cached/others listing, and ignored
+names formerly in a separate listing. This takes four reads back to three in
+`commit_changes`. A walk past 60 seconds costs the record.
 
 The lane checks the names that Git lists. `row` also refuses a warning of Git's
 listing and, at or under the four names, three kinds of entry, in its own

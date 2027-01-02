@@ -855,21 +855,24 @@ unmounted() {
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
 # The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
 # `localvar_inherit` would hand a local name the caller's own value and its case or integer attribute, so it goes off
-# ahead of them; an exported name stays exported. A path mode of Git can be a name reference, which `unset` would follow
-# to an input of the list, so each reference goes itself ahead of the values. Each caller reads the function in a
-# subshell, which its `exit` ends. A local name that the startup file holds readonly, a path mode of Git that keeps a
-# reference or a value, a list or a filter that is empty, a `grep` that fails, which ends above 1, and an input that
-# the shell cannot hand it read nothing, as a Git that fails does. The function trusts the shell's own builtins, and the
-# `grep` and the `git` of the search path.
+# ahead of them. An exported name stays exported, so the names of the three listings leave the environment, and no child
+# carries one. An older GNU `grep` takes options from `GREP_OPTIONS`, and a quiet one would print no line of a change,
+# so the function hands it none. A path mode of Git can be a name reference, which `unset` would follow to an input of
+# the list, so each reference goes itself ahead of the values. Each caller reads the function in a subshell, which its
+# `exit` ends. A local name that the startup file holds readonly, a path mode of Git that keeps a reference or a value, a
+# list or a filter that is empty, a `grep` that fails, which ends above 1, and an input that the shell cannot hand it read
+# nothing, as a Git that fails does. The function trusts the shell's own builtins, and the `grep` and the `git` of the
+# search path.
 commit_changes() {
   shopt -u localvar_inherit
   {
     local status marks others named entry name input asked=(crates) \
-      && local -x LC_ALL=C \
+      && local -x LC_ALL=C GREP_OPTIONS= \
       && local own=(-C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
         -c core.untrackedCache=false --no-optional-locks) \
       && local package_inputs=(src tests Cargo.toml build.rs)
   } || exit 1
+  export -n status marks others || exit 1
   named=
   unset -n GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS && unset -v GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS \
     && [[ ! -R GIT_LITERAL_PATHSPECS && ! -R GIT_GLOB_PATHSPECS && ! -R GIT_NOGLOB_PATHSPECS && ! -R GIT_ICASE_PATHSPECS &&

@@ -6322,8 +6322,9 @@ separately listed `.cargo`, `.gitattributes` or `.gitignore` counts, and a folde
 what stands in it. The
 lane asks Git for the inputs by their paths in the last of its listings, which walks no ordinary
 build cache beside them, but for that of a package with a stale `.git`, or of each where
-`crates` holds one; Git's status ahead of it follows the ignore rules. It
-tells their names apart by case, as the row judge does. It reads `HEAD`,
+`crates` holds one; Git's status ahead of it follows the ignore rules.
+Status uses the repository's ignore and case rules. The final package-input listing
+forces case-sensitive path matching, as the row judge does. The lane reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace`, the `long-run`, the `search-nightly` and the `loom` lane, ahead of its judge
 for the `tlc` lane, and at the script's end for all five. Each of these
