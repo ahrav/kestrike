@@ -416,7 +416,7 @@ pub enum MappingsKind {
     Marked,
     /// The mark of the boot could not be read, listed for, removed or laid, as at the process's file size limit.
     MarkStep,
-    /// The lock of the mappings' directory could not be taken for another cause than a holder: a step of its acquisition failed, as where the lock's name links an entry that is no regular file. The sentence names the cause and the kind does not: the acquisition's own read of the kernel's overflow user ID and its second comparison of the directory with the path are `LockStep` as well, and not `RuleUnread` or `Directory`.
+    /// The lock of the mappings' directory could not be taken for another cause than a holder: a step of its acquisition failed, as where the lock's name links an entry that is no regular file. The sentence names the cause and the kind does not: the acquisition's own read of the kernel's overflow user ID, its second comparison of the directory with the path and an open of the lock's file that the kernel turns down where it would wait, as under another open's lease, are `LockStep` as well, and not `RuleUnread`, `Directory` or `Lock`.
     LockStep,
 }
 

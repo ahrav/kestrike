@@ -3,7 +3,8 @@
 //! The cases make their states in a directory of their own or over the scripted host, and write each kind and each sentence out here, whole. They take a sample of the states a start refuses: the kinds' own text names the rest.
 
 use std::fs::Permissions;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -20,6 +21,20 @@ const MARK: &str = "cell-unstopped";
 
 /// The sentence of a file that the read refuses as no regular file, as too long, as read short or as no UTF-8: one sentence for the four, so the kind alone tells a directory in the file's place from bytes that are no text.
 const NO_RECORD: &str = "the file is no regular file, is longer than a mappings file may be, was read short of its first length, or holds bytes that are no UTF-8";
+
+/// The value of `F_SETSIG` in Linux's `fcntl.h`.
+const F_SETSIG: libc::c_int = 10;
+
+/// Takes a read lease on `file`, which the case opened for reading alone. The kernel signals a break of the lease with `SIGURG`, which a process ignores by default, in the place of `SIGIO`, which would end it.
+fn lease(file: &std::fs::File) {
+    let fd = file.as_raw_fd();
+    // SAFETY: `file` keeps the descriptor open, and `F_SETSIG` takes an integer argument.
+    let set = unsafe { libc::fcntl(fd, F_SETSIG, libc::SIGURG) };
+    assert_eq!(set, 0, "F_SETSIG: {}", std::io::Error::last_os_error());
+    // SAFETY: `file` keeps the descriptor open, and `F_SETLEASE` takes an integer argument.
+    let leased = unsafe { libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK) };
+    assert_eq!(leased, 0, "F_SETLEASE: {}", std::io::Error::last_os_error());
+}
 
 /// The refusal of a start that was refused as the configuration's own under its mappings: the kind and the sentence a caller holds.
 fn refusal(started: Result<Runtime, StartError>) -> MappingsRefusal {
@@ -123,9 +138,9 @@ fn a_missing_file_a_directory_in_its_place_and_bytes_that_are_no_text_are_refuse
     );
 }
 
-/// States in which the public start refuses its mappings ahead of its function's claim, each under its kind and beside its whole sentence: a directory that does not stand, one another user can write and a regular file in the directory's place, as `Directory`; a path at or below `/proc`, which the walk refuses by its name, as `Proc`; a lock that a second holder has, as `Lock`; a lock's name that links a directory, as `LockStep`; a file another user can write, as `File`; a file whose one `format=` line names a format this build does not read, as `OtherFormat`; and an inventory that records a storage controller, beside the interface or alone, as `Role`. The case makes each state in a directory of its own, as the user that runs it.
+/// States in which the public start refuses its mappings ahead of its function's claim, each under its kind and beside its whole sentence: a directory that does not stand, one another user can write and a regular file in the directory's place, as `Directory`; a path at or below `/proc`, which the walk refuses by its name, as `Proc`; a lock that a second holder has, as `Lock`; a lock's name that links a directory and a lock's file under another open's read lease, with nobody at the lock, as `LockStep`; a file another user can write, as `File`; a file whose one `format=` line names a format this build does not read, as `OtherFormat`; and an inventory that records a storage controller, beside the interface or alone, as `Role`. The case makes each state in a directory of its own, as the user that runs it.
 ///
-/// The case rejects a start that names one kind for two of these states, as one that names every refusal of the directory's walk `Directory` or every refusal of the read `Format`; one that names a failure ahead of the lock's first try, the duplication of a descriptor that is no directory's, as the lock's; one that names a lock entry no wait gives back as a held lock; and one whose refusal holds the kind of one state and the sentence of another.
+/// The case rejects a start that names one kind for two of these states, as one that names every refusal of the directory's walk `Directory` or every refusal of the read `Format`; one that names a failure ahead of the lock's first try, the duplication of a descriptor that is no directory's, as the lock's; one that names a lock entry no wait gives back as a held lock; one that takes the kind of a held lock from the error's kind, which names the open of the lock's file that a lease turns down as a held lock; and one whose refusal holds the kind of one state and the sentence of another.
 #[cfg_attr(
     miri,
     ignore = "reads /proc/self for its scratch base, which Miri's isolation refuses"
@@ -238,6 +253,20 @@ fn states_the_start_refuses_ahead_of_its_claim_name_their_kinds() {
     drop(holder);
     let sentence = format!("the lock of {:?}: {held}", bound.root);
     holds(&locked, MappingsKind::Lock, &sentence, "a held lock");
+
+    // A read lease of another open on the lock's file, with nobody at the lock: the kernel turns down an open of the file for writing that does not wait, the start's as the case's own. That is a step of the acquisition, ahead of its try of the lock, and no held lock.
+    let lock = bound.root.join("bind.lock");
+    let leased = std::fs::File::open(&lock).expect("the lock's file");
+    lease(&leased);
+    let mut unwaited = std::fs::OpenOptions::new();
+    unwaited.write(true).custom_flags(libc::O_NONBLOCK);
+    let unopened = unwaited.open(&lock);
+    let unopened = unopened.expect_err("an open for writing of a file under a read lease");
+    let stepped = refused(&entry);
+    drop(leased);
+    let sentence = format!("the lock of {:?}: {unopened}", bound.root);
+    let what = "a lock's file under a lease";
+    holds(&stepped, MappingsKind::LockStep, &sentence, what);
 
     let controller = "the inventory records a storage controller, so it is an owner's: a client binds its network interface alone";
     let alone = Mappings {

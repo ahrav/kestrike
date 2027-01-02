@@ -680,8 +680,16 @@ impl OwnerLock {
     }
 
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
+        Self::acquire_held_told(held, state_dir).map_err(|refused| refused.error)
+    }
+
+    /// [`acquire_held`](Self::acquire_held) with whether the lock itself refused beside the error `acquire_held` returns, for a caller that names its refusal by what failed.
+    pub(crate) fn acquire_held_told(
+        held: &HeldDirectory,
+        state_dir: &Path,
+    ) -> Result<Self, Unacquired> {
         let named = std::path::absolute(state_dir)?;
-        Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
+        Self::acquire_told(held.try_clone()?, state_dir, named, None, true)
     }
 
     /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
@@ -732,8 +740,19 @@ impl OwnerLock {
         owner: Option<u32>,
         make: bool,
     ) -> io::Result<Self> {
+        Self::acquire_told(directory, given, named, owner, make).map_err(|refused| refused.error)
+    }
+
+    /// [`acquire_in`](Self::acquire_in) with whether the lock itself refused beside the error `acquire_in` returns. The two places that try the lock tell it: the try of the lock file's lock and the read of the directory's byte.
+    fn acquire_told(
+        directory: HeldDirectory,
+        given: &Path,
+        named: PathBuf,
+        owner: Option<u32>,
+        make: bool,
+    ) -> Result<Self, Unacquired> {
         if !directory.is_local() {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
         }
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockFile");
@@ -750,7 +769,8 @@ impl OwnerLock {
                 format!(
                     "owner lock refused: its directory's owner {owner} is the kernel's overflow user ID"
                 ),
-            ));
+            )
+            .into());
         }
         let name = OsStr::new(LOCK_NAME);
         let mut tries = 0;
@@ -765,7 +785,7 @@ impl OwnerLock {
                     let unlocked = format!(
                         "the directory holds no lock file {LOCK_NAME}, so no bind, release, client or owner has taken its lock"
                     );
-                    return Err(io::Error::new(io::ErrorKind::NotFound, unlocked));
+                    return Err(io::Error::new(io::ErrorKind::NotFound, unlocked).into());
                 }
                 pinned => Self::stood(&directory, &pinned?, owner)?,
             };
@@ -776,7 +796,7 @@ impl OwnerLock {
                     owner: found.uid(),
                     directory: owner,
                 };
-                return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal));
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, refusal).into());
             }
             // LOCK-FILE: the mode is set on the opened descriptor ahead of the lock's attempt, so a lock file whose lock another open holds is tightened by the call that holder refuses.
             if found.is_file() {
@@ -786,7 +806,13 @@ impl OwnerLock {
                 super::replay_control::act_ahead_of("ownerLockMode");
                 Self::tightened(&file, found.mode())?;
             }
-            let file = locked(file)?;
+            let file = regular(file)?;
+            // The try of the lock is one of the two places that know that the lock itself refused: another open file holds it.
+            if let Err(refused) = file.try_lock() {
+                let contended = matches!(refused, fs::TryLockError::WouldBlock);
+                let error = refused.into();
+                return Err(Unacquired { contended, error });
+            }
             let refused = match Self::checked(given, &directory, &file) {
                 Ok(Some(canonical)) => break (file, canonical),
                 Ok(None) => None,
@@ -794,9 +820,9 @@ impl OwnerLock {
             };
             let _ = file.unlock();
             match refused {
-                Some(error) => return Err(error),
+                Some(error) => return Err(error.into()),
                 None if tries == LOCK_TRIES => {
-                    return Err(io::Error::other(LockNameRefusal { tries }));
+                    return Err(io::Error::other(LockNameRefusal { tries }).into());
                 }
                 None => {}
             }
@@ -807,7 +833,9 @@ impl OwnerLock {
             Ok(held) => held,
             Err(error) => {
                 let _ = file.unlock();
-                return Err(error);
+                // The read of the directory's byte is the other place: another open holds the byte, a holder's or an acquisition's that gave way.
+                let contended = DirectoryLockRefusal::of(&error).is_some();
+                return Err(Unacquired { contended, error });
             }
         };
         let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
@@ -1134,6 +1162,20 @@ impl OwnerLock {
 pub(crate) struct OwnerLockShare {
     _file: File,
     _held: Arc<DirectoryHold>,
+}
+
+/// A refused acquisition of an [`OwnerLock`]: the error as [`OwnerLock::acquire`] returns it, and whether the lock itself refused. Only the two places that try the lock tell that: the try of the lock file's lock, where another open file holds it, and the read of the directory's byte, where another open holds it, a holder's or an acquisition's that gave way. An error of kind `WouldBlock` from another step, as the open of the lock's file under another open's lease, is no contention of the lock.
+#[derive(Debug)]
+pub(crate) struct Unacquired {
+    pub(crate) contended: bool,
+    pub(crate) error: io::Error,
+}
+
+impl From<io::Error> for Unacquired {
+    fn from(error: io::Error) -> Self {
+        let contended = false;
+        Self { contended, error }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

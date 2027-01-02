@@ -679,8 +679,8 @@ where
     let held = admitted
         .held
         .map_err(|error| locked(MappingsKind::Directory, error))?;
-    let guard = OwnerLock::acquire_held(&held, directory);
-    let guard = guard.map_err(|error| match OtherDirectory::of(&error) {
+    let guard = OwnerLock::acquire_held_told(&held, directory);
+    let guard = guard.map_err(|refused| match OtherDirectory::of(&refused.error) {
         Some(other) => {
             let moved = elsewhere(directory, other);
             mappings_refused(
@@ -688,9 +688,9 @@ where
                 format!("the mappings' directory: {moved}"),
             )
         }
-        // The owner lock says `WouldBlock` where another holder has the lock or another acquisition of it is under way; every other refusal of the acquisition is one that no holder's release ends.
-        None if error.kind() == std::io::ErrorKind::WouldBlock => locked(MappingsKind::Lock, error),
-        None => locked(MappingsKind::LockStep, error),
+        // The owner lock tells where the lock itself refused, by a holder or by another acquisition under way; every other refusal of the acquisition is a step's, which no holder's release ends, one of kind `WouldBlock` from the open of the lock's file among them.
+        None if refused.contended => locked(MappingsKind::Lock, refused.error),
+        None => locked(MappingsKind::LockStep, refused.error),
     })?;
     let pin = pinned(&guard, &entry).map_err(|faulted| {
         let kind = match faulted.proc {
