@@ -415,12 +415,16 @@ pub(super) fn dropped_fence_on(root: u64) {
             "{of:?}"
         );
         assert_eq!(of.sent_on(Key::Shard(shard)), (0, 0), "{of:?}");
-        // The page's history holds the plant's version and the deposed tenure's committed write after the
-        // successor's fence, both under the deposed tenure's session.
+        // From the successor's first version on, the page's history holds its fence, the plant's version and the
+        // deposed tenure's committed write, the last two under the deposed tenure's session.
         let own = super::degraded::fence_of(of.tenure);
         let fence = super::degraded::fence_of(successor_of(&report, of.shard));
         let history = page_fences(&report, of.shard);
-        assert!(history.ends_with(&[fence, own, own]), "{history:?}: {of:?}");
+        let taken = history.iter().position(|&of| of == fence);
+        assert_eq!(
+            history[taken.expect("the successor's fence")..],
+            [fence, own, own][..]
+        );
     }
     assert_eq!(judged(&report), Some(oracles::SUCCESSIVE_DEPOSED_ACK));
 }

@@ -30,7 +30,7 @@ use spdk_sys as sys;
 
 use super::pin::{PinError, PinStep};
 use super::watchdog::{Disarm, Watchdog};
-use crate::bind::HeldStart;
+use crate::bind::{HeldMemory, HeldStart};
 
 /// Runs before SPDK's environment init, in order. The native log's
 /// destination is set up first, ahead of every native call that can log.
@@ -114,9 +114,15 @@ pub enum EnvError {
     PreInit(i32),
     /// The pin of device memory refused. Ahead of SPDK's environment init,
     /// which then never ran: the host's posture could not be read
-    /// ([`PinStep::Posture`], ahead of the latch, which stays as it was), or
-    /// the ring or the EAL's page hold failed. Behind it
-    /// ([`PinStep::Page`]): the pin refused a page the EAL mapped. Where the
+    /// ([`PinStep::Posture`], ahead of the latch, which stays as it was),
+    /// a held start's reading of it gave a device no frames
+    /// ([`PinStep::Reread`], ahead of the latch as well),
+    /// the ring or the EAL's page hold failed, or a held start's check was
+    /// not laid ([`PinStep::Mappings`], [`PinStep::List`]) or refused a
+    /// range of the start's own that was pinned ahead of it
+    /// ([`PinStep::Outside`]). Behind it ([`PinStep::Page`], and
+    /// [`PinStep::Outside`] of a page of the library): the pin refused a
+    /// page the EAL mapped. Where the
     /// init had returned 0 the environment stays live with its timers not
     /// initialized, and no finalizer ran.
     Pin(PinError),
@@ -137,7 +143,7 @@ pub enum EnvError {
 }
 
 impl EnvError {
-    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device of a driver registered by then and turns its bus mastering on: `Init`, `Timers` and `Core`. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` stands for a captured log that is empty or that holds the bus's call of a driver for an allowed device, and for a start that is allowed no device. `Unprobed` stands for every other failed initialization. Every other refusal returns ahead of that call, with no device touched.
+    /// Whether the refusal came at or behind the call of the native initialization, whose bus probe maps each allowed device of a driver registered by then and turns its bus mastering on: `Init`, `Timers` and `Core`, and `Pin` at [`PinStep::Page`] or at [`PinStep::Outside`] of a page of the library, which the hold refused inside or behind that call. `Timers` and `Core` stand behind an initialization that returned 0, so its probe ran. `Init` stands for a captured log that is empty or that holds the bus's call of a driver for an allowed device, and for a start that is allowed no device. `Unprobed` stands for every other failed initialization. Every other refusal returns ahead of that call, with no device touched.
     pub fn probed(&self) -> bool {
         match self {
             Self::AlreadyInitialized
@@ -146,7 +152,7 @@ impl EnvError {
             | Self::Capture
             | Self::PreInit(_)
             | Self::Unprobed { .. } => false,
-            Self::Pin(refused) => refused.step == PinStep::Page,
+            Self::Pin(refused) => refused.step.of_the_library(),
             Self::Init(_) | Self::Timers(_) | Self::Core { .. } => true,
         }
     }
@@ -317,8 +323,11 @@ trait EnvSteps {
     fn posture(&mut self) -> Option<bool>;
     /// Makes the pin's ring and gives the EAL its page hold, ahead of
     /// [`init`](Self::init) and so of the EAL's first mapped page. `true`
-    /// tells that this call made the ring; `false` that a ring stood.
-    fn pin(&mut self) -> Result<bool, PinError>;
+    /// tells that this call made the ring; `false` that a ring stood. With
+    /// `named`, the directory of a held start, the pin also holds every
+    /// range, those pinned ahead of this call among them, to a named file
+    /// of that directory and lists it there.
+    fn pin(&mut self, named: Option<&HeldMemory>) -> Result<bool, PinError>;
     /// The first page hold that the pin refused, read behind
     /// [`init`](Self::init): the EAL failed that page's allocation and may
     /// have gone on with another.
@@ -377,8 +386,8 @@ impl EnvSteps for Native {
         super::pin::posture()
     }
 
-    fn pin(&mut self) -> Result<bool, PinError> {
-        super::pin::install()
+    fn pin(&mut self, named: Option<&HeldMemory>) -> Result<bool, PinError> {
+        super::pin::install(named)
     }
 
     fn unpinned(&mut self) -> Option<PinError> {
@@ -751,8 +760,8 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
         self.0.posture()
     }
 
-    fn pin(&mut self) -> Result<bool, PinError> {
-        self.0.pin()
+    fn pin(&mut self, named: Option<&HeldMemory>) -> Result<bool, PinError> {
+        self.0.pin(named)
     }
 
     fn unpinned(&mut self) -> Option<PinError> {
@@ -1091,6 +1100,12 @@ impl Environment {
                 return Err(EnvError::Pin(PinError { step, code: 0 }));
             }
         };
+        // A HELD START WHOSE FRESH READING GIVES NO FRAMES IS REFUSED AHEAD OF THE LATCH: it keeps its device memory in named files for a host that gives a device frames, and it may stand pinned under an earlier reading. With no frames by this reading the pin below would be given no directory, and the library's hold would pin each page with no check of its file.
+        let named = held.and_then(HeldStart::made);
+        if named.is_some() && !frames {
+            let step = PinStep::Reread;
+            return Err(EnvError::Pin(PinError { step, code: 0 }));
+        }
         let reservation = match reserved.and_then(Option::take) {
             Some(reservation) => {
                 // The unsafe init below rests on the reservation being of the latch these steps initialize under.
@@ -1104,7 +1119,8 @@ impl Environment {
         };
         reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
-        let ring = frames && steps.pin().map_err(EnvError::Pin)?;
+        // A HELD START'S PAGES LIE IN ITS NAMED FILES: the pin is given the start's directory ahead of the library's first page, so each page the library maps, and the arena that was pinned ahead of this call, passes the check of its file and stands in the start's list ahead of its frame's read.
+        let ring = frames && steps.pin(named).map_err(EnvError::Pin)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed
             .iter()

@@ -91,18 +91,23 @@ pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let kept = None;
-        Self { publisher, kept }
+        Self {
+            publisher,
+            kept: None,
+            marked: None,
+        }
     }
 }
 
@@ -114,8 +119,22 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
-        let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        Self {
+            publisher: Some(publisher),
+            kept: Some(kept),
+            marked: None,
+        }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
+        }
     }
 }
 
@@ -2791,14 +2810,26 @@ pub(crate) fn submitted(
     Err(unopened.into_iter().chain(unwound.err()).collect())
 }
 
+/// `stop_command` reads its base once and hands that base to [`stop_by`] and, through the kind, to
+/// [`ebs_stop`]: the stop resolves the configured state path at that read alone.
 pub(crate) fn stop_command(var: Var<'_>) -> i32 {
-    stop_of(var, &|binder, _| ebs_stop(var, binder))
+    let caller = (0, (own_euid(), &Host::system()));
+    let base = match Reader(var).stop_base() {
+        Ok(base) => base,
+        Err(reason) => return usage(&reason),
+    };
+    let mut units = Systemd::new(base.limit_s);
+    let kind: Kind<'_> = &|binder, _| ebs_stop(&base, binder);
+    stop_by(&base, caller, kind, &mut units, &mut clock_us)
 }
 
-pub(crate) fn ebs_stop(var: Var<'_>, binder: Binder) -> Result<Box<dyn Owner>, String> {
+/// `ebs_stop` holds the mappings file of the binder's state directory to the identity record that stands
+/// there for `base`, the base that its caller admitted. It reads through the binder's directory alone and
+/// resolves no path of its own, so a state path that another entry takes behind the caller's hold changes
+/// nothing that it reads.
+pub(crate) fn ebs_stop(base: &Base, binder: Binder) -> Result<Box<dyn Owner>, String> {
     let recorded = super::binding::stop_serial(binder.state_dir())?;
-    let base = Reader(var).stop_base()?;
-    let held = identity_serial(binder.state_dir(), &base);
+    let held = identity_serial(binder.state_dir(), base);
     match (recorded, held) {
         (Some(recorded), Ok(held)) if recorded != held => {
             Err("the mappings file records another device than the state directory's".to_owned())
@@ -3143,13 +3174,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3160,11 +3199,11 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening)),
+        Some((_, true)) => Ok((last, opening, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening)),
+        _ => Ok((last, opening, line)),
     }
 }
 
@@ -3221,6 +3260,13 @@ pub(crate) fn remote(
 
 /// The pattern record binds the run and cycle to a seed, key count, and SHA-256 digest of the workload bytes.
 pub(crate) const PATTERN: &str = "cell-pattern";
+
+/// The refusal of a fill of a cycle whose pattern record stands, which the cell's fill and the crash exercise's
+/// fill tell. A fill writes that record behind its connection and ahead of its first act, and a row only
+/// behind an acknowledgment: where the record stands, an earlier fill connected, whichever fill it was, and
+/// its owner may have acknowledged an act of which that fill wrote no row.
+pub(crate) const PATTERN_STANDS: &str = "the cycle's pattern record stands: an earlier fill connected, and the \
+     owner may count one acknowledgment more than the ledger holds rows";
 
 /// `patterned` returns the pattern record of `exercise` with the SHA-256 digest of `workload`, and whether that
 /// record stands in the state directory.
@@ -3337,6 +3383,13 @@ pub(crate) fn filled_line<C: Call>(
 }
 
 /// `acts` receives the last start's open record, its ordinal and that record's session as `(open, last, session)`.
+///
+/// Where the cycle's pattern record stands, `filled_by` exits 2 with [`PATTERN_STANDS`] and sends no act of the
+/// pattern: at
+/// its read of the record ahead of its connection, behind its refusal of a ledger that holds acts, and once
+/// more under the book that it holds, which finds a record that another fill wrote behind the first look.
+/// The second pattern of a returned host, for which [`super::returned::second`] hands the book, is sent over
+/// the standing record.
 pub(crate) fn filled_by<C: Call>(
     exercise: &Exercise,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
@@ -3368,10 +3421,10 @@ pub(crate) fn filled_by<C: Call>(
             };
             historied(&pattern, &empty, &opening, exercise.event, (peered, None))?;
         }
-        patterned(exercise, &workload)?;
-        Ok((pattern, last, opening, workload, follows))
+        let (_, stands) = patterned(exercise, &workload)?;
+        Ok((pattern, last, opening, workload, (follows, stands)))
     });
-    let (pattern, last, opening, workload, follows) = match read {
+    let (pattern, last, opening, workload, (follows, stands)) = match read {
         Ok(read) => read,
         Err(reason) => return usage(&reason),
     };
@@ -3381,10 +3434,12 @@ pub(crate) fn filled_by<C: Call>(
     if let Err(why) = unended(&exercise.base, last) {
         return failed(&why);
     }
-    if follows.is_none()
-        && let Err(reason) = blank(&exercise.base.state, &exercise.header())
-    {
+    let first = follows.is_none();
+    if first && let Err(reason) = blank(&exercise.base.state, &exercise.header()) {
         return usage(&reason);
+    }
+    if first && stands {
+        return usage(PATTERN_STANDS);
     }
     let dir = exercise.base.state.as_path();
     let filled = connect(exercise, &pattern, &opening).map_err(|error| (1, error));
@@ -3392,17 +3447,20 @@ pub(crate) fn filled_by<C: Call>(
         let said = super::said::Deferred::begin();
         let admitted = roomed(&exercise.base, "fill", FILL_RESERVE)?;
         let held = follows.map_or_else(|| blank_book(dir, &exercise.header()), Ok);
-        let written = held.and_then(|book| {
-            let (record, standing) = patterned(exercise, &workload)?;
+        let written = held.map_err(|error| (1, error)).and_then(|book| {
+            let (record, standing) = patterned(exercise, &workload).map_err(|error| (1, error))?;
+            if standing && first {
+                return Err((2, PATTERN_STANDS.to_owned()));
+            }
             if !standing {
                 state::publish(dir, PATTERN, record.as_bytes())
-                    .map_err(|error| format!("the pattern record: {:?}", error.kind()))?;
+                    .map_err(|error| (1, format!("the pattern record: {:?}", error.kind())))?;
             }
             Ok(book)
         });
         drop(admitted);
         drop(said);
-        let mut book = written.map_err(|error| (1, error))?;
+        let mut book = written?;
         let session = opening.session.ok_or("the open record names no session");
         session
             .map_err(str::to_owned)
@@ -3773,7 +3831,11 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        marked: stated,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3903,6 +3965,9 @@ pub(crate) fn checked<'p, C: Call>(
                 Ok(()) => {
                     if let (Some(kept), Some(read)) = (kept, read) {
                         *kept = Some((read, book));
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }

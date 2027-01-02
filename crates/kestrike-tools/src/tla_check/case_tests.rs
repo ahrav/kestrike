@@ -164,6 +164,64 @@ fn each_error_kind_displays_its_text_and_holds_its_source() {
     }
 }
 
+/// The tables of `text` whose last column is `Last step`, each with its rows: the case in the first cell and the
+/// actions in the last, each between back quotes.
+fn last_steps(text: &str) -> Vec<Vec<(String, Vec<String>)>> {
+    let quoted = |cell: &str| -> Vec<String> {
+        let words = cell.split('`').skip(1).step_by(2);
+        words.map(str::to_owned).collect()
+    };
+    let mut tables = Vec::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+        match cells.as_slice() {
+            [.., "Last step"] => {
+                inside = true;
+                tables.push(Vec::new());
+            }
+            [first, .., last] if inside && !first.starts_with('-') => {
+                let row = (quoted(first).concat(), quoted(last));
+                tables
+                    .last_mut()
+                    .expect("the table that holds the row")
+                    .push(row);
+            }
+            [_, ..] if line.starts_with('|') => {}
+            _ => inside = false,
+        }
+    }
+    tables
+}
+
+/// Each row of the models' page that gives a mutation case its counterexample's last step names the actions that the
+/// case declares, and no action where the case declares none.
+#[test]
+fn the_page_s_last_steps_are_the_actions_that_the_cases_declare() {
+    let declared = cases();
+    let tables = last_steps(include_str!("../../../../tla/README.md"));
+    let [failover, recovery] = &tables[..] else {
+        panic!("the page holds two tables of last steps: {tables:?}");
+    };
+    let rows = [failover.len(), recovery.len()];
+    assert!(
+        !rows.contains(&0) && rows.iter().sum::<usize>() > 20,
+        "{tables:?}"
+    );
+    for (name, steps) in tables.into_iter().flatten() {
+        let case = declared.iter().find(|case| case.name == name);
+        let case = case.unwrap_or_else(|| panic!("the page names no case: {name}"));
+        assert_eq!(steps, case.ends, "{name}");
+    }
+    let table = "| Case | Violates | Last step |\n|---|---|---|\n| `a` | `P` | `B` or `C` |\n| `d` | `P` | none |\n\n| `e` | `F` |";
+    let read = [("a", vec!["B", "C"]), ("d", vec![])];
+    let read = read.map(|(name, steps)| {
+        let steps = steps.into_iter().map(str::to_owned).collect();
+        (name.to_owned(), steps)
+    });
+    assert_eq!(last_steps(table), [read]);
+}
+
 #[test]
 fn cases_compare_settings_in_their_order() {
     let case = cases()

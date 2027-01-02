@@ -38,6 +38,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::task::Poll;
 
+use crate::failover::records::StandbyWord;
 use crate::index::Key;
 use crate::storage::CacheVersion;
 #[cfg(test)]
@@ -207,6 +208,10 @@ mod round_tag_tests;
 #[cfg(test)]
 #[path = "owner_body_run_tests.rs"]
 mod body_run_tests;
+
+#[cfg(test)]
+#[path = "owner_seats_tests.rs"]
+mod seats_tests;
 
 #[cfg(kani)]
 mod verification {
@@ -800,6 +805,10 @@ impl Seats {
         (self.waits.iter()).any(|waits| waits.iter().any(|(waiter, ..)| *waiter == id))
     }
 
+    fn waiting(&self) -> usize {
+        self.waits[0].len() + self.waits[1].len()
+    }
+
     /// An owner whose GETs are counted by bytes keeps the cost of the read at each request slot.
     fn take(&mut self, slot: u16, cost: Cost) {
         if let Some(kept) = self.costs.get_mut(usize::from(slot)) {
@@ -973,8 +982,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Receive batches and storage ticks the last turn ran.
     #[cfg(test)]
     turn_stages: (u32, u32),
-    /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
-    #[cfg(test)]
+    /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap. A claim that waits for the journal alone registers as one too, so it brings a maintenance call in that turn; it has no mark of its own and brings none in the turns behind it.
     run_wait_woke: bool,
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]
@@ -1010,6 +1018,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
+    /// What the duties' latest view changed of their word on the enrolled standby, until the turn takes it for its line.
+    standby_word: Option<StandbyWord>,
     /// `held` stores at most [`INVALIDATIONS`] INVALIDATE pairs.
     held: HeldPairs,
     /// [`Owner::refuse_mutations`] sets this latch for the rest of the tenure. Each INVALIDATE then refuses `History`
@@ -2233,7 +2243,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             maintain_spent: (0, false),
             #[cfg(test)]
             turn_stages: (0, 0),
-            #[cfg(test)]
             run_wait_woke: false,
             #[cfg(test)]
             pass_visits: (0, 0),
@@ -2257,6 +2266,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             warm_read: None,
             published_locally: false,
             store_calls: None,
+            standby_word: None,
             held: HeldPairs::new(peers),
             mutations_refused: false,
             last_poll_us: None,
@@ -2390,7 +2400,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.permits.check(peer)
     }
 
+    #[inline]
     pub(super) fn waits_for_runs(&mut self) -> u32 {
+        if self.put.live() == 0 {
+            return 0;
+        }
+        self.run_waiters()
+    }
+
+    #[inline(never)]
+    fn run_waiters(&mut self) -> u32 {
         let storage = self.volume.storage();
         self.put
             .waits_for_runs(&mut self.requests, |units| storage.takes_run(units))
@@ -2916,9 +2935,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 step(Step::Received);
             }
             self.receive_batch(now_us);
-        } else if self.deferred != 0 {
-            self.scratch.iter_mut().for_each(|slot| *slot = None);
-            self.deferred = 0;
         }
         if !self.verdicts_wait() {
             self.take_verdicts(now_us);
@@ -3048,12 +3064,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.timed(now_us);
         }
         let released = self.put.take_released();
-        let run_waiter = self.put.take_run_waiter();
-        #[cfg(test)]
-        {
-            self.run_wait_woke = run_waiter;
-        }
-        if released || run_waiter {
+        self.run_wait_woke = self.put.take_run_waiter();
+        if released || self.run_wait_woke {
             self.maintain_rest_until_us = None;
         }
         if self.put.take_lost() {
@@ -3540,7 +3552,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.last_poll_us = Some(now_us);
     }
 
-    /// A turn that unwound left `armed` set and its state may be half applied, so admission ends; the receive leases the turn left unhandled return to their pool and the lookahead empties, while admitted reads, requests and device references keep their custody.
+    /// A turn that unwound left `armed` set and its state may be half applied, so admission ends; the receive leases the turn left unhandled return to their pool, those of datagrams put off to a later look or turn counted as declined, and the lookahead empties, while admitted reads, requests and device references keep their custody.
     #[inline]
     fn observe_unwind(&mut self) {
         if self.armed {
@@ -3556,6 +3568,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.poisoned = true;
         // A visit the unwound pass settled may not have reached its entry.
         self.parked.owe_all();
+        let put_off = self.scratch[..self.deferred].iter().flatten().count();
+        self.drop_as(DropReason::Declined, put_off as u64);
         self.scratch.iter_mut().for_each(|lease| *lease = None);
         (self.deferred, self.set_aside) = (0, 0);
         self.preparation.reset();
@@ -3769,7 +3783,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage().await_runs(waiting, refused, now_us);
         self.volume.names_runs();
         let maintained = self.volume.storage().maintain(&mut work);
-        self.put.maintained();
         #[cfg(test)]
         {
             // The steps the call debited: the sum of the budget's per-kind counters, which equals its spend.
@@ -3794,6 +3807,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     self.maintain_owed =
                         report.more_work || report.domain.is_some_and(|domain| domain.short());
                     if let Some(domain) = report.domain {
+                        self.put.maintained();
                         self.maintain_room = self.room(&domain);
                         let free = domain.free_units + domain.in_flight_units;
                         self.units_short =
@@ -3900,22 +3914,29 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn passes_maintenance(&mut self, now_us: u64) -> bool {
         let unpublished = self.put.take_unpublished();
         self.maintain_full &= !unpublished && self.admission == Admission::Open;
-        let recent = now_us.saturating_sub(self.maintained_us) < MAINTAIN_PASS_US;
+        let since_us = now_us.saturating_sub(self.maintained_us);
+        let recent = since_us < MAINTAIN_PASS_US;
         let ends = (self.turn_ended || self.turn_begun)
             && !self.maintain_owed
             && self.maintain_room > u64::from(self.put.live())
             && recent;
         // A fragment passes a call that is owed as well: a full volume owes one in nearly every turn.
         let behind = self.units_short.saturating_add(self.put.taken_units());
-        let fragment = self.leaves_for_fragments() && behind <= self.largest_units;
-        let few = (ends || fragment) && self.maintain_passed < MAINTAIN_PASS_TURNS;
+        let few_claims =
+            behind <= self.largest_units && self.maintain_prepares < MAINTAIN_PASS_PREPARES;
+        let fragment = self.leaves_for_fragments() && few_claims;
+        let in_time = since_us < MAINTAIN_BODY_US;
+        // When `self.put.follows_body()` is true, a fragment defers the stage only while `in_time` holds.
+        let few = (ends || fragment)
+            && self.maintain_passed < MAINTAIN_PASS_TURNS
+            && (in_time || !self.put.follows_body());
         let body = self.checks.threads() > 0
-            && behind <= self.largest_units
-            && self.maintain_prepares < MAINTAIN_PASS_PREPARES
-            && now_us.saturating_sub(self.maintained_us) < MAINTAIN_BODY_US
+            && few_claims
+            && in_time
             && (self.body_unsent())
                 .is_some_and(|ready_us| now_us.saturating_sub(ready_us) < MAINTAIN_BODY_US);
-        (few || body || (self.full_passes() && recent)) && !self.put.waits_for_run()
+        let passes = few || body || (self.full_passes() && recent);
+        passes && !self.run_wait_woke && !self.put.waits_for_run()
     }
 
     /// Whether the volume of `domain` holds free what its uploads can claim before the next maintenance call, and as much of the retired allowance (`FloorTerms::claimed_in_passes`). A slot mark as small as its floor does not.
@@ -3933,7 +3954,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Whether a full volume lets this turn pass: it has no room above its marks ([`Self::room`]) and stands above their line ([`OwnerConfig::need`]), its last call left it nothing else to work for ([`MaintainReport::lets_turns_pass`](crate::storage::MaintainReport::lets_turns_pass)), and fewer than [`MAINTAIN_PASS_PREPARES`] PREPAREs came behind that call. The marks hold the volume's room meanwhile.
     ///
-    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`]). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
+    /// The next look is [`maintenance_waits`](Self::maintenance_waits) itself, which every turn makes: the turn of the last of those PREPAREs calls, and so does the first turn [`MAINTAIN_PASS_US`] past the last call, unless a longer body defers it ([`MAINTAIN_BODY_US`], or [`MAINTAIN_PASS_TURNS`] turns that each took a fragment). An INVALIDATE, a local publication, a parked GET that left its fill, an upload that ended unpublished, a drain, a withdrawal and a reopened admission each end the passes in their own turn.
     fn full_passes(&self) -> bool {
         self.maintain_full && self.maintain_prepares < MAINTAIN_PASS_PREPARES
     }
@@ -4393,17 +4414,18 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return 0;
         };
         let keep = self.next_handed(now_us);
+        let ahead = self.volume.may_send_ahead();
         let taken = self.put.claim_run(
             &mut self.requests,
-            self.receive,
+            (self.receive, ahead),
             (run.table, run.opened.peer),
             &mut self.scratch[at..at + DATA_GROUP],
             &mut self.handing[keep..hand_over_at()],
         );
         if taken > 0 {
-            self.turn_fragment = true;
-            self.hands_now |=
-                (self.handing[keep].as_ref()).is_some_and(|(place, ..)| place.copied());
+            self.turn_fragment |= run.count > SHORT_FRAGMENTS;
+            self.hands_now |= (self.handing[keep].as_ref())
+                .is_some_and(|(place, ..)| goes_at_once(*place, run.count));
             self.handed += taken;
             self.report.handled += taken as u64;
             self.report.run_fragments += taken as u64;
@@ -4440,7 +4462,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 let header = first.header();
                 let opened = self.sessions.opens(peer, &header)?;
                 let table = self.put.taking(&mut self.requests, opened, &header)?;
-                (first, Opening { opened, table }, true)
+                let count = header.count;
+                let opening = Opening {
+                    opened,
+                    table,
+                    count,
+                };
+                (first, opening, true)
             }
         };
         let mut frames = [first; DATA_GROUP];
@@ -4578,10 +4606,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
+    /// A waiting upload triggers the publication pass when its write ends or it counts its last fragment.
+    #[inline]
     fn publish_ended(&mut self, now_us: u64) {
-        if !self.put.ends_pending(&mut self.volume) {
-            return;
+        if self.put.ends_pending(&mut self.volume) {
+            self.publish_ended_pass(now_us);
         }
+    }
+
+    #[inline(never)]
+    fn publish_ended_pass(&mut self, now_us: u64) {
         self.put.tick(&mut self.requests, &mut self.serve, now_us);
         let (mut from, mut looks, mut published) = (0, 0, false);
         while let Some((rank, table)) = self.put.next_ended(&mut self.requests, &self.volume, from)
@@ -4767,9 +4801,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             let header = put_data_header(lease.bytes());
             let keep = self.next_handed(now_us);
+            let ahead = self.volume.may_send_ahead();
             let claim = self.put.claim_place(
                 &mut self.requests,
-                self.receive,
+                (self.receive, ahead),
                 (session, &header),
                 received,
                 &mut self.handing[keep],
@@ -4788,7 +4823,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         continue;
                     }
                     if self.handing[keep].is_some() {
-                        self.hands_now |= place.copied() || header.count <= SHORT_FRAGMENTS;
+                        self.hands_now |= goes_at_once(place, header.count);
                         self.handed = keep + 1;
                         outcomes[at] = Some(Ok(()));
                     } else {
@@ -4916,10 +4951,15 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.checks.publish();
     }
 
+    #[inline]
     fn take_verdicts(&mut self, now_us: u64) {
-        if self.checks.out() == 0 {
-            return;
+        if self.checks.out() != 0 {
+            self.take_verdicts_out(now_us);
         }
+    }
+
+    #[inline(never)]
+    fn take_verdicts_out(&mut self, now_us: u64) {
         assert!(!self.checks.failed(), "a body checker's thread ended");
         #[cfg(test)]
         if HOLD_VERDICTS.get() {
@@ -5071,11 +5111,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         while let Some(place) = self.put.take_ahead(&self.requests) {
             let held = self.put.held_ahead(&self.requests, place);
             let hold = held.and_then(|(packet, peer)| {
+                let (count, _) = raw_count_and_flags(packet.bytes())?;
                 let body = put_body_at(packet.bytes())..packet.len();
-                Some((self.receive.hold_inner(packet, body).ok()?, peer))
+                let hold = self.receive.hold_inner(packet, body).ok()?;
+                Some((hold, peer, goes_at_once(place, count)))
             });
-            if let Some((hold, peer)) = hold {
+            if let Some((hold, peer, at_once)) = hold {
                 let keep = self.next_handed(now_us);
+                self.hands_now |= at_once;
                 self.handing[keep] = Some((place, hold, peer));
                 self.handed = keep + 1;
                 self.offer_behind(place.table(), now_us);
@@ -6001,7 +6044,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// Starts the reads of the requests that wait for a seat, each list in its order while its first request's bytes fit, at most `batch` of a list in a turn. A request that ended leaves its list, and one whose deadline passed ends `TimedOut`. A GET that never parked is looked up by its key afresh; a GET that joined a fill reads the version it joined or ends, as [`read_version`](Self::read_version) states.
+    /// This pass prioritizes GETs for records above [`SMALL_BYTES`], giving the head GET first claim on released buffers and bytes.
     fn seat_waiting(&mut self, now_us: u64) {
+        if self.seats.waiting() == 0 {
+            return;
+        }
         for list in 0..2 {
             let mut starts = self.config.batch;
             while starts > 0 {
@@ -7636,6 +7683,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.store_calls
     }
 
+    pub(crate) fn note_standby_word(&mut self, word: StandbyWord) {
+        self.standby_word = Some(word);
+    }
+
+    pub(crate) fn take_standby_word(&mut self) -> Option<StandbyWord> {
+        self.standby_word.take()
+    }
+
     pub(crate) fn replacing(&self) -> bool {
         self.volume.replacing()
     }
@@ -8107,6 +8162,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     pub fn close(&mut self, now_us: u64) -> crate::storage::QuiesceProgress {
         self.admission = Admission::Closed;
         self.observe_unwind();
+        let deferred = std::mem::take(&mut self.deferred);
+        self.scratch[..deferred].fill_with(|| None);
+        self.drop_as(DropReason::Declined, deferred as u64);
         self.sessions.end_sessions();
         self.held.drop_waiting();
         for peer in 0..self.peers {
@@ -8575,11 +8633,18 @@ fn in_groups<'f, 'b: 'f, V: DataPass<'f, 'b>, const N: usize>(
 struct Opening {
     opened: Opened,
     table: RequestId,
+    count: u32,
 }
 
 struct Run {
     opening: Opening,
     header: [u8; HEADER_LEN],
+}
+
+/// A turn hands over a queued fragment at once when the upload copies it or has at most [`SHORT_FRAGMENTS`] fragments.
+#[inline(always)]
+fn goes_at_once(place: Place, count: u32) -> bool {
+    place.copied() || count <= SHORT_FRAGMENTS
 }
 
 #[inline(always)]

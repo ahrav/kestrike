@@ -454,6 +454,35 @@ fn ebs_facts_with_a_kept_read_share_send_the_short_get_alone() {
     }
 }
 
+/// The driver cuts a read above 32,768 bytes.
+#[test]
+fn a_following_read_goes_as_one_command_and_a_large_get_behind_it_in_parts_whether_it_was_taken_or_refused()
+ {
+    const WORD: u32 = 32_768;
+    for refused in [false, true] {
+        let storage = storage(4, 4);
+        let arena = arena_sized(BUFFERS, FOLLOWING, 4);
+        let mut scene = Scene::new(&storage, &arena, Row::NetworkHdd, FLAT, FOLLOWING);
+        scene.control.set_part(2 * WORD);
+        scene.control.set_fine((WORD, WORD));
+        let stream = Stream::placed(&scene);
+        scene.get(&stream.small);
+        if refused {
+            let (reason, code) = (RefusalReason::QueueFull, None);
+            scene.control.refuse_next(SubmitRefusal { reason, code });
+        }
+        scene.settle();
+        assert_eq!(scene.sent(), u64::from(!refused), "refused: {refused}");
+        scene.get(&stream.large);
+        scene.settle();
+        let lens: Vec<u32> = scene.read_commands().iter().map(|read| read.1).collect();
+        let (ahead, get) = lens.split_at(1 + usize::from(!refused));
+        assert_eq!(ahead, &[SMALL, FOLLOWING][..ahead.len()], "{lens:?}");
+        assert_eq!(get.len(), 8, "refused: {refused}: {lens:?}");
+        assert_eq!(get.iter().sum::<u32>(), LARGE, "{lens:?}");
+    }
+}
+
 fn following_reads_beside_a_client_read(control: &SimControl) -> usize {
     let capture = control.capture();
     assert!(!capture.overflow, "premise: the capture holds every event");
