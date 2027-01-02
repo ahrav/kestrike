@@ -579,8 +579,10 @@ impl Build {
     /// package's sanitizer flag of [`SANITIZED`] set under address sanitizer and unset in
     /// every other build of the package. `None` for an option the tables declare no value
     /// for, which stays undecided: a feature, a flag a command line passes, and a sanitizer
-    /// flag of another package, which no build of `krate` declares.
-    fn held(self, krate: &str, name: &str, value: Option<&str>) -> Option<bool> {
+    /// flag of another package, which no build of `krate` declares. `profiled` says that a
+    /// profile of the checkout's root manifest writes `debug-assertions`: the reader models
+    /// no profile, so `debug_assertions` is then undecided in every build.
+    fn held(self, krate: &str, name: &str, value: Option<&str>, profiled: bool) -> Option<bool> {
         let sanitized = || {
             let own = SANITIZED.iter().find(|(_, flag)| *flag == name)?;
             (own.0 == krate).then_some(self.mode == Mode::Asan)
@@ -591,6 +593,7 @@ impl Build {
             None if name == "kani" => Some(self.mode == Mode::Kani),
             None if SANITIZED.iter().any(|(_, flag)| *flag == name) => sanitized(),
             None if name == "test" => Some(self.mode != Mode::Kani),
+            None if name == "debug_assertions" && profiled => None,
             None if name == "debug_assertions" => Some(self.mode != Mode::Loom),
             None => {
                 let found = LANE_OPTIONS.iter().find(|(option, _)| *option == name);
@@ -615,8 +618,10 @@ impl Build {
     /// is not compiled, whatever else it holds; otherwise one undecided attribute leaves the
     /// run undecided, which is no answer of `true`. A run that names `cfg` and holds U+200E
     /// or U+200F in its masked code is undecided whole: the lexer reads each as white space,
-    /// and one between the tokens of a `cfg` hides it from the patterns.
-    pub(super) fn compiles(self, krate: &str, attributes: &str) -> Option<bool> {
+    /// and one between the tokens of a `cfg` hides it from the patterns. `profiled` is what
+    /// [`super::rooting::assertions_written`] says of the checkout: where it holds, a
+    /// predicate that `debug_assertions` decides is undecided.
+    pub(super) fn compiles(self, krate: &str, attributes: &str, profiled: bool) -> Option<bool> {
         if !attributes.contains("cfg") {
             return Some(true);
         }
@@ -649,7 +654,8 @@ impl Build {
                 &live[start..start + close]
             });
             let formula = predicate.and_then(|predicate| cfg_formula(predicate).ok());
-            match formula.and_then(|formula| cfg_weigh(&formula, |n, v| self.held(krate, n, v))) {
+            let held = |name: &str, value: Option<&str>| self.held(krate, name, value, profiled);
+            match formula.and_then(|formula| cfg_weigh(&formula, held)) {
                 Some(true) => {}
                 Some(false) => return Some(false),
                 None => undecided = true,

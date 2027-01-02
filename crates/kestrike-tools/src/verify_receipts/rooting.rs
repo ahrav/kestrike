@@ -1345,6 +1345,50 @@ pub(super) fn rooted(
     Ok((rooting, custom, owner))
 }
 
+/// Whether `table`, a table at or below `[profile]`, writes a `debug-assertions` member:
+/// a profile's own, a package's of `[profile.<name>.package.<spec>]` or the build
+/// scripts' of `[profile.<name>.build-override]`.
+#[cfg(target_os = "linux")]
+fn writes_assertions(table: &DeTable<'_>) -> bool {
+    table.iter().any(|(key, value)| {
+        key.get_ref() == "debug-assertions"
+            || matches!(value.get_ref(), DeValue::Table(below) if writes_assertions(below))
+    })
+}
+
+/// `assertions_written` returns whether a profile of the root manifest `Cargo.toml` of the
+/// checkout at `top` writes a `debug-assertions` member. Such a member can give a build
+/// another value of `debug_assertions` than its profile's default, and a reader that
+/// models no profile then holds the option undecided. A checkout with no regular file at
+/// its root manifest writes none, and no other source of a profile is read.
+///
+/// # Errors
+///
+/// The faults of [`manifest_text`] for a root manifest that stands and is not read, a
+/// `ValueError` fault that names it where it is no TOML document, and the fault of a
+/// reader thread that does not start.
+#[cfg(target_os = "linux")]
+pub(super) fn assertions_written(top: &Path) -> Result<bool, Fault> {
+    let manifest = top.join("Cargo.toml");
+    if !ownership::is_file(&manifest)? {
+        return Ok(false);
+    }
+    let text = manifest_text(&manifest)?;
+    let written = || {
+        let document = DeTable::parse(&text).map_err(|error| error.message().to_owned())?;
+        Ok(match member(document.get_ref(), "profile") {
+            Some(DeValue::Table(profiles)) => writes_assertions(profiles),
+            _ => false,
+        })
+    };
+    on_stack(written)
+        .map_err(|error| {
+            let words = format!("the manifest's reader thread does not start: {error}");
+            Fault::new("RuntimeError", words)
+        })?
+        .map_err(|words: String| Fault::new("ValueError", text!(spelled(&manifest), ": ", words)))
+}
+
 #[cfg(test)]
 #[path = "rooting_tests.rs"]
 mod tests;

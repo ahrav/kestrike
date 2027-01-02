@@ -1912,7 +1912,7 @@ fn a_build_decides_the_options_of_its_target_its_package_and_its_mode() {
             arch: Arch::Aarch64,
             mode,
         };
-        build.compiles("kestrike", attributes)
+        build.compiles("kestrike", attributes, false)
     };
     let modes = [Mode::Plain, Mode::Miri, Mode::Loom, Mode::Kani, Mode::Asan];
     for mode in modes {
@@ -2164,7 +2164,7 @@ fn the_loom_lane_s_build_holds_no_debug_assertions() {
     use super::lane::{Build, Mode};
 
     let compiles = |mode: Mode, attributes: &str| {
-        Arch::LANE.map(|arch| Build { arch, mode }.compiles("kestrike", attributes))
+        Arch::LANE.map(|arch| Build { arch, mode }.compiles("kestrike", attributes, false))
     };
     let off = "#[cfg(not(debug_assertions))]\n";
     let on = "#[cfg(all(test, debug_assertions))]\n";
@@ -2192,11 +2192,15 @@ fn a_sanitizer_flag_is_held_by_the_build_of_the_package_that_sets_it() {
     let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for (package, flag) in SANITIZED {
         let own = format!("#[cfg({flag})]\n");
-        assert_eq!(asan.compiles(package, &own), Some(true), "{package}");
+        assert_eq!(asan.compiles(package, &own, false), Some(true), "{package}");
         for (other, foreign) in SANITIZED {
             if other != package {
                 let gate = format!("#[cfg({foreign})]\n");
-                assert_eq!(asan.compiles(package, &gate), None, "{package}: {foreign}");
+                assert_eq!(
+                    asan.compiles(package, &gate, false),
+                    None,
+                    "{package}: {foreign}"
+                );
             }
         }
         let script = top.join("crates").join(package).join("build.rs");
@@ -2204,7 +2208,10 @@ fn a_sanitizer_flag_is_held_by_the_build_of_the_package_that_sets_it() {
         let written = format!("println!(\"cargo::rustc-cfg={flag}\")");
         assert!(script.contains(&written), "{package}: {written}");
     }
-    assert_eq!(asan.compiles("another", "#[cfg(kestrike_asan)]\n"), None);
+    assert_eq!(
+        asan.compiles("another", "#[cfg(kestrike_asan)]\n", false),
+        None
+    );
 }
 
 /// A module declared twice with one text, a module declared once, and a module that two
@@ -2252,7 +2259,7 @@ fn weighed_by_both(run: &str) -> [(Option<bool>, Option<bool>); 2] {
             assert!(unweighed(fault), "{run}: {fault}");
         }
         let mode = Mode::Plain;
-        let admitted = Build { arch, mode }.compiles("kept-threads", run);
+        let admitted = Build { arch, mode }.compiles("kept-threads", run, false);
         (listed.ok(), admitted)
     })
 }
@@ -2311,7 +2318,7 @@ fn a_test_behind_the_negation_of_its_package_s_sanitizer_flag_is_compiled_by_bot
         for arch in Arch::LANE {
             let mode = Mode::Plain;
             let listed = attributes_hold(&run, arch).ok();
-            let admitted = Build { arch, mode }.compiles(krate, &run);
+            let admitted = Build { arch, mode }.compiles(krate, &run, false);
             assert_eq!((listed, admitted), (Some(true), Some(true)), "{flag}");
         }
         let text = format!("{run}fn kept() {{}}\n#[cfg({flag})]\n#[test]\nfn dropped() {{}}\n");

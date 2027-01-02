@@ -19,7 +19,7 @@ use super::quint_cases::Runner;
 use super::quint_declaration::QuintDeclaration;
 use super::records::{absent, keyed, malformed, records_of};
 use super::report::Refusal;
-use super::rooting::{Kind, Rooting, rooting_and_harness};
+use super::rooting::{Kind, Rooting, assertions_written, rooting_and_harness};
 use super::shared::{nonblank, read_json, spelled};
 use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
@@ -326,6 +326,8 @@ pub(super) struct Catalog<'a> {
     library: &'a str,
     /// The targets that keep the unit tests of the kernel crate, each tree read once.
     keepers: Keepers,
+    /// What [`assertions_written`] says of the checkout's root manifest, read once.
+    profiled: Option<bool>,
     reader: Reader<'a>,
 }
 
@@ -358,6 +360,7 @@ impl<'a> Catalog<'a> {
             package: None,
             library: LIBRARY_CRATE,
             keepers: Keepers::default(),
+            profiled: None,
             reader: Reader::new(top),
         }
     }
@@ -522,6 +525,22 @@ impl<'a> Catalog<'a> {
         Ok(declared.contains(test) && !ignored.contains(test))
     }
 
+    /// Whether a profile of the checkout's root manifest writes `debug-assertions`, by
+    /// [`assertions_written`], read once: each build's gate then holds `debug_assertions`
+    /// undecided, since the reader models no profile.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`assertions_written`].
+    fn profiled(&mut self) -> Result<bool, Fault> {
+        if let Some(profiled) = self.profiled {
+            return Ok(profiled);
+        }
+        let profiled = assertions_written(self.top)?;
+        self.profiled = Some(profiled);
+        Ok(profiled)
+    }
+
     fn runner_cases(&mut self, job: &'static str) -> Result<&HashMap<String, String>, Fault> {
         if !self.runners.contains_key(job) {
             let cases = if job == "tlc" {
@@ -609,9 +628,10 @@ impl<'a> Catalog<'a> {
             return Ok((Text::from(text.clone()), expected.clone()));
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
+        let profiled = self.profiled()?;
         let mut read = Vec::new();
         for build in builds.each() {
-            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
+            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes, profiled);
             let name = build.name();
             let reader = &mut self.reader;
             if build.mode != Mode::Kani
@@ -733,8 +753,9 @@ impl<'a> Catalog<'a> {
             // The catalog retains one copy of each case name across builds for the same root.
             let mut found: Option<BTreeSet<String>> = None;
             let (mut unread, mut refused) = (None, None);
+            let profiled = self.profiled()?;
             for build in builds.each() {
-                let gate = &mut |attributes: &str| build.compiles(krate, attributes);
+                let gate = &mut |attributes: &str| build.compiles(krate, attributes, profiled);
                 let start = key.1.start();
                 match self
                     .reader
@@ -842,10 +863,11 @@ impl<'a> Catalog<'a> {
             return Ok(declared);
         }
         let (krate, start) = (OsStr::new(&key.1), key.2.start());
+        let profiled = self.profiled()?;
         let mut refused = None;
         let mut declared = false;
         for build in builds.each() {
-            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes);
+            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes, profiled);
             let name = build.name();
             match self
                 .reader

@@ -3466,9 +3466,34 @@ fn by_the_command(
     inventory: &str,
     sources: &[(&str, &str)],
     qualified: &[&str],
-    (job, tests, controls): (&str, &[&str], &[String]),
+    cited: (&str, &[&str], &[String]),
     library: &str,
 ) -> Vec<(String, String)> {
+    commanded(inventory, sources, qualified, cited, library).unwrap()
+}
+
+/// What [`by_the_command`] unwraps: the refusals, or the fault that ends the judgment.
+fn commanded(
+    inventory: &str,
+    sources: &[(&str, &str)],
+    qualified: &[&str],
+    cited: (&str, &[&str], &[String]),
+    library: &str,
+) -> Result<Vec<(String, String)>, Fault> {
+    let mut kept = of_the_record(inventory, sources, qualified, cited, library)?;
+    kept.retain(|(code, _)| ["nonexistent-test", "missing-violation"].contains(&&**code));
+    Ok(kept)
+}
+
+/// The refusals of the one record that [`by_the_command`] judges, under every code, or the
+/// fault that ends the judgment.
+fn of_the_record(
+    inventory: &str,
+    sources: &[(&str, &str)],
+    qualified: &[&str],
+    (job, tests, controls): (&str, &[&str], &[String]),
+    library: &str,
+) -> Result<Vec<(String, String)>, Fault> {
     let (job, module) = match job.split_once('/') {
         Some((job, module)) => (job, Some(module)),
         None => (job, (job == "loom").then_some("model")),
@@ -3500,12 +3525,12 @@ fn by_the_command(
         Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &qualified).running(library);
     let jobs = lane_jobs();
     let refusals = judge.refusals(&json::parse(&catalog).unwrap(), &jobs);
-    let kept = refusals.unwrap().into_iter().filter(|refusal| {
-        ["nonexistent-test", "missing-violation"].contains(&refusal.code)
-            && refusal.record == Value::String(Text::from("a"))
-    });
-    kept.map(|refusal| (refusal.code.to_owned(), refusal.reason.to_string()))
-        .collect()
+    let kept = refusals?
+        .into_iter()
+        .filter(|refusal| refusal.record == Value::String(Text::from("a")));
+    Ok(kept
+        .map(|refusal| (refusal.code.to_owned(), refusal.reason.to_string()))
+        .collect())
 }
 
 /// A citation that no holder answers for and no committed list holds is read from the target
@@ -5885,4 +5910,76 @@ fn a_test_of_a_tree_whose_keeper_stands_below_a_wrapped_declaration_is_unproved(
         unproved(moved, "storage_unit", below),
     ];
     assert_eq!(judged(), expected);
+}
+
+/// The inventory of [`ASSERTING_SOURCES`]: the library of `k` holds the `workspace` job, and
+/// the `loom` module `model` names it.
+const ASSERTING: &str = r#"{"baseline": "b1",
+  "loom": {"model": {"target": "k", "ignored": [], "tests": ["m::checked", "m::unchecked"]}},
+  "qualified": {},
+  "ordinary": {"k": {"targets": ["k"], "ignored": {},
+                     "required": {"k": {"catalog": "workspace",
+                                        "tests": ["m::checked", "m::unchecked"]}}}}}"#;
+
+/// A library with a test under `debug_assertions` and a test under its negation.
+const ASSERTING_SOURCES: [(&str, &str); 2] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        concat!(
+            "mod m {\n    #[cfg(debug_assertions)]\n    #[test]\n    fn checked() {}\n\n",
+            "    #[cfg(not(debug_assertions))]\n    #[test]\n    fn unchecked() {}\n}\n",
+        ),
+    ),
+];
+
+/// A lane's build holds `debug_assertions` by its profile's default: set in the workspace
+/// lane's dev build, and unset in the `loom` lane's release build. A profile of the
+/// checkout's root manifest that writes a `debug-assertions` member can give a build
+/// another value, which the reader does not model: the option is then undecided for every
+/// build, and a test behind it or behind its negation is refused as one that no build is
+/// shown to hold. A root manifest whose profiles write no such member, and a checkout
+/// with none, leave the defaults, under which each lane holds one of the two tests.
+#[test]
+fn a_profile_that_writes_debug_assertions_leaves_the_option_undecided_for_every_build() {
+    let by = |root: Option<&str>, job: &str, test: &str| {
+        let mut sources = ASSERTING_SOURCES.to_vec();
+        sources.extend(root.map(|root| ("Cargo.toml", root)));
+        let library = lane_library(&json::parse(ASSERTING).unwrap());
+        commanded(ASSERTING, &sources, &[], (job, &[test], &[]), &library)
+    };
+    let untested = |found: &Result<Vec<(String, String)>, Fault>, test: &str| {
+        let place = format!("{test} is no #[test] fn under its module path");
+        matches!(found.as_deref(), Ok([(code, reason)])
+            if code == "nonexistent-test" && reason.starts_with(&place))
+    };
+    let plain = "[workspace]\nmembers = [\"crates/*\"]\n\n[profile.release]\nlto = true\n";
+    for root in [None, Some(plain)] {
+        assert_eq!(by(root, "workspace", "m::checked"), Ok(Vec::new()));
+        assert_eq!(by(root, "loom", "m::unchecked"), Ok(Vec::new()));
+        let found = by(root, "workspace", "m::unchecked");
+        assert!(untested(&found, "m::unchecked"), "{found:?}");
+        let found = by(root, "loom", "m::checked");
+        assert!(untested(&found, "m::checked"), "{found:?}");
+    }
+    let written = [
+        "[profile.release]\ndebug-assertions = true\n",
+        "[profile.dev]\ndebug-assertions = false\n",
+        "[profile.ci]\ninherits = \"dev\"\ndebug-assertions = false\n",
+        "[profile.dev.package.k]\ndebug-assertions = false\n",
+    ];
+    for root in written {
+        for job in ["workspace", "loom"] {
+            for test in ["m::checked", "m::unchecked"] {
+                let found = by(Some(root), job, test);
+                assert!(untested(&found, test), "{root:?}: {job} {test}: {found:?}");
+            }
+        }
+    }
+    // A root manifest that stands and is no TOML document ends the judgment with its path.
+    let found = by(Some("[profile\n"), "workspace", "m::checked");
+    let named = found.as_ref().map_err(|fault| {
+        fault.class() == "ValueError" && fault.to_string().contains("/Cargo.toml: ")
+    });
+    assert_eq!(named.err(), Some(true), "{found:?}");
 }
