@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 194 |
+| Revision | 195 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -997,8 +997,9 @@ What the read does not see:
   may pass later. A bind with `--earlier-boot`, which this step's command is in the item on `AlreadyBound`
   alone, ends at `75` behind
   `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
-  as well, behind an `Eni(Metadata("<path>", <cause>))` or an `instance metadata:` line of a request that had no
-  answer or the answer 500 or 503, behind an `Eni(NextHop(<address>))`, and behind a `mappings failed` or a
+  as well, behind an `Eni(Metadata("<path>", <cause>))` whose cause is `NoAnswer(..)`, `Status(500)` or
+  `Status(503)` and an `instance metadata:` line of an error of those classes (`kestrike-bind --help` states them),
+  behind an `Eni(NextHop(<address>))`, and behind a `mappings failed` or a
   `Lock(..)` line whose cause names a file and
   no storage space, a
   quota or a read-only file system ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
@@ -1898,7 +1899,8 @@ What the read does not see:
     this instance and of another boot than the running one, as a reboot leaves it in a state directory that it
     keeps, whichever volume, address or ENI it names. A bind of this boot can have written it: a run of
     `kestrike-bind --earlier-boot` that refused behind its own record puts a record of the earlier boot's ID in
-    its place, at the addresses it resolved (The bind at boot). No bind of this boot stands behind it either
+    its place: the one it read, byte for byte, or, behind a driver write, one of the same devices at the
+    addresses it resolved (The bind at boot). No bind of this boot stands behind it either
     way. Where the record names this bind's devices and the volume is attached, the way on is the bind over
     the record: run step 2, and then this step's command with `--earlier-boot` and each other option as this
     step gives it, `--other-state-dir` among them. That bind finds each device by its serial or its ENI ID,
@@ -1907,7 +1909,8 @@ What the read does not see:
     `cleared the record of the earlier boot <boot>` and then `bound`, and exits 0: go on as behind a bind
     that printed `bound`. With the option, four refusals of the identity exit 75 where the plain bind exits
     1, `identity: not-found` among them, as for a volume that is not attached: each wrote no driver file and
-    left a record of the earlier boot, and the same command can pass later (`kestrike-bind --help` lists the
+    left the record of the earlier boot byte for byte, and the same command can pass later (`kestrike-bind --help`
+    lists the
     four). `Eni(Metadata("<path>", <cause>))` exits 75 with the option as well, where `<cause>` is `NoAnswer(..)`,
     `Status(500)` or `Status(503)`, and so does `Eni(NextHop(<address>))`.
     `EarlierRecord(Devices)` at exit 1: the record names another kind, another serial source or
@@ -2153,10 +2156,12 @@ What the read does not see:
     every other error, for a bind
     that takes the ENI: the tool could not open
     its session with the instance metadata service, ahead of the bind's checks and of every device write. With
-    `--earlier-boot` it exits 75 as well where the request failed in any other way with no answer, or the service
-    answered 500 or 503.
+    `--earlier-boot` it exits 75 as well for an error of the classes `NoAnswer(..)`, `Status(500)` and
+    `Status(503)`, which `kestrike-bind --help` states at `Eni(<code>)`.
     `kestrike-bind: Eni(Metadata("<path>", <cause>))`: the session stood, and the request for that path failed by
-    that cause, `NoAnswer(..)`, `Status(<code>)` or `NotUnderstood(..)`;
+    that cause. `NoAnswer(..)` is a connection, a write or a read of the tool that failed or ran out of time, an
+    error of the host itself among them; `Status(<code>)` is a status that the service gave in the form the tool
+    takes; `NotUnderstood(..)` is every other end, as of a connection that the service closed with no byte sent;
     with `api/token` as the path, the tool asked the service for a new session ahead of its first driver write,
     as it does where the session in hand would end within 300 seconds, the request failed, and no device was
     moved. Run
@@ -2433,12 +2438,15 @@ What the read does not see:
     command. The item on `OtherOwner` under [The bind at boot](#the-bind-at-boot) states its `cause:` line,
     each record that it names and the act, with this step's command in the place of the unit's start.
   - `kestrike-bind: Root(<rule>) { state_dir: .. }`: a rule of
-    [a drive that several owners share](#the-root-of-a-drive-that-several-owners-share). The tool took no device lock
-    and wrote no driver file and no record. `DriveAlone`: the root's record or the command names an interface beside
+    [a drive that several owners share](#the-root-of-a-drive-that-several-owners-share). The tool wrote no driver file
+    and no record. `DriveAlone`: the root's record or the command names an interface beside
     the drive. `FunctionAlone`: an `owner.<k>` or the command for it names a volume. `Inside`: the state directory
     lies inside the directory that the line names, which holds a record. `Above`: the state directory lies above the
-    directory that the line names, which the command gives as another owner's. A bind with `--earlier-boot` ends at
-    neither of the last two, since the record that it goes over stands already.
+    directory that the line names, which the command gives as another owner's. A bind with `--earlier-boot` ends at no
+    `Above`, and at `Inside` only where the record above names a device of its own, in the name of a volume, a serial
+    or an ENI or, unless an earlier boot of this instance wrote it, at its address, or does not read: the `cause:` line
+    says so, and behind that bind two records would name one device. Read both records, change neither, and escalate to
+    `{escalation_owner}`, who rules which directory binds the device.
     Where `--state-dir` was mistyped, give the
     operator file's; otherwise escalate to `{escalation_owner}` with the output.
   - Any other refusal, each a refusal of the host's state that prints its first line alone, or a failed driver step,
@@ -3914,8 +3922,10 @@ with a start both bind. A device whose serial or ENI ID such a record names is r
 `OtherOwner` wherever it stands (What each end means).
 The record stands until the bind's own record takes its name, and each record write of the run replaces the
 entry at the record's name by one rename, so the directory holds a record at every moment of a run. A run that
-refuses with its devices on their kernel drivers leaves a record of the earlier boot for the next run: the
-record it read, or one it wrote in the place of its own, with the earlier boot's ID and the devices at the
+refuses with its devices on their kernel drivers leaves a record of the earlier boot for the next run. Ahead of its
+first driver write, as behind every end at exit 75 that comes behind its read of the record, that is the record it
+read, byte for byte. Behind a driver write it is one that the run wrote in the place of its own, with the earlier
+boot's ID, the peers of the file and the devices at the
 addresses it resolved. Three ends leave a record of this boot, which each later start of the boot refuses: a
 run that ended `Unrestored`, a run that was killed behind its record, and a run whose write of the earlier
 boot's record failed ahead of that write's rename and behind the bind's own record, which prints
@@ -3948,20 +3958,35 @@ exited 0: it reads `inactive` or `failed`, a run of it refuses the record of thi
 keeps running; a restart stops it, and its start then fails on `Requisite=`. The two ways out are a planned
 reboot, behind which the unit binds over the record, and the removal below, which takes the lines out.
 
-When a client is added to the owner's configuration, add it to `KESTRIKE_BIND_ENI` of `/etc/kestrike/bind.env` in
-the same act as the bind by hand that takes it as a `--peer`. The unit binds with the list of its file alone,
-whatever the record names. With a list that lacks the client, the run of the next boot binds, puts a record of the
+The record names one next hop for each peer address and none for a client: the owner looks a client's next hop up by
+the client's IPv4 address alone, so clients that share an address share one `--peer`. When the
+owner's configuration takes an address that no `--peer` of `KESTRIKE_BIND_ENI` names, as with a client that is added,
+add it to `KESTRIKE_BIND_ENI` of `/etc/kestrike/bind.env` in
+the same act as the bind by hand that takes it as a `--peer`. A client that is added at an address which the file
+names already changes nothing of it. The unit binds with the list of its own command alone, which is the file's where
+the file holds all seven lines of the install's item 2,
+whatever the record names. With a list that lacks the address, the run of the next boot binds, puts a record of the
 file's list in the record's place and exits 0, so the unit reads `active`, and the owner's start then fails, since
-the record names no next hop for that client. The run prints one line,
+the record names no next hop for that address. Ahead of its own record the run hands one line to its standard error,
 `kestrike-bind: eni: the record of the earlier boot names peers that this command leaves out: <addresses>`, and
-refuses nothing for it. Read every run of the boot for that line, also behind an `active` unit: a run that refuses
-behind its own record leaves a record of the file's list to the next one. Hold each address of the line against the
+refuses nothing for it. A run that ends ahead of its read of the record, or that the record refuses, prints no such
+line and leaves the record as it stood: one at exit 2, at an `instance metadata:` or an `owners:` line, at the
+`Lock(..)` of the state directory's lock, at `Marked:`, at `Mappings(..)` of its own record or at
+`EarlierRecord(..)`. The journal can lack the line of a run whose standard error had no room for it within two
+seconds. Read every run of the boot for that line, also behind an `active` unit: a run that refuses
+behind a driver write leaves a record of the file's list to the next one, which then has nothing to name. Hold each
+address of the line against the
 owner's configuration. Where the configuration names one, add it to the file ahead of the next reboot, and escalate
 to `{escalation_owner}` with the line: the corrected file changes nothing of the bind that stands in this boot.
 
-When a client leaves the owner for good, take its `--peer` out of `KESTRIKE_BIND_ENI` in the same act. A bind
-refuses its whole list of peers where the next hop toward one of them gives no answer, and behind such a run the
+When a client leaves the owner for good, hold the addresses that the owner's configuration still names against the
+file, and take each `--peer` whose address no client of it has any more out of `KESTRIKE_BIND_ENI` in the same act. An
+address that another client still has stays, whatever its port range. A bind
+refuses its whole list of peers where it gets no hardware address for the next hop toward one of them, and behind such
+a run the
 owner serves none of its clients. The item on `Eni(NextHop(<address>))` under What each end means gives that end.
+Where no address is left, leave the file as it stands and escalate to `{escalation_owner}`: an `--eni` with no
+`--peer` is no bind with a shorter list, and ends each run at exit 2.
 
 When another owner's state directory on `{bind_host}` is added, moved or taken away, change
 `KESTRIKE_BIND_OPTIONS` of `/etc/kestrike/bind.env`, and each `RequiresMountsFor=` of the drop-in that names it,
@@ -4098,14 +4123,20 @@ the enablement the install recorded and run `systemctl daemon-reload`: a unit th
    where another answer differs, bind nothing and escalate to `{escalation_owner}` with the reads. For a unit of
    kind `nvme` or `hdd` no read of steps 1 to 3 serves: a change of the type goes to that escalation. The unit is
    enabled again by the install's item 5.
-6. The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names. Read the
-   release of the first by the distribution's own tool for the boot loader's default entry, and the second by
-   `grep '^kernel=' {wc_manifest}`. The answer is yes where the two releases are one text. Make both reads at the
+6. The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names, with the
+   configuration whose SHA-256 its `config_sha256=` line names. Read, by the distribution's own tools for the boot
+   loader, the entry that the next boot takes: an entry that is set for one boot alone goes ahead of the default
+   entry, so the default entry by itself does not show it. Read the release that this entry starts, and the
+   manifest's lines by `grep -e '^kernel=' -e '^config_sha256=' {wc_manifest}`. The answer is yes where the two
+   releases are one text and `sha256sum /boot/config-<release>` prints the manifest's digest. Where the next entry
+   cannot be read, the answer is no. Make these reads at the
    install, and, while the unit is enabled, behind each package update of the host and ahead of each planned
    reboot: an update can choose another kernel for the next boot, and it changes nothing on the running owner.
-   Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with both
-   reads. Under a kernel that the manifest does not name, the unit's run ends at `Wc(Kernel)` with exit 1, and so
-   does a bind by hand, so the owner stays down.
+   Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with the
+   reads. No run reads the boot loader: the tool holds the running kernel's release and configuration to the
+   manifest (`bind/wc.rs`). Under a kernel that the manifest does not name, a run of the unit that gets as far as
+   that check ends at `Wc(Kernel)` with exit 1, one that a lock, the mark of the boot or its record refuses ends there
+   ahead of it, and no bind by hand passes either, so the owner stays down.
 
 **The install.** As root on `{bind_host}`, under `{oncall}`, on a host whose state directory stands on storage
 that a reboot keeps, outside `/run` and `/var/run`, and holds the record of a bind that an operator made, by
@@ -4196,10 +4227,14 @@ is stopped stays down.
    a run that meets another owner's directory ahead of its mount refuses, or reads the empty mount point and
    misses that owner's record.
    Where a unit of the deployment loads the approved VFIO modules, name that unit as `After=<unit>` in the same
-   drop-in. On a host with no guest IOMMU, whose bind carries `--allow-no-iommu`, the deployment sets
-   `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to `Y` at each boot and ahead of this unit: a value
-   that was written by hand ends with the boot, and a run that does not read `Y` there ends at `Posture` with exit 1.
-   Where a unit of the deployment sets it, name that unit in the drop-in the same way. The unit's
+   drop-in. On a host with no guest IOMMU a run binds only where its command carries `--allow-no-iommu` and
+   `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` reads `Y` at the run, and it ends at `Posture` with exit 1
+   otherwise. The unit does not set that parameter. So the deployment sets it to `Y` at each boot and ahead of this
+   unit: a value
+   that was written by hand ends with the boot.
+   Where a unit of the deployment sets it, enable that unit so that each boot starts it, and name it in the drop-in the
+   same way: `After=` orders the two where both start, and it neither starts the setter nor asks that it passed. The
+   unit's
    `TimeoutStartSec=1800` is a chosen value, with no timed bind behind it. `{bind_wait}`
    is the point at which a bind by hand is escalated with its process left as it is (step 3's Timeout), and
    this bound ends a run by a kill, so `{bind_wait}` is the bound's floor and not its size. Have `{oncall}`
@@ -4299,10 +4334,12 @@ route:
   status for a refusal that the same
   command may pass later: `Lock(Kind(WouldBlock))` or
   `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,
-  `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
+  `instance metadata: <error>`, where the connection for the token request timed out, was refused or found the host or
+  the network out of reach, and, at this unit's bind
   with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
-  and `processes-listing`, an `Eni(Metadata("<path>", <cause>))` or an `instance metadata: <error>` of a request
-  that had no answer or the answer 500 or 503, an `Eni(NextHop(<address>))`, and a `mappings failed` or a
+  and `processes-listing`, an `Eni(Metadata("<path>", <cause>))` whose cause is `NoAnswer(..)`, `Status(500)` or
+  `Status(503)` and an `instance metadata: <error>` of an error of those classes, an `Eni(NextHop(<address>))`, and a
+  `mappings failed` or a
   `Lock(..)` line whose cause names a
   file and no storage
   space, a quota or a read-only file system. A volume that
@@ -4313,16 +4350,19 @@ route:
   the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the
   check again. Behind
   each of these four refusals the run made no driver write and no count, and the record of the earlier boot
-  stands. So it does behind an `Eni(Metadata("<path>", <cause>))` line at exit 75, behind an
-  `Eni(NextHop(<address>))` line, and behind an
-  `instance metadata:` line, which the tool prints ahead of every lock and every read of the record.
-  The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of
+  stands byte for byte. So it does behind an `Eni(Metadata("<path>", <cause>))` line at exit 75 and behind an
+  `Eni(NextHop(<address>))` line. An `instance metadata:` line comes ahead of every lock and of every read of the
+  record: that run wrote no driver file and no record, it can have made the state directory where none stood, and it
+  shows nothing of a record there.
+  The same holds behind a `mappings failed` line at exit 75, which the tool prints over the record that it read, and a
+  `Lock(..)` line there tells of
   the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
   unit runs its four starts and ends `failed`. Every other refusal of a bind exits 1, one that an operator has
   to rule on among them, and the unit makes no further start behind it. A network interface that is attached
   late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run. A metadata request
   that fails in the ENI's second check is another: that check stands behind the controller's move, and its run ends
-  at `Eni(MetadataRecheck("<path>", <cause>))`.
+  at `Eni(MetadataRecheck("<path>", <cause>))` where the controller went back and the record was written. Where one of
+  the two failed, the line reads `Unrestored` or `mappings failed` in its place.
   A volume that is attached while a run makes its check can end that run at `unverifiable what=loops` or at
   `in-use device=<name>`, and the unit ends `failed` at that run.
 - `Result=exit-code` beside `ExecMainStatus=2`: the tool refused its command line, as where one of the first
@@ -4483,14 +4523,20 @@ route:
     `/etc/kestrike/bind.env` to the ones the operator file gives, and start the unit by hand as below. Where
     the operator file itself gives an address the cause names, or more than 65535 peers, drop no peer and
     change none, and escalate to `{escalation_owner}` with the journal.
-  - `Eni(NextHop(<address>))`: the next hop at `<address>` gave the unit's last run no answer, and the run
+  - `Eni(NextHop(<address>))`: the unit's last run found no hardware address for the next hop at `<address>` behind its
+    rounds of solicitation, and the run
     refused the whole list of `KESTRIKE_BIND_ENI` for it. `<address>` is a peer's own where the
     peer stands in the ENI's subnet, and the subnet's router for every peer outside it. The run wrote no driver
-    file, and the record of the earlier boot stands as it stood. Where `<address>` is the own address of a client
-    that the operator file no longer gives, take its `--peer` out of the file and start the unit by hand as below.
-    Where the operator file gives the client, or `<address>` is the router, drop no peer. Start the unit by hand as
+    file, and the record of the earlier boot stands byte for byte; it can have flushed and refreshed neighbor entries
+    of the ENI. The line shows no silence on the network: a solicitation that the host could not send ends the same
+    way. Where `<address>` is the own address of a peer and the operator file gives no client at that address any more,
+    take its `--peer` out of the file and start the unit by hand as below; where it is the last `--peer`, leave it and
+    escalate to `{escalation_owner}`.
+    Where the operator file gives a client there, or `<address>` is the router, drop no peer. Start the unit by hand as
     below once that station is up, and escalate to `{escalation_owner}` with the journal where it is not. No run
-    recorded here bound toward an address that no interface holds, so what a network answers for one is not shown.
+    recorded here bound toward an address that no interface holds. A bind that passes toward one shows that the host
+    had a hardware address for it, which a permanent or a confirmed neighbor entry gives with nothing sent, and not
+    that the network answered.
   - Any other refusal line: step 3's Deviation states it for a volume of kind `ebs`, and `kestrike-bind --help`
     for each kind. Where that item's act is to run step 2 and step 3 again, the act here is step 2's read and a
     start of the unit by hand.

@@ -1384,7 +1384,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release with neither `--volume` nor `--record` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `Eni(Metadata("<path>", <cause>))` and `instance metadata: <error>` where the request had no answer or the service answered 500 or 503: the run made no driver write and no count, and a record of the earlier boot stands behind it. At that bind also `Eni(NextHop(<ip>))`, where that next hop stayed silent through the bind's rounds of solicitation: the run made no driver write and no count, and the record of the earlier boot stands byte for byte. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the record of the earlier boot stands behind it byte for byte, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `Eni(Metadata("<path>", <cause>))` where `<cause>` is `NoAnswer(..)`, `Status(500)` or `Status(503)`: the run made no driver write and no count, and the record of the earlier boot stands byte for byte. At that bind also `instance metadata: <error>` of an error of those three classes: the run ends ahead of every lock and of every read of the record, so it shows nothing of a record. At that bind also `Eni(NextHop(<ip>))`, where the bind's rounds of solicitation gave no hardware address for that next hop: the run made no driver write and no count, and the record of the earlier boot stands byte for byte. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status the record of the earlier boot stands byte for byte. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -1579,8 +1579,8 @@ lines:
   connection for the token request timed out, was refused, found the
   host or the network unreachable or found the network down, and exit 1
   for every other error. A bind with `--earlier-boot` exits 75 as well
-  where the request failed in any other way with no answer, or where the
-  service answered 500 or 503.
+  for an error of the classes `NoAnswer(..)`, `Status(500)` and
+  `Status(503)`, which the item on `Eni(<code>)` below states.
 
 Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
@@ -1893,22 +1893,30 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   metadata lists no interface of that ID, no network device of this
   host carries its MAC, or the ENI's PCI function is gone from its
   address ahead of the ENI's second check. `Primary`: the ENI is the instance's primary
-  interface. `NextHop(<ip>)`: that next hop toward a peer stayed
-  unresolved through the bind's rounds of solicitation, and the bind
-  refuses the whole list of peers for it; exit 75 at a bind with
-  `--earlier-boot` and exit 1 without.
+  interface. `NextHop(<ip>)`: the bind's rounds of solicitation gave no
+  hardware address for that next hop toward a peer, and the bind refuses
+  the whole list of peers for it; exit 75 at a bind with
+  `--earlier-boot` and exit 1 without. The line does not show that the
+  network was silent: a solicitation that the host could not send ends
+  the same way. The bind can have flushed and refreshed neighbor entries
+  of the ENI.
   `Metadata("<path>", <cause>)`: the request to the instance metadata
   service for that path failed. `<cause>` is `NoAnswer(<error>)` where the
-  request ended with no answer, `Status(<code>)` where the service
-  answered that status, and `NotUnderstood(<error>)` where its answer is
-  outside the form the tool takes. `api/token` stands for a new session:
+  tool's connection, write or read failed or ran out of time, an error of
+  the host ahead of any byte sent among them; `Status(<code>)` where the
+  service gave that status in the form the tool takes; and
+  `NotUnderstood(<error>)` for every other end, as for a connection that
+  the service closed with no byte sent or a status outside that form.
+  `api/token` stands for a new session:
   ahead of its first driver write a bind of an ENI asks the service for
   one where its session would end within 300 seconds, and a request
   that fails refuses the bind with no device moved.
   `MetadataRecheck("<path>", <cause>)`: such a request failed in the
   bind's second check of the ENI. A bind that names a volume as well has
   moved the controller by then and returns it, so this refusal exits 1
-  whatever its cause. `Duplicate`: more than one interface of
+  whatever its cause. Where that return fails the line reads
+  `Unrestored`, and where the write or the removal of the record behind
+  it fails, `mappings failed`. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
   `Attribute("<name>")`: the metadata's `mac`, `device-number`,
   `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the
@@ -2111,8 +2119,9 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   record or the command breaks a rule of a drive that several owners
   share, as stated below under the root of a shared drive. `<rule>` is
   `DriveAlone`, `FunctionAlone`, `Inside` or `Above`, and the line names the
-  directory that breaks it. The bind took no device lock and wrote no
-  driver file and no record.
+  directory that breaks it. The bind wrote no driver file and no record.
+  It took no device lock, but for `Above` and for an `Inside` at a bind
+  with `--earlier-boot`, which can stand behind the locks.
 - `Network(<device>)`: at a release, no single network device with the
   recorded MAC was found on the recorded ENI. The release answers it at
   one of two places, and the line does not say which. Ahead of every
@@ -2448,19 +2457,21 @@ record takes its name at the bind's `mappings` step, ahead of the first
 driver write, so a bind that refuses ahead of that step leaves it byte
 for byte. Each record write of a bind with the option replaces the entry
 at the record's name by one rename, under the state directory's lock, so
-the directory holds a record at every moment of the run. A bind that
-refuses behind that step with its devices on their kernel drivers, and a
-bind whose `mappings` step fails, writes in the place of its own record
+the directory holds a record at every moment of the run. A bind whose
+`mappings` step fails, and one that refuses behind that step and ahead of
+its first driver write, writes the record of the earlier boot back in the
+place of its own, byte for byte as it read it. A bind that refuses behind
+a driver write with its devices back on their kernel drivers writes there
 a record of the earlier boot's ID that names the devices this run
-resolved, at the addresses whose locks the run holds, so the next run
-with the option binds over it. A refused bind whose restore failed keeps
+resolved, at the addresses whose locks the run holds. The next run with
+the option binds over either. A refused bind whose restore failed keeps
 its own record, as `Unrestored` does at every bind. Where the write of
 the earlier boot's record fails, the tool prints
 `mappings failed: <error>; device now <device>`, with that write's error
 and the bind's refusal in `<error>` and the device at the address this
 run resolved. A bind whose own `mappings` step failed for want of room or
-on a read-only file system, and behind which the tool reads a record of
-the earlier boot, exits 75, and every other end with that line exits 1. Where that write failed ahead of its rename, the record
+on a read-only file system, and behind which the tool reads the record of
+the earlier boot byte for byte, exits 75, and every other end with that line exits 1. Where that write failed ahead of its rename, the record
 that stood at the record's name ahead of it stands. That is the bind's
 own record, of this boot and over devices on their kernel drivers, where
 the `mappings` step had put it there, and each later run of this boot
@@ -2476,9 +2487,19 @@ in the test's process on a running host, and no run cut a host's power.
 A bind with the option takes its peers from the command alone. Where the
 record names a peer that the command leaves out, the run prints
 `eni: the record of the earlier boot names peers that this command leaves out: <addresses>`
-on standard error, behind its `owner lock:` lines, with each such address
-once. It refuses nothing for them, and the record that the bind writes
-names the command's peers alone.
+on standard error, with each such address once. It hands the line over as
+soon as it has read the record, ahead of every check of a device and of
+its own record, which names the command's peers alone and replaces the one
+record that names the others; so the line stands ahead of the run's
+`owner lock:` lines, and a run that is killed later has handed it over. It
+refuses nothing for these peers. A run that ends ahead of that point
+prints no such line and leaves the record: one at exit 2 or at a line that
+the tool prints ahead of a bind, `instance metadata: <error>` among them,
+one at the `Lock(..)` of the state directory's lock or at `Marked:`, and
+one that the record itself refuses, by `Mappings(..)`, `EarlierRecord(..)`
+or `Host`. The line is a best effort as the last lines are: a standard
+error with no room for it within two seconds loses it, and the run goes
+on.
 A bind that completes prints
 `cleared the record of the earlier boot <boot>` and then its `bound`
 line on standard output. A command line whose first word is
@@ -2553,18 +2574,24 @@ kestrike-bind --wc-manifest <file> --eni <id> --peer <ipv4> --owner-file <file> 
 Each bind names with `--other-state-dir` the directories that stand by
 then: one that is not made yet is refused as a directory that could not
 be read. A bind in such a root also reads the root's other records
-itself, named or not, ahead of every check of a device, and refuses:
+itself, named or not, ahead of every check of a device but for
+`Root(Above)`, and refuses:
 
 - `Root(DriveAlone)` where the record of the root, or a bind in it, names
   an interface while an `owner.<k>` holds or asks for a record.
 - `Root(FunctionAlone)` where the record of an `owner.<k>`, or a bind in
   it, names a volume.
 - `Root(Inside)` for every other state directory inside one that holds a
-  record, `owner.8` and `owner.0/owner.0` among them.
+  record, `owner.8` and `owner.0/owner.0` among them. A bind with
+  `--earlier-boot` goes over a record of its own that stands below such a
+  one already, so it refuses only for a record above that names a volume,
+  a serial or an ENI of its own, or that it cannot read, and for one of
+  this boot or of another instance that names the address of its device.
 - `Root(Above)` where a directory that `--other-state-dir` names lies
-  inside the bind's own state directory and is no `owner.<k>` of it.
-  `Root(Inside)` and `Root(Above)` refuse a bind without `--earlier-boot`
-  alone: a bind with the option goes over a record that stands already.
+  inside the bind's own state directory and is no `owner.<k>` of it, at a
+  bind without `--earlier-boot` alone. The bind judges the directory that
+  it opens there to read the other owner's record, so a name that leads to
+  no directory refuses with `Mappings(..)`.
 - `OtherOwner` where another `owner.<k>` of the root records the same
   ENI, of this boot or of an earlier one.
 

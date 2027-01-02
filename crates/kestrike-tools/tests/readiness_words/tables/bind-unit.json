@@ -29,8 +29,9 @@
     "only the units that name it in Requisite= open that namespace and no\n# hosted client starts.",
     "\n# The deployment holds the volume's type and its Multi-Attach setting fixed while this unit is enabled.\n",
     "Exit 126 is the CPU check's refusal of this build on this host's processor.",
-    "a\n# request to that service ahead of every driver write had no answer or the answer 500 or 503,",
-    "the next hop toward\n# a peer gave no answer,",
+    "a request to that service ahead of every driver write failed by a cause that\n# kestrike-bind --help names NoAnswer(..), Status(500) or Status(503),",
+    "the host got no hardware address for the next\n# hop toward a peer,",
+    "A cause that clears behind the fourth start\n# leaves the devices unbound until a person starts this unit.",
     "The restart that Restart= makes behind exit 75 stops such a unit as well, where it is active then.",
     "Of the tool's exit statuses that one alone starts the unit again,\n# inside the start limit, 60 seconds behind the end of the run.",
     "A run that ends at another nonzero exit status, or\n# that the service manager kills at TimeoutStartSec=, takes a restart as well.",
@@ -100,10 +101,11 @@
     "A refusal for such a holder exits 1, and the unit makes no further start behind it.",
     "at this unit's bind with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`",
     "a run that finds the controller with no namespace listed ends at `identity: namespaces count=0`",
-    "an `Eni(Metadata(\"<path>\", <cause>))` or an `instance metadata: <error>` of a request that had no answer or the answer 500 or 503,",
+    "an `Eni(Metadata(\"<path>\", <cause>))` whose cause is `NoAnswer(..)`, `Status(500)` or `Status(503)` and an `instance metadata: <error>` of an error of those classes,",
     "an `Eni(NextHop(<address>))`, and a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage space, a quota or a read-only file system.",
-    "Behind each of these four refusals the run made no driver write and no count, and the record of the earlier boot stands.",
-    "The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record.",
+    "Behind each of these four refusals the run made no driver write and no count, and the record of the earlier boot stands byte for byte.",
+    "An `instance metadata:` line comes ahead of every lock and of every read of the record: that run wrote no driver file and no record, it can have made the state directory where none stood, and it shows nothing of a record there.",
+    "The same holds behind a `mappings failed` line at exit 75, which the tool prints over the record that it read, and a `Lock(..)` line there tells of the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record.",
     "Beside `ExecMainStatus=1` a `mappings failed` line can stand over a record of this boot: start the unit in no way, and take entry 1 of step 3's item on `AlreadyBound`, as the item on `EarlierRecord(ThisBoot)` above does.",
     "Where a run ended `Unrestored`, escalate to `{escalation_owner}` with its lines. Where a run printed `mappings failed`, take entry 1 of step 3's item on `AlreadyBound`, whose case of that line gives its read and its one release.",
     "Run no bind on this refusal, and no release but that entry's.",
@@ -195,11 +197,14 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The bind at boot"}],
    "in": [
-    "When a client is added to the owner's configuration, add it to `KESTRIKE_BIND_ENI` of `/etc/kestrike/bind.env` in the same act as the bind by hand that takes it as a `--peer`.",
-    "The run prints one line, `kestrike-bind: eni: the record of the earlier boot names peers that this command leaves out: <addresses>`, and refuses nothing for it.",
+    "When the owner's configuration takes an address that no `--peer` of `KESTRIKE_BIND_ENI` names, as with a client that is added, add it to `KESTRIKE_BIND_ENI` of `/etc/kestrike/bind.env` in the same act as the bind by hand that takes it as a `--peer`.",
+    "Ahead of its own record the run hands one line to its standard error, `kestrike-bind: eni: the record of the earlier boot names peers that this command leaves out: <addresses>`, and refuses nothing for it.",
+    "A run that ends ahead of its read of the record, or that the record refuses, prints no such line and leaves the record as it stood:",
+    "Read every run of the boot for that line, also behind an `active` unit:",
     "the corrected file changes nothing of the bind that stands in this boot.",
-    "When a client leaves the owner for good, take its `--peer` out of `KESTRIKE_BIND_ENI` in the same act.",
-    "Where the operator file gives the client, or `<address>` is the router, drop no peer.",
+    "take each `--peer` whose address no client of it has any more out of `KESTRIKE_BIND_ENI` in the same act. An address that another client still has stays, whatever its port range.",
+    "Where no address is left, leave the file as it stands and escalate to `{escalation_owner}`:",
+    "Where the operator file gives a client there, or `<address>` is the router, drop no peer.",
     "`grep -e '^nvme.kind=' -e '^nvme.serial=' -e '^eni.id=' -e '^eni.next_hops=' <its KESTRIKE_BIND_STATE_DIR>/mappings`",
     "The `eni.next_hops=` line names each peer of the record ahead of an `@`, and those are the file's `--peer` addresses, no more and no fewer."
    ]
@@ -209,10 +214,13 @@
    "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## The bind at boot"}],
    "in": [
-    "The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names.",
-    "Make both reads at the install, and, while the unit is enabled, behind each package update of the host and ahead of each planned reboot",
-    "Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with both reads.",
-    "the deployment sets `/sys/module/vfio/parameters/enable_unsafe_noiommu_mode` to `Y` at each boot and ahead of this unit"
+    "The kernel that `{bind_host}` boots next is the one that the `kernel=` line of `{wc_manifest}` names, with the configuration whose SHA-256 its `config_sha256=` line names.",
+    "an entry that is set for one boot alone goes ahead of the default entry, so the default entry by itself does not show it.",
+    "Where the next entry cannot be read, the answer is no.",
+    "Make these reads at the install, and, while the unit is enabled, behind each package update of the host and ahead of each planned reboot",
+    "Where the two differ behind the install, make no planned reboot and escalate to `{escalation_owner}` with the reads.",
+    "The unit does not set that parameter. So the deployment sets it to `Y` at each boot and ahead of this unit",
+    "`After=` orders the two where both start, and it neither starts the setter nor asks that it passed."
    ]
   }
  ]
