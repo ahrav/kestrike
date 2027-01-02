@@ -915,7 +915,9 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
 
 /// `kestrike-client format-set` prints the set the program's build declares, under the SHA-256 of its own
 /// file, and exits 0, and the inspector's `format-compare` reads the set. The word addresses no client: the
-/// run is given no state directory and no mappings file, so it reads none and takes no lock. A copy that may
+/// run's command line names no state directory and no mappings file, and the run gets the set. The case
+/// holds that and no more: a command line that names no file does not show which files the program opens or
+/// that it takes no lock, and no run here observes either. A copy that may
 /// not read its own file prints no set and ends 2. A word behind `format-set` other than `--version` and
 /// `-V`, which answer the version, ends 2 where the refusal's line cannot be written, on a device that takes
 /// no byte and at the process's file size limit. The word `build` names no step: status 2, the refusal of
