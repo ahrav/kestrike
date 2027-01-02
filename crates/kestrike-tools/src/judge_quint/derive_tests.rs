@@ -21,6 +21,7 @@ use crate::environ::Environ;
 use crate::genmc::refusal::{Error, Refusal, tool_failure};
 use crate::git::git_spawned;
 use crate::json::{self, Integer, Object, Value};
+use crate::judge_tlc::DeclaredJar;
 use crate::paths::tests::Scratch;
 use crate::process::{self, Interrupt};
 use crate::python::hexdigest;
@@ -299,9 +300,12 @@ pub(super) fn run_of(variables: Variables) -> Run {
 }
 
 /// A runner whose cases each check one model with no setting, and which refuses a log other than
-/// [`LOG`]. `fails` makes it fail at a case's constants.
+/// [`LOG`] with any lines of a TLC version. `fails` makes it fail at a case's constants, and `unread` at
+/// the read of the TLC registry.
+#[derive(Default)]
 pub(super) struct Made {
     pub(super) fails: bool,
+    unread: bool,
 }
 
 impl RunnerView for Made {
@@ -328,7 +332,12 @@ impl RunnerView for Made {
     }
 
     fn judge(&self, case: &Case, log: &str, _returncode: &Integer) -> Result<Object, Error> {
-        if log != LOG {
+        let banner = |line: &&str| line.starts_with("TLC2 Version");
+        let rest: Vec<&str> = log
+            .split_inclusive('\n')
+            .filter(|line| !banner(line))
+            .collect();
+        if rest.concat() != LOG {
             let name = &case.fields().name;
             return Err(Error::Runtime(format!(
                 "{name} logs no typecheck of made.qnt"
@@ -338,6 +347,20 @@ impl RunnerView for Made {
             Command::Tlc => parsed(r#"{"states": [10, 7, 0]}"#),
             _ => Object::new(),
         })
+    }
+
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        Ok(DeclaredJar {
+            sha256: "ee".into(),
+            banner: JAR_BANNER.into(),
+        })
+    }
+
+    fn tools_registry(&self) -> Result<String, Error> {
+        if self.unread {
+            return Err(tool_failure("the registry is unreadable".to_owned()));
+        }
+        Ok("the registry's digest".into())
     }
 
     fn constants(&self, _case: &Case) -> Result<Object, Error> {
@@ -403,7 +426,10 @@ impl Call {
         let (cases, constants) = (cases(), Value::Object(parsed(r#"{"BOUND": 3}"#)));
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         let (report, receipt) = derive(
-            &Made { fails: self.fails },
+            &Made {
+                fails: self.fails,
+                ..Made::default()
+            },
             &top,
             &top,
             &root.join("evidence"),
@@ -422,7 +448,10 @@ impl Call {
         let (cases, constants) = (cases(), Value::Null);
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         pins(
-            &Made { fails: self.fails },
+            &Made {
+                fails: self.fails,
+                ..Made::default()
+            },
             &top,
             &top,
             &root.join("evidence"),
@@ -532,6 +561,8 @@ fn a_credited_single_run_binds_its_files_and_reports_each_case() {
             wanted.insert(below.to_owned(), digest(path));
         }
     }
+    let tlc = ("verification/tlc/expected.json", "the registry's digest");
+    wanted.insert(tlc.0.to_owned(), tlc.1.to_owned());
     assert_eq!(bound(&receipt), wanted);
     assert_eq!(provenance(&receipt), r#"["- java ", "", "- quint"]"#);
     for (member, value) in [
@@ -797,6 +828,133 @@ fn a_refused_single_run_gives_its_refusal_to_the_report_the_receipt_and_pins() {
     );
 }
 
+/// The line in which the TLC of the declared jar names its version, and the one of the TLC inside Apalache.
+const JAR_BANNER: &str = "TLC2 Version 9 (rev: 0a1)";
+const OTHER_BANNER: &str = "TLC2 Version 2026.12.31.075051";
+
+/// One result file of a run, the jar that its results name, and the versions that the log of its first case
+/// names. The log of each other case names the declared jar's.
+#[derive(Clone)]
+struct Ran {
+    file: String,
+    jar: Option<&'static str>,
+    named: &'static [&'static str],
+}
+
+/// Each case of the run has a temporal property.
+fn under_jars(mut built: Built, results: &[Ran]) -> (Object, Object) {
+    let entries = held(None).iter();
+    let entries =
+        entries.map(|name| format!(r#""{name}": {{"outcome": "ok live", "distinct": 7}}"#));
+    let entries = format!("{{{}}}", entries.collect::<Vec<_>>().join(", "));
+    built.set(&format!("top/{REGISTRY}"), &["cases"], &entries);
+    for Ran { file, jar, named } in results {
+        let text = fs::read_to_string(built.scratch.0.join(file)).expect("the results read");
+        let mut document = parsed(&text);
+        let Some(Value::Array(held)) = document.get_mut("results") else {
+            panic!("{file} holds no results");
+        };
+        let mut names = Vec::new();
+        for result in held {
+            let Value::Object(result) = result else {
+                panic!("a result is an object");
+            };
+            names.push(string(get(result, "case")).to_owned());
+            let Some(Value::Array(command)) = result.get_mut("command") else {
+                panic!("a result holds its command");
+            };
+            command[0] = Value::String("tlc".into());
+            set(result, &["port"], "40000");
+            set(result, &["states"], "[10, 7, 0]");
+            set(result, &["depth"], "4");
+            if let Some(jar) = jar {
+                set(result, &["tools_jar"], &format!("\"{jar}\""));
+            }
+        }
+        built.write(file, &json::line(&Value::Object(document)));
+        for (at, name) in names.iter().enumerate() {
+            let named = if at == 0 { named } else { &[JAR_BANNER][..] };
+            let lines: String = named.iter().map(|line| format!("{line}\n")).collect();
+            let log = file.replace("results.json", &format!("quint/{name}/quint.log"));
+            built.write(&log, &format!("{LOG}{lines}"));
+        }
+    }
+    let temporal = |name: &&str| {
+        let mut fields = CaseFields::new(*name);
+        fields.temporal = Some("live".to_owned());
+        Case::try_from(fields).expect("the case validates")
+    };
+    let (cases, constants) = (
+        held(None).iter().map(temporal).collect::<Vec<_>>(),
+        Value::Null,
+    );
+    let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
+    let (report, receipt) = derive(
+        &Made::default(),
+        &top,
+        &top,
+        &root.join("evidence"),
+        Some(&Text::from("f".repeat(40))),
+        Pinned::Checked,
+        None,
+        Runner::new(&cases, &constants),
+        &built.environ,
+        root,
+    )
+    .expect("the evidence is judged");
+    (object(&report).clone(), object(&receipt).clone())
+}
+
+#[test]
+fn a_temporal_case_is_credited_under_the_declared_jar_alone_in_a_single_run_and_in_either_shard() {
+    let shard = |index| format!("evidence/shards/{}/results.json", shard_of(index, GITHUB));
+    let (alone, shards) = (["evidence/results.json".to_owned()], [shard(0), shard(1)]);
+    for files in [&alone[..], &shards[..]] {
+        let made = || match files.len() {
+            1 => single(),
+            _ => joined(GITHUB),
+        };
+        let own = |file: &String| Ran {
+            file: file.clone(),
+            jar: Some("ee"),
+            named: &[JAR_BANNER],
+        };
+        let own: Vec<_> = files.iter().map(own).collect();
+        let (report, receipt) = under_jars(made(), &own);
+        let inputs = object(get(&receipt, "inputs"));
+        let bound = get(inputs, "verification/tlc/expected.json");
+        assert_eq!(string(bound), "the registry's digest");
+        assert_eq!(get(&report, "credited"), &Value::Bool(true), "{report:?}");
+        for (at, file) in files.iter().enumerate() {
+            let first = held((files.len() > 1).then_some(at))[0];
+            let refused = |change: &dyn Fn(&mut Ran), wanted: String| {
+                let mut results = own.clone();
+                change(&mut results[at]);
+                let (report, _) = under_jars(made(), &results);
+                let credited = get(&report, "credited");
+                assert_eq!(credited, &Value::Bool(false), "{file}: {wanted}");
+                let reason = string(get(&report, "reason"));
+                assert_eq!(reason, format!("{first}{wanted}"), "{file}");
+            };
+            for (jar, said) in [(None, "None"), (Some("ff"), "'ff'")] {
+                let ran = format!(" ran under the TLA+ tools jar {said}, declared 'ee'");
+                refused(&|row| row.jar = jar, ran);
+            }
+            let other = "'TLC2 Version 2026.12.31.075051'";
+            let versions: [(&[&str], &str); 3] = [
+                (&[], "no line of a TLC version"),
+                (&[OTHER_BANNER], other),
+                (&[JAR_BANNER, OTHER_BANNER], other),
+            ];
+            for (named, said) in versions {
+                let names =
+                    format!(": quint.log holds {said}, declared 'TLC2 Version 9 (rev: 0a1)'");
+                refused(&|row| row.named = named, names);
+            }
+        }
+    }
+}
+
 /// A failure of the receipt's own reads replaces the judgment's ending. The evidence files are bound
 /// ahead of the listing, so a listing that Git refuses leaves them alone bound.
 #[test]
@@ -888,7 +1046,7 @@ fn a_runner_without_cases_ends_the_judgment_in_its_refusal() {
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         let revision = Text::from("f".repeat(40));
         let (report, receipt) = derive(
-            &Made { fails: false },
+            &Made::default(),
             &top,
             &top,
             &root.join("evidence"),
@@ -955,6 +1113,10 @@ impl RunnerView for Leaving<'_> {
             }
         }
         self.made.judge(case, log, returncode)
+    }
+
+    fn tools_registry(&self) -> Result<String, Error> {
+        self.made.tools_registry()
     }
 
     fn constants(&self, case: &Case) -> Result<Object, Error> {
@@ -1058,9 +1220,13 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
             registry.join(REGISTRY),
             root.join("evidence/results.json"),
             root.join("top/quint/made.qnt"),
+            root.join("top/verification/tlc/expected.json"),
         ];
+        let tlc = gone.last().expect("the TLC registry");
+        fs::create_dir_all(tlc.parent().expect("a directory")).expect("it is made");
+        fs::write(tlc, "no pin\n").expect("the TLC registry is written");
         let view = Leaving {
-            made: Made { fails: false },
+            made: Made::default(),
             gone: &gone,
             with,
         };
@@ -1084,7 +1250,29 @@ fn the_receipt_binds_the_bytes_the_first_turn_read_of_files_that_leave_before_th
             .map(|(name, written)| (*name, Some(hexdigest(&built.written[*written]))))
             .collect();
         assert_eq!(found, wanted, "{with:?}");
+        let tlc = digest_at(&inputs, "verification/tlc/expected.json");
+        assert_eq!(tlc.as_deref(), Some("the registry's digest"), "{with:?}");
     }
+}
+
+/// A receipt that lacks the TLC registry's digest is credited nowhere, and an earlier refusal keeps its reason.
+#[test]
+fn a_tlc_registry_that_cannot_be_read_ends_a_passing_run_and_leaves_a_refused_one_its_reason() {
+    let built = single();
+    let root = built.scratch.0.as_path();
+    let view = Made {
+        unread: true,
+        ..Made::default()
+    };
+    let judged = || derived_under(&built, &root.join("top"), &root.join("evidence"), &view).0;
+    let report = judged();
+    assert_eq!(get(&report, "credited"), &Value::Bool(false));
+    assert_eq!(string(get(&report, "reason")), "the registry is unreadable");
+    fs::remove_file(root.join("evidence/results.json")).expect("the results leave");
+    let report = judged();
+    assert_eq!(get(&report, "credited"), &Value::Bool(false));
+    let reason = string(get(&report, "reason"));
+    assert!(reason.contains("results.json"), "{reason}");
 }
 
 #[test]
@@ -1093,7 +1281,7 @@ fn a_registry_directory_spelled_past_path_max_is_judged_and_bound_as_its_plain_s
     let root = built.scratch.0.as_path();
     let bytes = &built.written["top/verification/quint/expected.json"];
     let registry = declared(root, bytes);
-    let view = Made { fails: false };
+    let view = Made::default();
     let evidence = root.join("evidence");
     let plain = derived_under(&built, &registry, &evidence, &view);
     assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
@@ -1118,7 +1306,7 @@ fn an_evidence_directory_spelled_past_path_max_below_its_files_is_judged_as_its_
     let built = single();
     let root = built.scratch.0.as_path();
     let (top, evidence) = (root.join("top"), root.join("evidence"));
-    let view = Made { fails: false };
+    let view = Made::default();
     let plain = derived_under(&built, &top, &evidence, &view);
     assert_eq!(get(&plain.0, "verdict"), &Value::String("credited".into()));
     let long = padded_to(&evidence, 4086);
@@ -1141,7 +1329,7 @@ fn a_listed_link_to_a_regular_file_refuses_the_receipt_and_a_dangling_one_is_lef
             fs::remove_file(&kept).expect("the link's target goes");
         }
         let (report, inputs) =
-            derived_under(&built, &top, &root.join("evidence"), &Made { fails: false });
+            derived_under(&built, &top, &root.join("evidence"), &Made::default());
         let reason = string(get(&report, "reason"));
         assert!(digest_at(&inputs, "quint/check.py").is_some(), "{inputs:?}");
         if dangling {

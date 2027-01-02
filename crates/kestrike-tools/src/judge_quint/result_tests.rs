@@ -12,6 +12,7 @@ use super::result::{Checked, RunnerView, check_result, common_checks};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::{Code, Error};
 use crate::json::{self, Integer, Object, Value};
+use crate::judge_tlc::DeclaredJar;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::quint_check::{Case, CaseFields, Command, Expected};
@@ -80,11 +81,16 @@ fn stated(kind: &str) -> (&'static str, &'static str) {
         "violation" => ("40000", r#"{"states": [9, 7, 1], "trace": 4}"#),
         "loop" => (
             "40000",
-            r#"{"states": [9, 7, 1], "depth": 5, "trace": 4, "lasso": [2, 3]}"#,
+            r#"{"tools_jar": "ee", "states": [9, 7, 1], "depth": 5, "trace": 4, "lasso": [2, 3]}"#,
         ),
         other => panic!("no kind {other}"),
     }
 }
+
+/// The line in which the TLC of the declared jar names its version, and the log of the case with a temporal
+/// property.
+const JAR_BANNER: &str = "TLC2 Version 9 (rev: 0a1)";
+const LOOP_LOG: &str = "a log\nTLC2 Version 9 (rev: 0a1)\n";
 
 type Fault = fn() -> Error;
 
@@ -136,6 +142,11 @@ impl RunnerView for View {
         self.answer("judge", self.facts.clone())
     }
 
+    fn tools_jar(&self) -> Result<DeclaredJar, Error> {
+        let (sha256, banner) = ("ee".into(), JAR_BANNER.into());
+        self.answer("tools_jar", DeclaredJar { sha256, banner })
+    }
+
     fn constants(&self, _: &Case) -> Result<Object, Error> {
         self.answer("constants", object(r#"{"BOUND": "7"}"#))
     }
@@ -179,7 +190,10 @@ fn made(kind: &str) -> Made {
     for (file, text) in [
         ("m.qnt", MODEL),
         ("case.qnt", INSTANCE),
-        ("quint.log", "a log\n"),
+        (
+            "quint.log",
+            if kind == "loop" { LOOP_LOG } else { "a log\n" },
+        ),
     ] {
         let mut file = created(&directory.join(file));
         file.write_all(text.as_bytes())
@@ -401,6 +415,58 @@ fn a_port_other_than_a_tlc_case_s_own_integer_is_a_mismatch() {
         let judged = edited("passing", &[("port", port), ("command", &command)]);
         assert_eq!(judged.as_deref(), Ok(r#""distinct": 7, "depth": 5"#));
     }
+}
+
+#[test]
+fn a_jar_other_than_the_declared_one_of_a_temporal_case_and_any_of_another_case_is_a_tool_failure()
+{
+    for (kind, jar, ran, declared) in [
+        ("loop", "", "None", "'ee'"),
+        ("loop", r#""ff""#, "'ff'", "'ee'"),
+        ("passing", r#""ee""#, "'ee'", "None"),
+        ("typecheck", r#""ee""#, "'ee'", "None"),
+    ] {
+        let refusal =
+            format!("tool failure: {kind} ran under the TLA+ tools jar {ran}, declared {declared}");
+        assert_eq!(edited(kind, &[("tools_jar", jar)]), Err(refusal), "{kind}");
+    }
+    let unnamed = changed("passing", |made| {
+        let mut fields = made.case.fields().clone();
+        fields.temporal = Some(String::new());
+        made.case = Case::try_from(fields).expect("an empty name counts as unset");
+    });
+    assert_eq!(unnamed.as_deref(), Ok(r#""distinct": 7, "depth": 5"#));
+}
+
+/// The TLC inside Apalache names the minute of its start and no revision. A result can name the declared jar
+/// beside such a log.
+#[test]
+fn a_temporal_case_s_log_names_the_declared_jar_s_tlc_and_no_other() {
+    let logged = |kind: &str, log: &str| {
+        changed(kind, |made| {
+            fs::write(made.directory().join("quint.log"), log).expect("the log is written");
+        })
+    };
+    let own = JAR_BANNER;
+    let other = "TLC2 Version 2026.12.31.075051";
+    let long = "9".repeat(1 << 20);
+    for (log, held) in [
+        ("a log\n".to_owned(), "no line of a TLC version".to_owned()),
+        (format!("{other}\n"), format!("'{other}'")),
+        (format!("{own}\n{other}\n"), format!("'{other}'")),
+        (format!("{own}\nthen {other}\n"), format!("'{other}'")),
+        (format!("{own} \n"), format!("'{own} '")),
+        (
+            format!("TLC2 Version {long}\n"),
+            format!("'TLC2 Version {}'", "9".repeat(87)),
+        ),
+    ] {
+        let refusal = format!("tool failure: loop: quint.log holds {held}, declared '{own}'");
+        assert_eq!(logged("loop", &log), Err(refusal), "{held}");
+    }
+    assert!(logged("loop", &format!("{own}\r\na log\n")).is_ok());
+    assert!(logged("loop", &format!("{own}\na log\n{own}\n")).is_ok());
+    assert!(logged("passing", &format!("{other}\n")).is_ok());
 }
 
 /// The outcome is read ahead of the view's command, and the command ahead of the exit status.
