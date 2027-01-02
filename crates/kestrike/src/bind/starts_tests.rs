@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
@@ -91,7 +91,7 @@ fn the_longest_span_is_the_longest_measured_on_the_clock_and_not_the_last() {
     stat(&fixture, 100);
     let tick = Cell::new(0_u32);
     let times = [
-        5, 15, 15, 35, 35, 45, 45, 75, 75, 85, 85, 95, 95, 105, 105, 115, 115,
+        5, 5, 15, 15, 35, 35, 45, 45, 75, 75, 85, 85, 95, 95, 105, 105, 115, 115,
     ];
     let read = series(&fixture.host, 105 * MS, clock(&times), |_| {
         tick.set(tick.get() + 1);
@@ -118,7 +118,7 @@ fn the_time_between_a_count_and_the_clock_s_reading_behind_it_is_in_no_span() {
     let fixture = Fixture::new(512);
     stat(&fixture, 100);
     let tick = Cell::new(0_u32);
-    let times = [0, 10, 10, 20, 60, 70, 70, 80, 80, 90, 90, 100, 150];
+    let times = [0, 0, 10, 10, 20, 60, 70, 70, 80, 80, 90, 90, 100, 150];
     let read = series(&fixture.host, 100 * MS, clock(&times), |_| {
         tick.set(tick.get() + 1);
         if tick.get() == 3 {
@@ -135,6 +135,82 @@ fn the_time_between_a_count_and_the_clock_s_reading_behind_it_is_in_no_span() {
             longest: 30 * MS,
         }
     );
+}
+
+/// A host on which time passes and tasks start inside the readings of the clock alone, and in the pauses, in
+/// which no task starts. `log` holds the instant of each start.
+struct Slow<'f> {
+    fixture: &'f Fixture,
+    now: Cell<Duration>,
+    log: RefCell<Vec<Duration>>,
+}
+
+impl Slow<'_> {
+    /// Passes `span` with `tasks` starts at even distances, the last at its end.
+    fn pass(&self, (span, tasks): (Duration, u32)) {
+        let began = self.now.get();
+        let mut log = self.log.borrow_mut();
+        log.extend((1..=tasks).map(|task| began + span * task / tasks));
+        self.now.set(began + span);
+        stat(self.fixture, 100 + log.len() as u64);
+    }
+}
+
+#[test]
+fn the_reported_starts_fit_in_the_reported_time_and_the_longest_span_holds_none() {
+    const STILL: (Duration, u32) = (Duration::ZERO, 0);
+    // For each reading of the clock, what passes ahead of its instant and behind it.
+    type Turn = [(Duration, u32); 2];
+    let rows: [(&str, &[Turn]); 2] = [
+        (
+            "ten tasks start ahead of each of the first two instants",
+            &[[(1000 * MS, 10), (500 * MS, 1)]; 2],
+        ),
+        (
+            "one task starts behind the first instant",
+            &[[STILL, (500 * MS, 1)]],
+        ),
+    ];
+    for (name, turns) in rows {
+        let fixture = Fixture::new(512);
+        let host = Slow {
+            fixture: &fixture,
+            now: Cell::default(),
+            log: RefCell::default(),
+        };
+        host.pass(STILL);
+        let (mut turns, ended) = (turns.iter(), Cell::default());
+        let elapsed = || {
+            let [ahead, behind] = *turns.next().unwrap_or(&[STILL; 2]);
+            host.pass(ahead);
+            let instant = host.now.get();
+            host.pass(behind);
+            ended.set(instant);
+            instant
+        };
+        let pause = |span| {
+            host.pass((span, 0));
+            Ok(())
+        };
+        let read = found(series(&fixture.host, 1000 * MS, elapsed, pause));
+        let (log, end) = (host.log.borrow(), ended.get());
+        let inside = (log.iter())
+            .filter(|start| end - read.elapsed < **start && **start <= end)
+            .count();
+        assert!(
+            read.starts <= inside as u64,
+            "{name}: {read:?} reports more starts than the {inside} of its time"
+        );
+        let bounds = [&[Duration::ZERO], log.as_slice(), &[end]].concat();
+        let quiet = bounds
+            .windows(2)
+            .map(|pair| pair[1].saturating_sub(pair[0]));
+        let quiet = quiet.max().expect("two bounds");
+        assert!(
+            read.longest <= quiet,
+            "{name}: {read:?} names a longer span than the host's longest, {quiet:?}"
+        );
+    }
 }
 
 #[test]

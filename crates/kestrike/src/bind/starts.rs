@@ -93,6 +93,9 @@ pub fn series(
         let stat = host.kernel(&stat).ok()?;
         entered(&Host::read_within(stat, STAT_BYTES)?)
     };
+    // `opened` is the instant ahead of the first count, for the reported time alone: every start that the series
+    // counts lies behind it. No span takes it, since a start between it and that count moves no later reading.
+    let opened = elapsed();
     let mut last = count().ok_or(Lost::Unread)?;
     let begin = elapsed();
     // `quiet` is the instant after the reading that first returned `last`. A span ends at `asked`, the instant
@@ -115,7 +118,7 @@ pub fn series(
     }
     Ok(Series {
         readings,
-        elapsed: answered.saturating_sub(begin),
+        elapsed: answered.saturating_sub(opened),
         starts,
         longest,
     })
