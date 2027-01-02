@@ -27,9 +27,10 @@ behind it. The contract's scale says "smeared" and names no hours, so on a host 
 smears over others an object can be served past its life by up to one second. The
 entries and the date come from `leap-seconds.list` of the International Earth
 Rotation and Reference Systems Service, in the edition of 6 July 2026 that expires
-on 28 June 2027. Its last leap second is the one inserted at the end of 2016. A load
-asks the table once. Where no month end that a life can have met carries a second or
-is unknown, each pair converts as it did before.
+on 28 June 2027. Its last leap second is the one inserted at the end of 2016. The
+table begins with that one, since no stored pair is older. A load asks the table
+once. Where no month end that a life can have met carries a second or is unknown,
+each pair converts as it did before.
 
 **The host's own list.** The package `tzdata` lays the same list on each host, at
 `/usr/share/zoneinfo/leap-seconds.list`, and a host can hold a newer edition than
@@ -39,14 +40,20 @@ its date of expiry, and changes nothing up to it
 provider for the month ends once, at the attach. That stands ahead of the load of
 each tenure, a takeover's too, and ahead of the owner's first turn, so a read of a
 file there delays no request. A load itself has no place that may block away from
-the owner's core. A list that cannot be read, does not parse, fails its own
-checksum, ends no later than the table or names other leap seconds up to the
-table's date leaves the table alone. Each has a cause of its own in the volume's
-report (`ClockReport::leaps`), beside the source and the date in use, and none
-refuses a start. A list that ends no later than the table is no fault: the build
-knows all that it does. An expired list still settles the month ends ahead of its
-expiry. An owner that stays attached keeps the table it read until its next attach,
-also where the host gets a newer list in between.
+the owner's core. The read has no time limit, so an attach wants a local file system
+that answers. The list is trusted as the host's packages are, by its place: its
+checksum finds damage and not an author.
+
+A list that cannot be read, does not parse, fails its own checksum, contradicts
+itself, ends no later than the table or names other leap seconds up to the table's
+date leaves the table alone. A list contradicts itself where a leap second or its
+own last update lies behind its expiry, the date up to which it speaks. The volume's
+report names the cause (`ClockReport::leaps`), beside the source and the date in
+use, with one name for the two contradictions, and no cause refuses a start. A list
+that ends no later than the table is no fault: the build knows all that it does. An
+expired list still settles the month ends ahead of its expiry. An owner that stays
+attached keeps the table it read until its next attach, also where the host gets a
+newer list in between.
 
 **What it costs.** Where the table or the list knows the month ends, a life gives up
 nothing for a smear but the rounding of a nanosecond, and the client guide's list of
@@ -69,10 +76,11 @@ that sentence, as the rule wherever the month end is known. A host that runs
 past noon of 30 June 2027 needs a newer build or a newer `tzdata` for that.
 
 **A label that has passed ends a life.** The labels of a removed second run ahead of
-true time, so a life can outlast its stored end by up to one second, and a load that
-reads ahead of that end gives the object its full life. A load whose reading has
-reached the stored end finds the pair expired, as it did before, though up to a
-second of its life is left. The guarantee on the membership at a withdrawal
+true time, so a life can outlast its stored end by up to one second for each removed
+second that it met, and a load that reads ahead of that end gives the object its
+full life. A load whose reading has reached the stored end finds the pair expired,
+as it did before, though up to a second of its life is left for each removed second
+that its life met. The guarantee on the membership at a withdrawal
 (`docs/durability-guarantees.md`) says that an entry is omitted where its deadline
 lies at or below the earliest bound of the load's reading, and the units of an
 omitted entry are freed on the word that no later load judges it alive. Both hold

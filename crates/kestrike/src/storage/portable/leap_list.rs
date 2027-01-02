@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - EXTENDS-ONLY: a list adds its leap seconds and its date behind the build's date, and nothing up to it. A list that names other seconds there than the build's table, or that ends no later, adds nothing.
+//! - EXTENDS-ONLY: a list adds its leap seconds and its date behind the build's date, and nothing up to it. A list that names other seconds there than the build's table, that ends no later, or that contradicts itself adds nothing.
 //! - REFUSED-ALONE: a list that cannot be used leaves the build's table as it stands, with one cause, and refuses no start.
 
 use std::io::Read;
@@ -31,7 +31,7 @@ pub enum LeapRefusal {
     Checksum,
     /// The list expires no later than the build's table, which is no fault: the build knows all that the list does.
     Older,
-    /// Up to the build's date the list names another set of leap seconds than the build's table.
+    /// The list contradicts itself, with a leap second or its last update behind its own expiry, which is asked ahead of `Older`. Or up to the build's date it names another set of leap seconds than the build's table.
     Contradicts,
 }
 
@@ -160,7 +160,7 @@ fn parsed(text: &[u8]) -> Result<List, LeapRefusal> {
     let [Some(updated), Some(expires), Some(checksum)] = marked else {
         return Err(malformed);
     };
-    number(updated)?;
+    let late = number(updated)? > number(expires)?;
     let until = unix(number(expires)?)?;
     let words = checksum.split_whitespace();
     let words: Result<Vec<u32>, _> = words.map(|word| u32::from_str_radix(word, 16)).collect();
@@ -181,6 +181,10 @@ fn parsed(text: &[u8]) -> Result<List, LeapRefusal> {
     }
     if words != sha1(format!("{updated}{expires}{digits}").as_bytes()) {
         return Err(LeapRefusal::Checksum);
+    }
+    // A list speaks for the time up to its expiry, so nothing that it says of later time can be trusted.
+    if late || seconds.iter().any(|(at, _)| *at > until) {
+        return Err(LeapRefusal::Contradicts);
     }
     Ok((until, seconds))
 }

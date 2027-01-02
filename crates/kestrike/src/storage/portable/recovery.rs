@@ -2,7 +2,7 @@
 //!
 //! EXPIRY-SHORTENS, recovery half: the monotonic sample `m` is taken before the reading, the remaining life `R = deadline_ns - latest` starts from the latest bound, and `R` converts through the recovering host's lower rate bound, `floor(R * (1e9 - rho_local) / 1e9)`, so the local deadline's true instant lies at or before the pair's deadline. The postcondition holds from conversion until the host's first suspend.
 //!
-//! A pair's lifetime is true time from its reading on. On a smeared scale the labels hide a part of each inserted leap second whose smear has passed since, and run ahead by a part of each removed one, so `R` loses or gains that part ([`Smears::hidden_ns`]), and a smear that lies ahead changes nothing. A pair whose label `deadline_ns` has passed by the latest bound is expired whatever `R` would gain, so no recovery judges a pair alive once an earlier one has read that label.
+//! A pair's lifetime is true time from its reading on. On a smeared scale the labels hide a part of each inserted leap second whose smear has passed since, and run ahead by a part of each removed one, so `R` loses or gains that part ([`Smears::hidden_ns`]), and a smear that lies ahead changes nothing. A pair whose label `deadline_ns` has passed by the latest bound is expired whatever `R` would gain, so no recovery judges a pair alive once the earliest bound of an earlier trusted reading has reached that label. Where only its latest bound had reached it, a later reading that ends lower can judge the pair alive.
 
 #[cfg(test)]
 use super::clock::Leaps;

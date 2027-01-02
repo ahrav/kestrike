@@ -194,7 +194,9 @@ fn a_well_formed_1970_deadline_withholds_expired() {
     );
 }
 
-/// A leap second removed at the end of 2016 would skip the stepped label 23:59:59, so the ten stepped seconds from 23:59:55 to the pair's deadline span nine true seconds. The smeared labels hide no second there, so ten seconds are left.
+/// A leap second removed at the end of 2016 would skip the stepped label 23:59:59, so the ten stepped seconds from 23:59:55 to the pair's deadline span nine true seconds. The smeared labels skip none there, so ten seconds are left.
+///
+/// The table in use names the second that was inserted that day. Ten seconds of smeared labels lie between the pair's reading, 23:59:45, and the load's, and hide `10 s / 86,400` = 115,740.7 ns, 115,741 rounded up. So 10 s less 115,741 ns are left, 9.999884259 s, nine whole seconds.
 #[test]
 fn a_stepped_recovery_ends_within_the_true_life_after_a_removed_leap_second() {
     let at = 1_483_228_795 * NANOS_PER_SECOND;
@@ -210,6 +212,10 @@ fn a_stepped_recovery_ends_within_the_true_life_after_a_removed_leap_second() {
     assert_eq!(
         under(&REMOVED, &contract(0), (at, at), M).deadline(pair),
         Ok((M / NANOS_PER_SECOND + 10) as u32)
+    );
+    assert_eq!(
+        recovered_deadline(pair, &root(0), &contract(0), &reading(at, at), Some(M)),
+        Ok((M / NANOS_PER_SECOND + 9) as u32)
     );
 }
 
@@ -589,7 +595,7 @@ fn label(leap: i64, true_ns: u64) -> [u64; 2] {
     [parts / smear, parts.div_ceil(smear)].map(|on| SMEAR + on as u64)
 }
 
-/// Runs seeded scenarios around the smear at the end of 2016, whose labels `leap` seconds slow or hurry, through the recovery under `leaps`, and judges each in true time. A recovered deadline may not outlive the writer's instant plus the lifetime. Where the stored end has not passed by the latest bound, it may end ahead of that by no more than the widths of the two readings, `spare` nanoseconds, the rate bound and the rounding. A pair that a load drops for good may be alive at no later reading, whatever the later table says. Returns how many deadlines and how many dropped pairs it judged, or the first violation.
+/// Runs seeded scenarios around the smear at the end of 2016, whose labels `leap` seconds slow or hurry, through the recovery under `leaps`, and judges each in true time. A recovered deadline may not outlive the writer's instant plus the lifetime. Where the stored end has not passed by the latest bound, it may end ahead of that by no more than the widths of the two readings in true time, which inside a smear last up to one part in 86,400 longer than their labels say, `spare` nanoseconds, the rate bound and the rounding. A pair that a load drops for good may be alive at no later reading, whatever the later table says. Returns how many deadlines and how many dropped pairs it judged, or the first violation.
 fn smeared_run(leaps: &Leaps<'_>, leap: i64, spare: u64) -> Result<[usize; 2], &'static str> {
     let mut seeds = Seeds(0x9E37_79B9_7F4A_7C15);
     let [mut judged, mut dropped] = [0; 2];
@@ -620,7 +626,9 @@ fn smeared_run(leaps: &Leaps<'_>, leap: i64, spare: u64) -> Result<[usize; 2], &
             before,
         };
         let passed = label(leap, recovered)[1] + late >= pair.0;
-        let rest = (written + span).saturating_sub(recovered + written_early + late + spare);
+        let widths = written_early + late;
+        let widths = widths + widths.div_ceil(86_400);
+        let rest = (written + span).saturating_sub(recovered + widths + spare);
         let rest = if passed { 0 } else { rest };
         let least = u128::from(rest) * u128::from(NANOS_PER_SECOND - u64::from(rho));
         let least = before + (least / u128::from(NANOS_PER_SECOND)) as u64;
@@ -720,7 +728,36 @@ fn a_recovery_that_converts_a_backward_step_extends_the_lifetime() {
     );
 }
 
+/// The labels at which the smears of the table in use start, by a count of the days of each month from 1970 to 2554: twelve hours ahead of each month's start that the table gives an inserted second or does not know.
+fn smears_in_use() -> Vec<u64> {
+    let mut month = 0;
+    let months = (0..585 * 12u64).map(|at| {
+        let year = 1970 + at / 12;
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match at % 12 {
+            1 => 28 + u64::from(leap),
+            3 | 5 | 8 | 10 => 30,
+            _ => 31,
+        };
+        month += days * 86_400;
+        month
+    });
+    let smeared = |at: &u64| LEAPS.seconds.contains(&(*at, 1)) || *at > LEAPS.known_until;
+    let noon = |at: u64| (at - 43_200).checked_mul(NANOS_PER_SECOND);
+    months.filter(smeared).filter_map(noon).collect()
+}
+
+/// The nanoseconds that `smears`, each of an inserted second, hide between the labels `from` and `to`: one part in 86,400 of the labels inside them, rounded up, and none where no smear meets the span.
+fn hidden_by(smears: &[u64], from: u64, to: u64) -> u64 {
+    let first = smears.partition_point(|noon| noon.saturating_add(DAY) <= from);
+    let met = smears[first..].iter().take_while(|noon| **noon < to);
+    let inside = met.map(|noon| to.min(noon.saturating_add(DAY)) - from.max(*noon));
+    inside.sum::<u64>().div_ceil(86_400)
+}
+
 /// The conversion, which takes its floor in `u64` arithmetic, gives the `u128` formula's outcome, `floor(remaining * (1e9 - rho) / 1e9)` added to the sample in nanoseconds, over seeded pairs, readings, samples and rate bounds that reach the overflow, expiry and second boundaries.
+///
+/// The same pairs run through the default entry, which counts by the table in use. Wherever no smear of that table meets the labels from the pair's reading to the load's, the outcome is the formula's too. Elsewhere it is the formula's for a deadline that stands ahead by what the smears hide.
 #[test]
 fn the_conversion_matches_the_widened_formula() {
     let giga = u128::from(NANOS_PER_SECOND);
@@ -739,6 +776,8 @@ fn the_conversion_matches_the_widened_formula() {
     let mut rng = SplitMix64::new(1151);
     let mut next = || rng.next_u64();
     let mut outcomes = [0usize; 3];
+    let smears = smears_in_use();
+    let mut met = [0usize; 2];
     for round in 0..200_000u64 {
         let rho = match round % 4 {
             0 => 0,
@@ -762,6 +801,15 @@ fn the_conversion_matches_the_widened_formula() {
             formula(pair, latest, before, rho),
             "{pair:?} {latest} {before} {rho}"
         );
+        let hidden = hidden_by(&smears, deadline_ns - span, latest);
+        let ahead = (deadline_ns - hidden).max(latest);
+        let read = reading(latest, latest);
+        assert_eq!(
+            recovered_deadline(pair, &root(rho), &local, &read, Some(before)),
+            formula((ahead, lifetime_ms), latest, before, rho),
+            "{hidden} hidden from {pair:?} {latest} {before} {rho}"
+        );
+        met[usize::from(hidden > 0)] += 1;
         outcomes[match found {
             Ok(_) => 0,
             Err(Withheld::Overflow) => 1,
@@ -769,6 +817,7 @@ fn the_conversion_matches_the_widened_formula() {
         }] += 1;
     }
     assert!(outcomes.iter().all(|&seen| seen > 1000), "{outcomes:?}");
+    assert!(met.iter().all(|&seen| seen > 50_000), "{met:?}");
 }
 
 /// A pair that meets two refusals at once, a local deadline that rounds to a second at or before the sample and the `u32::MAX` whole-second clamp, withholds `Expired`: `Withheld` lists it ahead of `Overflow`, and the conversion refuses by the first cause in that order.

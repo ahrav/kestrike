@@ -16,6 +16,8 @@ const JULY: u64 = 1_814_400_000;
 const DECEMBER: u64 = 1_829_952_000;
 /// 2027-09-10T00:00:00Z.
 const SEPTEMBER: u64 = 1_820_534_400;
+/// 2027-10-01T00:00:00Z.
+const OCTOBER: u64 = 1_822_348_800;
 
 /// A list with the leap seconds of 2015 and 2016, the rows `more`, the expiry `expires` in seconds since 1900 and the checksum `sum`, which `sha1sum` gives for the digits.
 fn list(expires: &str, more: &str, sum: &str) -> String {
@@ -143,6 +145,51 @@ fn a_list_that_contradicts_the_builds_table_adds_nothing() {
         3439756800 34\n3550089600 35\n3644697600 36\n\
         #h\t5c8c3c2b 8f7d90d4 2e9ad24f 72271b49 02518800\n";
     assert_eq!(extended(fewer), refused);
+}
+
+/// A list speaks for the time up to its expiry. One that names a leap second behind it, inserted or removed, is left out whole, whether it expires weeks or one second ahead of that second, and so is one whose last update lies a second behind its expiry. So a removed second that a list names behind its expiry lengthens no life: the load takes the month end for an unknown one. A second and an update at the instant of the expiry stand.
+#[test]
+fn a_list_that_speaks_of_time_behind_its_expiry_adds_nothing() {
+    let refused = LeapTable::build(Some(LeapRefusal::Contradicts));
+    let october = |expires, count: u32, sum| {
+        let row = format!("4031337600      {count}      # 1 Oct 2027\n");
+        extended(&list(expires, &row, sum))
+    };
+    for (count, leap, weeks, second, at) in [
+        (
+            38,
+            1,
+            "f0bc5e94 48c424b9 e8445e72 4416baaf 71b2e749",
+            "2fbad0a9 5b5a311b bebaccf5 2aa89ec2 dda112de",
+            "3c8806e0 d4af4b40 4a6100a1 ce11894f 437337a2",
+        ),
+        (
+            36,
+            -1,
+            "dc7e49ff fa7f2fcb b8b665ce 913b40d6 3ae4ee64",
+            "fda40b97 d1ede857 74355c23 fdc7cf0d 048a9073",
+            "138610bd 6997bf07 653966d6 5294f575 c77f229d",
+        ),
+    ] {
+        let behind = october("4029523200", count, weeks);
+        assert_eq!(behind, refused, "{leap}, three weeks behind");
+        let (read, label) = ((OCTOBER - 86_400) * SECOND, (OCTOBER + 86_400) * SECOND);
+        assert_eq!(seconds_left(&behind, read, label), 28 * 86_400 - 1);
+        let behind = october("4031337599", count, second);
+        assert_eq!(behind, refused, "{leap}, a second behind");
+        let stands = october("4031337600", count, at);
+        assert_eq!(stands.report, host(OCTOBER), "{leap}, at the expiry");
+        let seconds = [LEAPS.seconds, &[(OCTOBER, leap)]].concat();
+        assert_eq!(stands.leaps().seconds, seconds);
+    }
+    let updated = |update, sum| {
+        let text = list("4038940800", "", sum);
+        extended(&text.replacen("4008000000", update, 1))
+    };
+    let behind = updated("4038940801", "6152ddf6 514942cb ada5f425 0cbacc48 265ae4a3");
+    assert_eq!(behind, refused, "an update a second behind");
+    let stands = updated("4038940800", "d539266a 0ebdcbe7 4f45d097 dcc7a93b 751e59b4");
+    assert_eq!(stands.report, host(DECEMBER), "an update at the expiry");
 }
 
 /// A digit that its checksum does not cover leaves a list out, in a date, in a row and in the checksum itself.
