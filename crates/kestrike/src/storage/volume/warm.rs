@@ -428,10 +428,12 @@ pub(super) struct Read<'a> {
 /// suffix's first hole, its first unread LSN and its recorded end; a suffix certified to that end already is left out.
 ///
 /// The blocks below an end are those from `cut`, or from the suffix's start where that is later: a replay reads none
-/// ahead of it. By itself the function gives the ends that `report` names, and they are candidates until the load is
-/// admitted. The report of a refused replay names one unread LSN and no hole, so a suffix that does not hold that LSN
-/// gives its recorded end here with no block of it replayed. Only an admitted load attests that the blocks were read
-/// whole and replayed, and [`Volume::certified`] gives the ends of an open volume alone.
+/// ahead of it. By itself the function gives candidate raises, derived from `report` and the bounded ranges
+/// ([`lsns`]), and they stay candidates until the load is admitted. The report of a refused replay names one unread
+/// LSN and no hole, so a suffix that does not hold that LSN gives, with no block of it replayed, the lower of its
+/// recorded end and the end of its delta region: a suffix longer than the region gives the region's end. Only an
+/// admitted load attests that the blocks were read whole and replayed, and [`Volume::certified`] gives the ends of an
+/// open volume alone.
 pub(super) fn certified(
     ancestry: &Ancestry,
     cut: u64,

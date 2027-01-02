@@ -28,10 +28,16 @@ schema 4"**, in its rule REPORT-PER-PERIOD (`Agent::seal` of
   that would itself seal follows both passes, as the entry says, and so follows
   such a start as well. A volume with a latch gives no such entry, and a report at
   `MAX_ENTRIES` can leave one out. The agent counts the starts whose statuses it
-  took in this ownership of the role. So two starts that meet in the status cell
-  ahead of a take count once, and a `Serving` status that is overwritten there
-  ahead of a take does not reset the count. For these the words "has begun more
-  than once since it last served" are not kept today.
+  took. So two starts that meet in the status cell ahead of a take count once,
+  and a `Serving` status that is overwritten there ahead of a take does not
+  reset the count. Where this host gains the role, the count begins anew
+  (`Agent::sync`): the role's last known incarnation counts as one start, also
+  one that had served, so the next start makes two unless the agent takes a
+  `Serving` status between them. Behind an incarnation that had served, an entry
+  can then come earlier than the words "has begun more than once since it last
+  served" have it. The starts ahead of that incarnation no longer count, so an
+  entry can also come later. For these three cases those words are not kept
+  today.
 
 **The entry of 2026-12-27 that opens "The held-restart latch stands through a
 later incarnation's `Starting` status"**:
