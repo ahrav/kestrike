@@ -41,9 +41,9 @@ A body keeps the loop's own receiver of `Start::proof`, and a proof that the loo
 park follows reaches the body's teardown. Reason: a fixture that keeps that receiver as its witness has to
 hand each proof on in `park`, and it has no hand on the receiver of a body that `several::bodies` starts.
 
-The stage's witness is the one of the entry above, the lifetime of the sender of `Start::proof`, since its
-bodies leave through `leave_to_join` and have done with the receiver there. A proof that stands queued
-while its sender lives is no join.
+The stage's witness is the one of the entry above, the lifetime of the sender of `Start::proof`: a body that
+leaves through `leave_to_join` has done with the receiver there. The one body that leaves with no hold,
+`refused`, has no witness, as that entry says. A proof that stands queued while its sender lives is no join.
 
 The function that runs the loop for a case of the stage holds a bound of the harness, which reads nothing
 of the loop's time: it gives up where one run has taken 240 s of the wall clock, read at each park and once

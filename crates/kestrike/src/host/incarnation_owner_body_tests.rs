@@ -12,7 +12,7 @@ use super::*;
 use crate::bind::OwnerLock;
 use crate::host::link::StatusCell;
 use crate::host::owner_body::{self, End, Entry, Kept, Step, Tenure};
-use crate::host::owners::tests::clocked::Clocked;
+use crate::host::owners::tests::clocked::{Clocked, Paused};
 use crate::host::owners::{self, Holding, Over, Owned, Owners};
 use crate::host::range_tenure::{Devices, Place as At, Stuck};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
@@ -141,8 +141,9 @@ struct Range {
     /// The thread of the range's last body, from `Rig::place` to the `park` that first reads the thread's end.
     /// The thread lives while the value lives that `Rig::place` put into its `BODY`.
     thread: Mutex<Option<Weak<()>>>,
-    /// While set, `Rig::ended` returns no more: the body's thread stands between its end and its return, as a
-    /// thread does that the host's scheduler took off its core there.
+    /// While set, `Rig::ended` does not return: the body's thread stands between its end and its return, as a
+    /// thread does that the host's scheduler took off its core there. `Rig::ended` fails where it has stood so
+    /// for 240 s of the wall clock, the bound of one run of the loop.
     stays: AtomicBool,
     turns: AtomicU32,
     window_ends: AtomicU64,
@@ -341,28 +342,25 @@ impl Sim {
     /// Steps the clock by `STEP_US` where no range is behind. A range that runs is behind while the value it read
     /// last is not the clock's, and `park` leaves every read in place: the reads of one value count until the clock
     /// steps. A range that ended is behind while the loop has yet to join the thread of its body, which
-    /// `Range::unjoined` reads. The clock stands from a range's end to that join: `park` holds the lock of `runs`
-    /// from its reading of the ranges to its step, so a step lands ahead of an end or behind its join. The step is
-    /// an act of that hold (`clocked::Hold::step`), and the fixture has no other writer of its clock. `park` takes
-    /// `runs` ahead of a range's `thread`, and the fixture holds no lock where it takes `runs`.
+    /// `Range::unjoined` reads. The clock stands from a range's end to that join: `park` reads the ranges and
+    /// steps under one hold of the lock of `runs`, so a step lands ahead of an end or behind its join. The
+    /// reading, the pause of a case and the step are one act of that lock (`clocked::Clocked::park`), and the
+    /// fixture has no other writer of its clock and no step of its own to make. `park` takes `runs` ahead of a
+    /// range's `thread`, and the fixture holds no lock where it takes `runs`.
     fn park(&self) {
-        self.park_pausing(&mut || {});
+        self.park_pausing(&mut |_| {});
     }
 
-    /// `park`, with `pause` called between its reading of the ranges and its step.
-    fn park_pausing(&self, pause: &mut dyn FnMut()) {
-        let now = self.now();
-        let mut runs = self.runs.hold();
-        let behind = |(range, runs): &(&Range, bool)| match runs {
-            true => range.read.load(Ordering::Acquire) != now,
-            false => range.unjoined(),
-        };
-        let steps = self.ranges.iter().zip(*runs).filter(behind).count() == 0;
-        pause();
-        if steps {
-            runs.step(STEP_US);
-        }
-        drop(runs);
+    /// `park`, with `pause` called where `Clocked::park` pauses: ahead of the hold, and between the reading of
+    /// the ranges and the step.
+    fn park_pausing(&self, pause: &mut dyn FnMut(Paused)) {
+        self.runs.park(STEP_US, pause, |runs, now| {
+            let behind = |(range, runs): &(&Range, bool)| match runs {
+                true => range.read.load(Ordering::Acquire) != now,
+                false => range.unjoined(),
+            };
+            self.ranges.iter().zip(*runs).filter(behind).count() == 0
+        });
         std::thread::yield_now();
     }
 
@@ -662,7 +660,14 @@ impl<'s> owner_body::Owner for Rig<'s> {
         // body's thread.
         runs[owner] = false;
         drop(runs);
+        // The wait is bounded as one run of the loop is, so a case that fails beside a held thread ends.
+        let began = Instant::now();
         while self.0.ranges[owner].stays.load(Ordering::Acquire) {
+            let stands = began.elapsed() > Duration::from_secs(240);
+            assert!(
+                !stands,
+                "the case stands still: the thread of owner {owner}'s body is held behind its end"
+            );
             std::thread::yield_now();
         }
     }
@@ -1642,15 +1647,16 @@ fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_bet
 
 /// The clock stands from a range's end to the loop's join: a step lands ahead of the end or behind the join, and
 /// the end that a script reads is the end that the clock reads. A `park` reads the ranges and then steps, and an
-/// end that was told between the two would stand ahead of that step. The case pauses a `park` there and ends
-/// range 0 in the pause: on its own thread where the lock that an end takes is free, and on a second thread
-/// where the `park` holds it, in which case the pause waits until that thread stands at the lock or has returned.
-/// The pause then samples what a script reads of the end, the count of the range's ends, with the clock beside
-/// it; where the pause read no end, the case samples behind the ending thread's return. The `park` holds its
-/// lock through its step and `Rig::ended` counts under that lock, so the count reads 1 behind the step alone. A
-/// fixture whose `park` lets the lock go between its reading and its step, and one whose `Rig::ended` counts the
-/// end ahead of the lock, each show the pause a counted end, and the step behind it fails the case. The case's
-/// own thread calls `Rig::place`, so the thread of the range's body lives to the case's end.
+/// end that was told between the two would stand ahead of that step. The case pauses a `park` there, behind its
+/// reading, and ends range 0 in the pause: on its own thread where the lock that an end takes is free, and on a
+/// second thread where the `park` holds it, in which case the pause waits until that thread stands at the lock
+/// or has returned. The pause then samples what a script reads of the end, the count of the range's ends and its
+/// `Ended` line, with the clock beside them; where the pause read neither, the case samples behind the ending
+/// thread's return. The `park` holds its lock through its step, and `Rig::ended` logs and counts under that
+/// lock, so the count reads 1 and the line stands behind the step alone. A `park` that lets the lock go between
+/// its reading and its step, a `Rig::ended` that counts the end ahead of the lock, and one that logs the line
+/// ahead of it each show the pause an end that was told, and the step behind it fails the case. The case's own
+/// thread calls `Rig::place`, so the thread of the range's body lives to the case's end.
 #[test]
 fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_work() {
     let sim = Sim::new(0);
@@ -1658,11 +1664,18 @@ fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_w
     let _seat = Holder(&sim).lend(0);
     drop(owner_body::Owner::place(&rig, 0, Kept::default()));
     sim.read(0);
-    // The clock, where a script reads range 0's end as counted.
-    let counted = || (sim.ranges[0].ends.load(Ordering::Acquire) == 1).then(|| sim.now());
+    // The clock, where a script reads range 0's end as told: by the count of its ends or by its `Ended` line.
+    let told = || {
+        let counted = sim.ranges[0].ends.load(Ordering::Acquire) == 1;
+        let ended = |line: &Line| matches!(line, Line::Ended { owner: 0, .. });
+        (counted || sim.lines().iter().any(ended)).then(|| sim.now())
+    };
     let paused = std::thread::scope(|scope| {
         let mut paused = None;
-        sim.park_pausing(&mut || {
+        sim.park_pausing(&mut |at| {
+            if at != Paused::Decided {
+                return;
+            }
             if sim.runs.held() {
                 let ending = scope.spawn(|| {
                     owner_body::Owner::ended(&Rig(&sim), 0, End::default());
@@ -1676,17 +1689,17 @@ fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_w
             } else {
                 owner_body::Owner::ended(&rig, 0, End::default());
             }
-            paused = Some(counted());
+            paused = Some(told());
         });
         paused
     });
-    let paused = paused.expect("premise: the park paused");
+    let paused = paused.expect("premise: the park paused behind its reading");
     assert_eq!(
         sim.now(),
         STEP_US,
         "premise: the reading found range 0 at work with the clock's value read, so the park stepped"
     );
-    let read = paused.or_else(counted);
+    let read = paused.or_else(told);
     sim.park();
     assert_eq!(
         Some(sim.now()),
@@ -1695,30 +1708,84 @@ fn no_step_of_a_park_lands_behind_the_end_of_a_range_that_its_reading_found_at_w
     );
 }
 
+/// `Sim::park` answers for its step under the hold that steps, by nothing that it read ahead of that hold. The
+/// case ends range 0 where the `park` pauses ahead of its hold, with the lock of the ranges' running free: the
+/// reading under the hold finds the end, whose body's thread lives, and the clock stands. A `park` that reads
+/// the ranges ahead of its hold and answers under it by what it read there found range 0 at work with the
+/// clock's value read, and steps behind the end. The case's own thread calls `Rig::place`, so the thread of the
+/// range's body lives to the case's end.
+#[test]
+fn a_park_answers_for_its_step_under_its_hold_and_by_no_reading_ahead_of_it() {
+    let sim = Sim::new(0);
+    let rig = Rig(&sim);
+    let _seat = Holder(&sim).lend(0);
+    drop(owner_body::Owner::place(&rig, 0, Kept::default()));
+    sim.read(0);
+    let free = Cell::new(None);
+    sim.park_pausing(&mut |at| {
+        if at == Paused::Ahead {
+            free.set(Some(!sim.runs.held()));
+            owner_body::Owner::ended(&rig, 0, End::default());
+        }
+    });
+    assert_eq!(
+        free.get(),
+        Some(true),
+        "premise: the park paused ahead of its hold, with the lock of the ranges' running free"
+    );
+    assert_eq!(
+        sim.now(),
+        0,
+        "the end stood ahead of the park's hold, so the clock stands behind it"
+    );
+}
+
+/// Holds the thread of a range's body in `Rig::ended` from [`Stays::hold`] to the drop, which lets the thread go
+/// on every road out of the holder's scope, a failure that unwinds through it among them.
+struct Stays<'s>(&'s Range);
+
+impl<'s> Stays<'s> {
+    fn hold(range: &'s Range) -> Self {
+        range.stays.store(true, Ordering::Release);
+        Self(range)
+    }
+}
+
+impl Drop for Stays<'_> {
+    fn drop(&mut self) {
+        self.0.stays.store(false, Ordering::Release);
+    }
+}
+
 /// A range that ended holds the clock while the thread of its body lives, whatever it read before its end, and
 /// once more at the `park` that first reads that thread's end: the turn of the loop behind that `park` joins the
 /// thread, and the `park` behind that turn steps. The body's thread stands in `Rig::ended` until the case has
-/// parked beside it. A fixture that lets a range leave the clock's count at its end fails the first `park`, and
+/// parked beside it, and the case lets it go on every road out of the scope of that thread: a failure there
+/// ends the case and leaves no thread standing. The case waits 120 s of the wall clock at the longest for the
+/// range's end. A fixture that lets a range leave the clock's count at its end fails the first `park`, and
 /// one that steps at the first reading of the thread's end fails the second.
 #[test]
 fn an_ended_range_holds_the_clock_while_its_body_s_thread_lives_and_for_one_park_behind_its_end() {
     let sim = Sim::new(0);
     let now = || sim.now();
     let _seat = Holder(&sim).lend(0);
-    sim.ranges[0].stays.store(true, Ordering::Release);
     let beside = std::thread::scope(|scope| {
+        let stays = Stays::hold(&sim.ranges[0]);
         let body = scope.spawn(|| {
             let rig = Rig(&sim);
             drop(owner_body::Owner::place(&rig, 0, Kept::default()));
             sim.read(0);
             owner_body::Owner::ended(&rig, 0, End::default());
         });
+        let began = Instant::now();
         while sim.runs.hold()[0] {
+            let stands = began.elapsed() > Duration::from_secs(120);
+            assert!(!stands, "the case stands still: range 0 has not ended");
             std::thread::yield_now();
         }
         sim.park();
         let beside = now();
-        sim.ranges[0].stays.store(false, Ordering::Release);
+        drop(stays);
         body.join().expect("the body's thread");
         beside
     });
@@ -1778,7 +1845,13 @@ fn a_scoped_thread_reads_finished_ahead_of_the_drop_of_its_locals() {
                 finished,
                 "the thread's result is released ahead of its locals: unwinds {unwinds}"
             );
-            assert_eq!(thread.join().is_err(), unwinds);
+            let unwound = thread.join().err();
+            let words = unwound.and_then(|body| body.downcast::<&str>().ok());
+            assert_eq!(
+                words.map(|words| *words),
+                unwinds.then_some("a body"),
+                "the thread ends as the case had it end, and unwinds by no other cause"
+            );
         });
     }
 }

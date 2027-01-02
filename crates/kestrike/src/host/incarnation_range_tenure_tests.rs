@@ -255,9 +255,9 @@ fn a_stop_that_hands_no_port_back_parks_its_owner_and_no_owner_starts_again() {
 /// thread, and from there through the run's span of `LATE` turns. The clock stands from owner 0's end to its
 /// join, so it reads one value at both ends of the span, owner 1's backoff runs out on no step ahead of that
 /// join, and the loop starts owner 1 no more. A fixture that lets an ended range leave the clock's count ahead of
-/// the join steps through the span: the clock differs at its ends, that backoff runs out, and owner 1 starts
-/// twice. The span begins behind the loop's join of owner 1's thread, so a thread of owner 1 that returns late
-/// takes no turn of it.
+/// the join steps through the span, and the clock differs at its ends: over such a fixture the case read that
+/// difference beside one start of owner 1, and no second one. The span begins behind the loop's join of owner
+/// 1's thread, so a thread of owner 1 that returns late takes no turn of it.
 #[test]
 fn an_owner_whose_thread_returns_late_behind_its_lost_port_holds_the_clock_and_no_owner_starts_again()
  {
