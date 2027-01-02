@@ -8350,7 +8350,9 @@ const TABLE_HEAD: [&str; 2] = [
 
 /// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the lines of the
 /// table in `source`, which run from behind its header line and separator to the first line that is no table line, the
-/// first backticked word of each row whose label starts neither `root-` nor `activation-`.
+/// first backticked word of each row whose label starts neither `root-` nor `activation-`. A table line is a line of
+/// the module's documentation whose text opens with a bar behind any indent, so a row that stands one space further
+/// in than the others is read as a row.
 ///
 /// # Panics
 ///
@@ -8363,7 +8365,10 @@ fn warm_attach_rows(source: &str) -> Vec<&str> {
         TABLE_HEAD.map(Some),
         "the corruption table's header line and its separator"
     );
-    let rows = lines.map_while(|line| line.strip_prefix("//! |"));
+    let rows = lines.map_while(|line| {
+        let text = line.strip_prefix("//!")?;
+        text.trim_start().strip_prefix('|')
+    });
     let rows = rows.map(|row| {
         let label = row.trim_start().strip_prefix('`');
         let (label, _) = (label.and_then(|label| label.split_once('`')))
@@ -9417,6 +9422,32 @@ fn control_a_row_of_the_corruption_table_with_a_plain_label_fails_the_reading_of
         "premise: the row stands in the table"
     );
     warm_attach_rows(&planted);
+}
+
+/// Control of the reading's end. A row that stands one space further in than the table's rows, added behind the
+/// last of them, is a row of the rendered table and has no case. The reading gives its label behind the table's own,
+/// so the case list's comparison fails for it.
+#[test]
+fn control_a_row_behind_the_last_row_of_the_corruption_table_with_a_wider_indent_is_read_as_a_row()
+{
+    let rows = CORRUPTION_TABLE
+        .lines()
+        .skip_while(|&line| line != TABLE_HEAD[0]);
+    let last = rows.take_while(|line| line.starts_with("//! |")).last();
+    let last = last.expect("the table's last row");
+    let row = "//!  | `unit-new` | Checkpoint unit | Damage | `unit-new` | skip | `a_test` |";
+    let planted = CORRUPTION_TABLE.replacen(last, &format!("{last}\n{row}"), 1);
+    assert_ne!(
+        planted, CORRUPTION_TABLE,
+        "premise: the row stands behind the table's last row"
+    );
+    let mut labels = warm_attach_rows(CORRUPTION_TABLE);
+    labels.push("unit-new");
+    assert_eq!(
+        warm_attach_rows(&planted),
+        labels,
+        "the reading gives the added row's label behind the table's own"
+    );
 }
 
 /// The 4,096-byte recovery input budget covers one window charge.
