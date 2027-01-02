@@ -25,7 +25,7 @@
 
 use super::super::adapters::{FRAGMENT, drive};
 use super::super::fetch::Outcome;
-use super::super::frame::{Kind, Status};
+use super::super::frame::{Header, Kind, Status};
 use super::super::geometry::FragmentGeometry;
 use super::super::owner::OwnerConfig;
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
@@ -39,8 +39,8 @@ use crate::failover::records::{Suffix, delta_blocks};
 use crate::index::ShardIndex;
 use crate::storage::checkpoint::SuffixLimits;
 use crate::storage::owner_fixture::{
-    BODY_CAP, CHUNK_LEN, FIXTURE, PREFIX_UNITS, PUTS, Shape, TestPlatform, grow_prefix,
-    sequence_storage_changed, storage_marked, storage_prefixed_as,
+    BODY_CAP, CHUNK_LEN, FIXTURE, INTERPOSE_BEFORE_REVALIDATION, PREFIX_UNITS, PUTS, Shape,
+    TestPlatform, grow_prefix, sequence_storage_changed, storage_marked, storage_prefixed_as,
 };
 use crate::storage::record::Crc32c;
 use crate::storage::volume_fixture::prefix_layout;
@@ -925,28 +925,81 @@ fn refused_counts(report: &PutReport) -> (u64, [u64; 4], [u64; 4], [u64; 2]) {
     )
 }
 
+/// One frame the owner sent under the shard hold's table, whole: the peer it went to, its kind, the status of a PUT
+/// ERROR, and the address it names, a request, a key and a fill serial.
+type Answer = (usize, Kind, Option<Status>, (u64, [u8; 32], u64));
+
+/// Every frame the owner sent toward either peer since the last read, of any kind, peer 0's first. A frame that
+/// names another request, key or fill serial than the case expects stands in the list as every other does.
+fn answers(scene: &mut Scene<'_, '_>) -> Vec<Answer> {
+    let mut answers = Vec::new();
+    for peer in 0..2 {
+        for frame in scene.sent(peer) {
+            let address = (frame.request, frame.key, frame.allocation);
+            answers.push((peer, frame.kind, error(&frame), address));
+        }
+    }
+    answers
+}
+
+/// The owner's one answer to the PREPARE `sent` of peer 1: a frame of `kind` toward that peer under the request,
+/// the key and the fill serial of the PREPARE as it was sent.
+fn answer(sent: &Header, (kind, status): Reply) -> Answer {
+    (1, kind, status, (sent.request, sent.key, sent.allocation))
+}
+
+/// Sets the probe that a reservation takes ahead of its storage revalidation, where it takes its shard hold.
+fn watch_revalidation() {
+    INTERPOSE_BEFORE_REVALIDATION.with(|hook| hook.set(Some(|_| {})));
+}
+
+/// Clears the probe of [`watch_revalidation`] and returns whether it still stood: no reservation of this thread
+/// reached its storage revalidation since the probe was set.
+fn revalidation_unreached() -> bool {
+    INTERPOSE_BEFORE_REVALIDATION
+        .with(|hook| hook.take())
+        .is_some()
+}
+
 /// The shard hold of an object of several extents reads the log's whole plan, and the owner ends the PUT with the
 /// status of the storage's answer. Each row opens the log over a region of [`WIDE`] blocks with room for the PUT's
-/// PREPARE, which is admitted and whose placement waits for a turn, and then spends the log to one of its ends in
-/// no turn of the scene: a reserved end below the capacity, a certified end whose uncertified allowance is spent,
-/// the tenure's bound, and a capacity below the bound. The product reaches each state the same way: a placement
-/// holds no grant while it places, so the journal's room counts no record for it, and other records spend the log
-/// in the turns it takes. At the first two ends the placement ends `Contended` and at the last two
-/// `ObjectPressure`, in the turn of its shard hold: one PUT ERROR and no READY, one refused reservation under the
-/// cause of the log that the status names and under no other, no payload write, no live PUT and nothing in
-/// escrow, and service returns the extents it placed, so the pool's ledger reads as it did before the PREPARE.
-/// Behind the store step that ends a state, a higher reserved end, the written blocks certified, or a floor at the
-/// log's start and the end past it, a fresh PREPARE of the object reaches READY, the grant of its shard hold. No
-/// step ends the bound inside a tenure, and a later tenure does: under a higher floor and a higher end the fresh
-/// PREPARE ends `ObjectPressure` in the poll that takes it. The object spans its three extents by its body, where
-/// the object of the placement refused under a log that never opened spans them by its metadata: the fixture that
-/// takes a wider metadata prefix, and with it a delta region of [`WIDE`] blocks, holds objects of 64 metadata
-/// bytes, and the storage asserts the three extents as its premise. The owner runs with joins off, as that
-/// placement does.
+/// PREPARE and sends that PREPARE. The poll that takes it shows the placement: no answer, the PUT live, the
+/// owner's count of placement waits risen by two, one for the PREPARE's own reservation and one for the visit of
+/// the same poll, which placed the first extent, and the charge of the extents not yet placed in escrow. The case
+/// then spends the log to one of its ends in no turn of the scene: a reserved end below the capacity, a certified
+/// end whose uncertified allowance is spent, the tenure's bound, and a capacity below the bound. The placement has
+/// sent no PUT READY by then and counts among the PUTs that hold a grant, so the journal's room of a PREPARE
+/// behind it holds a record for it; the read at its own PREPARE reserved no block, and the case spends the blocks
+/// directly, by records of another key's removal through the log's own append, which asks for no room. Each of
+/// the next two polls places one extent under the spent log, with one more wait counted, no answer and no
+/// refusal: a placement that is not complete asks the log nothing. The escrow then stands empty, so every extent
+/// is placed, and the poll behind it is the visit of the complete placement, which asks the log ahead of its
+/// shard hold. That one poll ends the placement,
+/// `Contended` at the first two ends and `ObjectPressure` at the last two: one PUT ERROR toward the peer of the
+/// PREPARE under the PREPARE's request, key and fill serial, and no other frame toward either peer; the probe
+/// that a reservation takes ahead of its storage revalidation still stands, so the refusal was decided ahead of
+/// the hold; one refused reservation under the cause of the log that the status names and under no other, no
+/// further placement wait, no payload write, no live PUT and nothing in escrow; the five polls behind it send
+/// nothing and refuse nothing; and service returns the extents it placed, so the pool's ledger reads as it did
+/// before the PREPARE. Behind the store step that ends a state, a higher reserved end, the written blocks
+/// certified, or a floor at the log's start and the end past it, a fresh PREPARE of the object reaches READY, the
+/// grant of its shard hold, within forty-one polls: one PUT READY under the fresh PREPARE's request and fill
+/// serial, which differ from the first's, and that grant took the probe. No step ends the bound inside a tenure,
+/// and a later tenure does: a sample of a floor at the bound and a step that asks for an end a region past it
+/// leave the reserved end at the bound, and the poll that takes the fresh PREPARE ends it `ObjectPressure`,
+/// counted as one more refusal under the log's full cause and none for want of the journal's room, with no
+/// placement wait, no live PUT and nothing in escrow, and the forty polls behind it send no frame and count no
+/// refusal. Each read takes every frame the owner sent toward either peer, of any kind. The object spans its
+/// three extents by its body, where the object of the placement refused under a log that never opened spans them
+/// by its metadata: the fixture that takes a wider metadata prefix, and with it a delta region of [`WIDE`]
+/// blocks, holds objects of 64 metadata bytes, and the storage asserts the three extents as its premise. The
+/// owner runs with joins off, as that placement does.
 #[test]
 fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of_its_shard_hold() {
     /// The blocks a log must hold past its head for a PREPARE to be admitted: one record of the widest body.
     const ROOM: u64 = SPAN + 1;
+    /// The refused reservations of an owner that refused none.
+    const NONE: (u64, [u64; 4], [u64; 4], [u64; 2]) = (0, [0; 4], [0; 4], [0; 2]);
     let refused = |status| (Kind::PutError, Some(status));
     let rows = [
         Hold {
@@ -999,15 +1052,16 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
             ..OWNER
         };
         scene_over(storage, config, &PRINCIPALS, |mut scene| {
-            /// The owner's replies in the poll that takes a PREPARE of the object as request `generation`.
-            fn prepared(scene: &mut Scene<'_, '_>, generation: u64) -> Vec<Reply> {
+            /// Begins request `generation` of peer 1's slot for the object, sends its PREPARE and polls the owner
+            /// once, the poll that takes the PREPARE. Returns the PREPARE as it was sent.
+            fn prepared(scene: &mut Scene<'_, '_>, generation: u64) -> Header {
                 let at = request(1, generation);
                 let serial = scene.begin(1, at, 10);
                 let shape = prepare(serial, THREE_EXTENT_BODY, 60_000);
                 let header = scene.frame(1, Kind::PutPrepare, at, 10, shape);
                 scene.inject(1, &header);
                 scene.polls(1);
-                replies(scene)
+                header
             }
             let limits = SuffixLimits {
                 uncertified: row.uncertified,
@@ -1021,11 +1075,25 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
                 (
                     scene.storage.admits_prepare(3, 1),
                     refused_counts(&before),
-                    prepared(&mut scene, 1),
+                    escrow(&scene)
+                ),
+                (Ok(Ok(())), NONE, 0),
+                "premise, {state}: the log holds the room of the PREPARE, and nothing is refused or promised"
+            );
+            let first = prepared(&mut scene, 1);
+            let taken = scene.owner.put_report();
+            let promised = escrow(&scene);
+            assert_eq!(
+                (
+                    answers(&mut scene),
+                    taken.place_waits - before.place_waits,
+                    promised > 0,
+                    refused_counts(&taken),
                     scene.live()
                 ),
-                (Ok(Ok(())), (0, [0; 4], [0; 4], [0; 2]), Vec::new(), 1),
-                "premise, {state}: the log admits the PREPARE, and its placement waits for a turn"
+                (Vec::new(), 2, true, NONE, 1),
+                "premise, {state}: the owner took the PREPARE, and its placement waits for a turn with the charge \
+                 of its unplaced extents promised: {taken:?}"
             );
             let head = spend_unwritten(&scene, row.spent);
             assert_eq!(
@@ -1036,11 +1104,37 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
                 (Ok(true), Err(row.cause)),
                 "premise, {state}: the open log refuses the PUT's record at block {head}"
             );
-            scene.polls(8);
+            // A poll funds one extent, and the visit of a placement that is not complete asks the log nothing.
+            let mut unplaced = promised;
+            for waits in [3, 4] {
+                scene.polls(1);
+                let placing = scene.owner.put_report();
+                let left = escrow(&scene);
+                assert_eq!(
+                    (
+                        answers(&mut scene),
+                        placing.place_waits - before.place_waits,
+                        left < unplaced,
+                        refused_counts(&placing),
+                        scene.live()
+                    ),
+                    (Vec::new(), waits, true, NONE, 1),
+                    "premise, {state}: a poll under the spent log places one extent and refuses nothing: \
+                     {placing:?}"
+                );
+                unplaced = left;
+            }
             assert_eq!(
-                replies(&mut scene),
-                [refused(row.status)],
-                "{state}: the shard hold's turn refuses the placement and grants nothing"
+                unplaced, 0,
+                "premise, {state}: every extent is placed, so the next visit takes the shard hold"
+            );
+            watch_revalidation();
+            scene.polls(1);
+            assert_eq!(
+                (answers(&mut scene), revalidation_unreached()),
+                (vec![answer(&first, refused(row.status))], true),
+                "{state}: the visit of the complete placement refuses it ahead of the storage's revalidation, with \
+                 one PUT ERROR under the PREPARE's request, key and fill serial, and grants nothing"
             );
             let after = scene.owner.put_report();
             let unready = u64::from(row.cause == FillReserveError::HistoryUnready);
@@ -1048,6 +1142,7 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
             assert_eq!(
                 (
                     refused_counts(&after),
+                    after.place_waits - before.place_waits,
                     (after.failed_publish, after.published),
                     scene.live(),
                     escrow(&scene),
@@ -1055,12 +1150,22 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
                 ),
                 (
                     (1, [0; 4], [0, 0, unready, full], [0; 2]),
+                    4,
                     (before.failed_publish, before.published),
                     0,
                     0,
                     0
                 ),
                 "{state}: one refused reservation under the log's cause alone, and nothing of the PUT left: {after:?}"
+            );
+            scene.polls(5);
+            assert_eq!(
+                (
+                    answers(&mut scene),
+                    refused_counts(&scene.owner.put_report())
+                ),
+                (Vec::new(), refused_counts(&after)),
+                "{state}: the polls behind the refusal send nothing and refuse nothing more"
             );
             scene.turns(SERVICE_TURNS);
             assert_eq!(
@@ -1079,13 +1184,47 @@ fn a_placement_of_several_extents_is_refused_at_each_end_of_an_open_log_ahead_of
                 }
             });
             stepped.expect("premise: a free capture mutex");
-            let mut fresh = prepared(&mut scene, 2);
+            watch_revalidation();
+            let fresh = prepared(&mut scene, 2);
+            assert!(
+                fresh.request != first.request && fresh.allocation != first.allocation,
+                "premise, {state}: the fresh PREPARE names a request and a fill serial of its own"
+            );
+            let refused_afresh = matches!(row.fresh, (Kind::PutError, _));
+            let mut drawn = answers(&mut scene);
+            let asked = scene.owner.put_report();
+            if refused_afresh {
+                assert_eq!(
+                    (
+                        drawn.as_slice(),
+                        refused_counts(&asked),
+                        asked.place_waits - after.place_waits,
+                        scene.live(),
+                        escrow(&scene)
+                    ),
+                    (
+                        &[answer(&fresh, row.fresh)][..],
+                        (2, [0; 4], [0, 0, 0, 2], [0; 2]),
+                        0,
+                        0,
+                        0
+                    ),
+                    "{state}: the poll that takes the fresh PREPARE refuses it under the log's full cause, not for \
+                     want of the journal's room, and begins no placement: {asked:?}"
+                );
+            }
             scene.polls(40);
-            fresh.extend(replies(&mut scene));
+            drawn.extend(answers(&mut scene));
+            let settled = scene.owner.put_report();
             assert_eq!(
-                fresh,
-                [row.fresh],
-                "{state}: a fresh PREPARE of the object behind the step"
+                (drawn, revalidation_unreached(), refused_counts(&settled)),
+                (
+                    vec![answer(&fresh, row.fresh)],
+                    refused_afresh,
+                    refused_counts(&asked)
+                ),
+                "{state}: a fresh PREPARE of the object behind the step draws one answer, under its own request and \
+                 fill serial; a grant took its shard hold, and the polls behind the answer refuse nothing"
             );
         });
     }
