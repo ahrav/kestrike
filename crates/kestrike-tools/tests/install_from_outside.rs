@@ -580,10 +580,14 @@ impl<'a> Tree<'a> {
         );
     }
 
-    /// Starts `record` over the install at `prefix` and holds that the script turns it down: it ends
-    /// at another status than 0, names the record's digest `recorded` and the install's digest
-    /// `install`, which is another, and leaves the record as `stood` and the install's build record
-    /// as it held it ahead of the call.
+    /// Starts `record` over the install at `prefix` and holds that the script turns it down: it exits
+    /// with a code from 1 to 127. The bound is the script's own: it turns an install down by `die` or
+    /// with the exit code of a word of its tool, and the words at its head give its end by a signal
+    /// as an exit "with 128 plus the signal's number", which is also the code it ends with where a
+    /// signal ends the job that runs `record`. A signal that ends the script's shell leaves no code.
+    /// The script names the record's digest `recorded` and the install's digest `install`, which is
+    /// another, and leaves the record as `stood` and the install's build record as it held it ahead
+    /// of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
@@ -594,8 +598,12 @@ impl<'a> Tree<'a> {
         let ran = self.install_sh(&["record", shown(prefix)]);
         let refusal = said(&ran);
         assert!(
-            !ran.status.success(),
-            "record takes the install at {}: {refusal}",
+            ran.status
+                .code()
+                .is_some_and(|code| (1..=127).contains(&code)),
+            "record ends with {} over the install at {}, which is no exit with a code from 1 to 127: \
+             {refusal}",
+            ran.status,
             prefix.display()
         );
         assert!(
@@ -660,8 +668,8 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     tree.record_takes(&second, &stood);
 }
 
-/// `record` refuses an install that differs from its record in one further define: it ends at
-/// another status than 0, leaves the record as it stood and names both digests, the record's and the
+/// `record` refuses an install that differs from its record in one further define: it exits with
+/// a code from 1 to 127, leaves the record as it stood and names both digests, the record's and the
 /// install's with its prefix replaced by the record's. The second is the raw digest of a twin, which
 /// holds each header that the install holds with the record's prefix on the line that names it, and
 /// it is another than the record's.
