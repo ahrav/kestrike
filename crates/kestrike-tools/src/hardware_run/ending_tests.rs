@@ -377,6 +377,10 @@ fn device_custody() -> String {
     format!("unknown: {UNPROVEN}; the host is left for an operator")
 }
 
+/// The end of the row of a fence whose cause the ending step could not write into the file.
+const OFFLINE: &str =
+    "; this cause could not be written into the case's fence, so take this host offline";
+
 /// The name of the lane's fence in a case of this process: the sentinel of the start.
 pub(crate) fn fence() -> String {
     format!("starting-{}.json", std::process::id())
@@ -559,15 +563,17 @@ fn an_acknowledged_containment_releases_the_hold_of_the_unproven_device_stop() {
 /// The boot identity that the lane writes its fence under cannot be read from the case's
 /// readiness on, so the ending step cannot write the cause into the fence it leaves for a ready
 /// case that outlived its grace. That write is words alone. The fence stands with the words of
-/// the start, the row under group 0 reads as it does where the write passes and gives no
-/// instruction, and the role's first failure stays the sentence of the signal that stopped the
+/// the start, the row under group 0 reads as it does where the write passes and ends with the
+/// instruction to take the host offline, and the role's first failure stays the sentence of the
+/// signal that stopped the
 /// case. The role's end exits 4 and names the file on its error stream. With no controller the
 /// lane holds the stopped group beside the fence.
 ///
 /// The case rejects a lane whose hold of the host rests on a write at the close: with the
-/// writer failing no file stands, and the row tells an operator to take the host offline. It
+/// writer failing no file stands. It
 /// rejects a lane that fails the role for the cause's write as well: the verdict line then
-/// names that write in the place of the fault that stopped the case.
+/// names that write in the place of the fault that stopped the case. And it rejects a row
+/// that says nothing of the write that failed.
 #[test]
 fn a_cause_that_cannot_be_written_fails_nothing_and_leaves_the_fence_of_the_start() {
     let bench = outliving("ending-device-unmarked");
@@ -587,7 +593,7 @@ fn a_cause_that_cannot_be_written_fails_nothing_and_leaves_the_fence_of_the_star
     assert_eq!(
         ran.held,
         [
-            (0, Text::from(device_custody())),
+            (0, Text::from(device_custody() + OFFLINE)),
             (group, Text::from(stopped))
         ]
     );
@@ -1531,7 +1537,7 @@ fn a_refused_close_is_the_role_s_failure_where_the_fence_s_cause_cannot_be_writt
     let ended = refused_proof("ending-proof-refused-unmarked", faults);
     let root = ended.bench.root();
     let custody = unproven_group(ended.group, &undecoded(root));
-    let device = unproven_custody(&unstopped(&unread_at_the_close(root)));
+    let device = unproven_custody(&unstopped(&unread_at_the_close(root))) + OFFLINE;
     assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);
     assert_eq!(
         ended.ran.failure.as_deref(),
@@ -1580,7 +1586,7 @@ fn a_withheld_kill_leaves_the_fence_behind_a_clean_close_whose_cause_cannot_be_w
     let ended = unwritten_at_a_clean_close("ending-withheld-unwritten");
     let read = "the case's output holds a custody notice";
     let withheld = format!("the::case: kill withheld: {read}");
-    let custody = unproven_custody(&withheld_kill(read));
+    let custody = unproven_custody(&withheld_kill(read)) + OFFLINE;
     let name = fence();
     ended.ran.failed(&withheld);
     assert_eq!(ended.ran.get("grace"), text("exited within grace"));

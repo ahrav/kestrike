@@ -1936,6 +1936,10 @@ const UNCONFIRMED: &str = "the stop of the case's device functions is unproven: 
 /// that names no mappings file.
 const SEEN: &str = "the stop of the case's device functions is unproven: the ending step read a member of the case's group behind its leader's end; no mappings file names its port";
 
+/// The end of the row of a fence whose cause the ending step could not write into the file.
+const OFFLINE: &str =
+    "; this cause could not be written into the case's fence, so take this host offline";
+
 /// A ready case exits 0 on SIGTERM inside its grace, and the close's census of the lane's
 /// built process table lists no member of its group, so the close reads clean: it asks no
 /// containment, leaves the fence as the start wrote it and holds no row. The ending step then
@@ -2072,7 +2076,14 @@ fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behin
         let ended = lane.end(&mut handle, &mut entry);
         let custody = device_custody(if road == "seen" { SEEN } else { UNCONFIRMED });
         let mut line = fence_line(&place, &custody);
-        let mut rows = vec![(0, Text::from(custody.as_str()))];
+        // The row of a cause that could not be written into the fence ends with the
+        // instruction to take the host offline.
+        let row = if road == "clock" {
+            format!("{custody}{OFFLINE}")
+        } else {
+            custody.clone()
+        };
+        let mut rows = vec![(0, Text::from(row.as_str()))];
         if road == "held" {
             ended.unwrap();
             let stopped =
@@ -2266,9 +2277,16 @@ fn grace_fault(label: &str, fault: Fault, unwritable: bool) {
         "{told}: the ending step reaps the leader"
     );
     recorded(&entry, "behind the reap");
+    // Where the cause could not be written into the fence, its row ends with the
+    // instruction to take the host offline.
+    let row = if unwritable {
+        format!("{custody}{OFFLINE}")
+    } else {
+        custody.clone()
+    };
     assert_eq!(
         lane.held(),
-        [(0, Text::from(custody.as_str()))],
+        [(0, Text::from(row.as_str()))],
         "{told}: the fence stays with its row"
     );
     let (bytes, lines) = if unwritable {

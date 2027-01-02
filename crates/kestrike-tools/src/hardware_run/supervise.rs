@@ -96,6 +96,10 @@ const UNMARKED: &str =
 /// case's group behind its leader's end, and the step's hold of the group then found none.
 const SEEN: &str = "the ending step read a member of the case's group behind its leader's end";
 
+/// The end of the row of a fence whose cause the ending step could not write into the file.
+pub(super) const UNWRITTEN: &str =
+    "; this cause could not be written into the case's fence, so take this host offline";
+
 /// Why a start made no process.
 enum Unstarted {
     /// A file in the custody directory holds the host, by this line.
@@ -1023,8 +1027,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// identity does not read, the file stands as the start wrote it. Where it fails behind
     /// that open, the file can stand empty or cut short, and a reading of the custody
     /// directory holds the host for it as for a marker it cannot read. Either way the row
-    /// reads the same, the role fails for nothing, and one line for the role's error stream
-    /// names the file.
+    /// ends with the instruction to take the host offline ([`UNWRITTEN`]), the role fails
+    /// for nothing, and one line for the role's error stream names the file.
     fn settle(&mut self, supervised: &Supervised, entry: &Object, outcome: &Result<(), Error>) {
         let pid = supervised.child.id();
         let shown = *supervised
@@ -1136,6 +1140,7 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let written =
             write_custody_marker(&self.directory, &supervised.sentinel, &record, &self.boot);
+        let mut custody = custody;
         if let Err(error) = written {
             self.unwritten.push(text!(
                 "the cause for which ",
@@ -1147,6 +1152,10 @@ impl<C: Clocks> Lane<'_, C> {
                 ": ",
                 &error.sentence()
             ));
+            // The file then stands as the start wrote it, or empty or cut short, and says
+            // nothing of this end: the row carries the instruction that a hold with no
+            // written cause has carried on each road of the lane.
+            custody = text!(custody, UNWRITTEN);
         }
         self.held
             .insert(supervised.rows.min(self.held.len()), (0, custody));

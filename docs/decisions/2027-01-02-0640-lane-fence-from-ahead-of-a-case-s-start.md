@@ -111,8 +111,10 @@ holds. Where the write failed ahead of the file's open, as where the
 boot identity does not read, it stands as the start wrote it, with the
 start's own words. Where it failed behind that open, the file can stand
 empty or cut short, and a reading of the custody directory holds the
-host for it as for a marker it cannot read. Either way the row reads
-the same, the role fails for nothing more, and one line of the role's
+host for it as for a marker it cannot read. Either way the row carries,
+behind its text, the instruction
+`this cause could not be written into the case's fence, so take this host offline`,
+the role fails for nothing more, and one line of the role's
 error stream names the file. No second write and no retry is made.
 
 What went out, since the fence makes it needless: each point at which
@@ -135,11 +137,11 @@ change does not keep:
   `device_stop` into the entry;
 - that the lane holds the marker's row on each return of `close`: the
   row is held from the end of the ending step;
-- that a write that fails adds to the row the instruction to take the
-  host offline and fails the role with
+- that a write that fails fails the role with
   `<case id>'s device marker could not be written under <directory>: <error>`:
   the one write that can fail behind a started case is that of the
-  cause, and it fails nothing;
+  cause, and it fails nothing; the row keeps the instruction to take
+  the host offline;
 - that the marker and the silent controller's marker go through one
   writer, `mark_host` of `hardware_run/controller.rs`: `mark_host`
   writes the silent controller's marker alone;
