@@ -1281,8 +1281,8 @@ fn a_lost_port_of_the_environment_refuses_the_attach_time_start_of_another() {
         Err(PortError::NotReady),
         "control: a configured port, on a thread with no lcore"
     );
-    env.registrations().lose("0000:7b:00.0".into());
-    env.registrations().lose("0000:7a:00.0".into());
+    env.registrations().lose("0000:7b:00.0");
+    env.registrations().lose("0000:7a:00.0");
     assert_eq!(
         port.start(&receive, &registration),
         Err(PortError::LostPort("0000:7b:00.0")),

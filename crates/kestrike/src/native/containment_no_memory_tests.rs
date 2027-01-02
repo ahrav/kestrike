@@ -238,7 +238,7 @@ fn stopped(address: &str, road: Road, record: Record, lent: Lent) -> (Asked, Ord
         Record::Outside => None,
         Record::First => Some(env.registrations()),
         Record::Later(other) => {
-            env.registrations().lose(other.into());
+            env.registrations().lose(other);
             Some(env.registrations())
         }
     };
@@ -461,6 +461,63 @@ fn a_port_without_the_room_for_its_line_still_records_its_loss_and_asks() {
         order.offered, 1,
         "the refused line was counted ahead of the request"
     );
+}
+
+/// The making of a port copies its address for its claim and no further, and the loss takes that copy
+/// over: the environment's record of the lost port is the claim's own storage, the lost port goes on
+/// reading its address from it, and the address stays claimed behind the port's drop. The case counts the
+/// allocator's calls of the port's claim against those of a claim alone, in a child process of its own,
+/// where no other case claims an address meanwhile.
+///
+/// The case rejects an attach that makes a copy of the address beside its claim, for a loss that may never
+/// come, and a record that is a copy made for the loss.
+#[test]
+fn a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_address_no_further() {
+    const ID: &str = "native::containment_no_memory_tests::a_lost_port_s_record_is_its_claim_s_own_storage_and_its_making_copies_the_address_no_further";
+    crate::exact_child::run(ID, DEADLINE, || {
+        // A claim stands ahead of both counts, so neither counts the first entry of the set of claims.
+        let _standing = PortClaim::take("0000:7e:05.0").expect("premise: the address is free");
+        let before = allocations();
+        let alone = PortClaim::take("0000:7e:05.1");
+        let alone = (allocations() - before, alone.is_some());
+        const ADDRESS: &str = "0000:7e:05.2";
+        let (env, arena) = (Environment::detached(), new_arena());
+        let mut registration = ready(&env, &arena);
+        let dir = Dir::new(0x0406, Some(false));
+        let supervisor: Arc<dyn Supervisor> = Arc::new(Counted::default());
+        let (lease, registration, _) = leased(&mut registration);
+        let function = Function::file_backed(dir.path()).unwrap();
+        let port = EnaPort::detached(function, None, registration, false, supervisor).leased(lease);
+        let before = allocations();
+        let port = port.claiming(ADDRESS);
+        let claimed = (allocations() - before, port.bdf() == ADDRESS);
+        assert_eq!(
+            claimed, alone,
+            "the allocator's calls of the port's claim, and of a claim alone"
+        );
+        let mut port = port
+            .sharing(env.registrations())
+            .driver_stop(|_| -libc::EIO);
+        let storage = port.bdf().as_ptr();
+        assert_eq!(Port::stop(&mut port), Err(Unproven));
+        let named = env.registrations().lost_port();
+        assert_eq!(named, Some(ADDRESS));
+        assert_eq!(
+            named.map(str::as_ptr),
+            Some(storage),
+            "the record is the claim's own storage"
+        );
+        assert_eq!(
+            (port.bdf(), port.bdf().as_ptr()),
+            (ADDRESS, storage),
+            "the lost port reads its address from that storage"
+        );
+        drop(port);
+        assert!(
+            PortClaim::take(ADDRESS).is_none(),
+            "the address stays claimed"
+        );
+    });
 }
 
 /// A supervisor that counts its requests and whose answer on leaving panics once a case arms it. It counts

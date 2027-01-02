@@ -308,8 +308,8 @@ impl Cadence {
 static CLAIMED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 /// A live `PortClaim` grants exclusive use of its PCI address among callers
-/// of [`take`](Self::take).
-pub(crate) struct PortClaim(String);
+/// of [`take`](Self::take). It owns the one copy of the address that its port reads, which a lost port keeps for the life of the process ([`kept`](Self::kept)).
+pub(crate) struct PortClaim(Box<str>);
 
 impl PortClaim {
     /// Claims `address`; `None` while another claim of it lives.
@@ -319,11 +319,18 @@ impl PortClaim {
             return None;
         }
         claimed.insert(address.to_owned());
-        Some(Self(address.to_owned()))
+        Some(Self(address.into()))
     }
 
     fn address(&self) -> &str {
         &self.0
+    }
+
+    /// Keeps the address claimed for the life of the process and gives the claim's own storage of it to the caller, for that life: the claim ends with no release, so no later [`take`](Self::take) of the address succeeds. It asks the allocator for nothing, so a port that loses its function keeps its address claimed and names it while the process can get no memory.
+    fn kept(mut self) -> &'static str {
+        let address = std::mem::take(&mut self.0);
+        std::mem::forget(self);
+        Box::leak(address)
     }
 }
 
@@ -332,7 +339,7 @@ impl Drop for PortClaim {
         CLAIMED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+            .remove(&*self.0);
     }
 }
 
@@ -399,10 +406,12 @@ pub struct EnaPort<'e> {
     /// ([`replay_to`](Self::replay_to)), so that line asks the allocator for nothing where it is wanted
     /// ([`lost`](Self::lost)). Empty where no writer was lent, and behind the one such line a port offers.
     unshown: Vec<u8>,
-    /// The copy of the port's address that its environment's record of a lost port takes over
-    /// ([`Registrations::lose`]), made where the port takes its claim, so the record asks the allocator for
-    /// nothing at the loss. `None` once the port's loss gave it to the record.
-    record: Option<Box<str>>,
+    /// The address of a lost port: the storage of its claim, which the loss takes over for the life of the
+    /// process ([`PortClaim::kept`]). The address stays claimed by it, the port goes on reading it
+    /// ([`bdf`](Self::bdf)), and the environment's record of a lost port names it ([`Registrations::lose`]),
+    /// so the loss copies no address and the attach makes none beside the claim's. `None` until the port is
+    /// lost, and for a port that held no claim.
+    kept: Option<&'static str>,
     /// Whether the port's loss came to its request: set just ahead of the supervisor's `contain`, and where
     /// a port without its lease asks nobody ([`ask`](Self::ask)). A lost port that reads false here ended
     /// its loss in a panic ahead of the request, and its drop asks.
@@ -847,7 +856,7 @@ impl<'e> EnaPort<'e> {
             driver: Driver::Native,
             lines: None,
             unshown: Vec::new(),
-            record: Some(bdf.into()),
+            kept: None,
             asked: false,
             contained: false,
             shared: Some(shared),
@@ -1027,7 +1036,10 @@ impl<'e> EnaPort<'e> {
 
     /// The PCI address the port attached at.
     pub fn bdf(&self) -> &str {
-        self.address.as_ref().map_or("", PortClaim::address)
+        match &self.address {
+            Some(claim) => claim.address(),
+            None => self.kept.unwrap_or(""),
+        }
     }
 
     /// Makes `lines` the writer of the driver's reset log: from here each re-initialization's log goes to it
@@ -1622,10 +1634,11 @@ impl EnaPort<'_> {
     /// The record stands ahead of the line and the request because a supervisor may hold this thread for good, and a record behind such a call would never refuse a later attach in the environment. The line is offered ahead of the request for the same reason. The native driver's stop has a heap of its own. Another thread's refused allocation, a signal and every other end of the process can come ahead of the request. What `contain` asks of the allocator is its supervisor's rule.
     fn lost(&mut self, why: fmt::Arguments<'_>) {
         self.state = State::Lost;
-        if let Some(shared) = self.shared
-            && let Some(address) = self.record.take()
-        {
-            shared.lose(address);
+        if let Some(claim) = self.address.take() {
+            self.kept = Some(claim.kept());
+        }
+        if let Some(shared) = self.shared {
+            shared.lose(self.kept.unwrap_or(""));
         }
         if let Some(lines) = self.lines {
             let mut line = std::mem::take(&mut self.unshown);
@@ -1709,7 +1722,7 @@ impl EnaPort<'_> {
             },
             lines: None,
             unshown: Vec::new(),
-            record: Some(Box::default()),
+            kept: None,
             asked: false,
             contained: false,
             shared: None,
@@ -1820,7 +1833,6 @@ impl<'e> EnaPort<'e> {
 
     pub(crate) fn claiming(mut self, address: &str) -> Self {
         self.address = PortClaim::take(address);
-        self.record = Some(self.bdf().into());
         self
     }
 
@@ -1876,10 +1888,6 @@ impl Drop for EnaPort<'_> {
             && let Some(proof) = self.stop_proof()
         {
             left.set(Some(proof));
-        }
-        // A lost port keeps its PCI address claimed for the life of the process.
-        if self.state == State::Lost {
-            std::mem::forget(self.address.take());
         }
         match panicked {
             Some(payload) if unwinds => {
