@@ -7550,7 +7550,11 @@ resolves PREFIX and the file, each link followed, and stops with
 where the file stands outside the resolved prefix, and with
 `install.sh: FILE holds more than 1048576 bytes; the controlled build writes about ten kilobytes`
 for a longer file. Both searches for the `Source` line read one snapshot of the file, of that
-bound and a byte at the most. Under `build` and called alone it requires that
+bound and a byte at the most. Behind them `record` compares the file's `Patches` line with the patch set
+of the checkout and stops where they differ, ahead of every check of the install, with
+`install.sh: PREFIX was built with other patches than DIRECTORY holds now: build into another empty PREFIX`.
+That line alone of the measurement is of the checkout, so a pull that changed a patch ends there and
+names no fault of the install. Under `build` and called alone it requires that
 the include root `pkg-config` names is the directory `PREFIX/include`, by device and inode, and
 stops with
 `install.sh: the install's pkg-config names the include root DIRECTORY, which is another directory than PREFIX/include`,

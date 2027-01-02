@@ -99,7 +99,10 @@
 # must equal the install's headers' (native/header-digest.sh), taken with the
 # install's prefix replaced by the record's. The lineage is build.txt's
 # `Source` line and the `Patches` line of the install's measurement, and that
-# measurement must equal the one build.txt holds. `record` asks `pkg-config`
+# measurement must equal the one build.txt holds. `record` compares the
+# `Patches` line first: it is the digest of this checkout's patches, so where
+# it differs the checkout changed behind the build, and the line that stops
+# `record` says so. `record` asks `pkg-config`
 # nothing itself: the word `answer` of the tool `native-install` starts each
 # query over the install's metadata and prints the words of its answer one a
 # line, as the crate's build takes them (the reader of that word), and `record`
@@ -384,7 +387,7 @@ normalize_include_root() {
 # it, and that shell's EXIT trap removes the build's scratch tree.
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
-  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice
+  local recorded scratch measured sources source headers patchset status=0 new= text answer configured advice built
   local root resolved snapshot
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
@@ -418,6 +421,13 @@ record() (
   [[ $source == "Source: "?* ]] || die "$build names an empty Source"
   [ "$source" = "Source: SPDK $SPDK_COMMIT DPDK $DPDK_COMMIT" ] \
     || die "$build names \`$source\`, not the pinned SPDK $SPDK_COMMIT and DPDK $DPDK_COMMIT"
+  # The patch set is this checkout's and every other line of the measurement is the install's. So another set is told
+  # ahead of the checks of the install, whose refusals would name an install that nothing changed. A record without
+  # the one line goes to those checks.
+  patchset=$("${TOOL[@]}" patches "$CRATE/native") || die "reading the patch set under $CRATE/native/patches failed"
+  built=$(printf '%s\n' "$snapshot" | sed -n 's/^Patches: //p') || die "reading $build"
+  [[ ! $built =~ ^[0123456789abcdef]{64}$ || $built = "$patchset" ]] \
+    || die "$prefix was built with other patches than $CRATE/native/patches holds now: build into another empty PREFIX"
   pc=$prefix/lib/pkgconfig
   target=$(uname -m)-unknown-linux-gnu
   # Each line of the word's answer is one word of `pkg-config`'s: a word holds no white space.

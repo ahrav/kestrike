@@ -3145,6 +3145,30 @@ fn the_controlled_build_writes_the_lineage_and_only_from_its_own_record() {
     recorder.refused_keeping(reason);
 }
 
+/// The `Patches` line of a measurement is of the checkout, and every other line is of the install. An install
+/// that was recorded once is refused behind a further patch of the checkout by a line that says so and what
+/// helps, and no line calls the install another one. That holds as well where the change brought a record of
+/// other headers, whose refusal would advise to regenerate it.
+#[test]
+fn record_tells_another_patch_set_of_the_checkout_from_a_changed_install() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let step = recorder.run(None);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let patches = recorder.krate.join("native/patches");
+    written(&patches.join("0001-further.patch"), "--- a/f\n+++ b/f\n");
+    let resolved = fs::canonicalize(&patches).expect("the patches' directory resolves");
+    let reason = format!(
+        "{} was built with other patches than {} holds now: build into another empty PREFIX",
+        recorder.install.display(),
+        resolved.display()
+    );
+    recorder.refused_keeping(&reason);
+    let other = recorder.head.replace(HEADER_DIGEST, &"1".repeat(64));
+    written(&recorder.record, other);
+    recorder.refused_keeping(&reason);
+}
+
 #[test]
 fn record_refuses_a_receipt_cut_of_its_last_line_feed() {
     let recorder = Recorder::new();
