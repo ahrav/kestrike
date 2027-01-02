@@ -15867,12 +15867,7 @@ Abstractions:
   are a publication and the supervisor's note of it. The model holds no end
   that arrives late or twice and no status of another incarnation.
 - Every backoff is one tick, so a start's number is the tick's reading. The
-  doubling of the backoff, its cap and the streak are outside the model. The
-  code gives a planned end of an incarnation that ran `ROLL_LEAST_US` or
-  longer a backoff of zero, so the tick at that end's reading starts the next
-  incarnation. The model holds no start at the reading of an end: its four
-  properties are checked for a start one tick behind every end, and no case
-  shows them at zero.
+  doubling of the backoff, its cap and the streak are outside the model.
 - A status is its incarnation and its phase. The `Starting` publication
   always succeeds; an incarnation whose `Starting` status the cell refuses
   ends with nothing published, which `kill` covers.
