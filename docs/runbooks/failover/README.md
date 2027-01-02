@@ -363,7 +363,11 @@ exit 0 for that too, with an empty standard error, and the runbook's header
 keeps its word. So a header that reads `VERIFIED` says what the last recorder
 wrote. This one read checks the entry's status in the index against the bytes
 of the tree, and a reader who relies on the word takes it first. For readiness,
-`judge` also checks the supplied rehearsal record and the rehearsal's age.
+`judge` also compares the digest of each supplied rehearsal record with the one
+that its index entry records, and refuses another file. Today it checks the age
+of a rehearsal that an index entry records for the item `runbook-coverage`
+alone, and there for the entries that an alarm row names and that would read
+`VERIFIED` without the age.
 
 ## Changing a runbook or the rows it answers
 
