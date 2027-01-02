@@ -168,12 +168,12 @@ struct State {
     unmaps: Vec<Range>,
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
-    /// The range SPDK holds: the address and the length of the registration it took last and was not asked back at that address.
+    /// The range SPDK holds: the address and the length of the registration it took last and was not asked back by that address and that length.
     spdk: Option<(usize, usize)>,
     /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
     pins: Option<PinScript>,
     table: Option<Arc<TableCalls>>,
-    /// Where a case set one, the writer that takes each call of the port behind the call's effect on the double and ahead of its return.
+    /// Where a case set one, the writer that takes each of the six calls of [`Call`] behind the call's effect on the double and ahead of its return.
     writer: Option<Writer>,
 }
 
@@ -313,7 +313,9 @@ impl Fake {
         self.0.borrow().calls.clone()
     }
 
-    /// Sets the writer that takes each later call of the port, inside that call, or takes the writer away with `None`. A case's one trace of several doubles holds the port's calls so, each with its arguments and its result, in the order of the calls.
+    /// Sets the writer that takes each later call of the six of [`Call`], inside that call, or takes the writer away with `None`: the two registrations, the two unregistrations and the container's map and unmap, each with the address and the length it named, the device addresses it was given and its result, in the order of the calls. No other call of the port is written, so a pin, an unpin, a read of frames or a translation reaches no writer.
+    ///
+    /// What a refused call leaves in the double is each call's own: a refused registration of external memory and a refused unregistration leave the double as it stood; SPDK's registration keeps the range it named where it fails otherwise than as busy, and holds none behind a busy refusal; and a container call is recorded whether or not it is refused.
     pub(super) fn write_to(&self, writer: Option<Writer>) {
         self.0.borrow_mut().writer = writer;
     }
@@ -468,17 +470,16 @@ impl DmaPort for Fake {
         self.wrote(call, (va, len), iovas, result)
     }
     fn extmem_unregister(&mut self, va: usize, len: usize) -> Result<(), i32> {
-        let apart = |(given, extent): (usize, usize)| given + extent <= va || va + len <= given;
         assert!(
-            self.0.borrow().spdk.is_none_or(apart),
+            self.0.borrow().spdk.is_none(),
             "SPDK must unregister while the external memory exists"
         );
         self.named(Call::ExtmemUnregister, va, len);
         let _noted = self.table_call();
         let result = self.run(Call::ExtmemUnregister);
         let mut s = self.0.borrow_mut();
-        // An unregistration takes the registration that stands at its address.
-        if result.is_ok() && s.registered.is_some_and(|(base, _)| base == va) {
+        // An unregistration takes the registration whose address and length it names, and no other.
+        if result.is_ok() && s.registered == Some((va, len)) {
             s.extmem = None;
             s.registered = None;
         }
@@ -508,8 +509,8 @@ impl DmaPort for Fake {
         let _noted = self.table_call();
         let result = self.run(Call::SpdkUnregister);
         let mut s = self.0.borrow_mut();
-        // An unregistration takes the registration that stands at its address.
-        if result.is_ok() && s.spdk.is_some_and(|(given, _)| given == va) {
+        // An unregistration takes the registration whose address and length it names, and no other.
+        if result.is_ok() && s.spdk == Some((va, len)) {
             s.spdk = None;
         }
         drop(s);

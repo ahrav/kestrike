@@ -9,16 +9,19 @@
 //! The cases do not show: a hosted start, a start under an IOMMU, device rings and unwinds; a refusal inside a stage, as SPDK's registration failing behind the external memory's with its own undo, since the registration's stage refuses ahead of both calls; of a held release, any act that is no stage's call, no call of a double and no entry of the trace; of the next start, whether it reads the posture ahead of the mark, whether it took a reservation and gave it back, and a mark lifted and laid again with the same bytes between the two starts; and the card, the kernel and the two libraries themselves, each of which is a double. The platform's double writes the entry of an unmap entered and no other: the map's entry and the unmap's range and result are the scripted stages', so the platform's own order shows for the unmap's entry alone, and the cases hold the counts of the platform's log against the trace for the rest.
 
 use std::fmt;
+use std::os::unix::fs::MetadataExt;
 use std::sync::{Mutex, PoisonError};
 
 use super::super::dma::DmaPort;
 use super::super::ena_reset::tests::Act;
 use super::super::ena_reset::{Register, reset_shown};
 use super::super::named::Check;
+use super::super::named_tests::listing;
 use super::super::registration_tests::{Asked, FRAME};
-use super::boot_mark::{State, laid, refusal};
+use super::boot_mark::{State, Taken, at, laid, refusal, watched};
 use super::*;
 use crate::bind::fixture::Live;
+use crate::bind::record_step::{RecordStep, SCRIPT};
 use crate::bind::{HeldMemory, HeldStart};
 
 /// What holds a range a start took.
@@ -51,11 +54,12 @@ impl fmt::Debug for File {
     }
 }
 
-/// What the port answers about the arena's pages and the page behind them, by value: the device address DPDK's table gives each page, up to the last page it gives one, and the device address and the length SPDK's map gives from the arena's base.
+/// What the port answers about the arena's pages and the page behind them, by value: the device address DPDK's table gives each page, up to the last page it gives one; the device address and the length SPDK's map gives from the arena's base, asked over one page more than the arena; and what SPDK's map gives for the page behind the arena, asked in a call of its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Answers {
     table: Vec<Option<u64>>,
     map: Option<(u64, usize)>,
+    behind: Option<(u64, usize)>,
 }
 
 /// What `port` answers now for the pages of `arena`, a mapping's address and length, and for the page behind them; nothing where no arena is mapped.
@@ -68,7 +72,8 @@ fn answers(port: &Fake, arena: Option<(usize, usize)>) -> Answers {
     let given = table.iter().rposition(|page| page.is_some());
     table.truncate(given.map_or(0, |last| last + 1));
     let map = port.spdk_translate(base, extent + PAGE);
-    Answers { table, map }
+    let behind = port.spdk_translate(base + extent, PAGE);
+    Answers { table, map, behind }
 }
 
 /// One entry of a start's trace: what one double wrote inside the call in which it happened.
@@ -96,24 +101,24 @@ enum Entry {
     GaveFile(File),
 }
 
-/// What a trace holds: its entries, and for a start that holds its pages by files the start's directory with the files that stood in it at the last write.
+/// What a trace holds: its entries, and for a start that holds its pages by files the start's directory with the files that stood in it at the last write, each with its inode.
 #[derive(Default)]
 struct Written {
     entries: Vec<Entry>,
-    files: Option<(PathBuf, Vec<File>)>,
+    files: Option<(PathBuf, Vec<(File, u64)>)>,
 }
 
 impl Written {
-    /// Lists the start's directory and writes each file that stands there no more, and then each that came to stand there.
+    /// Lists the start's directory and writes each file that stands there no more, and then each that came to stand there. A file stands on where its name, its length and its inode do: a file laid anew under a standing name reads as one given back and one taken.
     fn list(&mut self) {
         let Some((start, stood)) = self.files.as_mut() else {
             return;
         };
         let stand = standing(start);
         let gone = stood.iter().filter(|file| !stand.contains(file));
-        let gave = gone.cloned().map(Entry::GaveFile);
+        let gave = gone.map(|(file, _)| Entry::GaveFile(file.clone()));
         let come = stand.iter().filter(|file| !stood.contains(file));
-        let took = come.cloned().map(Entry::TookFile);
+        let took = come.map(|(file, _)| Entry::TookFile(file.clone()));
         self.entries.extend(gave.chain(took));
         *stood = stand;
     }
@@ -234,6 +239,9 @@ const FILES: [(&str, usize); 3] = [
     (LIBRARY, 2 * LIBRARY_PAGE),
 ];
 
+/// What a clear that took the three files of [`FILES`] answers, written out by hand: three files, and the sum of their lengths, 2 MiB, 2 MiB and 4 MiB.
+const CLEARED: (u64, u64) = (3, 8 << 20);
+
 /// The stages at which the cases of a start held by files fail it: the first stage behind the registration, and the last stage.
 const FILED: [Stage; 2] = [Stage::CallerAttach, Stage::Burst];
 
@@ -241,7 +249,7 @@ const FILED: [Stage; 2] = [Stage::CallerAttach, Stage::Burst];
 struct Files {
     start: HeldStart,
     /// The pool: a directory of the case's own, which goes with what stands in it where this value drops.
-    _pool: State,
+    pool: State,
 }
 
 impl Files {
@@ -253,7 +261,7 @@ impl Files {
         let start = start.paged(PAGE as u64);
         let made = start.directory().map(drop);
         made.expect("premise: the pool takes the start's directory");
-        Self { start, _pool: pool }
+        Self { start, pool }
     }
 
     fn directory(&self) -> &HeldMemory {
@@ -263,26 +271,40 @@ impl Files {
     /// Each file that stands in the start's directory, in the order of the names, and whether the directory itself stands.
     fn standing(&self) -> (Vec<File>, bool) {
         let start = self.directory().path();
-        (standing(start), start.exists())
+        let files = standing(start).into_iter().map(|(file, _)| file);
+        (files.collect(), start.exists())
+    }
+
+    /// Each regular file that stands anywhere below the case's pool, under whatever name and in whatever directory, by its path.
+    fn in_the_pool(&self) -> Vec<PathBuf> {
+        fn below(directory: &Path, found: &mut Vec<PathBuf>) {
+            for (name, status) in listing(directory).expect("the pool lists") {
+                let at = directory.join(name);
+                if status.is_dir() {
+                    below(&at, found);
+                } else if status.is_file() {
+                    found.push(at);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        below(&self.pool.0, &mut found);
+        found
     }
 }
 
-/// Each file that stands in the directory `start`, by its name and its length, in the order of the names; none where the directory is gone. It reads as `standing` of `native/named_tests.rs` does, for a start that holds no range's directory.
-fn standing(start: &Path) -> Vec<File> {
-    let entries = match std::fs::read_dir(start) {
+/// Each file that stands in the directory `start`, by its name and its length, with its inode, in the order of the names; none where the directory is gone. The listing is the plain one of `native/named_tests.rs`; this reader's own answer is for a directory that is gone, and a start's directory of these cases holds no range's directory.
+fn standing(start: &Path) -> Vec<(File, u64)> {
+    let entries = match listing(start) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => panic!("the start's directory lists: {error}"),
     };
-    let file = |entry: std::io::Result<std::fs::DirEntry>| {
-        let entry = entry.expect("the directory lists");
-        let name = entry.file_name().into_string().expect("a name of text");
-        let len = entry.metadata().expect("the entry's status reads").len();
-        File { name, len }
+    let file = |(name, status): (String, std::fs::Metadata)| {
+        let len = status.len();
+        (File { name, len }, status.ino())
     };
-    let mut files: Vec<File> = entries.map(file).collect();
-    files.sort();
-    files
+    entries.into_iter().map(file).collect()
 }
 
 /// Lays the file `name` of `len` bytes in `directory`, which maps nothing of it.
@@ -291,7 +313,7 @@ fn lay(directory: &HeldMemory, name: &str, len: usize) {
     laid.expect("premise: the directory takes the file");
 }
 
-/// Which of its two ends the release of a start failed at `stage` took: `true` where it ran to its end and names the port's stop among its stages, `false` where it is held at the port's stop as unproven. A release that ended otherwise fails the case.
+/// Which of its two ends the release of a start failed at `stage` took: `true` where it ran to its end and names the port's stop among its stages, `false` where it is held at the port's stop as unproven. A release that ended otherwise fails the case. The answer is the case's own, for the clear that the case makes: no case here runs the decision of the owner's program over the release's report. What that report names, stage by stage, the cases hold against the start's own log ([`Failed::ran_whole`], [`held_at_the_stop`]).
 fn through_the_stop(ended: &Ended<(), Refused>, stage: Stage) -> bool {
     match &ended.release {
         Ok(report) if report.stages.contains(&ReleaseStage::PortStop) => true,
@@ -313,6 +335,10 @@ fn reset_by_hand(card: &Card) {
 struct Failed {
     ended: Ended<(), Refused>,
     process: Process,
+    /// The start's own log: each call the start made on its stages, in order, an ask of a function's stop among them where the start made one.
+    log: Vec<Step>,
+    /// For a start under a lock, the steps of its mark, each with the count of the acquisition stages and of the release stages the start had entered where the step was taken.
+    mark: Option<Taken>,
     /// The start's trace. The made kernel writes into it while its ring stands, which a held start's does behind the start's return.
     trace: Trace,
     /// What the trace held where this value was made: behind the bring-up's return and, for a start that holds its pages by files, behind its caller's clear.
@@ -321,8 +347,8 @@ struct Failed {
     returned: usize,
     /// What the port answers behind the start.
     answered: Answers,
-    /// For a start that holds its pages by files, what its caller's clear returned: whether it took the start's directory away, or its error.
-    cleared: Option<std::io::Result<bool>>,
+    /// For a start that holds its pages by files, what its caller's clear returned: the count of the files it took with the sum of their lengths, none where it took nothing, or its error.
+    cleared: Option<std::io::Result<Option<(u64, u64)>>>,
 }
 
 impl Failed {
@@ -331,7 +357,7 @@ impl Failed {
         Self::over(process, stage, plant, files, false)
     }
 
-    /// The one start of `process`, which the script fails at `stage` under `plant`. The case makes the platform and the trace ahead of the start and gives each double its writer: the platform its hook at an unmap, the made kernel's journal, the port's double, the card's observer and the script's watch, which takes the stages' entries and the arena's mapping and unmap. Behind the bring-up's return the script's, the card's and the port's writers go; the journal's stays, since the ring of a held start stands on.
+    /// The one start of `process`, which the script fails at `stage` under `plant`. The case makes the platform and the trace ahead of the start and gives each double its writer: the platform its hook at an unmap, the made kernel's journal, the port's double, the card's observer and the script's watch, which takes the stages' entries and the arena's mapping and unmap. Behind the bring-up's return the script's, the card's and the port's writers go; the journal's stays, since the ring of a held start stands on. The start's own log is kept whole, and for a start under a lock the steps of its mark are watched, as [`watched`] of the mark's own cases takes them.
     ///
     /// With `older`, the case makes a whole reset of the card by its own hand where the start enters its port's start, ahead of the activation of the card's receive queue.
     ///
@@ -397,11 +423,13 @@ impl Failed {
             }
         });
         *process.script.watch.borrow_mut() = Some(watch);
+        let mark = (process.lock.as_ref()).map(|_| watched(&process, Vec::new()));
         let config = admitting();
-        let (ended, _): (Ended<(), Refused>, _) =
+        let (ended, log): (Ended<(), Refused>, _) =
             process.start_over(Some(stage), plant, &config, None, platform, |_, _| {
                 panic!("the start reached its body")
             });
+        SCRIPT.set(None);
         process.script.watch.take();
         process.script.card.observer.take();
         process.stages.fake.write_to(None);
@@ -411,7 +439,7 @@ impl Failed {
         let cleared = files.map(|files| {
             let cleared = files.start.clear_behind(through_the_stop(&ended, stage));
             trace.list();
-            cleared.map(|removed| removed.is_some())
+            cleared.map(|removed| removed.map(|removed| (removed.files, removed.bytes)))
         });
         let memory = process.memory.as_ref().expect("a start ran");
         let answered = answers(&process.stages.fake, memory.mapped().first().copied());
@@ -420,6 +448,8 @@ impl Failed {
         Self {
             ended,
             process,
+            log,
+            mark,
             trace,
             order,
             returned,
@@ -549,7 +579,7 @@ impl Failed {
         taken
     }
 
-    /// Asserts that the start entered exactly the acquisition stages up to `stage`, of which the script refused `stage` alone, and that its release entered exactly the stages of `release`, in order, as the scripted stages wrote each entry.
+    /// Asserts that the start entered exactly the acquisition stages up to `stage`, of which the script refused `stage` alone, and that its release entered exactly the stages of `release`, in order, as the scripted stages wrote each entry; and that the start's own log is one list of those calls and of no other: the acquisitions and then the release's stages, with no ask of a function's stop among them, since no start of these cases claims a function and the bring-up asks that stop of a claim alone.
     fn staged(&self, stage: Stage, release: &[ReleaseStage]) {
         let ups = self.picked(|entry| match entry {
             Entry::Step(Step::Up(up), refuses) => Some((*up, *refuses)),
@@ -568,6 +598,44 @@ impl Failed {
         assert_eq!(
             downs, release,
             "{stage:?}: the release's calls are the sequence of what the start acquired"
+        );
+        let acquired = UP[..=place(stage)].iter().map(|up| Step::Up(*up));
+        let released = release.iter().map(|down| Step::Down(*down));
+        let by_hand: Vec<Step> = acquired.chain(released).collect();
+        assert_eq!(
+            self.log, by_hand,
+            "{stage:?}: the start's own log is the acquisitions up to the refusing one and then the release's stages, with no other call and no ask of a function's stop"
+        );
+    }
+
+    /// Asserts the two moments of the mark of a start under a lock, by the steps of the mark itself, each taken with the count of the stages the start had entered: the mark's link with no stage entered, and its removal's rename once, behind every stage of this start, the acquisitions up to `stage` and each stage of `release`, where the release ran to its end through the port's proven stop (`lifted`); behind a release that is held, the link alike and no rename. A start with no lock has no mark and nothing to read.
+    fn marked(&self, stage: Stage, release: &[ReleaseStage], lifted: bool) {
+        let Some(mark) = &self.mark else {
+            return;
+        };
+        let (none, whole) = ((0, 0), (place(stage) + 1, release.len()));
+        assert_eq!(
+            at(mark, RecordStep::Link),
+            [none],
+            "{stage:?}: the mark is laid once, ahead of the first stage"
+        );
+        let renamed = if lifted { vec![whole] } else { vec![] };
+        assert_eq!(
+            at(mark, RecordStep::Rename),
+            renamed,
+            "{stage:?}: the mark is lifted behind the last release stage of a proven stop, and not at all behind a stop that is not proven"
+        );
+    }
+
+    /// Asserts that the release ran to its end through the port's proven stop, and that its report names the stages that the start's own log shows, each once and in that order.
+    fn ran_whole(&self, stage: Stage) {
+        let stages = released(self.ended.release.clone());
+        let proven = stages.contains(&ReleaseStage::PortStop);
+        assert!(proven, "{stage:?}: the port's stop is proven: {stages:?}");
+        assert_eq!(
+            stages,
+            downs(&self.log),
+            "{stage:?}: the release's report names each stage that the start's log shows, in order, and no other"
         );
     }
 
@@ -631,7 +699,7 @@ impl Failed {
 
     /// Asserts what the trace holds of the port for a start that gave the port its arena (`registered`) or was refused ahead of that, and whose release took the arena from the port again (`undone`) or was held, each value written out by hand from the arena's address and the fixture's frame:
     ///
-    /// - behind the registration, ahead of the release's first stage, the port answers for the arena's one page with that page's frame in DPDK's table and in SPDK's map, and for no page behind it;
+    /// - behind the registration, ahead of the release's first stage, the port answers for the arena's one page with that page's frame in DPDK's table and in SPDK's map, and for no page behind it: DPDK's table is asked for two pages and gives the second none, and SPDK's map is asked for the page behind the arena in a call of its own and gives none, behind each call of the port and at the end;
     /// - the port's calls are DPDK's registration of the arena with that frame and then SPDK's of the arena, and behind a release that ran, SPDK's unregistration of the arena and then DPDK's, each once, each passed, and no other call;
     /// - a call of one holder leaves the other holder's answer as it stood, and the answers at the end are those behind the last call;
     /// - at the end the port answers for no page and its double holds no registration under either holder, or, behind a held release, answers as behind the registration and holds the two registrations.
@@ -641,7 +709,18 @@ impl Failed {
         let given = Answers {
             table: vec![Some(frame)],
             map: Some((frame, ARENA)),
+            behind: None,
         };
+        let behind = self.picked(|entry| match entry {
+            Entry::Answers(answers) => answers.behind,
+            _ => None,
+        });
+        let behind: Vec<_> = behind.into_iter().chain(self.answered.behind).collect();
+        assert_eq!(
+            behind,
+            [],
+            "{stage:?}: SPDK's map answers for the page behind the arena"
+        );
         let stand = |stands: bool| {
             if stands {
                 given.clone()
@@ -748,18 +827,26 @@ impl Failed {
         entries.iter().filter_map(read).collect()
     }
 
-    /// Asserts that the function's reset stands in the trace ahead of the entry at `first`, the first `what` given back, behind the card's last activation and, for a start that attached its port, behind the driver's stop, which such a start owes: the write that asks the reset, a status that shows it in progress, the zero write, and behind that write a last status of ready alone and each of the six queue addresses, by name, read and read zero. Those two writes are the card's only ones behind the later of that activation and that stop, and the card takes none behind the first `what` given back. Ahead of that place the card took the two writes of the case's own reset where the case made one (`older`), and none else.
+    /// Asserts that the function's reset stands in the trace ahead of the entry at `first`, the first `what` given back, behind the card's last activation and, for a start that attached its port, behind the driver's stop, which such a start owes: the write that asks the reset, a status that shows it in progress, the zero write, and behind that write a last status of ready alone and each of the six queue addresses, by name, read and read zero. The card's last activation and the driver's last stop are found in the whole trace, and both stand ahead of that first `what`: an activation or a stop of the driver behind it fails the case. Those two writes are the card's only ones behind the later of that activation and that stop, and the card takes none behind the first `what` given back. Ahead of that place the card took the two writes of the case's own reset where the case made one (`older`), and none else. Where the start was refused at its port's start itself, the case's own reset stands behind the card's one activation, the probe's, and ahead of the driver's stop: the stage refuses ahead of the activation of the receive queue, so that row holds a reset older than the driver's stop and no activation behind a reset.
     fn reset_stands(&self, stage: Stage, what: &str, first: Option<usize>, older: bool) {
         let order = &self.order;
         let first = first.unwrap_or_else(|| panic!("{stage:?}: no {what} was given back"));
         let last = |of: fn(&Act) -> bool| {
-            let mut ahead = order[..first].iter();
-            ahead.rposition(|entry| matches!(entry, Entry::Card(act) if of(act)))
+            order
+                .iter()
+                .rposition(|entry| matches!(entry, Entry::Card(act) if of(act)))
         };
         let activated = last(|act| matches!(act, Act::Probed | Act::Started));
         let activated = activated.unwrap_or_else(|| panic!("{stage:?}: the card was activated"));
+        let stopped = last(|act| matches!(act, Act::DriverStop));
+        let late = [Some(activated), stopped].map(|at| at.filter(|at| *at >= first));
+        assert_eq!(
+            late,
+            [None, None],
+            "{stage:?}: the card's last activation and the driver's last stop stand ahead of the first {what} given back: {order:?}"
+        );
         let attached = place(stage) > place(Stage::PortAttach);
-        let from = match (attached, last(|act| matches!(act, Act::DriverStop))) {
+        let from = match (attached, stopped) {
             (false, _) => activated + 1,
             (true, Some(stopped)) => activated.max(stopped) + 1,
             // The start attached its port and the trace holds no stop of the driver: no entry stands behind it.
@@ -843,15 +930,20 @@ impl Failed {
         );
     }
 
-    /// Asserts that each of `taken`, the ranges the start took, stands now: the arena mapped, each pin in the process's table, and the arena in DPDK's table and in SPDK's map, which [`port_by_hand`](Self::port_by_hand) reads by value; and that the trace holds no entry more than it held where the start returned.
-    fn stands(&self, stage: Stage, taken: &[Range]) {
+    /// Asserts that each of `taken`, the ranges the start took, stands at this `moment` behind the start's return: the arena mapped, each pin in the process's table, and the arena in DPDK's table and in SPDK's map, as the double holds them; that the port, asked anew at this moment, answers as it answered where the start returned, which [`port_by_hand`](Self::port_by_hand) reads by value; and that the trace holds no entry more than it held where the start returned.
+    fn stands(&self, stage: Stage, taken: &[Range], moment: &str) {
         let written = self.trace.entries();
         assert_eq!(
             written[self.order.len()..],
             [],
-            "{stage:?}: the trace holds an entry behind the start's return"
+            "{stage:?}: the trace holds an entry behind the start's return, {moment}"
         );
         let memory = self.process.memory.as_ref().expect("a start ran");
+        let anew = answers(&self.process.stages.fake, memory.mapped().first().copied());
+        assert_eq!(
+            anew, self.answered,
+            "{stage:?}: the port's answers, asked anew, moved behind the start's return, {moment}"
+        );
         let (table, map) = self.process.stages.fake.held();
         for &(holder, va, len) in taken {
             let stands = match holder {
@@ -862,7 +954,10 @@ impl Failed {
                     .any(|(at, extent, _)| (*at, *extent) == (va, len)),
                 Holder::Map => map.contains(&(va, len)),
             };
-            assert!(stands, "{stage:?}: {holder:?} stands no more at {va:#x}");
+            assert!(
+                stands,
+                "{stage:?}: {holder:?} stands no more at {va:#x}, {moment}"
+            );
         }
     }
 }
@@ -886,7 +981,7 @@ fn each_given_back_once<T: PartialEq + fmt::Debug>(stage: Stage, taken: &[T], gi
     );
 }
 
-/// Asserts of the one start of `process` that the script fails at `stage` under `plant`: it entered the acquisition stages up to `stage` and no other, and its release the stages of what it acquired, to their end or to the stage that `plant` refuses; it took the `count` ranges written out by hand; its release gave each of them back once, by address and length, and nothing else, with the arena's one unmap passed and no range left mapped; the port was given the arena at the fixture's frame and asked for it back, as [`Failed::port_by_hand`] reads it; the card's reset stands ahead of the first range given back, behind the card's last activation and the driver's stop, written and read back, as [`Failed::reset_stands`] reads it; no release stage gave memory back while the card could write, and the card writes no more; and the release ran to its end through the port's proven stop. With `older`, the start holds a whole reset of the case's own ahead of its port's start.
+/// Asserts of the one start of `process` that the script fails at `stage` under `plant`: it entered the acquisition stages up to `stage` and no other, and its release the stages of what it acquired, to their end or to the stage that `plant` refuses, in one list of the start's own log; it took the `count` ranges written out by hand; its release gave each of them back once, by address and length, and nothing else, with the arena's one unmap passed and no range left mapped; the port was given the arena at the fixture's frame and asked for it back, as [`Failed::port_by_hand`] reads it; the card's reset stands ahead of the first range given back, behind the card's last activation and the driver's stop, written and read back, as [`Failed::reset_stands`] reads it; no release stage gave memory back while the card could write, and the card writes no more; the release ran to its end through the port's proven stop, and its report names the stages of that log, as [`Failed::ran_whole`] reads it; and under a lock the start laid its mark ahead of its first stage and lifted it behind its last release stage, as [`Failed::marked`] reads it. With `older`, the start holds a whole reset of the case's own where it enters its port's start.
 fn gives_back_whole(
     process: Process,
     stage: Stage,
@@ -908,9 +1003,8 @@ fn gives_back_whole(
     let card = &failed.process.script.card;
     assert_eq!(card.given(), [], "{stage:?}: given back under a live queue");
     assert!(!card.writes(), "{stage:?}: the function still writes");
-    let stages = released(failed.ended.release);
-    let proven = stages.contains(&ReleaseStage::PortStop);
-    assert!(proven, "{stage:?}: the port's stop is proven: {stages:?}");
+    failed.ran_whole(stage);
+    failed.marked(stage, &release, true);
 }
 
 /// How a card keeps its reset from being shown.
@@ -939,7 +1033,7 @@ impl Unshown {
     }
 }
 
-/// Asserts of a start that the script fails at `stage` under `plant`, over a card whose reset is `unshown`: it took the `count` ranges written out by hand; its release gave none of them back and is held at the port's stop, as [`held_at_the_stop`] reads it; and each range still stands, the arena mapped, each pin in the process's table and the arena in DPDK's table and in SPDK's map, with the port's answers as behind the registration. With `locked`, the start runs under the lock of a directory whose mark it lays, and behind its return the mark turns the boot's next start back, as [`turned_back_by_its_mark`] reads it; behind that start and a further one each range still stands, and the held start's trace holds no entry more, as a ring's end would be.
+/// Asserts of a start that the script fails at `stage` under `plant`, over a card whose reset is `unshown`: it took the `count` ranges written out by hand; its release gave none of them back and is held at the port's stop, as [`held_at_the_stop`] reads it; and each range still stands, the arena mapped, each pin in the process's table and the arena in DPDK's table and in SPDK's map, with the port's answers as behind the registration. With `locked`, the start runs under the lock of a directory whose mark it lays ahead of its first stage and never lifts, as [`Failed::marked`] reads it, and behind its return the mark turns the boot's next start back, as [`turned_back_by_its_mark`] reads it. Each range is read as standing at three moments, as [`Failed::stands`] reads it: behind the held start's return, behind the start that the mark turned back, and behind the start under a directory with no mark that follows it; at each the port is asked anew and the held start's trace holds no entry more, as a ring's end would be.
 fn gives_nothing_back_unshown(
     unshown: Unshown,
     stage: Stage,
@@ -959,16 +1053,16 @@ fn gives_nothing_back_unshown(
     );
     held_at_the_stop(&failed, unshown, stage);
     failed.port_by_hand(stage, count == 6, false);
-    failed.stands(stage, &taken);
+    failed.stands(stage, &taken, "behind the held start's return");
     if let Some(state) = &state {
-        turned_back_by_its_mark(state, &mut failed, stage);
-        failed.stands(stage, &taken);
+        let stands = |failed: &Failed, moment: &str| failed.stands(stage, &taken, moment);
+        turned_back_by_its_mark(state, &mut failed, stage, stands);
     }
     // The held start's ring stands in the process's table, which the next row's start is to find empty.
     pin::end();
 }
 
-/// Asserts of a start that holds its pages by files and that the script fails at `stage` under `plant`, over a card whose reset is `unshown`, in a directory whose mark the start lays: the start took the files written out by hand; none of them was given back, and each still stands in the start's directory, by name and length, behind a clear that took nothing; the release is held at the port's stop, as [`held_at_the_stop`] reads it, which is what the clear was told; the mark turns the boot's next start back, as [`turned_back_by_its_mark`] reads it; and each file still stands behind that start.
+/// Asserts of a start that the script fails at `stage` under `plant`, over a card whose reset is `unshown`, in a directory whose mark the start lays, with three files laid beside it in its directory as [`Failed::over`] lays them: the three files written out by hand came to stand; none of them was given back, and each still stands in the start's directory, by name and length, behind a clear that took nothing; the start took the six ranges written out by hand, as the start of the ranges' cases does, gave none of them back, and each still stands, with the port's answers as behind the registration; the release is held at the port's stop, as [`held_at_the_stop`] reads it, which is what the clear was told; the mark turns the boot's next start back, as [`turned_back_by_its_mark`] reads it; and each file and each range still stands behind that start, and again behind the start under a directory with no mark that follows it.
 fn keeps_each_file_unshown(unshown: Unshown, stage: Stage, plant: Option<Plant>) {
     let state = State::new();
     let process = state.process();
@@ -986,12 +1080,23 @@ fn keeps_each_file_unshown(unshown: Unshown, stage: Stage, plant: Option<Plant>)
     let stand = (taken, true);
     assert_eq!(files.standing(), stand, "{stage:?}: a file stands no more");
     let cleared = &failed.cleared;
-    let kept = matches!(cleared, Some(Ok(false)));
+    let kept = matches!(cleared, Some(Ok(None)));
     assert!(kept, "{stage:?}: the clear took nothing: {cleared:?}");
+    let ranges = failed.took_by_hand(stage, 6);
+    assert_eq!(
+        failed.given(),
+        [],
+        "{stage:?}: a range given back where no reset is shown, beside the files"
+    );
     held_at_the_stop(&failed, unshown, stage);
-    turned_back_by_its_mark(&state, &mut failed, stage);
-    let behind = files.standing();
-    assert_eq!(behind, stand, "{stage:?}: behind the refused start");
+    failed.port_by_hand(stage, true, false);
+    failed.stands(stage, &ranges, "behind the held start's return");
+    let stands = |failed: &Failed, moment: &str| {
+        failed.stands(stage, &ranges, moment);
+        let files = files.standing();
+        assert_eq!(files, stand, "{stage:?}: a file stands no more, {moment}");
+    };
+    turned_back_by_its_mark(&state, &mut failed, stage, stands);
     // The held start's ring stands in the process's table, which the next row's start is to find empty.
     pin::end();
 }
@@ -1005,7 +1110,7 @@ fn files_by_hand() -> Vec<File> {
     FILES.map(file).to_vec()
 }
 
-/// Asserts of a start that holds its pages by files and that the script fails at `stage` under `plant`: the start took the files written out by hand, in their order, each with its length; each of them stood at every listing until the bring-up returned; the clear behind it gave each of them back once, by name and length, and nothing else, and left no file of the start and no directory; the platform's part of the trace is closed, as [`Failed::closed`] reads it; the card's reset stands ahead of the first file given back, written and read back, as [`Failed::reset_stands`] reads it, and the card writes no more; and the release ran to its end through the port's proven stop, which is what the clear was told.
+/// Asserts of a start that the script fails at `stage` under `plant`, in a directory whose mark the start lays, with three files laid beside it in its directory as [`Failed::over`] lays them: the three files written out by hand came to stand, in their order, each with its length; each of them stood at every listing until the bring-up returned; the clear behind it gave each of them back once, by name and length, and nothing else, answered with the count of the three and the sum of their lengths, and left no directory of the start and no regular file anywhere below the case's pool; the card's reset stands ahead of the first file given back, written and read back, as [`Failed::reset_stands`] reads it; the start took the six ranges written out by hand and its release gave each of them back once and nothing else, with the arena's one unmap passed, the port given the arena and asked for it back, and the card's reset ahead of the first range given back, each as the ranges' cases read it; the card writes no more; the release ran to its end through the port's proven stop, which is what the clear was told, and its report names the stages of the start's log; and the start laid its mark ahead of its first stage and lifted it behind its last release stage.
 fn gives_back_each_file(stage: Stage, plant: Option<Plant>) {
     let state = State::new();
     let process = state.process();
@@ -1024,23 +1129,39 @@ fn gives_back_each_file(stage: Stage, plant: Option<Plant>) {
     let stay = files.standing();
     let none = (Vec::new(), false);
     assert_eq!(stay, none, "{stage:?}: a file or the directory stays");
-    failed.closed(stage);
     let gave = |entry: &Entry| matches!(entry, Entry::GaveFile(_));
     let first = failed.order.iter().position(gave);
     failed.reset_stands(stage, "file", first, false);
+    let release = release_behind(stage);
+    failed.staged(stage, &release);
+    let (ranges, back) = (failed.took_by_hand(stage, 6), failed.given());
+    each_given_back_once(stage, &ranges, &back);
+    failed.unmapped(stage);
+    failed.port_by_hand(stage, true, true);
+    failed.reset_stands(stage, "range", failed.first_given(), false);
     let card = &failed.process.script.card;
     assert!(!card.writes(), "{stage:?}: the function still writes");
     let cleared = &failed.cleared;
-    let ended = matches!(cleared, Some(Ok(true)));
-    assert!(ended, "{stage:?}: the clear ran to its end: {cleared:?}");
-    let stages = released(failed.ended.release);
-    let proven = stages.contains(&ReleaseStage::PortStop);
-    assert!(proven, "{stage:?}: the port's stop is proven: {stages:?}");
+    let whole = matches!(cleared, Some(Ok(Some(took))) if *took == CLEARED);
+    assert!(
+        whole,
+        "{stage:?}: the clear ran to its end and took the three files with their bytes: {cleared:?}"
+    );
+    let left = files.in_the_pool();
+    assert_eq!(
+        left,
+        [] as [PathBuf; 0],
+        "{stage:?}: a file stays in the pool"
+    );
+    failed.ran_whole(stage);
+    failed.marked(stage, &release, true);
+    assert_eq!(state.mark(), None, "{stage:?}: the mark is lifted");
 }
 
-/// Asserts of a start that the script failed at `stage` over a card whose reset is `unshown`: its release entered the stages of what it acquired up to the port's stop and none behind it, as the scripted stages wrote each entry, and is held there as unproven; the platform's part of the trace is closed, as [`Failed::closed`] reads it, with no unmap entered; the card's trace holds what keeps the reset from being shown, as [`Failed::reset_unshown`] reads it; and a card whose reset never begins or never ends still writes.
+/// Asserts of a start that the script failed at `stage` over a card whose reset is `unshown`: its release entered the stages of what it acquired up to the port's stop and none behind it, in one list of the start's own log; it is held at that stop as unproven, and names as run the stages of that log ahead of the stop; the platform's part of the trace is closed, as [`Failed::closed`] reads it, with no unmap entered; the card's trace holds what keeps the reset from being shown, as [`Failed::reset_unshown`] reads it; a card whose reset never begins or never ends still writes; and under a lock the start laid its mark ahead of its first stage and never lifted it, as [`Failed::marked`] reads it.
 fn held_at_the_stop(failed: &Failed, unshown: Unshown, stage: Stage) {
-    failed.staged(stage, &release_through(stage, ReleaseStage::PortStop));
+    let release = release_through(stage, ReleaseStage::PortStop);
+    failed.staged(stage, &release);
     failed.closed(stage);
     let unmapped = failed.order.contains(&Entry::Unmap);
     assert!(!unmapped, "{stage:?}: the held release entered an unmap");
@@ -1058,11 +1179,26 @@ fn held_at_the_stop(failed: &Failed, unshown: Unshown, stage: Stage) {
         .expect_err("the release is held");
     let at = (held.stage, &held.cause);
     assert_eq!(at, (ReleaseStage::PortStop, &Cause::Unproven), "{stage:?}");
+    let logged = downs(&failed.log);
+    let (stop, ahead) = logged.split_last().expect("the log holds the stop");
+    assert_eq!(
+        (*stop, &held.ran[..]),
+        (ReleaseStage::PortStop, ahead),
+        "{stage:?}: the held release names as run the stages that the start's log shows ahead of the stop it is held at, and no other"
+    );
+    failed.marked(stage, &release, false);
 }
 
-/// Asserts of a held start whose mark stands in the directory `state`: the mark stays; the boot's next start, of the same posture and policy under the directory's lock, is turned back by the mark's name and the reboot's, as [`refusal`] reads it, with no stage called and nothing asked of the platform, and the mark still stays; and a further start of this process, under the lock of a directory that holds no mark, is turned back by no mark: it enters its arena's stage, which the script refuses, and ends with that stage's error.
-fn turned_back_by_its_mark(state: &State, failed: &mut Failed, stage: Stage) {
+/// Asserts of a held start whose mark stands in the directory `state`: the mark stays; the boot's next start, which a scripted process of its own makes in the same child, of the same posture and policy under the held start's lock, is turned back by the mark's name and the reboot's, as [`refusal`] reads it, with no stage called and nothing asked of the platform, having asked its process's one reservation once and left it free, and the mark still stays; and the next start of that same scripted process, under the lock of a directory that holds no mark, is turned back by no mark and by no reservation kept: it asks the reservation once more, enters its arena's stage, which the script refuses, and ends with that stage's error. `stands` reads what the held start holds at both moments, behind the start that the mark turned back and again behind the one that follows it.
+fn turned_back_by_its_mark(
+    state: &State,
+    failed: &mut Failed,
+    stage: Stage,
+    stands: impl Fn(&Failed, &str),
+) {
     assert_eq!(state.mark(), laid(), "{stage:?}: the mark stays");
+    // The directory with no mark is made first, so it outlives the scripted process that comes to hold its lock.
+    let unmarked = State::new();
     let mut next = Process::new();
     next.script.physical.set(true);
     next.lock = failed.process.lock.take();
@@ -1074,18 +1210,26 @@ fn turned_back_by_its_mark(state: &State, failed: &mut Failed, stage: Stage) {
     let reboot = line.ends_with("reboot the host before the next start");
     assert!(named && reboot, "{stage:?}: {line}");
     assert_eq!(state.mark(), laid(), "{stage:?}: the refused start");
-    let unmarked = State::new();
-    let mut beside = unmarked.process();
-    beside.script.physical.set(true);
-    let (ended, log) = beside.start::<()>(Some(Stage::Arena), None, &admitting(), |_, _| {
+    let reserved = next.script.reserves.get();
+    assert_eq!(
+        reserved, 1,
+        "{stage:?}: the start that the mark turned back asked its process's reservation once"
+    );
+    stands(failed, "behind the start that the mark turned back");
+    // The held start's lock stays held to the end of the case, as its process holds it.
+    let lock = OwnerLock::acquire(&unmarked.0);
+    let lock = lock.expect("the case's own directory locks");
+    let _held = next.lock.replace(lock);
+    let (ended, log) = next.start::<()>(Some(Stage::Arena), None, &admitting(), |_, _| {
         panic!("the start reached its body")
     });
-    let entered = (ended.body, log);
-    let refused = (Err(planted(Stage::Arena)), vec![Step::Up(Stage::Arena)]);
+    let entered = (ended.body, log, next.script.reserves.get());
+    let refused = (Err(planted(Stage::Arena)), vec![Step::Up(Stage::Arena)], 2);
     assert_eq!(
         entered, refused,
-        "{stage:?}: a directory with no mark turns a start of this process back"
+        "{stage:?}: under a directory with no mark, the next start of the scripted process that the mark turned back asks its reservation and enters its arena's stage"
     );
+    stands(failed, "behind the start under a directory with no mark");
 }
 
 /// Runs `check` under a control's plant and asserts that it failed at the assertion whose message holds `words`. A ring that the failed check left in the process's table is ended ahead of the next check.

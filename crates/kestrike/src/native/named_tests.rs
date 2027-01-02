@@ -695,27 +695,35 @@ fn a_child_lets_ranges_in_from_the_files_of_its_held_start_and_crashes() {
     std::process::abort();
 }
 
+/// The entries of the directory `dir`, each by its name with its status, read through no link, in the
+/// order of the names: the plain listing that the cases of a start's directory share. A caller gives its
+/// own answer for a directory that does not list.
+pub(super) fn listing(dir: &Path) -> std::io::Result<Vec<(String, fs::Metadata)>> {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        names.push(entry?.file_name().into_string().unwrap());
+    }
+    names.sort();
+    let status = |name: String| {
+        let status = fs::symlink_metadata(dir.join(&name))?;
+        Ok((name, status))
+    };
+    names.into_iter().map(status).collect()
+}
+
 /// The files under `start` with their lengths: each name below it, a range's files under the range's
 /// name, in the order of the names.
 fn standing(start: &Path) -> Vec<(String, u64)> {
-    let names = |dir: &Path| {
-        let entries = fs::read_dir(dir).expect("the directory lists");
-        let mut names: Vec<String> = entries
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        names.sort();
-        names
-    };
+    let entries = |dir: &Path| listing(dir).expect("the directory lists");
     let mut found = Vec::new();
-    for name in names(start) {
+    for (name, status) in entries(start) {
         let at = start.join(&name);
         if !at.is_dir() {
-            found.push((name, fs::symlink_metadata(&at).unwrap().len()));
+            found.push((name, status.len()));
             continue;
         }
-        for file in names(&at) {
-            let len = fs::symlink_metadata(at.join(&file)).unwrap().len();
-            found.push((format!("{name}/{file}"), len));
+        for (file, status) in entries(&at) {
+            found.push((format!("{name}/{file}"), status.len()));
         }
     }
     found

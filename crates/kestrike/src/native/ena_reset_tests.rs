@@ -302,30 +302,52 @@ fn a_reset_that_does_not_read_back_is_refused() {
     assert_eq!(shown, Err("bus mastering reads set".to_owned()));
 }
 
-/// A reset whose every register reads back whole is refused where the function still shows a request of its own pending: the read-back's last check asks the function, and the walk returns that check's refusal. The premise stands in the case: both writes, the status and the six queue addresses read behind them, each as a shown reset reads it, and a card that writes no more.
+/// A reset whose every register reads back whole is refused where the function still shows a request of its own pending: the walk asks the function once, behind its read-back, and returns that answer's refusal. The case's pending answer is a refusal only from the moment at which, behind the zero write, the last status read shows ready alone and each of the six queue addresses was read zero; ahead of that moment it answers that no request is pending, so a walk that asks early and keeps its answer is shown, and the case fails. The six registers are held as a set, since no contract gives the read-back an order. The premise stands in the case: both writes, and a card that writes no more.
 ///
-/// The case rejects a read-back that does not ask whether a request is pending, and one that asks and drops the answer.
+/// The case rejects a read-back that does not ask whether a request is pending, one that asks and drops the answer, and one that asks ahead of its last read of the status or of a queue address.
 #[test]
 fn a_request_still_pending_behind_a_reset_that_reads_back_is_refused() {
     let planted = Planted::default();
-    let pending = || Err(io::ErrorKind::TimedOut.into());
+    let acts = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&acts);
+    let observer = move |act| seen.borrow_mut().push(act);
+    *planted.card.observer.borrow_mut() = Some(Box::new(observer));
+    // Whether the read-back is whole now: behind the zero write, the last value read of the status is ready alone and of each queue address zero.
+    let whole = || {
+        let acts = acts.borrow();
+        let zero = acts.iter().rposition(|act| *act == Act::Control(0));
+        let behind = zero.map_or(&[][..], |zero| &acts[zero..]);
+        let last = |register: Register| {
+            behind.iter().rev().find_map(|act| match act {
+                Act::Read(read, value) if *read == register => Some(*value),
+                _ => None,
+            })
+        };
+        let quiet = QUEUE_ADDRESSES
+            .into_iter()
+            .all(|queue| last(queue) == Some(0));
+        last(Register::DevSts) == Some(READY) && quiet
+    };
+    let asked = RefCell::new(Vec::new());
+    let pending = || {
+        let whole = whole();
+        asked.borrow_mut().push(whole);
+        match whole {
+            true => Err(io::ErrorKind::TimedOut.into()),
+            false => Ok(()),
+        }
+    };
     let shown = reset_shown(|| Ok(QUIET), pending, &planted, |_| {});
+    assert_eq!(
+        *asked.borrow(),
+        [true],
+        "the function is asked once whether a request is pending, behind the status and the six queue addresses read back"
+    );
     let stayed = "Transactions Pending stayed set through its wait".to_owned();
     assert_eq!(shown, Err((At::ReadBack, stayed)));
     let writes = [Act::Control(DEV_RESET), Act::Control(0)];
     assert_eq!(planted.card.acts(), writes, "premise: the reset is written");
     assert!(!planted.card.writes(), "premise: the card writes no more");
-    let reads = planted.reads.borrow();
-    let back = [Register::DevSts].into_iter().chain([
-        Register::AqBaseLo,
-        Register::AqBaseHi,
-        Register::AcqBaseLo,
-        Register::AcqBaseHi,
-        Register::AenqBaseLo,
-        Register::AenqBaseHi,
-    ]);
-    let back: Vec<Register> = back.collect();
-    assert!(reads.ends_with(&back), "premise: the read-back: {reads:?}");
 }
 
 #[test]
