@@ -119,7 +119,7 @@ fn run(others: u64, arrangement: u8) -> Seen {
             let pages = restart_tests::shard_now(&world.records).pages;
             let member = object_key(MEMBER);
             let own = page_of(&member, pages);
-            let other = (own + 1) % pages.get();
+            let other = (own + 1) % pages;
 
             // Four acknowledged INVALIDATEs of the member's key: its intervals reach the bound.
             for version in [1, 5, 9, 13] {

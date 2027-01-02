@@ -225,7 +225,7 @@ static const uint32_t FILL[4] = { 8192, 15743, 200000, 241011 };
 /* The number of the object no step puts. */
 #define ABSENT 255
 /* The time to live every put asks, in milliseconds, and its cache version. */
-#define TTL_MS 3600000
+#define TTL_MS 21600000
 #define VERSION 1
 /* How long a step waits ahead of a request it submits again. */
 #define AGAIN_US 1000

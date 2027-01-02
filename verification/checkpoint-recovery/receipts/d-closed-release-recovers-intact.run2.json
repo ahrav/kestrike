@@ -18,22 +18,22 @@
       "return-under-closed-admission-recovers-intact"
     ],
     "inputs": {
-      "crates/kestrike/src/storage/volume/suffix_sim_tests.rs": "578768f753556859bc557dc073f01c24513dee202cb1e23310f3f8309547422e",
+      "crates/kestrike/src/storage/volume/suffix_sim_tests.rs": "a7837db68f94323078f0a911ec2a7e70ce45b547833b158cf4ef4b7a317f6f50",
       "crates/kestrike/src/storage/release.rs": "1da16f0f7b55d6a6d3c57cdc71a10f5e8c23f28e70936bebea93fe153a10c644"
     },
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "return-under-closed-admission-recovers-intact: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::warm::suffix_sim_tests::a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact ... ok; storage::volume::warm::suffix_sim_tests::a_slot_kept_under_open_admission_gives_a_refill_other_units_and_its_entry_loads_intact ... ok; control storage::volume::warm::suffix_sim_tests::negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_successors_read ... ok"
+    "detail": "return-under-closed-admission-recovers-intact: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::volume::warm::suffix_sim_tests::a_slot_returned_under_closed_admission_takes_no_claim_and_the_next_tenure_loads_its_entry_intact ... ok; storage::volume::warm::suffix_sim_tests::a_slot_kept_under_open_admission_gives_a_refill_other_units_and_its_entry_loads_intact ... ok; control storage::volume::warm::suffix_sim_tests::negative_control_a_record_of_another_key_on_the_returned_extent_fails_the_successors_read ... ok"
   },
   "run": {
-    "started": "2026-12-31T16:59:48Z",
-    "seconds": 26.456,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:35:00Z",
+    "seconds": 22.188,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
   }
 }
