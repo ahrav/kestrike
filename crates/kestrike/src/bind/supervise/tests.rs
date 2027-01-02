@@ -2311,6 +2311,40 @@ fn a_first_line_that_no_line_of_the_writer_begins_with_is_no_record_s_and_turns_
     );
 }
 
+/// The rule over the writer's values reads a first line by another road than the rule ahead of it did,
+/// so the first lines that the earlier rule turned back are played over it again (RECORD-TOLD). Over
+/// each row a start and a reset turn back: a part of one word that begins no kind; a part whose first
+/// word only begins with a kind; a part that a space opens; a field that a second space leaves empty; a
+/// name that is no field's; a field out of its order, in a part and in a whole line; a letter in a
+/// part's time; a whole line that a space opens; and a whole line with a tab where the first space
+/// stands. A rule that asked a listed kind of a whole line alone would take the second row, one that
+/// completed a part whatever its field's name the fifth and sixth, and one that split a line at any
+/// white space the last.
+#[test]
+fn a_first_line_that_the_rule_ahead_of_the_writer_s_values_turned_back_is_turned_back_still() {
+    exact_child::run(
+        "bind::supervise::tests::a_first_line_that_the_rule_ahead_of_the_writer_s_values_turned_back_is_turned_back_still",
+        CHILD_DEADLINE,
+        || {
+            let others: [&[u8]; 10] = [
+                b"notes",
+                b"ended volume=vol-0a incarn",
+                b" volume=vol-0a",
+                b"start  volume=vol-0a",
+                b"start volumes=vol-0a",
+                b"start incarnation=1",
+                b"end incarnation=1 volume=vol-0a at_us=5 exit=0 label=stopped\n",
+                b"start volume=vol-0a incarnation=1 at_us=5x",
+                b" start volume=vol-0a incarnation=1 at_us=5 pid=7\n",
+                b"start\tvolume=vol-0a incarnation=1 at_us=5 pid=7\n",
+            ];
+            for other in others {
+                a_start_and_a_reset_turn_back(RECORD_NAME, other);
+            }
+        },
+    );
+}
+
 /// A line whose number carries a zero ahead of another digit or a sign, which the writer prints of no
 /// number, counts for none of the record's four readers (WHOLE-LINES-ONLY of `reader`, RECORD-TOLD), and
 /// the case states what each says of it. The record holds a start and its end that read, then a `start`
@@ -2418,6 +2452,45 @@ fn a_start_whose_read_of_the_open_file_fails_names_the_entry_keeps_the_error_s_k
                 format!("the entry \"open\" of the state directory: {cause}")
             );
             assert_eq!(entries(&stage), [OPEN_NAME], "no record is made");
+        },
+    );
+}
+
+/// A reset whose read of one of the two files fails empties neither (RECORD-TOLD): with `pread64`
+/// answered `EIO` on the case's thread, over a supervisor's record and open file, the reset's look ends
+/// with its line for the record, which names the entry and holds the read's error, and both files keep
+/// their bytes. A read whose failure counted as the file's end would take each file as one of no byte,
+/// which has the form, and the reset would empty two files that it could not read.
+#[test]
+fn a_reset_whose_read_of_a_file_fails_names_the_entry_and_empties_neither() {
+    exact_child::run(
+        "bind::supervise::tests::a_reset_whose_read_of_a_file_fails_names_the_entry_and_empties_neither",
+        CHILD_DEADLINE,
+        || {
+            let stood = [
+                "end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n",
+                "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n",
+            ];
+            let stage = Stage::new("supervise-reset-unread");
+            let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+            fs::write(&files[0], stood[0]).unwrap();
+            fs::write(&files[1], stood[1]).unwrap();
+            let state = HeldDirectory::open(&stage.state).unwrap();
+            refuse(libc::SYS_pread64, libc::EIO);
+            let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
+            let cause = io::Error::from_raw_os_error(libc::EIO);
+            let unread = format!(
+                "supervisor's records: the entry \"supervisor\" cannot be read, and nothing is removed: \
+                 {cause}"
+            );
+            assert_eq!(emptied, Err(unread));
+            assert_eq!(
+                files
+                    .each_ref()
+                    .map(|file| fs::read_to_string(file).unwrap()),
+                stood,
+                "neither file is emptied"
+            );
         },
     );
 }
