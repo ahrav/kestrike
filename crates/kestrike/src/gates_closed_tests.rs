@@ -1,6 +1,5 @@
 //! The closed-gates rule over the workspace's sources: no default build compiles a constructor of a gate type,
-//! no file the rule reads, apart from a test [`TEXT_CASES`] lists, which it passes whole, sets the lab cfg or the
-//! lab guard's marker but the lane script, in its lab step, and the
+//! no file the rule reads sets the lab cfg or the lab guard's marker but the lane script, in its lab step, and the
 //! kernel crate's lab guard stands. The rule is judged over a map of files, as the closed-clients
 //! guard is (`clients_closed_tests`), so a test can plant a constructor or a setter in a copy of the map.
 //!
@@ -32,8 +31,7 @@
 //!    listed file that does not name the cfg, or that is neither, fails the clause. Each source that a manifest
 //!    of the two packages gives a target by a `path` key is a file the rule reads. A Rust file that can set a cfg
 //!    for a build ([`sets_cfgs`]) is clause 4's.
-//! 4. No file the rule reads sets the cfg, apart from a test [`TEXT_CASES`] lists, which the clause passes
-//!    whole. The two manifests [`DECLARING`] lists hold the name once each, in the
+//! 4. No file the rule reads sets the cfg. The two manifests [`DECLARING`] lists hold the name once each, in the
 //!    `check-cfg` list of their `[lints.rust]` table, which declares the name to the compiler and sets nothing. The
 //!    lane script ([`LANE`]) holds the name once, where it assigns the flags of its lab step. No
 //!    other manifest, no Cargo configuration file, workflow, hook, script, unit file or build script of the two
@@ -41,7 +39,9 @@
 //!    source or test of `crates/sim-host`, which builds simulation workers, holds the name. No test of
 //!    `crates/kestrike-c`, whose cases build that crate and the kernel crate it depends on, holds it. No test of
 //!    `crates/kestrike-tools`, whose cases start builds, holds it but those [`TEXT_CASES`] lists, which hold it
-//!    as text their cases compare; a listed test that does not hold it fails the clause. The workspace's
+//!    as text their cases compare, in the lines the list states: a line of a listed test that holds the name
+//!    and has no row fails the clause, and so does a row's line that the test holds another count of times
+//!    than the list has rows of it. The workspace's
 //!    manifest and each crate's, a build script of the two packages, at `build.rs` or wherever its manifest names it,
 //!    and a Cargo configuration file each stand inside the closed form of their kind, which the table below
 //!    states: the manifest's line-by-line readers follow each line, the script's one
@@ -63,7 +63,8 @@
 //!    without the marker, fails there. The marker's name is
 //!    held as the cfg's is. Among the Rust sources the rule reads, it stands in the gate's file and in this file
 //!    ([`MARKER_SOURCES`]) and in the tests of the tools crate that [`TEXT_CASES`] lists, which hold it as
-//!    text their cases compare, alone; a listed test that does not hold it fails the clause. No other file that
+//!    text their cases compare, alone; the clause holds a listed test to the lines the list states for the
+//!    marker's name, as clause 4 holds it to those of the cfg's. No other file that
 //!    can set a cfg, each of which can also set a variable of a build's
 //!    environment, holds it but the lane script, which holds it once, where its lab step assigns the marker its
 //!    commands carry ([`LANE_MARKER`]). A build script of the two packages spells the name of each variable it
@@ -219,8 +220,9 @@
 //! through an escape of its own format is outside every row. The fuzz package's manifest is read by those
 //! letters as well, and so is a test of `crates/sim-host`, of `crates/kestrike-tools` or of `crates/kestrike-c`:
 //! a name that its text
-//! assembles, or takes from another file, is outside every row. A test [`TEXT_CASES`] lists is passed whole by
-//! clauses 4 and 6, so a build that one of its cases starts with the names the file holds is not found. Of the
+//! assembles, or takes from another file, is outside every row. A test [`TEXT_CASES`] lists is read by the
+//! lines the list states, which hold the two names, so a build that one of its cases starts with a name that
+//! a line of the test takes from a listed line and does not spell is not found. Of the
 //! tools crate the rule reads the sources, the manifest and the Rust files under its tests: its build script,
 //! which writes the list of the tests' modules, and a test target that its manifest places outside `tests` are
 //! not read. Of `crates/kestrike-c` the rule reads the same three, and neither its build script nor a file
