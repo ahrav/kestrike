@@ -28,6 +28,18 @@
  * alive, with no line written, as it does behind a stop that the library
  * refused, which stopped nothing. Behind KESTRIKE_OK it goes on through
  * the calls below.
+ *
+ * This program is built against this library, where a refusal of the
+ * environment's stage no longer comes back at this end: the start returns
+ * contained, and the program's arm for a contained start keeps the process
+ * alive. The end is the one that the decision of 2027-01-02 names, "A
+ * hosted start whose native initialization was entered and failed ends
+ * contained, whatever its network function reads", and the header's notice
+ * at KESTRIKE_START_STAGE_ENVIRONMENT states it. NOT KEPT for this end: on
+ * an affected or unidentified library, handle an environment-stage refusal
+ * that cannot exclude this end like a contained start, before printing,
+ * panicking, handing it up to an exiting caller, or returning from `main`.
+ * Keep the process alive until containment is confirmed from outside.
  */
 
 #include <kestrike.h>
@@ -259,6 +271,14 @@ int main(void)
 	 * returns only where its call did not enter the environment's native
 	 * initialization or the network function's bus mastering read off
 	 * with no request of its own pending.
+	 */
+	/*
+	 * NOT KEPT for this end: on an affected or unidentified library,
+	 * handle an environment-stage refusal that cannot exclude this end
+	 * like a contained start, before printing, panicking, handing it up
+	 * to an exiting caller, or returning from `main`. Keep the process
+	 * alive until containment is confirmed from outside. The header's
+	 * notice at KESTRIKE_START_STAGE_ENVIRONMENT states this end.
 	 */
 	if (answer != KESTRIKE_OK)
 		return 0;

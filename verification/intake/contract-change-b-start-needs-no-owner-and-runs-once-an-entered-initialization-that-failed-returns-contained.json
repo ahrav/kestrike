@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-start-needs-no-owner-and-runs-once-an-entered-initialization-that-failed-returns-contained",
+  "kind": "contract-change",
+  "changed": "The invariant of b-start-needs-no-owner-and-runs-once gains one clause behind its words, and its words stand byte for byte. The words hold that a stage that refuses returns Stage naming that stage. The clause says that this is NOT KEPT for a refusal of the environment's stage at or behind the entry of its native initialization, which returns Contained with the stages and no stage's number (failed_at_its_initialization in native/hosted/runtime.rs, which the polling thread asks), and that it is kept for a refusal ahead of that entry and for each later stage. It names the case that shows each side.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-start-needs-no-owner-and-runs-once",
+    "reason": "A hosted start whose environment's stage failed at or behind the entry of its native initialization, with no environment handed back, is held as contained whatever its network function reads: no port is shown to the start, no reset can be read back, and a command register that reads bus mastering off with no request pending does not show that the device writes no more. That start returns Contained and no Stage. The clause takes one end out of what the words promise and adds no claim for another end. The cases run over the scripted stages, a file-backed command register and a scripted card; no start was run on a device."
+  }
+}

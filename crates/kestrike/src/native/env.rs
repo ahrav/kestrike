@@ -157,7 +157,7 @@ impl EnvError {
         }
     }
 
-    /// Whether the refusal came at or behind the entry of the native initialization's call, whatever the captured log shows of a probe: every refusal that [`probed`](Self::probed) counts, and `Unprobed`. A log that lacks the bus's line of a driver's call is a diagnosis and no proof that no probe ran: a driver can have called a function whose line the log lacks. So a hosted start, which hands back no memory a device may still write, asks this where it judges whether its function may have been probed, and `probed` stays the reading of the log. A refusal this answers `false` for returned ahead of that call, with no device touched.
+    /// Whether the refusal came at or behind the entry of the native initialization's call, whatever the captured log shows of a probe: every refusal that [`probed`](Self::probed) counts, and `Unprobed`. A log that lacks the bus's line of a driver's call is a diagnosis and no proof that no probe ran: a driver can have called a function whose line the log lacks. So a hosted start, which hands back no memory a device may still write, asks this where it judges whether its function may have been probed, and `probed` is not changed. A refusal this answers `false` for returned ahead of that call, with no probe of that initialization run.
     pub(crate) fn entered(&self) -> bool {
         self.probed() || matches!(self, Self::Unprobed { .. })
     }

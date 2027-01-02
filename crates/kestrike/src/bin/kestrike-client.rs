@@ -812,6 +812,24 @@
 //! `held` names the stage; else its word's own criterion, the record's
 //! publication and the lift of its mark of the boot decide its status.
 //!
+//! NOT KEPT at one end, the end that the decision of 2027-01-02 names, "A
+//! hosted start whose native initialization was entered and failed ends
+//! contained, whatever its network function reads": the hosted start
+//! claimed its function and entered native initialization; its probe ran
+//! or may have run, its environment stage returned no environment, no
+//! port showed control and no subsequent reset was read back. NOT KEPT
+//! here are safe leave on an earlier environment-stage refusal and the
+//! promised ordinary refusal when bus mastering reads off and
+//! Transactions Pending then reads clear. The changed linked start
+//! returns contained instead. Both promises remain owed; no obligation on
+//! a contained start is withdrawn. If this end cannot be ruled out, keep
+//! the process and its remaining memory alive until the host or the
+//! device is confirmed contained from outside. The return is not
+//! confirmation. The failed-client history comes from the code and a
+//! scripted card, not a run on a device. At this end even the quiet pair
+//! gives the changed client no exit: its starter parks, its `end` record
+//! may be absent, and the unresolved-stop escalation applies.
+//!
 //! The process runs as root on a host with the hugepages its words size
 //! reserved, and `serve` as a unit with unlimited locked memory. The unit's
 //! stop timeout covers the whole stop, from the signal to the process's

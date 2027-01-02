@@ -42,6 +42,14 @@
  * KESTRIKE_OK. It prints its line ahead of the hold, but for a first start so
  * answered, which holds with no line. The program reads the state
  * directory's word and uses none of that directory.
+ *
+ * NOT KEPT at one end, the end that the decision of 2027-01-02 names, "A
+ * hosted start whose native initialization was entered and failed ends
+ * contained, whatever its network function reads": the table's "may end"
+ * behind an environment-stage number, which from an affected earlier
+ * library is not confirmation on this end. The header's notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT states the end; this program's hold
+ * behind that number stands.
  */
 
 #define _GNU_SOURCE

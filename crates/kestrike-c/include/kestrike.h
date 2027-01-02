@@ -125,6 +125,19 @@ extern "C" {
  * SIGXFSZ, SIGPIPE and SIGTTOU blocked on itself, so there the number says
  * nothing of the stream.
  *
+ * NOT KEPT for one return, in the sentence above on the log that a start
+ * captured of the environment's initialization. It says that a start
+ * replays that log only where it returns
+ * KESTRIKE_START_STAGE_ENVIRONMENT and elsewhere replays none of it. A
+ * start whose native initialization was entered and failed with no
+ * environment handed back returns KESTRIKE_START_CONTAINED, at the end
+ * that the notice at KESTRIKE_START_STAGE_ENVIRONMENT below names, and
+ * makes its attempt at that replay ahead of that return. The replay is
+ * an attempt: each line is offered to the bounded queue once, a line
+ * that the queue or the host's memory refuses is dropped and counted,
+ * and the start then waits a bounded time for the queue. It promises the
+ * delivery of no line.
+ *
  * From kestrike_start and from kestrike_stop the number leaves the
  * out-parameter as it stood, and such a stop spent its token. From either
  * call it says that the polling thread may have ended with no release run:
@@ -295,6 +308,11 @@ extern "C" {
  * what a probe programmed into it: a number shows what the function does
  * now, and nothing of what its next user finds programmed. A later start
  * in the process may return KESTRIKE_START_STARTED.
+ *
+ * The notice of this end also applies to the return of a number with a
+ * held release and to what that number shows: the changed call returns 4
+ * here even if the arena's release held, and an affected earlier 202
+ * need not have read the function at all.
  */
 #define KESTRIKE_START_STARTED 3
 #define KESTRIKE_START_CONTAINED 4

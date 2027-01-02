@@ -149,6 +149,14 @@
  * that did not return KESTRIKE_OK, which shows no runtime down. A process that
  * called kestrike_start makes no copy of itself, for its life; a `stop` never
  * calls it.
+ *
+ * NOT KEPT at one end, the end that the decision of 2027-01-02 names, "A
+ * hosted start whose native initialization was entered and failed ends
+ * contained, whatever its network function reads": the table's "may end"
+ * behind an environment-stage number, which from an affected earlier
+ * library is not confirmation on this end. The header's notice at
+ * KESTRIKE_START_STAGE_ENVIRONMENT states the end; this program's hold
+ * behind that number stands.
  */
 
 #define _GNU_SOURCE
