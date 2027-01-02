@@ -406,7 +406,9 @@ pub(super) fn holder() {
         connect::hold("the holder's table stayed unquiesced")
     };
     let left = STOP.saturating_sub(Duration::from_nanos(quiesced));
-    let watchdog = connect::stop_table(table, registration, left).unwrap();
+    let stopped = connect::stop_table(table, registration, left);
+    let watchdog = stopped
+        .unwrap_or_else(|teardown| Unready::retained(teardown).end("the holder's stop failed"));
     say_refused(refused);
     finish(env, watchdog, guard, clean);
 }
@@ -436,7 +438,9 @@ pub(super) fn issuer() {
     let held = unsafe { issuing(&mut side, disk, &arena, holder) };
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    let watchdog = stop_released(held, registration, STOP).unwrap();
+    let stopped = stop_released(held, registration, STOP);
+    let watchdog = stopped
+        .unwrap_or_else(|teardown| Unready::retained(teardown).end("the issuer's stop failed"));
     say_refused(refused);
     finish(env, watchdog, guard, clean);
 }

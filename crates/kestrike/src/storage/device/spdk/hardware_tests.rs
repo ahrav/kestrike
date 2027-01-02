@@ -437,6 +437,12 @@ impl Unready {
         }
     }
 
+    /// A failure, in `words`, that kept native state: the error of a shared proven stop, which follows its
+    /// proven disable, as a case reads it that keeps the stop's watchdog armed for its finish.
+    fn retained(words: String) -> Self {
+        Self { words, kept: true }
+    }
+
     /// Ends a case on this failure, which it names behind `what`. A failure that kept native state is said
     /// once, through [`diagnose`], and the process then aborts here: no panic stands ahead of that abort, so
     /// no panic hook writes to a standard error that takes nothing, and no unwind runs a later step of the

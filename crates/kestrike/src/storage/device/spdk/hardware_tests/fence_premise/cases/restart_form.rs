@@ -14,7 +14,7 @@ use super::super::super::super::disk::SpdkDisk;
 use super::super::super::super::native::{Native, Spdk};
 use super::super::super::{
     AbortOnUnwind, Enrolled, PATIENCE, StopFailure, Unready, arena_on, cell::tools::hex,
-    check_stopped, enrolled, last_look, locked, restart_through_the_fencer, started,
+    check_stopped, diagnose, enrolled, last_look, locked, restart_through_the_fencer, started,
     stop_outstanding, stop_released,
 };
 use super::super::issue::{Fence, close, watch};
@@ -350,10 +350,14 @@ pub(in super::super) fn restart() {
     say_refused(refused);
     // The reason to end by the abort behind the record's end: a step that kept the arena registered or the
     // controller attached, or any failed bring-up of an earlier incarnation, whatever it kept. Nothing of the
-    // case's finish then runs over what the step may have left: the case ends by its abort, or parked where
-    // the watchdog above expired ahead of the fault's report.
+    // case's finish then runs over what the step may have left. The fault is said once by the bounded writer,
+    // as a kept failure of a bring-up is, and no panic stands ahead of the abort, so no panic hook writes to
+    // a standard error that takes nothing. The watchdog's work ends here, with no finish under it: its last
+    // look parks the thread where its deadline passed, and the case else ends by the abort.
     if let Some(fault) = retained {
-        panic!("{fault}");
+        diagnose(format_args!("{fault}"));
+        let _ = last_look(watchdog);
+        std::process::abort();
     }
     finish(env, watchdog, guard, clean);
 }

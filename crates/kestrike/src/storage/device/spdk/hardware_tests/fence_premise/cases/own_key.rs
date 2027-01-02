@@ -8,7 +8,7 @@
 
 use std::time::Instant;
 
-use super::super::super::{AbortOnUnwind, arena_on, locked, started, stop_released};
+use super::super::super::{AbortOnUnwind, Unready, arena_on, locked, started, stop_released};
 use super::super::own_key::fencing;
 use super::super::pace::Wall;
 use super::super::stamp::Form;
@@ -49,7 +49,9 @@ pub(in super::super) fn own_key() {
     let held = unsafe { fencing(&mut side, disk, &arena, writes) };
     let clean = side.end();
     let refused = side.record.refused().map(str::to_owned);
-    let watchdog = stop_released(held, registration, STOP).unwrap();
+    let stopped = stop_released(held, registration, STOP);
+    let watchdog = stopped
+        .unwrap_or_else(|teardown| Unready::retained(teardown).end("the own key's stop failed"));
     say_refused(refused);
     finish(env, watchdog, guard, clean);
 }
