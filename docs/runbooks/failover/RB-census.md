@@ -376,7 +376,9 @@
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
-- **Action:** write the proposed configuration into a new file of mode 0600 beside `{config}`, which no start
+- **Action:** by the rule of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) for a
+  zone's start, which the restart of this step and each start of its put-back take, write the proposed configuration
+  into a new file of mode 0600 beside `{config}`, which no start
   reads: the copy with `population_cap` set to the approved cap, or with the member removed so the service takes
   the directory's shard count at its start. Compare the proposed file with the copy and with the approved cap: the
   two files differ in `population_cap` alone, that change is the approved one, and `{config}` still equals the copy.
@@ -387,11 +389,7 @@
   unit's lock, behind the read of its holds and behind the wait, which counts from the changes of `{config}` and
   of its parent directories as they stand. Where removing the field is not enough, the proposed file sets the
   explicit value.
-  The restart of this step, and each start and each restart of its put-back, goes only as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules for a zone's start, the
-  restart ahead of the rename over `{config}`: where that rule gives no start, rename nothing over `{config}`, restart
-  nothing and start nothing, and remove the proposed file. If new documents are known to have stopped arriving since
-  the Target proof, do not give the raise's restart, even
+  If new documents are known to have stopped arriving since the Target proof, do not give the raise's restart, even
   where the holds are clear and the state and `InvocationID` match. Before the rename, remove the proposed file if one
   was made. After the rename, identify this pass's install, put the kept copy back under the unit's lock and show
   `{config}` equal to it. If that cannot be shown, escalate to `{escalation_owner}` and do not call the raise

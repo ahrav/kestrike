@@ -8,9 +8,8 @@ call.
 
 ## Commands
 
-Of the commands below, `run` alone starts a loop. On a deployed zone the
-unit alone runs it: a `run` by hand over a deployed zone's configuration
-is not offered, and a start of the unit goes only as
+Of the commands below, `run` alone starts a loop, and on a deployed zone
+the unit alone runs it, as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 rules for a zone's start.
 
@@ -4952,12 +4951,7 @@ status turns `impaired`, raises no firing of its own. `host-silent`,
 `shard-silent` and `no-standby-past-target` fire where the hold kept them
 quiet, and a firing of one of those three that stands when the service
 starts again stays standing under the next run's hold, since a status
-under the hold ends nothing. A start of the unit that a responder issues
-to put a run back under that hold goes only as
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start, ahead of its stop, which nothing but that hold
-asks for: where that rule gives no start, stop nothing. A start over a
-directory that lists a host
+under the hold ends nothing. A start over a directory that lists a host
 in the zone puts the hold back for that run. So the zone's first
 directory lists the zone's hosts, and where the service started ahead of
 them, a stop and a start of the unit behind the first install that lists
@@ -5742,6 +5736,10 @@ of shadow-utils 4.9 exits 0 on it and writes one line into each of
 the one name, the shell `/sbin/nologin`, a locked password, and no home
 directory made.
 
+The enable that ends a takeover goes only as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+rules for a zone's start.
+
 On a host that takes a zone over from another host, two acts come ahead of
 the install. First stop and disable the unit on that host, or show that host
 gone: the state directory's lock holds one process to one directory, and it
@@ -6262,8 +6260,6 @@ is no failed start while the unit reads `active`:
 [A tick that runs over](#a-tick-that-runs-over) gives its time, from the
 two listings and the count of its store calls.
 
-A takeover's enable on the new host goes by the same rule, ahead of the
-last read below.
 A takeover makes one last read ahead of those two commands, and enables
 nothing where a part of it does not read as stated. Its run takes the
 former host's unit lock again and keeps it through the new host's enable
@@ -6368,12 +6364,10 @@ file that no unit names as it reads the installed one. Where the two builds
 read one format of the configuration file, that run takes the installed
 file and the order goes on here. Where they read different formats, the
 file changes with the executable, and the next paragraph states the order
-from this run to the start. The restart that follows this install goes
-only as
+from this run to the start. Each restart and each start of this upgrade
+and of its way back goes only as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start, ahead of the install: where that rule gives no
-start, install nothing. Place the
-new file with
+rules for a zone's start. Place the new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,
@@ -6498,11 +6492,6 @@ runs, this condition holds nothing back. A run that
 prints no `verdict` line ended at an earlier command, whose own line says
 why; the first test prints none.
 
-The start that ends the second block, and a start behind a cut of it,
-goes only as
-[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start, ahead of the block.
-
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
 a hold stands. Answer `yes` only behind `locked` and `whole` and only
@@ -6622,10 +6611,7 @@ those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The start that ends the way back's second block,
-and a start behind a cut of it, goes by the same rule, ahead of that
-block. The
-second block is the upgrade's with
+read of the new run. The second block is the upgrade's with
 the kept files in the new ones' places, under the same lock and behind
 the same answer:
 
