@@ -286,9 +286,9 @@
 //! and what moves behind them moves behind the capture's whole read. The
 //! compare shows a move that the four counts keep at the listing. It
 //! shows no replacement of a route in place, which moves no count, and
-//! no changes that leave all four counts as they were by the listing,
+//! no changes that leave all four counts as they were at every reading,
 //! as a route added and a further sibling of a multipath route taken out
-//! by a replacement do together. The three counts stay out across that span, which is
+//! by a replacement do together where no reading falls between the two. The three counts stay out across that span, which is
 //! longer than a run, for the reason they stay out around a run. A
 //! run the census moved across does not count toward the agreement, its
 //! elements still bind the answer, and it costs one further run of the six;

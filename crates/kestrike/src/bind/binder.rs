@@ -2730,8 +2730,10 @@ impl<K: Kernel> Binder<K> {
     /// ([`HoldingUnstated`]): that body answers every call alike and ran no
     /// route command, so a second call of the method is refused as the
     /// first was. A rerun under another name would repeat the link and
-    /// address commands and call the method again for each route batch it
-    /// still has; it need not call it where it has none, as where each
+    /// address commands and, where it still has a route batch, call the
+    /// method for the first: that call is refused as well and ends the
+    /// rerun's route step, so there is no call for a second batch. It need
+    /// not call the method where it has no batch, as where each
     /// recorded route stands on the device in its recorded words by then
     /// and a main-table route that is not the device's holds its key
     /// ([`HostRoutes`]). The step ends on the refusal all the same, and

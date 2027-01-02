@@ -24,8 +24,10 @@ cannot tell which implementation that is, so one that says nothing is
 refused. The refusal answers every call alike and ran nothing, so a
 second call of the method is refused as the first was. A second restore
 need not call it. A rerun under a new device name would repeat the link
-and address commands and call the method for each route batch that it
-still has, and it has none where each recorded route stands on the
+and address commands and, where it still has a route batch, call the
+method for the first: that call is refused as well and ends the rerun's
+route step, so there is no call for a second batch. It has no batch
+where each recorded route stands on the
 device in its recorded words by then and a main-table route that is not
 the device's holds its key: the state in which the entry of 2026-12-15
 on the restore's route read in `docs/DECISIONS.md` gives a route no

@@ -1544,13 +1544,18 @@ fn end_of(pid: u32, until: Instant) -> Result<Option<libc::c_int>, Option<i32>> 
 /// `start`, and the case's bind calls neither `run_within` nor
 /// `run_holding`.
 ///
-/// NOT KEPT for the bind of
-/// `a_bind_whose_rollback_meets_the_provided_run_holding_s_refusal_names_the_method_in_its_line`:
-/// its rollback replays a route and so calls `run_holding` over this
-/// kernel, where it reaches the body that the trait provides and its
-/// refusal, which that case asks for. The case of that sentence is
-/// `a_check_refused_ahead_of_its_listings_finish_frees_the_route_step_lock_inside_the_cleanup_bound`,
-/// which this kernel was made for.
+/// NOT KEPT for two of the three binders that run over this kernel. The
+/// bind of
+/// `a_check_refused_ahead_of_its_listings_finish_frees_the_route_step_lock_inside_the_cleanup_bound`
+/// calls neither method, as that sentence says. The release of
+/// `a_release_returns_the_provided_run_holding_s_refusal_ahead_of_any_lookup_of_the_device`
+/// and the rollback of the bind of
+/// `a_bind_whose_rollback_meets_the_provided_run_holding_s_refusal_names_the_method_in_its_line`
+/// each replay a route and so call `run_holding` over this kernel, where
+/// they reach the body that the trait provides and its refusal, which
+/// those two cases ask for. Of the methods that the trait requires,
+/// `start_settled_listing` is not handed to the fake kernel: it has this
+/// kernel's own body, below.
 struct Withholding {
     fake: FakeKernel,
     live: Rc<Cell<bool>>,

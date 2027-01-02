@@ -96,15 +96,19 @@ counts.
 
 **What no count shows.** A replacement of a route in place moves none of
 the four counts, so no reading of the census shows it. Changes that leave
-all four counts as they were by the time of the kernel's listing are not
-shown either, as a route added and a further sibling of a multipath route
-taken out by a replacement, both ahead of the listing. Under such counts
-the capture judges the two listings as they read.
+all four counts as they were at every reading of the span are not shown
+either, as a route added and a further sibling of a multipath route
+taken out by a replacement, with no reading of the span between the two.
+Under such counts the capture judges the two listings as they read.
 
 **What the rule does not reach.** A record that a build ahead of this rule
-captured is replayed as it stands; a route of another table that such a
-bind took away is in no record. Nobody judges it again, since the census
-of its capture is gone. A release and a failed bind's rollback take no
+captured is replayed as it stands where a release replays it. Which
+record that is stays as it was: a record of an earlier boot restores
+nothing, as the entry of 2026-12-15 on an earlier boot's record in
+`docs/DECISIONS.md` says, and a release still reads, clears, passes over
+or refuses a record by the rules that stood. A route of another table
+that such a bind took away is in no record. Nobody judges it again, since
+the census of its capture is gone. A release and a failed bind's rollback take no
 capture, and the rule changes no field of the record. A host without IPv6
 has no `if_inet6`: its capture feeds the IPv6 program no command, takes
 no reading of the census and makes no compare. That such a host holds no

@@ -118,15 +118,14 @@ pub trait Kernel {
     /// replay of the host makes its route read while one of them still
     /// writes.
     ///
-    /// NOT KEPT where the program closes its descriptor of `held` or
-    /// unlocks the file ahead of its exit: the start hands the file over
-    /// and can hold no program to it, and a lock on the file could then
-    /// end while that program still writes. So the method needs of
-    /// `program` that it keeps the file: it asks for a program that does
-    /// not close its descriptor of `held` and does not unlock the file
-    /// ahead of its exit. The program that writes a replay's routes keeps
-    /// the lock's file until it has exited, and a replay runs no other
-    /// program through this method.
+    /// NOT KEPT where the program closes its descriptor of `held` ahead of
+    /// its exit, or where the open file is unlocked ahead of that exit
+    /// through any descriptor of it: the start hands the file over and can
+    /// hold no program to it, and a lock on the file could then end while
+    /// that program still writes. So the method needs of `program` that it
+    /// keeps the file, and the writer of a replay's routes owes this: it
+    /// keeps the locked open file, with no unlock, to its exit. A replay
+    /// runs no other program through this method.
     ///
     /// An implementation says in a body of its own what its run does with
     /// `held`. One that starts a process starts the program holding `held`,
@@ -1275,18 +1274,20 @@ impl SysfsKernel {
     /// takes one: the caller's own descriptor keeps its close-on-exec
     /// flag, which the forked child clears in its own table alone.
     ///
-    /// NOT KEPT where the program closes its descriptor of the file or
-    /// unlocks the file ahead of its exit, and where a copy of the
+    /// NOT KEPT where the program closes its descriptor of the file ahead
+    /// of its exit, where the open file is unlocked ahead of that exit
+    /// through any descriptor of it, and where a copy of the
     /// caller's descriptor that carries no close-on-exec flag goes to a
     /// program through another start. The start hands the file over at
     /// the exec and holds no program to it: the program's process has a
-    /// descriptor of the file across its exec. The program that writes a
-    /// replay's routes has to
-    /// keep the file until it has exited, as [`Kernel::run_holding`]
-    /// states, and a replay starts no other program through this start.
-    /// Where the caller's own descriptor carries its close-on-exec flag,
-    /// which the forked child clears in its own table alone, no other
-    /// process that the caller starts has the file behind its exec. The
+    /// descriptor of the file across its exec. What the writer of a
+    /// replay's routes owes for that stands at [`Kernel::run_holding`],
+    /// and a replay starts no other program through this start.
+    /// The close-on-exec flag of the descriptor that the caller hands in,
+    /// which the forked child clears in its own table alone, closes that
+    /// descriptor at the exec of another process that the caller starts,
+    /// and holds no more than that: a copy of the descriptor at another
+    /// number, which carries no flag, passes that exec. The
     /// flag closes a descriptor at an exec and at nothing else: a child
     /// that the caller forks and that makes no exec holds the file until
     /// it closes it or ends.
@@ -1415,8 +1416,9 @@ impl Kernel for SysfsKernel {
     /// The program is started by [`spawn_holding`](Self::spawn_holding), so
     /// it keeps `held` open until it exits.
     ///
-    /// NOT KEPT where the program closes its descriptor of `held` or
-    /// unlocks the file ahead of its exit: the start hands the file over at
+    /// NOT KEPT where the program closes its descriptor of `held` ahead of
+    /// its exit, or where the open file is unlocked ahead of that exit
+    /// through any descriptor of it: the start hands the file over at
     /// the exec and holds no program to it, so this method needs of
     /// `program` what the trait's method asks. A `held` at descriptor 0, 1
     /// or 2 is refused with no program started.

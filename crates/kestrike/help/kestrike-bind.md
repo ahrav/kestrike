@@ -672,9 +672,9 @@ traffic moves a count across so many of the six readings that no two
 stand still and agree, as neighbor discovery
 moves the third, a bind can so be refused and is run again.
 NOT KEPT by the tool: the capture takes no further
-reading because of that, and nothing runs the bind again. Where that refusal is the error that the bind
-returns, the command ends at status 1, and a bind that an operator
-starts behind his check reads the listing anew. A line of
+reading because of that, and nothing runs the bind again. An operator
+who starts a bind behind his check of that refusal gets a new reading
+of the listing. A line of
 the kernel's listing is admitted for a route that the listing of `ip`
 held, so the bind holds the span between the two to the counts as
 well: it takes the ENI only where the four counts that the runs of its
@@ -697,7 +697,7 @@ Where that refusal is the error that the bind returns, the command ends
 at status 1, and a bind that an operator starts behind his check reads
 both listings anew. The counts show no replacement of a route in
 place, which moves none of them, and no changes that leave all four as
-they were by the kernel's listing. The third, the
+they were at every reading. The third, the
 fifth and the sixth count stay out of this compare, so traffic alone
 refuses no bind here.
 
