@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-no-cut-beside-a-capture-pass-loses-a-settled-put-or-serves-an-invalidated-version-one-journal-block-a-command",
+  "kind": "contract-change",
+  "changed": "The last clause of the invariant of no-cut-beside-a-capture-pass-loses-a-settled-put-or-serves-an-invalidated-version, a premise of its cuts, said that in all 40 one journal command at least carries 15 blocks or more. An owner sends one journal block a command on every volume now, so the clause states that each carries one. What the record promises of each cut stands.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "no-cut-beside-a-capture-pass-loses-a-settled-put-or-serves-an-invalidated-version",
+    "reason": "no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_brings_back_an_invalidated_version reads the longest journal command of each of the 40 cuts of a pair as one block."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-journal-command-of-16-blocks-replays-to-its-first-missing-block-or-the-load-refuses-one-journal-block-a-command",
+  "kind": "contract-change",
+  "changed": "The invariant of a-journal-command-of-16-blocks-replays-to-its-first-missing-block-or-the-load-refuses said of a failed command of 1 to 16 blocks that ends at the region's last unit that a share or a buffer one block short yields no retry command, that a retry has the original range and bytes, and that the next command starts at the region's boundary. No owner sends such a command now, so the clause states the same of one failed block. Every clause on what a replay makes of a command of 16 blocks stands, for a journal that an earlier build wrote.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-journal-command-of-16-blocks-replays-to-its-first-missing-block-or-the-load-refuses",
+    "reason": "a_resend_at_the_region_s_last_unit_waits_for_a_block_s_room_and_goes_there_with_its_bytes fails the block at the region's last unit, finds no retry under a share short of a block, and reads the retry at the same unit with the same bytes and the next block at the region's first unit."
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure-one-journal-block-a-command",
+  "kind": "contract-change",
+  "changed": "The last clause of the invariant of a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure said: an nvme owner of 3,000,000 objects over a region of 65,539 blocks whose journal takes 13,200 blocks a second publishes an upload each 20 ms at the longest through two pressed passes, and refuses no fill. An owner sends one journal block a write command now, and its journal carries one block for each write that the drive ends, so that load is not kept. The clause stays by its bytes, and behind it stands: Not kept by an owner that sends one journal block a command: its case stands ignored with that reason. A clause of its own states the same at 4,800 blocks a second, the rate at which the plan counts a drive. The ruling of 2 January 2027 on the local drive gave the load up for the older promise that a removal found whole stays counted (docs/decisions/2027-01-02-1050-one-journal-block-a-command.md).",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-capture-pass-takes-its-kinds-share-and-the-pressed-rate-under-journal-pressure",
+    "reason": "an_nvme_owner_s_uploads_go_on_through_each_pass_that_a_journal_of_4_800_blocks_a_second_presses offers the load and refuses no fill. The case at 13,200 blocks a second stands in the tree with its load and its assertions, ignored with the count of fills that its run refuses."
+  }
+}
