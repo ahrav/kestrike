@@ -114,8 +114,17 @@ thread_local! {
     static READ: RefCell<Option<Vec<u32>>> = const { RefCell::new(None) };
     /// What the engines handed each get whose step took a fragment on this thread, once a case has asked for it and until the case takes the get's record.
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
-    /// The mark of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark: the place of the get's buffer, and the endpoint whose engine handed its fragments out, `None` once two takes of the get named two endpoints.
-    static HANDED: RefCell<Option<Vec<((usize, usize), Option<u32>)>>> = const { RefCell::new(None) };
+    /// The mark of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
+    static HANDED: RefCell<Option<Vec<Handed>>> = const { RefCell::new(None) };
+}
+
+/// The mark of one get whose step took a fragment.
+#[cfg(test)]
+struct Handed {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    /// The endpoint whose engine handed the get's fragments out: `None` once two takes of the get named two endpoints.
+    endpoint: Option<u32>,
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -138,9 +147,14 @@ fn note_exposed(buffer: &[u8], endpoint: u32, bytes: &[u8]) {
             return;
         };
         let place = operation::place_of(buffer);
-        match marks.iter_mut().find(|(marked, _)| *marked == place) {
-            Some((_, handing)) => *handing = handing.filter(|first| *first == endpoint),
-            None => crate::instrument::unmeasured(|| marks.push((place, Some(endpoint)))),
+        match marks.iter_mut().find(|mark| mark.buffer == place) {
+            Some(mark) => mark.endpoint = mark.endpoint.filter(|first| *first == endpoint),
+            None => crate::instrument::unmeasured(|| {
+                marks.push(Handed {
+                    buffer: place,
+                    endpoint: Some(endpoint),
+                });
+            }),
         }
     });
     EXPOSED.with_borrow_mut(|record| {
@@ -198,8 +212,8 @@ pub(super) fn handed_any() -> bool {
 pub(super) fn take_handed(terminal: &Terminal) -> Option<Option<u32>> {
     HANDED.with_borrow_mut(|marks| {
         let marks = marks.as_mut()?;
-        let at = (marks.iter()).position(|(place, _)| terminal.stands_at(*place))?;
-        Some(marks.swap_remove(at).1)
+        let at = (marks.iter()).position(|mark| terminal.stands_at(mark.buffer))?;
+        Some(marks.swap_remove(at).endpoint)
     })
 }
 
