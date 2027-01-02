@@ -1104,8 +1104,8 @@ fn lineage(build: &str) -> String {
 /// line of the install's build record, as that record held them ahead of the call; no other line
 /// of the build record comes into the install record. The case holds it at each layout that the
 /// cases take an install at: the install the record was taken at, one at another prefix, one whose
-/// include root is named through a link, and a record whose include root does not end in
-/// `/include`.
+/// include root is named through a link, a record whose include root does not end in `/include`,
+/// and the install at another prefix once more with the first install's directory moved aside.
 #[test]
 fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more() {
     let scratch = case_scratch();
@@ -1122,12 +1122,16 @@ fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more()
     let plain = digest(&scratch, &root, None);
     let raw = digest(&scratch, &linked, None);
 
-    for (install, stored, recorded) in [
-        (&first, &root, &plain),
-        (&second, &root, &plain),
-        (&odd, &root, &raw),
-        (&first, &elsewhere, &plain),
+    for (install, stored, recorded, aside) in [
+        (&first, &root, &plain, false),
+        (&second, &root, &plain, false),
+        (&odd, &root, &raw, false),
+        (&first, &elsewhere, &plain, false),
+        (&second, &root, &plain, true),
     ] {
+        if aside {
+            fs::rename(&first, scratch.0.join("aside")).expect("the first install moves aside");
+        }
         let stood = tree.write_record(stored, recorded);
         let held = build_record(install);
         let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
@@ -1152,8 +1156,9 @@ fn record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more()
 /// none it takes beside it. Against a record at the first install's include root that holds the
 /// digest of the second install's raw bytes, which is another than the first install's, `record`
 /// turns the second install down: it gives that digest to the record and the one it computed, which
-/// is the first install's, to the install, and leaves the record as it stood. Both digests are
-/// taken ahead of every `record`.
+/// is the first install's, to the install, and leaves the record as it stood. It turns the first
+/// install down against that record in the same words. Both digests are taken ahead of every
+/// `record`.
 ///
 /// The record's prefix is the one its include root spells, whether a directory stands there or not:
 /// with the first install's directory moved aside and its spelling kept in the record, the second
@@ -1170,6 +1175,8 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
 
     let stood = tree.write_record(&root, &recorded);
     tree.record_takes(&first, &stood);
+    let stood = tree.write_record(&root, &raw);
+    tree.record_refuses(&first, &stood, &raw, &recorded);
 
     let stood = tree.write_record(&root, &recorded);
     tree.record_takes(&second, &stood);
