@@ -14,5 +14,5 @@ with each run that they describe, and `docs/durability-guarantees.md` changes
 many times a day. A page that holds the six sentences alone changes only when
 a promise does.
 
-The page claims no result. What a run has shown of a promise, and where it is
-not shown, stays in the records and in `docs/durability-guarantees.md`.
+The page says what has to hold. The two records say what their runs have shown
+of it: the first for I1, I2, I4 and I6, the second for I2, I3 and I5.
