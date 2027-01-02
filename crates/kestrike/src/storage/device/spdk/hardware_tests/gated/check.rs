@@ -11,8 +11,9 @@
 //!   reads `check:held-unit`.
 //! - ONE-DIRECTORY: The case opens the state directory once, ahead of the cell's check, as the cell's check
 //!   admits its own, and under an instant it keeps that descriptor to the end of its judgment. It reads the last
-//!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
-//!   and tenure records through that descriptor alone, whatever the configured path names later. It judges
+//!   start, the cell's check report, the reading's report, the writes record, the trip record, the start
+//!   and tenure records and, for HELD-AHEAD, an open record and an endings record through that descriptor
+//!   alone, whatever the configured path names later. It judges
 //!   a reading only where
 //!   the cell's own invocation was seen, by the seams the command hands it, to judge that directory and that
 //!   start ([`Witness`]), and where [`tied`] ties both to the report the cell's check left; every other
@@ -21,12 +22,16 @@
 //!   check and to its own reader of the two words, so the verdict it prints was given under the arm it
 //!   judged the reading by.
 //! - HELD-AHEAD: The cell's check refuses a warm or cold open with no pattern record. The case hands it one
-//!   witness against that refusal ([`held_ahead`]): the cycle's first tenure was held at `activation-write`
-//!   or `root-slot-write`, a write its open issues, so that start left no open record and no `fill` could run
-//!   ahead of the judged start. The witness reads the writes record and the trip record as the reading's
-//!   judgment takes them, in the directory the cell's check holds, and takes the instant from the one read
-//!   the case made of its words. The cell's check then judges the cycle as one that sent no act, and the case
-//!   judges the reading and the held unit behind its status of 0 as in every cycle under an instant.
+//!   witness against that refusal ([`held_ahead`]): the cycle's first entered tenure was held at
+//!   `activation-write` or `root-slot-write`, a write its open issues, so that start left no open record and
+//!   no `fill` could run ahead of the judged open. The witness answers for the directory of ONE-DIRECTORY or
+//!   not at all: it reads true only where the cell's check holds that directory, by its device and inode,
+//!   and judges the start that stood last there ahead of it, by its ordinal and the digest of its record. It
+//!   reads the writes record and the trip record as the reading's judgment takes them, and takes the instant
+//!   from the one read the case made of its words. An endings record of the judged start takes the witness
+//!   away: it states an act that the start's tenure ended, and the cycle's steps send none. The cell's check
+//!   then judges the cycle as one that sent no act, and the case judges the reading and the held unit behind
+//!   its status of 0 as in every cycle under an instant.
 //! - NO-CRASH-CYCLE: The case gives no verdict over a cycle whose state directory holds a record of a crash
 //!   exercise at a start's ordinal ([`crashless`]). Under either arm and with each word of an instant, or
 //!   none, it lists those records through the descriptor of ONE-DIRECTORY ahead of the cell's check, so ahead
@@ -125,9 +130,10 @@ pub(crate) fn connected<C>(
 }
 
 /// `held_ahead` is the third seam of the cell's check, its witness of a cycle whose first tenure was held
-/// ahead of its open ([`Unfilled`]): whether the first tenure of the cycle in the exercise's state directory
-/// was held so, by the records of that directory and the instant `seen` was given ([`Witness::held_ahead`]). The
-/// cell's check asks it from inside its invocation, with the directory it holds and the start it judges.
+/// ahead of its open ([`Unfilled`]): whether the first entered tenure of the cycle in the directory the case
+/// holds was held so, by the records of that directory and the instant `seen` was given
+/// ([`Witness::held_ahead`]). The cell's check asks it from inside its invocation, with the directory it holds
+/// and the start it judges, and the witness holds both to the case's own.
 pub(crate) fn held_ahead(seen: &Witness) -> impl Fn(&Exercise, u64) -> bool + '_ {
     move |exercise: &Exercise, last: u64| seen.held_ahead(&exercise.base, last)
 }
@@ -159,40 +165,64 @@ struct Seen {
     launch: Option<String>,
 }
 
+/// `sight` is what a check that holds `dir` judges there: the directory's device and inode, its last start
+/// and the digest of that start's record. `None` where the directory or its starts do not read.
+fn sight(dir: &Path) -> Option<Seen> {
+    let (meta, ordinal) = std::fs::metadata(dir).ok().zip(last_start(dir).ok())?;
+    Some(Seen {
+        dir: (meta.dev(), meta.ino()),
+        ordinal,
+        launch: reading::launched(dir, ordinal),
+    })
+}
+
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
 /// the refusal of a cycle that a takeover arms or that holds a record of a crash exercise. `under` is the
-/// instant the case judges by, as its one read of its words gave it, or `None` where it judges by none.
+/// instant the case judges by, as its one read of its words gave it, with the state directory the case holds
+/// across the cell's check, or none where it admitted none; `None` where the case judges by no instant.
 #[derive(Default)]
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
     armed: std::cell::RefCell<Option<String>>,
-    under: Option<Instant>,
+    under: Option<(Instant, Option<Held>)>,
 }
 
 impl Witness {
-    /// `held_ahead` is whether the first tenure of the cycle of `base` was held ahead of its open, so that no
-    /// `fill` could run ahead of the open of the start `last`. It reads true where each of these holds. The
-    /// instant the case judges by names a write the open issues ([`Instant::opens`]). The cycle's writes record
+    /// `held_ahead` is whether the first entered tenure of the cycle the case holds was held ahead of its
+    /// open, so that no `fill` could run ahead of the open of the start `last`, which the cell's check judges
+    /// in the directory of `base`. It reads true where each of these holds. The
+    /// instant the case judges by names a write the open issues ([`Instant::opens`]). The cell's check holds
+    /// the directory the case holds, by its device and inode, and `last` is the start that stood last there
+    /// ahead of the cell's check, by its run, cycle and ordinal and by the digest of its record
+    /// ([`Held::kept`]); every record below is read through the case's descriptor. The cycle's writes record
     /// replays for `last` as the check admits it, with each line that states a range held to the bytes of the
     /// exercise, the cap the start's reading takes ([`replayed`]): it states that instant, and its writer is the
-    /// cycle's first tenure, bound by the digest of its start record, with no entered tenure between it and
-    /// `last`. The trip record stands as the check takes it ([`reading::tripped`]): its publish is confirmed,
-    /// it is of that tenure, and it states the hold that the writes record's last line states. And the writer
-    /// left no open record. A record that does not read shows none of this: the answer is false.
+    /// cycle's first entered tenure, bound by the digest of its start record, with no entered tenure between
+    /// it and `last`. The trip record stands as the check takes it ([`reading::tripped`]): its publish is
+    /// confirmed, it is of that tenure, and it states the hold that the writes record's last line states. The
+    /// writer left no open record. And no endings record of `last` stands ([`super::endings::read`]): its
+    /// tenure makes that record at the first fill or invalidation it ends, so an entry there states an act.
+    /// A record that does not read shows none of this: the answer is false.
     fn held_ahead(&self, base: &Base, last: u64) -> bool {
-        let Some(instant) = self.under.filter(|instant| instant.opens()) else {
+        let Some((instant, Some(held))) = &self.under else {
             return false;
         };
-        let dir = base.state.as_path();
         let by = Start {
             run: base.run.clone(),
             cycle: base.cycle,
             ordinal: last,
         };
-        replayed(dir, &by, instant, base.bytes).is_some_and(|replay| {
-            let held = matches!(reading::tripped(dir, &replay), Ok(Some(_)));
-            held && matches!(opening(dir, replay.header.ordinal, base), Ok(None))
+        let kept = held.kept();
+        if !instant.opens() || by != held.by || kept.is_none() || sight(&base.state) != kept {
+            return false;
+        }
+        let dir = pinned(&held.dir);
+        replayed(&dir, &by, *instant, base.bytes).is_some_and(|replay| {
+            let held = matches!(reading::tripped(&dir, &replay), Ok(Some(_)));
+            let unopened = matches!(opening(&dir, replay.header.ordinal, base), Ok(None));
+            let unended = matches!(super::endings::read(&dir, last), Ok(None));
+            held && unopened && unended
         })
     }
 
@@ -220,14 +250,7 @@ impl Witness {
     /// the directory's device and inode, its last start and the digest of that start's record. A note that
     /// does not read, and a second note that differs from the first, void the witness.
     pub(crate) fn note(&self, dir: &Path) {
-        let noted = (std::fs::metadata(dir).ok())
-            .zip(last_start(dir).ok())
-            .map(|(meta, ordinal)| Seen {
-                dir: (meta.dev(), meta.ino()),
-                ordinal,
-                launch: reading::launched(dir, ordinal),
-            })
-            .ok_or(());
+        let noted = sight(dir).ok_or(());
         let mut held = self.noted.borrow_mut();
         *held = match held.take() {
             None => Some(noted),
@@ -240,13 +263,9 @@ impl Witness {
     /// keeps open, by its device and inode, with the start that stood last in it ahead of the cell's check
     /// and that start's record, by its digest.
     fn saw(&self, held: &Held) -> bool {
-        let kept = held.dir.metadata().ok().map(|meta| Seen {
-            dir: (meta.dev(), meta.ino()),
-            ordinal: held.by.ordinal,
-            launch: held.launch.clone(),
-        });
+        let kept = held.kept();
         let noted = self.noted.borrow().clone().and_then(Result::ok);
-        held.launch.is_some() && kept.is_some() && noted == kept
+        kept.is_some() && noted == kept
     }
 }
 
@@ -270,7 +289,9 @@ impl Witness {
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
 /// invocation, and judges a reading only where that witness is of the held directory and start
 /// ([`Witness::saw`]): a check report in the held directory shows that some check wrote there since the hold,
-/// and the witness shows that this invocation judged there.
+/// and the witness shows that this invocation judged there. The witness carries the hold, so what it answers
+/// the cell's check of a hold ahead of the first open ([`Witness::held_ahead`]) it answers for the held
+/// directory and start alone.
 pub(crate) fn check_by(
     var: Var<'_>,
     owner: u32,
@@ -285,10 +306,9 @@ pub(crate) fn check_by(
         Ok(held) => held,
         Err(why) => return usage(&why),
     };
-    let held = instant.map(|instant| (instant, held));
     let mut printed = Vec::new();
     let seen = Witness {
-        under: instant,
+        under: instant.map(|instant| (instant, held)),
         ..Witness::default()
     };
     let exit = cell(&mut printed, &seen);
@@ -298,8 +318,7 @@ pub(crate) fn check_by(
     match exit {
         0 => {
             let witnessed = |held: &&Held| seen.saw(held);
-            let under = held
-                .as_ref()
+            let under = (seen.under.as_ref())
                 .map(|(instant, held)| (*instant, held.as_ref().filter(witnessed)));
             judged(under, &printed, out)
         }
@@ -355,6 +374,18 @@ impl Held {
             })
         };
         Ok(held())
+    }
+
+    /// What the hold keeps for a cell's check to be tied by: the held directory's device and inode, with the
+    /// start that stood last in it ahead of the cell's check and the digest of that start's record. `None`
+    /// where the hold read no digest or the directory's metadata do not read.
+    fn kept(&self) -> Option<Seen> {
+        let meta = self.dir.metadata().ok()?;
+        Some(Seen {
+            dir: (meta.dev(), meta.ino()),
+            ordinal: self.by.ordinal,
+            launch: Some(self.launch.clone()?),
+        })
     }
 }
 

@@ -426,7 +426,6 @@ impl Book {
     /// # Errors
     ///
     /// As [`Book::open`] through its checks, and `UNENDED` where bytes stand behind the last line feed. An appender that ended ahead of its row's line feed had its act acknowledged, and a cut would hide that row from the next reader.
-    #[cfg(test)]
     pub(crate) fn whole(dir: &Path, expected: &Header) -> Result<Option<(Ledger, Self)>, String> {
         Self::opened(dir, expected, false)
     }
