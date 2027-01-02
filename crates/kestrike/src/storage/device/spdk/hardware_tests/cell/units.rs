@@ -128,22 +128,35 @@ pub(crate) fn ready_name(ordinal: u64) -> String {
     record_name("ready", ordinal)
 }
 
+/// The ready line of the calling thread's owner: where that owner stated its clock, the line holds the members
+/// `clock` and `clock_cause` as the owner read them behind its open.
 pub(crate) fn ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
     let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
-    format!("{}\n", ready_value(base, ordinal, workload_sha256, launch))
+    let clock = super::hosted::stated(false);
+    let ready = ready_value(base, ordinal, workload_sha256, launch, clock.as_ref());
+    format!("{ready}\n")
 }
 
 pub(crate) fn pending_ready_record(base: &Base, ordinal: u64, workload_sha256: &str) -> String {
     let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
-    super::exercise::pending(ready_value(base, ordinal, workload_sha256, launch))
+    let clock = super::hosted::stated(false);
+    super::exercise::pending(ready_value(
+        base,
+        ordinal,
+        workload_sha256,
+        launch,
+        clock.as_ref(),
+    ))
 }
 
-/// The ready record's value. It holds the member `launch` where the writer belongs to a launch.
+/// The ready record's value. It holds the member `launch` where the writer belongs to a launch, and the members
+/// `clock` and `clock_cause` where `clock` states them.
 fn ready_value(
     base: &Base,
     ordinal: u64,
     workload_sha256: &str,
     launch: Option<&str>,
+    clock: Option<&super::hosted::Stated>,
 ) -> serde_json::Value {
     let mut value = serde_json::json!({
         "form": FORM,
@@ -154,6 +167,9 @@ fn ready_value(
     });
     if let Some(launch) = launch {
         value["launch"] = launch.into();
+    }
+    if let Some(clock) = clock {
+        clock.lay(&mut value);
     }
     value
 }
@@ -200,8 +216,10 @@ pub(crate) fn ready_state(
         None => Some(None),
         Some(stated) => (stated.as_str()).filter(|id| Launch::formed(id)).map(Some),
     };
-    let stated = launch.filter(|_| formed).map(|launch| {
-        let ready = ready_value(base, ordinal, digest, launch);
+    // A record's clock is the two members it states, or none where it has neither.
+    let clock = super::hosted::Stated::read(&value);
+    let stated = launch.zip(clock).filter(|_| formed).map(|(launch, clock)| {
+        let ready = ready_value(base, ordinal, digest, launch, clock.as_ref());
         (
             format!("{ready}\n"),
             super::exercise::pending(ready),

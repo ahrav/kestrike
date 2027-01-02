@@ -1410,7 +1410,13 @@ impl<'t, 's, 'a, R: Rig<'a>> Local<'t, 's, 'a, R> {
             }
         }
         super::holds::ready(id);
-        match fill.publish(self.volume, u64::MAX, TRIES, &mut budget()) {
+        let Some(expires_at) = super::hosted::expires_at(request.key) else {
+            // The owner's reading at the publish of the key with a lifetime is not trusted, so no pair is stored.
+            return ended.push((id, Outcome::Error));
+        };
+        let published = fill.publish(self.volume, expires_at, TRIES, &mut budget());
+        super::hosted::published(self.volume);
+        match published {
             Ok(lease) => {
                 drop(lease);
                 self.settling.push(id);

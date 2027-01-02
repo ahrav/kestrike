@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use super::channel::{Call, Desk, Replied, Reply, Server, Stamp};
+use super::hosted::Stated;
 use super::inputs::{Base, Launch, Reader, Workload};
 use super::ledger::{Book, Header, Ledger, Line};
 use super::ops::{Local, Op, Ops, Request};
@@ -307,7 +308,17 @@ Optional:
   KESTRIKE_CELL_EXERCISE     volume-in-service, or unset: the start of that exercise opens a volume of the kind
                              ebs that a build of the binding file's start form stopped, whose owner line
                              states no format ID. start and the fixture owner refuse another word, and the
-                             word on a volume of another kind, with exit 2; no other command reads it
+                             word on a volume of another kind, with exit 2; check reads the word as the
+                             clock's guide states and refuses another with exit 2; no other command reads it
+  KESTRIKE_CELL_CLOCK        segment, scripted or unset: the clock of the fixture owner's volume. A run that
+                             counts as one under the host's own clock takes segment on each of its
+                             commands: start, which hands it to the owner, fill and check. A run with no
+                             word, or with scripted, is a made clock's, and its records and its check say
+                             so. Another word exits 2, and so does a word of another clock than an earlier
+                             start of the state directory ran under. A refusal prints the clock's guide
+                             ahead of this text; the guide states the records' members, the reading ahead of
+                             the owner's first write, KESTRIKE_CELL_LIFETIME, the lifetime of one key, and
+                             KESTRIKE_CELL_RESTART, the check of a restart under the host's own clock
   KESTRIKE_CELL_PEER_OPEN, KESTRIKE_CELL_PEER_LEDGER
                              the peer's open record and ledger, with the event successor and no other;
                              a successor takes no peer beside the boundary record of a refused
@@ -1234,6 +1245,12 @@ pub(crate) fn open_row(base: &Base, ordinal: u64, mut value: serde_json::Value) 
     {
         (value["clock"], value["load"]) = (clock, load);
     }
+    // The cell's own owner states its clock on its thread; no other writer of an open row holds such a statement.
+    if let Some(members) = super::hosted::open_members() {
+        for (name, member) in members {
+            value[name] = member;
+        }
+    }
     format!("{value}\n")
 }
 
@@ -1243,12 +1260,16 @@ pub(crate) enum Ended {
     Failed,
 }
 
+/// The end line of the calling thread's owner: where that owner stated its clock ([`super::hosted::stating`]), the
+/// line holds the member `clock`, the last reading that owner has, and the member `untrusted_publishes`.
 pub(crate) fn end_record(base: &Base, ordinal: u64, ended: Ended) -> String {
-    format!("{}\n", end_value(base, ordinal, ended))
+    let clock = super::hosted::stated(true);
+    format!("{}\n", end_value(base, ordinal, ended, clock.as_ref()))
 }
 
 pub(crate) fn pending_end_record(base: &Base, ordinal: u64) -> String {
-    pending(end_value(base, ordinal, Ended::Clean))
+    let clock = super::hosted::stated(true);
+    pending(end_value(base, ordinal, Ended::Clean, clock.as_ref()))
 }
 
 /// The longest `cause` an end record states, in bytes.
@@ -1257,15 +1278,17 @@ pub(crate) const CAUSE_LIMIT: usize = 256;
 /// `caused_end_record` is the failed end line with one more member, `cause`: the words the gated owner states of a tenure that ended by another road than a stop request. Where `base` holds the owner's launch the line states its identifier as `launch`, as the open record does. It is `None` for an empty cause and for one longer than `CAUSE_LIMIT`.
 pub(crate) fn caused_end_record(base: &Base, ordinal: u64, cause: &str) -> Option<String> {
     let launch = base.launch.as_ref().map(|launch| launch.id.as_str());
-    caused_end_line(base, ordinal, (cause, launch))
+    let clock = super::hosted::stated(true);
+    caused_end_line(base, ordinal, (cause, launch), clock.as_ref())
 }
 
 fn caused_end_line(
     base: &Base,
     ordinal: u64,
     (cause, launch): (&str, Option<&str>),
+    clock: Option<&Stated>,
 ) -> Option<String> {
-    let mut value = end_value(base, ordinal, Ended::Failed);
+    let mut value = end_value(base, ordinal, Ended::Failed, clock);
     value["cause"] = cause.into();
     if let Some(launch) = launch {
         value["launch"] = launch.into();
@@ -1278,18 +1301,23 @@ pub(crate) fn pending(mut value: Value) -> String {
     format!("{value}\n")
 }
 
-fn end_value(base: &Base, ordinal: u64, ended: Ended) -> Value {
+/// `end_value` is an end record's value, with the members that `clock` lays where it states them.
+fn end_value(base: &Base, ordinal: u64, ended: Ended, clock: Option<&Stated>) -> Value {
     let status = match ended {
         Ended::Clean => 0,
         Ended::Failed => 1,
     };
-    json!({
+    let mut value = json!({
         "form": FORM,
         "run": base.run,
         "cycle": base.cycle,
         "ordinal": ordinal,
         "status": status,
-    })
+    });
+    if let Some(clock) = clock {
+        clock.lay(&mut value);
+    }
+    value
 }
 
 pub(crate) fn tenure_record(base: &Base, ordinal: u64) -> String {
@@ -1346,21 +1374,27 @@ fn one_of<T: Copy>(dir: &Path, name: &str, lines: &[(String, T)]) -> Result<Opti
 /// What an end record states of its tenure's end: the status, whether it claims a clean stop, the cause, and the launch of a line that states one.
 type EndStated = (i64, bool, Option<String>, Option<String>);
 
-/// `end_stated` reads `text` as an end record of `base` and `ordinal`. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes under any launch or under none, byte for byte. The pending clean text reads as status 1.
+/// `end_stated` reads `text` as an end record of `base` and `ordinal`. It takes the three lines `end_record` and `pending_end_record` write, which state no cause, and the line `caused_end_record` writes under any launch or under none, byte for byte, each with the clock members that `text` itself states or with none. The pending clean text reads as status 1.
 fn end_stated(text: &str, base: &Base, ordinal: u64) -> Option<EndStated> {
+    let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
+    let clock = Stated::read(&value)?;
+    let clock = clock.as_ref();
+    let line = |ended| format!("{}\n", end_value(base, ordinal, ended, clock));
     let plain = [
-        (end_record(base, ordinal, Ended::Clean), (0, true)),
-        (end_record(base, ordinal, Ended::Failed), (1, false)),
-        (pending_end_record(base, ordinal), (1, true)),
+        (line(Ended::Clean), (0, true)),
+        (line(Ended::Failed), (1, false)),
+        (
+            pending(end_value(base, ordinal, Ended::Clean, clock)),
+            (1, true),
+        ),
     ];
     if let Some((_, (status, claimed))) = plain.iter().find(|(line, _)| line == text) {
         return Some((*status, *claimed, None, None));
     }
-    let value: Value = serde_json::from_str(text.strip_suffix('\n')?).ok()?;
     let cause = value.get("cause")?.as_str()?;
     let launch = value.get("launch").and_then(Value::as_str);
     let launch = launch.filter(|id| Launch::formed(id));
-    let caused = caused_end_line(base, ordinal, (cause, launch))?;
+    let caused = caused_end_line(base, ordinal, (cause, launch), clock)?;
     (caused == text).then(|| (1, false, Some(cause.to_owned()), launch.map(str::to_owned)))
 }
 
@@ -1575,13 +1609,13 @@ pub(crate) fn clock_marked(dir: &Path) -> Result<bool, String> {
 
 /// For `Composition::Cache`, `composed` sets `named` from `checkpoint_named` in the gated start's record of
 /// `ordinal`, which states the command's `pattern`, its seed and key count. An opening of `Composition::Fixture`
-/// returns unchanged, with no record read.
+/// returns unchanged behind the clock mark's check, with no record read.
 ///
 /// # Errors
 ///
-/// For `Composition::Cache`, `composed` propagates errors from [`clock_marked`]. It returns an error when the
+/// `composed` propagates errors from [`clock_marked`]. It returns an error when the
 /// open record names the shipped clock provider and no clock mark stands, and when the record names no provider
-/// and the mark stands. It returns `gated`'s error for the record, and an error for a record that
+/// or the made clock and the mark stands. For `Composition::Cache` it returns `gated`'s error for the record, and an error for a record that
 /// states another seed or key count than `pattern`. Beside a warm or cold open it returns an error where no
 /// record stands and where the record names no turn of a committed first Publish. A refused open with no record
 /// returns unchanged.
@@ -1592,10 +1626,6 @@ pub(crate) fn composed(
     base: &Base,
     pattern: (u64, u64),
 ) -> Result<Opening, String> {
-    let Composition::Cache { .. } = opening.composition else {
-        return Ok(opening);
-    };
-    let name = record_name("gated", ordinal);
     let segment = matches!(opening.clock, Clock::Segment(..));
     if clock_marked(dir)? != segment {
         let (said, stands) = match segment {
@@ -1608,6 +1638,10 @@ pub(crate) fn composed(
              directory's volume was written under"
         ));
     }
+    let Composition::Cache { .. } = opening.composition else {
+        return Ok(opening);
+    };
+    let name = record_name("gated", ordinal);
     let refused = opening.open == Opened::Refused;
     let gated = match gated(dir, ordinal, base)? {
         Some(gated) => gated,

@@ -9999,21 +9999,21 @@ fn ruled_refuses_unicode_noncharacters_before_reading_the_state_directory() {
     assert_eq!(listed(root), before, "nothing written");
 }
 
-const OWN: u64 = (3 << 32) + 2;
+pub(super) const OWN: u64 = (3 << 32) + 2;
 
 /// `Mem` models the owner identified by `session`. A key's stored version and `pattern` determine its hit payload.
 /// With `versioned` false a hit carries those bytes under version 0, as the cache's own owner answers.
-struct Mem {
-    pattern: Pattern,
-    held: HashMap<u64, u64>,
-    asked: usize,
-    granted: usize,
-    session: u64,
-    versioned: bool,
+pub(super) struct Mem {
+    pub(super) pattern: Pattern,
+    pub(super) held: HashMap<u64, u64>,
+    pub(super) asked: usize,
+    pub(super) granted: usize,
+    pub(super) session: u64,
+    pub(super) versioned: bool,
 }
 
 impl Mem {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             pattern: pattern(),
             held: HashMap::new(),
@@ -10083,15 +10083,15 @@ pub(crate) fn opened(open: Opened) -> OpenRecord {
 
 /// `Cell` fixes a single start at 1 s on boot `b1`; each test chooses its `Opened` value. Behind a warm or cold open
 /// the ready record of start 1 names the digest of the fixture workload.
-struct Cell {
+pub(super) struct Cell {
     _scratch: Scratch,
-    exercise: Exercise,
+    pub(super) exercise: Exercise,
     _quiet: Option<super::binding::Quiet>,
     connects: std::cell::Cell<u32>,
 }
 
 impl Cell {
-    fn new(open: Opened) -> Self {
+    pub(super) fn new(open: Opened) -> Self {
         Self::under(Scratch::new(), open)
     }
 
@@ -10102,7 +10102,7 @@ impl Cell {
         }
     }
 
-    fn beside(open: Opened) -> Self {
+    pub(super) fn beside(open: Opened) -> Self {
         Self::identified(open, "vol0simulated")
     }
 
@@ -10171,12 +10171,12 @@ impl Cell {
         }
     }
 
-    fn dir(&self) -> &Path {
+    pub(super) fn dir(&self) -> &Path {
         &self.exercise.base.state
     }
 
     /// Each filesystem lookup through the returned path resolves `state` under the fixture's held root.
-    fn held(&self) -> std::path::PathBuf {
+    pub(super) fn held(&self) -> std::path::PathBuf {
         self._scratch.held_at(self.dir())
     }
 
@@ -10184,7 +10184,7 @@ impl Cell {
         self.start_at(2, open);
     }
 
-    fn start_at(&self, ordinal: u64, open: &OpenRecord) {
+    pub(super) fn start_at(&self, ordinal: u64, open: &OpenRecord) {
         let (base, held) = (&self.exercise.base, self.held());
         let start = start_record(base, ordinal, "b1", (2_000_000, None, None), true);
         state::publish(&held, &record_name("start", ordinal), start.as_bytes()).unwrap();
@@ -10268,14 +10268,14 @@ impl Cell {
     }
 }
 
-fn seen(boot: &str, host_time: bool) -> Seen {
+pub(super) fn seen(boot: &str, host_time: bool) -> Seen {
     Seen {
         boot: Some(boot.to_owned()),
         host_time,
     }
 }
 
-fn tagged(out: &str, tag: &str) -> Option<Value> {
+pub(super) fn tagged(out: &str, tag: &str) -> Option<Value> {
     let prefix = format!("{tag} ");
     let line = out.lines().find_map(|line| line.strip_prefix(&prefix))?;
     Some(serde_json::from_str(line).unwrap())

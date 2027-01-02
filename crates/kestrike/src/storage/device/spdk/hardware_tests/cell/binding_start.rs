@@ -2291,6 +2291,8 @@ pub(crate) const CLOCK: crate::storage::ClockContract = crate::storage::ClockCon
     rate_error_ppb: 200_000,
     provenance: 1,
 };
+pub(crate) const CLOCK_READ_ATTEMPTS: u32 = 4;
+pub(crate) const CLOCK_BRACKET_NS: u64 = 1_000_000;
 pub(crate) const CLOCK_WORDS: &str = "scripted";
 
 pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
@@ -2300,20 +2302,57 @@ pub(crate) fn clock_segment(word: Option<&str>) -> Option<bool> {
     }
 }
 
+/// The start commit's reader opens its files once and waits for no daemon, so `_stopped` is not asked.
 pub(crate) fn segment(
     _stopped: &dyn Fn() -> bool,
 ) -> Result<Box<dyn crate::storage::PhysicalClock>, String> {
-    Err("the start form opens no shipped clock provider".to_owned())
+    use crate::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
+    let (segment, marker) = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER));
+    let opened = crate::storage::SegmentV2::open(
+        segment,
+        marker,
+        CLOCK.scale,
+        CLOCK_READ_ATTEMPTS,
+        CLOCK_BRACKET_NS,
+    );
+    match opened {
+        Ok(clock) => Ok(Box::new(clock)),
+        Err(error) => Err(format!("the shipped clock provider: {error:?}")),
+    }
 }
 
-pub(crate) fn clock_said(_report: &crate::storage::ClockReport) -> Result<(), String> {
-    Err("unread".to_owned())
+pub(crate) fn clock_said(report: &crate::storage::ClockReport) -> Result<(), String> {
+    use crate::storage::portable::Absent;
+    let absent = [
+        Absent::Untrusted,
+        Absent::WidthExceeded,
+        Absent::EarliestZero,
+        Absent::MonotonicUnavailable,
+        Absent::LiveDeadlinePassed,
+        Absent::Overflow,
+    ];
+    let counted = absent
+        .into_iter()
+        .find(|&cause| report.absent.of(cause) != 0);
+    match (report.trust, counted) {
+        (None, _) => Err("unread".to_owned()),
+        (Some(crate::storage::Trust::Untrusted(cause)), _) => Err(format!("{cause:?}")),
+        (Some(crate::storage::Trust::Trusted), Some(cause)) => Err(format!("absent {cause:?}")),
+        (Some(crate::storage::Trust::Trusted), None) => Ok(()),
+    }
 }
 
 pub(crate) fn warm_clock<D: crate::storage::Disk>(
     _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
 ) -> Option<String> {
     None
+}
+
+/// The start commit's warm report states no refusal class and no clock reason.
+pub(crate) fn warm_refusal<D: crate::storage::Disk>(
+    _volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> (Option<String>, Option<String>) {
+    (None, None)
 }
 
 pub(crate) fn label(_records: Option<&Records>) -> &'static str {

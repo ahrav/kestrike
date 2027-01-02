@@ -206,17 +206,19 @@ pub(crate) fn named(var: Var<'_>) -> Result<Option<Instant>, String> {
     worded(var).map(|(arm, word)| word.filter(|_| arm == Arm::Event))
 }
 
-/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold and the
-/// exercise's word among the names its unit reads. Its unit gets the hold's two for an armed start and the
-/// exercise's for a start that [`commands::in_service`] admits. Every other call passes to the kind's object
+/// `Worded` is the owner object of a fixture start: the kind's own, with the two variables of a hold, the
+/// exercise's word and the clock's words among the names its unit reads. Its unit gets the hold's two for an
+/// armed start, the exercise's for a start that [`commands::in_service`] admits, and the clock's and the
+/// lifetime's as [`super::hosted::starting`] gives them. Every other call passes to the kind's object
 /// unchanged.
-pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>, bool);
+pub(crate) struct Worded(Box<dyn Owner>, Option<Instant>, bool, Vec<(String, String)>);
 
-/// `owning` wraps the owner object that `kind` makes with the instant and the exercise `var` names.
+/// `owning` wraps the owner object that `kind` makes with the instant, the exercise and the clock `var` names.
 ///
 /// # Errors
 ///
-/// `owning` returns the errors of [`named`], of `kind` and of [`commands::in_service`].
+/// `owning` returns the errors of [`named`], of `kind`, of [`commands::in_service`] and of
+/// [`super::hosted::starting`].
 pub(crate) fn owning<'k>(
     var: Var<'k>,
     kind: Kind<'k>,
@@ -224,7 +226,8 @@ pub(crate) fn owning<'k>(
     move |binder, word| {
         let (instant, owner) = (named(var)?, kind(binder, word)?);
         let in_service = commands::in_service(var, &*owner)?;
-        Ok(Box::new(Worded(owner, instant, in_service)))
+        let clocked = super::hosted::starting(var, owner.state_dir())?;
+        Ok(Box::new(Worded(owner, instant, in_service, clocked)))
     }
 }
 
@@ -313,12 +316,18 @@ impl Owner for Worded {
             let word = commands::IN_SERVICE.to_owned();
             passed.push((Reader::name(commands::EXERCISE), word));
         }
+        passed.extend(self.3.iter().cloned());
         passed
     }
 
     fn read_names(&self) -> Vec<String> {
         let mut names = self.0.read_names();
-        for name in [ARM, INSTANT, commands::EXERCISE].map(Reader::name) {
+        let clock = [super::clocked::VARIABLE, super::hosted::LIFETIME];
+        for name in [ARM, INSTANT, commands::EXERCISE]
+            .into_iter()
+            .chain(clock)
+            .map(Reader::name)
+        {
             if !names.contains(&name) {
                 names.push(name);
             }

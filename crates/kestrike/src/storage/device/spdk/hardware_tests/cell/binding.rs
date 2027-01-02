@@ -2295,6 +2295,17 @@ pub(crate) fn warm_clock<D: crate::storage::Disk>(
     reason.map(|reason| format!("warm load {reason:?}"))
 }
 
+/// The refusal class and the clock reason of `volume`'s warm load, each as the report's own word.
+pub(crate) fn warm_refusal<D: crate::storage::Disk>(
+    volume: &crate::storage::Volume<'_, '_, TestPlatform, D>,
+) -> (Option<String>, Option<String>) {
+    let warm = &volume.recovery_report().warm;
+    (
+        warm.cause.map(|cause| format!("{cause:?}")),
+        warm.reason.map(|reason| format!("{reason:?}")),
+    )
+}
+
 pub(crate) fn label(records: Option<&Records>) -> &'static str {
     use crate::failover::records::LabelState;
     let Some(records) = records else {

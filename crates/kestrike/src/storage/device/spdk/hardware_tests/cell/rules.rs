@@ -77,7 +77,7 @@ impl Composition {
 /// The owner of a state directory lodges this entry before its first tenure under the shipped clock provider.
 pub(crate) const CLOCK_MARK: &str = "cell-clock";
 
-/// The physical-clock provider an open record names. A record with no `clock` member names `Scripted`.
+/// The physical-clock provider an open record names. A record with no `clock` member names `Scripted`, and so does a record whose `clock` names the provider `scripted`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Clock {
     Scripted,
@@ -103,6 +103,8 @@ pub(crate) struct Load {
 
 impl Clock {
     pub(crate) const SEGMENT: &'static str = "segment";
+    /// The provider a fixture owner's record names for the made clock, with no reading and no reason.
+    pub(crate) const SCRIPTED: &'static str = "scripted";
 
     pub(crate) fn mark() -> String {
         format!(
@@ -133,12 +135,24 @@ impl Clock {
         Some((clock, load))
     }
 
+    /// `stated` reads the `clock` object of a record that states no load: a ready or an end record.
+    pub(crate) fn stated(value: &serde_json::Value) -> Option<Self> {
+        Self::parse(value, None)
+    }
+
+    /// The provider `scripted` reads with a null reading, a null reason and no load, as `Scripted`.
     fn parse(value: &serde_json::Value, load: Option<Load>) -> Option<Self> {
         let object = value.as_object().filter(|object| object.len() == 3)?;
-        if object.get("provider")?.as_str()? != Self::SEGMENT {
-            return None;
+        let (reading, reason) = (object.get("reading")?, object.get("reason")?);
+        match object.get("provider")?.as_str()? {
+            Self::SEGMENT => {}
+            Self::SCRIPTED => {
+                let made = reading.is_null() && reason.is_null() && load.is_none();
+                return made.then_some(Self::Scripted);
+            }
+            _ => return None,
         }
-        let said = match (object.get("reading")?.as_str()?, object.get("reason")?) {
+        let said = match (reading.as_str()?, reason) {
             ("unread", serde_json::Value::Null) => Said::Unread,
             ("trusted", serde_json::Value::Null) => Said::Trusted,
             ("untrusted", reason) => Said::Untrusted(reason.as_str()?.to_owned()),
@@ -181,7 +195,7 @@ pub(crate) struct Opening {
 }
 
 impl Opening {
-    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, `format_id`, and `clock` with `load`. A warm `Composition::Fixture` open permits `format_id` as [`unstated`](super::owner::unstated) builds it for a nonzero ID. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; a record with neither yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
+    /// `parse` requires the exact `serde_json::to_string` representation of an object followed by one line feed. Required members: `authority`, `coverage`, `cycle`, `fallback`, `form`, `format_version`, `generation`, `open`, `ordinal`, `owner_file`, `reason_code`, `run`, `session`. Optional members: `launch`, `warm_reads_peak`, `format_id`, and `clock` with `load`. A warm `Composition::Fixture` open permits `format_id` as [`unstated`](super::owner::unstated) builds it for a nonzero ID. `launch` must contain 32 lowercase hexadecimal digits. A cold or refused open permits `warm_reads_peak: null`, and a warm open permits an integer in `1..=u32::MAX`. `clock` and `load` must appear together and satisfy [`Clock::parse`] and [`loaded`]; beside the fixture pair they appear with `clock_ahead` and `host`, which satisfy [`owned_members`](super::hosted::owned_members), and beside the gated pair without them; a record with none of the four yields [`Clock::Scripted`]. `ordinal` must be a positive integer, and the record must satisfy `consistent`. A cold `Composition::Fixture` open with an owner file requires `fallback: "harness"`. A refused `Composition::Cache` open permits null or a value from `CACHE_FALLBACKS`. All other opens require `fallback: null`.
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let line = text.strip_suffix('\n')?;
         let value: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -223,6 +237,16 @@ impl Opening {
             _ => None,
         };
         let (clock, clocked) = clock?;
+        // The cell's own owner states its clock with two members more, and no other owner states either.
+        let fixture = composition == Composition::Fixture;
+        let owned = match (object.get("clock_ahead"), object.get("host")) {
+            (None, None) if !fixture || clocked == 0 => Some(0),
+            (Some(ahead), Some(host)) if fixture && clocked == 2 => {
+                super::hosted::owned_members(&clock, ahead, host).then_some(2)
+            }
+            _ => None,
+        };
+        let clocked = clocked + owned?;
         let optional = launch
             .zip(peak)
             .zip(format)
@@ -315,8 +339,7 @@ impl Opening {
             Clock::Scripted => true,
             Clock::Segment(said, load) => {
                 let warm = self.open == Opened::Warm;
-                matches!(self.composition, Composition::Cache { .. })
-                    && warm == load.is_some()
+                warm == load.is_some()
                     && !(warm && *said == Said::Unread)
                     && (self.open != Opened::Refused || *said == Said::Unread)
                     && !matches!(said, Said::Untrusted(reason) if reason.is_empty())
