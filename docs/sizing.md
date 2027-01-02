@@ -2618,8 +2618,10 @@ lifetime and the rest a day, read as follows. No device ran.
   follow one another in the order of place (`ExtentAllocator::next_fit`). An owner
   whose volume held few units beyond those of its objects at rest lost far more than
   an owner on `ebs`, both with a shorter lifetime well inside the turn and behind a
-  pause: its fills then wait for ended objects to leave, and few leave for each
-  answer of the disk.
+  pause. Its fills no longer adjoin, and the volume holds a run that can still grow
+  back while the disk has commands out (`first_stays` in
+  `crates/kestrike/src/storage/volume/write.rs`), so about one write command leaves
+  for each answer of the disk.
 
 Other shares of short-lived keys, larger objects, gets beside the fills and a device
 were not run. For them the sentence on lifetimes that alternate stands as it is.
