@@ -121,8 +121,9 @@ pub fn verus_inventory(source: &[u8]) -> String {
     )
 }
 
-/// A links registry the check accepts: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
-/// with one anchor in `crates/cited.rs`.
+/// A links registry the planner reads: it enrolls `tla/Lifecycle.tla`, whose one action `A` has a row
+/// with one anchor in `crates/cited.rs`. The row records no digest of the definition of `A`, so the
+/// links check refuses it.
 pub const LINKS_REGISTRY: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "anchors": [{"path": "crates/cited.rs", "quote": "fn a("}]}]}"#;
 
 /// The longest wait for a file a stand-in writes and for a stopped process group to end.
