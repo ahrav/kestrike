@@ -28,7 +28,7 @@
 //! pin directly ahead of `rustfmt` and `--check` at the end, each guide's list to its literal, and the
 //! pin to a version's form. A guide that states another utility, another Git command, a pin of another
 //! form or another word in the review's step fails its case with none of its words started. One case
-//! shows that on seven planted guides, each refused in the words of the check that holds its wrong
+//! shows that on eight planted guides, each refused in the words of the check that holds its wrong
 //! word, beside a right guide whose words pass the checks and reach the starts, where each of its two
 //! steps reports a planted file once.
 
@@ -651,6 +651,10 @@ fn refusal<T>(check: impl FnOnce() -> T) -> Result<T, String> {
 /// - the pin is three parts and its last is a number, `;` and the stand-in's name as
 ///   `$PWD/stand-in`, which holds no point and which a shell reads as a second command, the tree's
 ///   stand-in, so [`through`] refuses what a part holds on the road by which a pin reaches a shell;
+/// - the pin is three parts and its last is a number and `;`, so a shell's character is the one
+///   thing of it that is no digit and no point, which [`through`] refuses; this pin names no
+///   stand-in, so the marker shows nothing of the row, and its count of hand-offs shows that the
+///   check let nothing through;
 /// - the review's step hands rustfmt 32 files a call where the writer's hands it 64, beside a right
 ///   writer's step, right lists and a right pin, which the comparison of [`held`] refuses.
 ///
@@ -757,6 +761,14 @@ fn each_check_refuses_the_planted_guide_of_its_wrong_word_and_a_right_guide_reac
             "1.99.0;$PWD/stand-in",
         ),
         (
+            "a pin of three parts with a shell's character and no letter",
+            listed,
+            writer,
+            tracked,
+            review.replace(pin, "1.99.0;"),
+            "1.99.0;",
+        ),
+        (
             "another batch size in the review's step",
             listed,
             writer,
@@ -819,6 +831,13 @@ fn each_check_refuses_the_planted_guide_of_its_wrong_word_and_a_right_guide_reac
             ),
             (
                 "a pin of three parts with a shell's character",
+                Some(pin_held),
+                0,
+                0,
+                false
+            ),
+            (
+                "a pin of three parts with a shell's character and no letter",
                 Some(pin_held),
                 0,
                 0,
