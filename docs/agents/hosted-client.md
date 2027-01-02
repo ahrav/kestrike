@@ -340,7 +340,7 @@ For each further endpoint the slot lists, a standby among them, the first two ro
 
 A put and an invalidate also need the principal among those the owner's `put` grants ([Permission to change is not session health](#permission-to-change-is-not-session-health)).
 
-A client whose endpoint identifier, principal, credential or key epoch is not an owner's opens no session with that owner. Where no other endpoint of the slot serves, every request then ends `OwnerUnavailable`, and each get counts once under `refusals.no_session`, each put that a turn offers to an engine under `put_refusals.no_session` and each invalidate that a turn offers under `invalidate_refusals.no_session`, as with an owner that is dark: no outcome and no counter tells the two apart. A put or an invalidate that expires in the table ahead of the first turn that takes it is offered to no engine and counts nothing.
+A client whose endpoint identifier, principal, credential or key epoch is not an owner's opens no session with that owner. Where no other endpoint of the slot serves, every request then ends `OwnerUnavailable`, and each get counts once under `refusals.no_session`, each put under `put_refusals.no_session` and each invalidate under `invalidate_refusals.no_session`, as with an owner that is dark: no outcome and no counter tells the two apart. A put or an invalidate that expires in the table ahead of the first turn that takes it is offered to no engine and counts nothing.
 
 ### Refusals behind the reservation
 
