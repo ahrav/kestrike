@@ -563,8 +563,9 @@ fn the_stand_in_cargo_s_watch_records_the_watched_names_and_no_value_of_its_envi
 }
 
 /// `host` is a [`Lane`] with each file of `planted` written into its directory as an executable:
-/// one of `bin/` is a stand-in that stands first on the lane's `PATH`, and `lane.sh` is the lane's
-/// command.
+/// one of `bin/` is a stand-in that stands first on the lane's `PATH`, `lane.sh` is the lane's
+/// command, and one of the directory itself is a program of the host that [`on_a_host`] gives a
+/// started case.
 fn host(planted: &[(&str, &str)]) -> Lane {
     let lane = Lane::new();
     for (file, text) in planted {
@@ -585,26 +586,28 @@ fn over_a_mount(name: &str, planted: &[(&str, &str)]) {
     }
 }
 
-/// `again` starts the test executable again for the case `name` of this module alone, with the
-/// start that `variable` names in a directory named `row`, and with `KESTRIKE_REQUIRE_BODY` set
-/// where `required` and taken out of its environment otherwise. It returns the process's status
-/// and both of its streams. The started process makes a [`Lane`], which waits for the launcher's
-/// call as [`super::tool::warmed`] states. Its bound is one budget for the whole process: the
-/// sum of that call's limits, [`super::tool::WARM`], and 120 seconds for the case. It is a sum
-/// of limits and no measure of the longest wait.
-fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>, String, String) {
-    let case = crate::case_id(module_path!(), name);
+/// `exact` is the test executable with the words that run the one case `id`, as the ordinary gate
+/// starts a case, with `KESTRIKE_REQUIRE_BODY` set where `required` and taken out of its
+/// environment otherwise.
+fn exact(id: &str, required: bool) -> Command {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is known"));
-    command.args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
+    command.args(["--exact", id, "--nocapture", "--test-threads", "1"]);
     if required {
         command.env("KESTRIKE_REQUIRE_BODY", "1");
     } else {
         command.env_remove("KESTRIKE_REQUIRE_BODY");
     }
-    let start = Start::named(&mut command, variable, row);
+    command
+}
+
+/// `finished` waits for `command`, a process of [`exact`], and returns its status and both of its
+/// streams. The started process makes a [`Lane`], which waits for the launcher's call as
+/// [`super::tool::warmed`] states. The bound is one budget for the whole process: the sum of that
+/// call's limits, [`super::tool::WARM`], and 120 seconds for the case. It is a sum of limits and
+/// no measure of the longest wait.
+fn finished(command: Command) -> (Option<i32>, String, String) {
     let bound = super::tool::WARM.saturating_add(Duration::from_secs(120));
     let output = bounded(command, bound);
-    assert!(start.taken(), "the started process claims its start");
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (
         output.status.code(),
@@ -613,17 +616,40 @@ fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>,
     )
 }
 
-/// `not_run` reads the row `row` of the case `name` through [`again`] twice: once without
+/// `again` starts the test executable again for the case `name` of this module alone, with the
+/// start that `variable` names in a directory named `row`, through [`exact`] and [`finished`].
+fn again(variable: &str, name: &str, row: &str, required: bool) -> (Option<i32>, String, String) {
+    let mut command = exact(&crate::case_id(module_path!(), name), required);
+    let start = Start::named(&mut command, variable, row);
+    let ended = finished(command);
+    assert!(start.taken(), "the started process claims its start");
+    ended
+}
+
+/// `on_a_host` starts the test executable again for the one case `id`, of any module, on the
+/// [`host`] of `planted`: the host's directory leads the started process's `PATH`. A [`Lane`]
+/// links each program of its `shell/` to the first of that name on its process's `PATH`, so the
+/// lane that the started case makes runs a planted `unshare` or `mount` where the case asks for
+/// the program by name. The started process claims no start, and its result line shows that the
+/// case ran.
+fn on_a_host(id: &str, planted: &[(&str, &str)], required: bool) -> (Option<i32>, String, String) {
+    let lane = host(planted);
+    let mut command = exact(id, required);
+    command.env("PATH", led_by(lane.dir()));
+    finished(command)
+}
+
+/// `not_run` reads one case on one host through `start` twice: once without
 /// `KESTRIKE_REQUIRE_BODY` and once with it. It requires that the first process passes its one
 /// case and the second fails it, that neither prints a `body ran` line, and that each holds one
 /// line of standard error with the words `not run`: the whole line of [`super::unrun`] for
 /// `reason` in the first, and the whole message of its failure for `reason` in the second.
-fn not_run(variable: &str, name: &str, row: &str, reason: &str) {
+fn not_run(start: impl Fn(bool) -> (Option<i32>, String, String), reason: &str) {
     let said = |stderr: &str| -> Vec<String> {
         let lines = stderr.lines().filter(|line| line.contains("not run"));
         lines.map(str::to_owned).collect()
     };
-    let (code, stdout, stderr) = again(variable, name, row, false);
+    let (code, stdout, stderr) = start(false);
     assert!(
         code == Some(0)
             && stdout.contains("test result: ok. 1 passed")
@@ -631,12 +657,30 @@ fn not_run(variable: &str, name: &str, row: &str, reason: &str) {
             && said(&stderr) == [format!("not run: {reason}")],
         "without the variable: {code:?}: {stdout}{stderr}"
     );
-    let (code, stdout, stderr) = again(variable, name, row, true);
+    let (code, stdout, stderr) = start(true);
     let failed = format!("not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}");
     assert!(
         code == Some(101) && !stdout.contains("body ran") && said(&stderr) == [failed],
         "with the variable: {code:?}: {stdout}{stderr}"
     );
+}
+
+/// `fails` reads one case on one host through `start` twice, as [`not_run`] does. It requires
+/// that each process fails its one case, that some line of standard error holds each text of
+/// `failed`, and that no line of it has the words `not run`: the case fails with those words
+/// whether the variable is set or not, and does not say that it did not run.
+fn fails(start: impl Fn(bool) -> (Option<i32>, String, String), failed: &[&str]) {
+    for required in [false, true] {
+        let (code, stdout, stderr) = start(required);
+        let named = |text: &&str| stderr.lines().any(|line| line.contains(text));
+        assert!(
+            code == Some(101)
+                && stdout.contains("test result: FAILED. 0 passed; 1 failed")
+                && !stderr.contains("not run")
+                && failed.iter().all(named),
+            "with the variable {required}: {code:?}: {stdout}{stderr}"
+        );
+    }
 }
 
 /// `UNMADE` names the environment variable for the directory of the process that runs a lane over
@@ -659,7 +703,7 @@ fn a_lane_over_a_mount_does_not_run_where_unshare_makes_no_namespace() {
     }
     let unmade = "`unshare` makes no user and mount namespace here: \
                   Run { code: Some(1), stdout: \"\", stderr: \"\" }";
-    not_run(UNMADE, NAME, "unmade", unmade);
+    not_run(|required| again(UNMADE, NAME, "unmade", required), unmade);
 }
 
 /// `REFUSED` names the environment variable for the directory of the process that runs a lane over
@@ -708,7 +752,10 @@ fn a_lane_over_a_mount_keeps_the_line_of_a_refused_mount_where_unshare_makes_the
     }
     let refused = "no mount in a user namespace here: \
                    Run { code: Some(77), stdout: \"\", stderr: \"\" }";
-    not_run(REFUSED, NAME, "refused", refused);
+    not_run(
+        |required| again(REFUSED, NAME, "refused", required),
+        refused,
+    );
 }
 
 /// `JUDGED` names the environment variable for the directory of the process that runs a lane over
@@ -957,11 +1004,14 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
     );
     let unmade = run(1, NO_SPACE);
     let unmade = format!("`unshare` makes no user and mount namespace here: {unmade}");
-    not_run(PROBED, NAME, "unmade", &unmade);
+    not_run(|required| again(PROBED, NAME, "unmade", required), &unmade);
     let refused = "unshare: cannot change root filesystem propagation: Permission denied";
     let refused = run(1, refused);
     let refused = format!("no propagation mount in a user namespace here: {refused}");
-    not_run(PROBED, NAME, "refused", &refused);
+    not_run(
+        |required| again(PROBED, NAME, "refused", required),
+        &refused,
+    );
     let (code, stdout, stderr) = again(PROBED, NAME, "unstarted", false);
     let failed = run(127, NO_SHELL);
     let failed = format!(
@@ -973,5 +1023,133 @@ fn a_probe_ahead_of_a_run_starts_the_shell_alone_and_says_unshare_s_failure_alon
             && stderr.lines().any(|line| line == failed)
             && !stderr.contains("not run"),
         "unstarted: {code:?}: {stdout}{stderr}"
+    );
+}
+
+/// The case of `crate::rust_lane_workflows` that runs a TLC start over a mount at its old output.
+const TLC_OVER_A_MOUNT: &str = "rust_lane_workflows::\
+    a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails";
+
+/// The fixture of [`TLC_OVER_A_MOUNT`] starts a script under `unshare`. The script mounts a
+/// tmpfs, makes the entry `kept` on it and then starts the lane. Each host below ends the
+/// fixture ahead of the lane with no line of output, and is one start of the test executable for
+/// that case without `KESTRIKE_REQUIRE_BODY` and one with it. Where [`STARTS`] makes the
+/// namespace and `mount` ends at 1, the script ends at 0, and where `unshare` ends at 1, the
+/// fixture does: the case says either as not run, in one line with the premise and the run, and
+/// under the variable it fails with both. The other three ends are the fixture's own and fail
+/// the case in both settings: a `mount` that leaves a file where its mount point stood, so that
+/// `kept` cannot be made and the script ends at 97; an `unshare` that ends at 127, as where it
+/// cannot start the shell; and an `unshare` that a signal ends. A case that read each end with
+/// no output as a host that mounts no tmpfs would pass those three without the variable.
+#[test]
+fn a_tlc_start_over_a_mount_says_a_refused_mount_or_namespace_as_not_run_and_fails_its_fixture_s_other_ends()
+ {
+    let hosts = [
+        (
+            &[("unshare", STARTS), ("mount", "#!/bin/sh\nexit 1\n")][..],
+            "Some(0)",
+            true,
+        ),
+        (&[("unshare", "#!/bin/sh\nexit 1\n")][..], "Some(1)", true),
+        (
+            &[
+                ("unshare", STARTS),
+                ("mount", "#!/bin/sh\nrmdir \"$HELD\" && : > \"$HELD\"\n"),
+            ][..],
+            "Some(97)",
+            false,
+        ),
+        (
+            &[("unshare", "#!/bin/sh\nexit 127\n")][..],
+            "Some(127)",
+            false,
+        ),
+        (
+            &[("unshare", "#!/bin/sh\nkill -KILL $$\n")][..],
+            "None",
+            false,
+        ),
+    ];
+    for (planted, end, unrun) in hosts {
+        let start = |required| on_a_host(TLC_OVER_A_MOUNT, planted, required);
+        if unrun {
+            let reason = format!(
+                "no tmpfs mounts in a user and mount namespace here: \
+                 exit {end}; standard error \"\""
+            );
+            not_run(start, &reason);
+        } else {
+            let failed = format!(
+                "the fixture ended ahead of the lane at neither 0, its end at a refused mount, \
+                 nor 1, the status of `unshare`'s own failure: exit {end}; standard error "
+            );
+            fails(start, &[&failed]);
+        }
+    }
+}
+
+/// The case of `crate::rust_lane_workflows` that runs the first step of each device job under the
+/// mounts of [`super::MOUNT_LISTS`].
+const DEVICE_JOBS: &str =
+    "rust_lane_workflows::each_device_job_empties_its_workspace_ahead_of_its_checkouts";
+
+/// The three cases whose lane installs a tool over a tmpfs that the startup file `MOUNTING` of
+/// `crate::rust_lane_checker_tools` mounts at or below the tool's cache entry.
+const INSTALLS: [&str; 3] = [
+    "rust_lane_checker_tools::\
+     a_tlc_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command",
+    "rust_lane::verus::\
+     a_verus_install_over_a_mount_at_or_below_its_cache_entry_leaves_the_mount_and_fetches_nothing",
+    "rust_lane_quint::\
+     a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_command",
+];
+
+/// [`DEVICE_JOBS`] and each case of [`INSTALLS`] probe `unshare` ahead of a fixture that mounts.
+/// [`STARTS`] and a `mount` that ends at 1 are, on every host, a host that passes the probe and
+/// refuses the fixture's mount. There the fixture ends ahead of the step the case is about, and
+/// the case fails with the words of the refused mount whether `KESTRIKE_REQUIRE_BODY` is set or
+/// not, and does not say that it did not run: the device jobs' case with its own sentence and
+/// the fixture's run, and each install with the startup file's line and the startup's exit of
+/// 77. The startup file ends at 97 for a step of its own that fails, with that step's line: a
+/// `cp` that ends at 1 gives the line of the copy, and a `mount` that leaves a file where its
+/// mount point stood gives the line of the mark.
+#[test]
+fn a_mount_refused_behind_a_made_namespace_fails_each_case_with_the_words_of_its_fixture() {
+    let refuses = "#!/bin/sh\nexit 1\n";
+    let refused = [("unshare", STARTS), ("mount", refuses)];
+    fails(
+        |required| on_a_host(DEVICE_JOBS, &refused, required),
+        &[
+            "assertion `left != right` failed: hardware: held: the namespace that the probe made \
+             refuses the fixture's mount: Run { code: Some(77), stdout: \"\", stderr: \"\" }",
+        ],
+    );
+    for install in INSTALLS {
+        fails(
+            |required| on_a_host(install, &refused, required),
+            &[
+                "mounting.sh: the namespace refuses the tmpfs mount at the cache entry",
+                "  left: Some(77)",
+            ],
+        );
+    }
+    let uncopied = [("unshare", STARTS), ("cp", refuses)];
+    fails(
+        |required| on_a_host(INSTALLS[0], &uncopied, required),
+        &[
+            "mounting.sh: the mount point or the copy of the cache entry was not made",
+            "  left: Some(97)",
+        ],
+    );
+    let unmarked = [
+        ("unshare", STARTS),
+        ("mount", "#!/bin/sh\nrmdir \"$4\" && : > \"$4\"\n"),
+    ];
+    fails(
+        |required| on_a_host(INSTALLS[0], &unmarked, required),
+        &[
+            "mounting.sh: the mark on the mount was not written",
+            "  left: Some(97)",
+        ],
     );
 }

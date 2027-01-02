@@ -277,6 +277,13 @@ pub(crate) fn holds_marks(file: &File) -> io::Result<()> {
     }
 }
 
+/// `tmpfs_mount` is `/dev/shm` where the last line of the mount table for that mount point names
+/// a tmpfs. Where it names another type or none, the function says so through
+/// [`crate::rust_lane::unrun`] and returns `None`.
+///
+/// # Panics
+///
+/// `tmpfs_mount` panics where the mount table does not read and where `unrun` does.
 pub(crate) fn tmpfs_mount() -> Option<PathBuf> {
     let table = fs::read("/proc/self/mountinfo").expect("the mount table reads");
     let table = String::from_utf8_lossy(&table);
@@ -290,11 +297,7 @@ pub(crate) fn tmpfs_mount() -> Option<PathBuf> {
     match kind {
         Some("tmpfs") => Some(PathBuf::from("/dev/shm")),
         other => {
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "{NO_TMPFS}{other:?}"
-            );
-            println!("{NO_TMPFS}{other:?}");
+            crate::rust_lane::unrun(&format!("{NO_TMPFS}{other:?}"));
             None
         }
     }

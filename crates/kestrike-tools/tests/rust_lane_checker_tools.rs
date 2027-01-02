@@ -909,12 +909,20 @@ fn a_cached_tlc_install_that_differs_from_its_declaration_is_installed_anew_unde
     }
 }
 
+/// The startup file by which a lane's Bash moves into a user and mount namespace of its own with a
+/// tmpfs mounted at the one tool cache entry, or at the directory `$MOUNTED` below it, and the
+/// mark `kept` on that mount. Where a step ahead of the lane fails, the file ends the lane's
+/// process with one line on standard error that names the step: at 77 where the namespace
+/// refuses the mount, and at 97 where the entry is not copied or the mark is not written.
 const MOUNTING: &str = r#"[ -z "${STUB_KEPT-}" ] || return 0
 export STUB_KEPT=$PWD/kept
 exec unshare --user --map-root-user --mount /bin/bash -c '
   entry=$(echo "$HOME"/.cache/kestrike-*/*) at=$entry$MOUNTED
-  mkdir -p "$at" && cp -a "$entry" "$HOME/copied" && mount -t tmpfs none "$at" && echo mounted > "$at/kept" || exit 97
-  [ -n "$MOUNTED" ] || cp -a "$HOME/copied/." "$at" || exit 97
+  ended() { echo "mounting.sh: $2" >&2; exit "$1"; }
+  mkdir -p "$at" && cp -a "$entry" "$HOME/copied" || ended 97 "the mount point or the copy of the cache entry was not made"
+  mount -t tmpfs none "$at" || ended 77 "the namespace refuses the tmpfs mount at the cache entry"
+  echo mounted > "$at/kept" || ended 97 "the mark on the mount was not written"
+  [ -n "$MOUNTED" ] || cp -a "$HOME/copied/." "$at" || ended 97 "the cache entry was not copied onto the mount"
   /bin/bash "$@"
   code=$?
   cat "$at/kept" > "$STUB_KEPT"

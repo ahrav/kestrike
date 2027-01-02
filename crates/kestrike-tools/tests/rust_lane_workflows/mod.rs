@@ -829,6 +829,12 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
             } else {
                 "/proc/self/mountinfo did not read"
             };
+            assert_ne!(
+                run.code,
+                Some(77),
+                "{name}: {list}: the namespace that the probe made refuses the fixture's mount: \
+                 {run:?}"
+            );
             assert_eq!(
                 (run.code, run.stdout.as_str(), run.stderr.lines().last()),
                 (Some(1), printed, Some(refused)),
@@ -1367,13 +1373,20 @@ fn a_refused_tlc_start_keeps_the_previous_evidence() {
     }
 }
 
+/// The fixture's script ends at 0 with no line where the host refuses its `mount`, and `unshare`
+/// ends at 1 with no line where it makes no namespace: the case says either as not run through
+/// `unrun` of `crate::rust_lane`. Every other end with no line is the fixture's own, as the 97 of
+/// an entry `kept` that cannot be made on the mount, and fails the case.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_fails() {
     use std::{fs, time::Duration};
 
     use crate::{
-        judge_tlc::fixture::top, restart::executable, rust_lane::Lane, verify_tlc::capture,
+        judge_tlc::fixture::top,
+        restart::executable,
+        rust_lane::{Lane, unrun},
+        verify_tlc::capture,
     };
 
     let lane = Lane::new();
@@ -1393,10 +1406,13 @@ fn a_tlc_start_keeps_the_entries_of_a_mount_at_its_old_output_where_mountpoint_f
     let run = capture(command, Duration::from_secs(30));
     if run.out().is_empty() {
         assert!(
-            std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-            "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {run}"
+            matches!(run.code, Some(0 | 1)),
+            "the fixture ended ahead of the lane at neither 0, its end at a refused mount, nor 1, \
+             the status of `unshare`'s own failure: {run}"
         );
-        eprintln!("not run: no tmpfs mounts in a user and mount namespace here: {run}");
+        unrun(&format!(
+            "no tmpfs mounts in a user and mount namespace here: {run}"
+        ));
         return;
     }
     assert_eq!(run.out(), "kept 2\n", "{run}");
