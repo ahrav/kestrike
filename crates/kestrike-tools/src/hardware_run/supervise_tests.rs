@@ -105,6 +105,10 @@ fn role_of_the_supervised_cases() {
             println!("READY");
             std::process::exit(0);
         }
+        "cued-exit" => {
+            cued(&directory);
+            std::process::exit(0);
+        }
         "fork" => fork_a_watched_member(&directory, tester, Duration::ZERO),
         "fork-wait" => fork_a_watched_member(&directory, tester, Duration::from_secs(120)),
         "ready" => println!("READY"),
@@ -4190,9 +4194,11 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
 }
 
 /// A case whose watch failed keeps its fence, also where its leader then exits 0 and leaves
-/// no member. The lane's clock panics at the first reading of the watch's first turn, behind
+/// no member. The role runs until the case gives its cue. The lane's clock panics at the
+/// first reading of the watch's first turn, behind
 /// the start's reading and the write of the group's marker, so the watch ends with that
-/// error and reads nothing of the case's end. The leader exits 0 by itself, the ending step
+/// error and reads nothing of the case's end. The case then gives the cue: the leader exits
+/// 0 by itself, the ending step
 /// reaps it and passes, and the fence stays with the watch's error as its cause, under its
 /// row of group 0: an exit that the watch did not read shows no stop.
 ///
@@ -4203,7 +4209,7 @@ fn a_panic_behind_the_start_s_reading_keeps_the_seconds_for_the_ending_step() {
 fn a_case_whose_watch_failed_keeps_its_fence_behind_a_leader_that_exits_0() {
     let place = Place::new("run-watch-failed");
     let interrupt = Interrupt::new();
-    let run = Run::new(&place, "pass");
+    let run = Run::new(&place, "cued-exit");
     let mut clocks = Hooked::new();
     clocks.on_read = Box::new(|at| assert!(at != 1, "the first turn's reading panics"));
     let mut lane = live(
@@ -4221,6 +4227,12 @@ fn a_case_whose_watch_failed_keeps_its_fence_behind_a_leader_that_exits_0() {
         reaped.0.ended()
     );
     let pid = reaped.0.pid();
+    assert_eq!(
+        held(pid).ok(),
+        Some(Held::Running),
+        "the leader runs behind the watch's error"
+    );
+    fs::write(run.directory.join(CUE), "").expect("the cue is given");
     let begun = Instant::now();
     while held(pid).ok() != Some(Held::Ended(0)) && begun.elapsed() < LIMIT {
         thread::sleep(Duration::from_millis(5));
