@@ -211,8 +211,9 @@ fn a_dpdk_library_outside_the_whole_archive_scope_is_refused() {
 }
 
 /// An archive of the plan links from the build script's checked copy, so a
-/// system library of the same name would link the library again, from the
-/// install. The plan refuses that by the library's name: for a bundled
+/// system library of the same name would request the library a second time,
+/// from wherever the link's search finds it. The plan refuses that by the
+/// library's name: for a bundled
 /// archive whose `-l` name stands behind its path, ahead of it or among
 /// libdpdk's libraries, and for an archive of the whole-archive scope whose
 /// name SPDK's system libraries hold. The final system libraries decide: an
@@ -240,12 +241,17 @@ fn a_library_that_the_plan_holds_as_an_archive_is_refused_as_a_system_library() 
         assert_eq!(
             refusal(spdk, dpdk, &dir),
             std::format!(
-                "{library} is an archive of the link plan and a system library, which would link it again from the install"
+                "{library} is an archive of the link plan, and the metadata also requests it by its bare name"
             )
         );
     }
     let sanitized = planned(&sanitizer, DPDK, &dir, Some("address")).unwrap();
     assert_eq!(sanitized.bundled, names(&["isal", "asan"]));
+    assert_eq!(
+        sanitized.system,
+        names(&["rt", "uuid", "m", "numa", "dl"]),
+        "the sanitizer drops `-lasan`"
+    );
     let installed = std::format!("{DPDK} -lasan");
     let installed = planned(&sanitizer, &installed, &dir, Some("address")).unwrap();
     assert_eq!(installed, sanitized);

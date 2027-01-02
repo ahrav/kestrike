@@ -7169,15 +7169,22 @@ fn a_system_library_that_stands_in_the_install_s_libdir_alone_links() {
 }
 
 /// A library that the install's metadata names by its archive's path and bare as well is refused
-/// by its name. Over a copy of the host's install whose record states one patch
-/// set and holds no row, with no measure stated: with a library of the case's own named bare, the
-/// build hands on the record's digest and the library's one link line names its copy, by the link
-/// name that ends in the SHA-256 of the archive's bytes. With the archive's path named beside the
+/// by its name where the final plan holds both names. A library of libdpdk's whole-archive scope,
+/// which the plan holds once, and an `asan` that a sanitizer drops never come that far. Over a
+/// copy of the host's install whose record states one patch set and holds no row, with no measure
+/// stated: with a library of the case's own named bare, the build hands on the record's digest and
+/// the library's one link line names its copy, by the link name that ends in the SHA-256 of the
+/// archive's bytes. With the archive's path named beside the
 /// bare name, the script runs and fails at the link plan's refusal, and Cargo gives no record of a
 /// finished run, so no digest and no link line of the library reaches the compiler. A build script
-/// that took that plan would link the library a second time, by the library's own name and from the
-/// install. Behind that refusal, with the bare name twice and the archive's path nowhere, the build
-/// gives what it gave for the bare name alone.
+/// that took that plan would request the library a second time, by its own name and from wherever
+/// the link's search finds it. Behind that refusal, with the bare name twice and the archive's path
+/// nowhere, the build gives what it gave for the bare name alone.
+///
+/// With the archive's path beside the bare name of another library, whose shared object in the
+/// library directory withholds the digest, the build passes with no digest and two link lines: the
+/// plan's, which bundles nothing into the crate and names the plan's copy, and behind it the other
+/// library's by that library's own name.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_library_named_by_its_archive_s_path_and_bare_is_refused_by_its_name() {
@@ -7198,19 +7205,20 @@ fn a_library_named_by_its_archive_s_path_and_bare_is_refused_by_its_name() {
         let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
         let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
         let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
-        let own = |lib: &String| lib.contains("kestrike_both_row");
+        let own = |lib: &String| lib.contains("kestrike_both");
         let own: Vec<String> = script.libs.into_iter().filter(own).collect();
-        assert_eq!(own, [copy.as_str()], "the library's link lines");
         (digest.map(String::from), own)
     };
+    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
+    let installed = std::fs::read_to_string(&syslibs).unwrap();
     warm.links("-lkestrike_both_row");
     let (digest, own) = built();
     assert_eq!(digest.as_deref(), Some(APPLIED), "the bare name alone");
+    assert_eq!(own, [copy.as_str()], "the library's link lines");
     assert!(
         matches!(own.as_slice(), [line] if line.starts_with("static:-bundle=")),
         "{own:?}"
     );
-    let syslibs = Path::new(&warm.modules).join("spdk_syslibs.pc");
     let bare = std::fs::read_to_string(&syslibs).unwrap();
     warm.links(archive.to_str().unwrap());
     let refused = warm.cargo(&["build"], None::<&str>, None);
@@ -7219,11 +7227,29 @@ fn a_library_named_by_its_archive_s_path_and_bare_is_refused_by_its_name() {
         "the path and the bare name build:\n{}",
         refused.stderr
     );
-    let named = "kestrike_both_row is an archive of the link plan and a system library";
+    let named =
+        "kestrike_both_row is an archive of the link plan, and the metadata also requests it";
     assert!(refused.stderr.contains(named), "{}", refused.stderr);
     std::fs::write(&syslibs, bare).unwrap();
     warm.links("-lkestrike_both_row");
     assert_eq!(built(), (digest, own), "the bare name twice");
+    std::fs::write(&syslibs, installed).unwrap();
+    std::fs::write(warm.lib.join("libkestrike_both_other.so"), "").unwrap();
+    warm.links(&std::format!("{} -lkestrike_both_other", archive.display()));
+    let (digest, own) = built();
+    assert_eq!(
+        digest.as_deref(),
+        Some(""),
+        "the path and another bare name"
+    );
+    let [planned, bare] = own.as_slice() else {
+        std::panic!("{own:?}")
+    };
+    assert!(
+        planned.starts_with("static:-bundle=") && planned.ends_with("kestrike_both_row"),
+        "{planned}"
+    );
+    assert_eq!(bare, "dylib=kestrike_both_other");
 }
 
 /// Makes at `archive` an archive of one object that defines the integer `symbol`, by `ar` under
