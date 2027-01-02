@@ -76,10 +76,17 @@ the start form judges no entry's bytes. It returns the answer of
 `aside_unjudged` of `cell/measure.rs`, which lists the state directory
 and refuses an entry at a name that a removal sets the mark aside to,
 whatever boot the entry names and whatever it holds. The refusal names
-the entry by its path and tells the reader to take a new state directory
-and to leave the entry where it is. A directory that does not open or
+the entry by its path and says four things, which are all that this form
+knows: this build did not read the entry; the line is no clearance to
+bind, in this or in another state directory, and no handback of a
+device; a removal of the stop mark takes the entry's name; and the entry
+stays where it is. The first two stand first: a record holds a bounded
+part of a refusal's line, and behind a long path the end of the line is
+what is cut. A directory that does not open or
 does not list fails the check. A directory that lists and holds no such
-name passes.
+name passes, a new and empty one among them: the check reads no
+handback of a device, which is why the line names another state
+directory.
 
 The name is the custody mark's alone: `cell-unstopped.<pid>.aside` in
 any ASCII case, for a process number above 0. The removal name of
@@ -91,17 +98,45 @@ check reads it through `set_aside`. The admission reads the same form in
 `cell/binding/quiet_tests.rs` holds the two readers to one answer over a
 table of names.
 
-A mark of an earlier boot at an aside name so refuses each command of a
-start-form cell on that directory, its release among them, until the
-cell takes a new directory. The head form releases a device that is
-still bound under the old one.
+An entry at such a name so refuses each command of a start-form cell on
+that directory, its release and its stop among them, for as long as the
+name stands. The form does not read the boot, so a further reboot of the
+host is no judgment of the entry: the same name is refused again by the
+same line, and so is a retry behind a stop that ended with 1. Another
+state directory lacks the entry and shows nothing
+more: where the entry is a mark of this boot, the device may still write
+into the host's memory, whatever directory the next command names. No
+build releases a device that a start-form cell bound under that
+directory while the entry stands: the start form refuses ahead of its
+record, and the head form's release reads the mappings formats of
+`crates/kestrike/src/bind/mappings.rs`, none of which the start commit's
+crate writes. `docs/DECISIONS.md` states under "Device identity and
+attach" that a bound host releases with the build that bound it, and its
+entry of 2026-12-26 on recorded breaks turned down a later build's
+release that trusts an earlier build's record. The one judgment of such
+an entry in this tree is the admission's, which the head form asks
+inside its own check, as "What the check judges" states, and its answer
+for a mark of this boot is the reboot. No command of either form is a
+look at the entry: a head-form command takes the owner lock and sweeps
+staging files ahead of its read of the mark.
+
+A refusal of the check marks the tenure that it refuses, in both forms,
+and a measure whose tenure is so marked asks no release and states in
+its record the note of an unproven stop and its reboot (`unstopped`).
+That flag is one type for
+every refusal of the check and stays: what it holds back is not given up
+for a better word. Beside the start form's line the note says more than
+that form knows, so there the line rules: a reboot does not end the
+refusal, and the next start gives it again.
 
 Reason: a removal that ends between its rename and its unlink leaves
-this boot's mark at an aside name alone, and a start form that read the
+the entry that it was removing at an aside name alone, a mark of this
+boot among them, and a start form that read the
 mark's own name alone started beside it. The start form cannot tell a
 stale entry from a current one, since that rule is the admission's and a
-second body of it would be a copy. So it refuses by the name, and the
-entry stays as the evidence of a stop that was not proven.
+second body of it would be a copy. So it refuses by the name, reads
+nothing and says nothing of what the entry holds: its line calls the
+entry neither stale nor a mark of this boot, and it names no way on.
 
 Limit: `bash scripts/tool.sh start-form-overlays` is red for the row
 `cell` at the commit this change starts from, so no build compiled the

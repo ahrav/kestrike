@@ -29,7 +29,9 @@ refuses `KESTRIKE_CELL_OWNER=product` by name, and its `kinds-prepare` signs no 
 ## 2. Prepare
 
 Each run takes a device whose content may be lost and a new state directory. The record store ends with the process,
-so a second run over the same directory meets a host-local record that no store knows.
+so a second run over the same directory meets a host-local record that no store knows. Behind a refusal that names
+an entry of a state directory, read [the guide of the gated owner on a cell](../gated/guide.md) first, and take no
+new directory on this sentence.
 
 Run the step once in the new directory, as root:
 

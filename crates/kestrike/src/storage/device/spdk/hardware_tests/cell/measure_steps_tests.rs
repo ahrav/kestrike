@@ -4592,14 +4592,18 @@ fn set_aside(scratch: &Scratch, planted: impl FnOnce(&Path)) -> (PathBuf, PathBu
     (dir, entry)
 }
 
-/// Holds the cell's reads over `dir` in the boot [`LATER`] to the turn-down of the entry at [`aside_of_another`] by a line
-/// that opens with `opens`: `marked` refuses, a start's read is refused and carries nothing, and a tenure of
-/// either kind is refused as marked with no entry installed or removed.
+/// Holds the cell's reads over `dir` in the boot [`LATER`] to the turn-down of the entry at [`aside_of_another`] by the
+/// line `expected`, whole where `whole` is set and as the line's opening where the line ends in a system's
+/// text: `marked` refuses, a start's read is refused and carries nothing, and a tenure of either kind is
+/// refused as marked with no entry installed or removed.
 #[track_caller]
-fn turned_down(dir: &Path, opens: &str) {
+fn turned_down(dir: &Path, expected: &str, whole: bool) {
     let refused = marked(dir, LATER);
     let line = refused.clone().err().unwrap_or_default();
-    assert!(line.starts_with(opens), "{refused:?}");
+    match whole {
+        true => assert_eq!(line, expected),
+        false => assert!(line.starts_with(expected), "{refused:?}"),
+    }
     assert_eq!(carried(dir, LATER), Err(line.clone()));
     for early in [false, true] {
         let begun = custody_begun(dir, LATER, early);
@@ -4687,7 +4691,7 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
     let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, EARLIER).unwrap());
     let dir = dir.as_path();
     if start_form() {
-        turned_down(dir, &unjudged(&entry));
+        turned_down(dir, &unjudged(&entry), true);
         assert_eq!(
             std::fs::read(dir.join(aside_of_another())).unwrap(),
             EARLIER.as_bytes()
@@ -4717,8 +4721,11 @@ fn bytes_that_are_no_boot_s_id_at_a_name_aside_are_turned_down_and_stay() {
     for held in [&b"no boot's id"[..], b"", &[b'6'; 36]] {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, held).unwrap());
-        let head = format!("{} holds no boot's id", entry.display());
-        turned_down(&dir, &read_aside(&entry, head, false).0);
+        let head = format!(
+            "{} holds no boot's id; reboot the host before the next start and remove the file",
+            entry.display()
+        );
+        turned_down(&dir, &read_aside(&entry, head, false).0, true);
         assert_eq!(std::fs::read(dir.join(aside_of_another())).unwrap(), held);
     }
 }
@@ -4741,25 +4748,103 @@ fn an_entry_at_a_name_aside_that_is_no_regular_file_is_turned_down_and_stays() {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, planted);
         let head = format!("{}: read: ", entry.display());
-        turned_down(&dir, &read_aside(&entry, head, false).0);
+        turned_down(&dir, &read_aside(&entry, head, false).0, start_form());
         let standing = std::fs::symlink_metadata(dir.join(aside_of_another())).unwrap();
         assert!(!standing.is_file(), "{standing:?}");
+    }
+}
+
+/// A mark of this boot at the mark's own name changes the answer for no entry at a name aside that the check
+/// turns down: the entry is answered first. The head form refuses a mark of this boot aside by the standing
+/// words behind its path and carries that line to the owner's read. It passes an earlier boot's mark aside, so
+/// it refuses by the mark at its own name and carries that one. It turns down bytes that are no boot's id and
+/// an entry that is no regular file by the entry's own line, and carries nothing. The start form reads none of
+/// them: it refuses each by its own words behind the entry's path and carries nothing, in this boot and in
+/// another one, in which the mark at its own name reads stale. No tenure begins, and both entries stay as they
+/// stood.
+#[test]
+fn a_mark_of_this_boot_at_the_mark_s_own_name_stands_behind_each_entry_at_a_name_aside() {
+    type Head = fn(&Path, &str) -> (String, bool, bool);
+    type Row = (fn(&Path), Head);
+    let current: Head = |entry, standing| {
+        let line = format!("{}: {standing}", entry.display());
+        (line, true, true)
+    };
+    let stale: Head = |_, standing| (standing.to_owned(), true, true);
+    let unformed: Head = |entry, _| {
+        let unformed =
+            "holds no boot's id; reboot the host before the next start and remove the file";
+        (format!("{} {unformed}", entry.display()), true, false)
+    };
+    let unread: Head = |entry, _| (format!("{}: read: ", entry.display()), false, false);
+    let rows: [Row; 5] = [
+        (|entry| std::fs::write(entry, LATER).unwrap(), current),
+        (|entry| std::fs::write(entry, EARLIER).unwrap(), stale),
+        (
+            |entry| std::fs::write(entry, "no boot's id").unwrap(),
+            unformed,
+        ),
+        (|entry| std::fs::create_dir(entry).unwrap(), unread),
+        (|entry| symlink("nowhere", entry).unwrap(), unread),
+    ];
+    for (planted, head) in rows {
+        let scratch = Scratch::new();
+        let standing = standing(&scratch);
+        let (dir, entry) = set_aside(&scratch, planted);
+        std::fs::write(dir.join("cell-unstopped"), LATER).unwrap();
+        let kind = std::fs::symlink_metadata(&entry).unwrap().file_type();
+        let (line, started) = if start_form() {
+            let line = unjudged(&entry);
+            assert_eq!(marked(&dir, EARLIER), Err(line.clone()), "in another boot");
+            (line.clone(), Err(line))
+        } else {
+            let (expected, whole, carries) = head(&entry, &standing);
+            let line = marked(&dir, LATER).unwrap_err();
+            match whole {
+                true => assert_eq!(line, expected),
+                false => assert!(line.starts_with(&expected), "{line}"),
+            }
+            let started = match carries {
+                true => Ok(Some(line.clone())),
+                false => Err(line.clone()),
+            };
+            (line, started)
+        };
+        let read = (
+            marked(&dir, LATER),
+            carried(&dir, LATER),
+            [false, true].map(|early| custody_begun(&dir, LATER, early)),
+        );
+        let refused = Err(Untenured::marked(line.clone()));
+        assert_eq!(read, (Err(line), started, [refused.clone(), refused]));
+        assert_eq!(entries(&dir), ["cell-unstopped", aside_of_another()]);
+        assert_eq!(
+            std::fs::read(dir.join("cell-unstopped")).unwrap(),
+            LATER.as_bytes()
+        );
+        let kept = std::fs::symlink_metadata(&entry).unwrap().file_type();
+        assert_eq!(kept, kind);
     }
 }
 
 /// The start form's refusal of the entry at `entry`, whose name is one that a removal sets the stop mark aside to.
 fn unjudged(entry: &Path) -> String {
     format!(
-        "{}: the entry stands at a name that a removal of the stop mark takes, and this build judges no entry there: take a new state directory and leave the entry where it is, since it is the evidence of a stop that was not proven",
+        "{}: this build did not read it; this line is no clearance to bind, here or in another state directory, and no handback of a device; a removal of the stop mark takes this name; the entry stays",
         entry.display()
     )
 }
 
 /// The start form of the binding file holds no admission, so its check judges no entry's bytes. It refuses an
 /// entry at a name that a removal sets the stop mark aside to, whatever boot the entry names and whatever it
-/// holds, by a line that names the entry, a new state directory and the entry's stay. The name is that of a
-/// process of any number, this one's among them, read in any ASCII case. The mark's own name is free in each
-/// directory, and each entry stays as it stood.
+/// holds, by a line that names the entry and says what this build knows of it and no more: that the build did
+/// not read the entry, that the line clears no bind, here or in another state directory, and hands no device
+/// back, that a removal of the stop mark takes the entry's name, and that the entry stays. What a reader must
+/// not lose stands first, since a record holds a bounded part of the line. The line tells nobody to take a
+/// directory, and no word of it says what the entry is: not that it is stale, of this boot or of an earlier
+/// one, the evidence of a stop, or a cause for a reboot. The name is that of a
+/// process of any number, this one's among them, read in any ASCII case. Each row runs with the mark's own
+/// name free and with a mark of this boot there, and each entry stays where it stood.
 #[test]
 fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_it_holds() {
     let planted: [fn(&Path); 6] = [
@@ -4779,18 +4864,45 @@ fn the_start_form_refuses_an_entry_at_a_removal_name_of_the_stop_mark_whatever_i
     ];
     for name in names {
         for planted in planted {
-            let scratch = Scratch::new();
-            let dir = scratch.path().join("state");
-            std::fs::create_dir(&dir).unwrap();
-            planted(&dir.join(name));
-            let entry = std::fs::canonicalize(&dir).unwrap().join(name);
-            let refused = Err(Refusal {
-                current: false,
-                place: Place::Aside,
-                line: unjudged(&entry),
-            });
-            assert_eq!(aside_unjudged(&dir), refused, "{name}");
-            assert_eq!(entries(&dir), [name]);
+            for beside in [false, true] {
+                let scratch = Scratch::new();
+                let dir = scratch.path().join("state");
+                std::fs::create_dir(&dir).unwrap();
+                planted(&dir.join(name));
+                let mut standing = vec![std::ffi::OsString::from(name)];
+                if beside {
+                    std::fs::write(dir.join("cell-unstopped"), LATER).unwrap();
+                    standing.push("cell-unstopped".into());
+                    standing.sort();
+                }
+                let entry = std::fs::canonicalize(&dir).unwrap().join(name);
+                let refused = Err(Refusal {
+                    current: false,
+                    place: Place::Aside,
+                    line: unjudged(&entry),
+                });
+                let read = aside_unjudged(&dir);
+                assert_eq!(read, refused, "{name}, {beside}");
+                let line = read.map_err(|refusal| refusal.line).unwrap_err();
+                let said = line
+                    .strip_prefix(&format!("{}: ", entry.display()))
+                    .unwrap();
+                assert!(said.contains("this build did not read it"), "{said}");
+                let unsaid = [
+                    "take a ",
+                    "new state directory",
+                    "stale",
+                    "this boot",
+                    "earlier boot",
+                    "evidence",
+                    "unproven",
+                    "reboot",
+                ];
+                for told in unsaid {
+                    assert!(!said.contains(told), "{said}");
+                }
+                assert_eq!(entries(&dir), standing);
+            }
         }
     }
 }
@@ -4823,6 +4935,48 @@ fn the_start_form_fails_where_the_state_directory_does_not_list() {
     if bound {
         assert_eq!(read, failed(libc::EACCES));
     }
+}
+
+/// The measure's record holds at most 256 bytes of a refusal's line in its member `cut`, counted as JSON
+/// writes them, so a long path cuts the start form's line short there. Behind an entry's path of 64 bytes
+/// that need no escape, the member holds the line whole. Behind such a path of 128 bytes it still holds the
+/// two things whose loss would do most harm, which stand first: that this build did not read the entry, and
+/// that the line is no clearance to bind, here or in another state directory, and no handback of a device.
+#[test]
+fn the_record_holds_the_start_form_s_line_whole_behind_a_path_of_64_bytes() {
+    let scratch = Scratch::new();
+    let inputs = inputs(scratch.path());
+    let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, EARLIER).unwrap());
+    let refused = aside_unjudged(&dir).unwrap_err().line;
+    let said = refused
+        .strip_prefix(&format!("{}: ", entry.display()))
+        .unwrap();
+    let cut = |bytes: usize| {
+        let name = "/cell-unstopped.4194304.aside";
+        let above = "d".repeat(bytes - 1 - name.len());
+        let path = format!("/{above}{name}: ");
+        assert_eq!(path.len(), bytes + 2);
+        let line = format!("{path}{said}");
+        let end = concluded(Err(Untenured::marked(line.clone())), || {
+            panic!("a release ran behind a refused tenure")
+        });
+        let stopped = super::record::Provenance {
+            teardown: end.teardown.clone(),
+            unstopped: end.unstopped,
+            ..provenance()
+        };
+        let unstarted = || -> Result<Vec<String>, Unjudged> { panic!("the judge started") };
+        let ran = end.ran.as_ref().map_err(Clone::clone);
+        let record = ended((&inputs, "made"), ran, end.released, unstarted, stopped);
+        let held = record.record["cut"].as_str().unwrap().to_owned();
+        (path, line, held)
+    };
+    let (_, line, held) = cut(64);
+    assert_eq!(held, line);
+    let (path, line, held) = cut(128);
+    let first = "this build did not read it; this line is no clearance to bind, here or in another state directory, and no handback of a device";
+    assert!(line.starts_with(&held), "{held}");
+    assert!(held.starts_with(&format!("{path}{first}")), "{held}");
 }
 
 /// The start form's check passes a directory that opens, lists and holds no entry at a name that a removal

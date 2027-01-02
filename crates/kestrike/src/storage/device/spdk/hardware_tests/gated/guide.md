@@ -66,11 +66,30 @@ the cache's own owner.
   still refuse a command: a removal of the custody mark by a process of the number in the entry's name takes
   the mark to that very name, and is refused beside the entry.
   A cell built at the start commit holds no admission to ask, so its check judges no entry at an aside name:
-  it lists the state directory and refuses each entry there, whatever the entry holds, a mark of an earlier
-  boot among them, by a line that names the entry. The cell answers that refusal with a new state directory
-  and leaves the entry where it stands, as the evidence of a stop that was not proven. Beside such an entry
-  that cell refuses a release and a `stop` as well, and a cell built at the head releases a device that is
-  still bound under that directory. That check fails as
+  it lists the state directory and refuses each entry there unread, whatever the entry holds, a mark of an
+  earlier boot among them. Its line names the entry and says four things: this build did not read the
+  entry; the line is no clearance to bind, in this or in another state directory, and no handback of a
+  device; a removal of the stop mark takes the entry's name; and the entry stays where it is. That cell
+  refuses a release and a `stop` beside the entry as well, and a further reboot of the host is no judgment
+  of the entry: the same name is refused again. No build of this tree has been shown to release a device
+  that such a cell bound under that directory: the head's release reads no mappings record that the start
+  commit's crate writes. The one judgment of such an entry in this tree is the admission's, which a cell
+  built at the head asks inside its own check, and its answer for a mark of this boot is the reboot. No
+  command of either build is a look at the entry, and none is run in order to see it: a command of the
+  head build takes the owner lock and sweeps staging files ahead of its read of the mark. The cell built
+  at the start commit goes on refusing in that directory while the name stands, so a run of that build
+  ends there. A `stop` that ends with 1 beside the entry is followed by no `start` that gets further: the
+  next `start` refuses for the same entry, and neither a `start` nor a reboot ends that. A refused launch
+  does not show that no bind was made: where the entry arrives behind a `start`'s probe, the `start`
+  binds, its read behind the bind refuses the launch, and the release that it then asks is refused by the
+  same check while the entry stands, so the device stays bound. Where the entry stands when a measure is
+  admitted, the measure ends at its admission and writes no record, and a record that stands there is an
+  earlier run's. Where the entry arrives later, the refused tenure's record holds the line in its member
+  `cut`, which holds the first 256 bytes of a text as JSON writes them: behind a path of 64 bytes that
+  need no escape the line stands there whole, and behind one of 128 bytes its first two clauses do. Where
+  a record states `unstopped` beside this line, this line rules: a reboot does not end this refusal, and
+  the next start gives it again. That
+  check fails as
   well where the state directory does not list, and it passes an entry at the removal name of another
   record, as `cell-open.<ordinal>.<pid>.aside`.
   No command or owner uses the directory where
