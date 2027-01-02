@@ -80,8 +80,8 @@ what the change says stands in its file under `verification/intake/`:
 - `s3-nvme-shared-namespace-refuses` and `s3-hdd-shared-namespace-refuses`, 6
   December, two hours behind the record's first form: **not said.** Their record,
   `single-reach-label-decides-every-open`, went on to change until 29 December,
-  **both ways.** More starts open than did at the baseline. Four of them, the
-  first two on a kind of these rows:
+  **both ways.** More starts open than under the record's first form. Four of
+  them, the first three on a kind of these rows:
   - since 14 December, one that meets at another root position a block whose
     header, checksum and index verify and whose payload is no root;
   - since 26 December, under a committed label, a cold and a warm one that take
@@ -91,14 +91,15 @@ what the change says stands in its file under `verification/intake/`:
     volume in every build, where outside the tests only a build with the feature
     `measure` attached them;
   - since 27 December, a cold one on a shared volume over two valid roots with two
-    names. Where both generations are the record's, both lie below the session and
-    one generation is strictly higher, it takes that root and resets the other, and
-    serves an entry of neither. Equal generations stay refused whatever their root
-    sequences, and so does this pair under `kestrike-soak`.
+    names. A root's generation carries the shard record's in its upper half. Where
+    both roots carry the record's own there, both lie below the session and one is
+    strictly higher as a whole, the start takes that root and resets the other, and
+    serves an entry of neither. Two roots of one equal whole generation stay
+    refused whatever their root sequences, and so does this pair under
+    `kestrike-soak`.
 
-  The change files whose names begin with
-  `contract-change-single-reach-label-decides-every-open` or with
-  `contract-change-a-committed-label` state each change whole.
+  For the whole of each change, read the files under `verification/intake/` that
+  name the record, whatever their own names begin with.
 
 Of 13 further rows the own sentence stands, and the record that it comes from or
 that the row names changed in other sentences. Three of them are **narrower by
@@ -158,9 +159,8 @@ said". Where a row names several records that changed, each is told:
   no more: a shard may go on with a disk of another host, empty and with its
   invalidations kept. Since 28 December a claim, for a held receipt that records
   its created volume, and a `latch`, for a held one, write the shard record back.
-  The change files whose names begin with
-  `contract-change-single-reach-successor-write-exact-version` state each change
-  whole.
+  For the whole of each change, read the files under `verification/intake/` that
+  name the record, whatever their own names begin with.
 - `i5-ebs-state-of-an-earlier-generation-is-refused`, 22 December: **not said.**
   The reads of a second form of the checkpoint's unit came.
 - `i3-ebs-deposed-page-write-withdraws`, 29 December: **the promise stands.**
