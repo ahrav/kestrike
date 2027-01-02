@@ -74,7 +74,7 @@ pub use super::recovery::checkpoint::{
 };
 use super::recovery::delta::blocks as delta_blocks;
 pub use super::recovery::delta::removals_written_a_block;
-use super::recovery::delta_replay::{region_end, replayed};
+use super::recovery::delta_replay::{reads, region_end};
 use super::recovery::held::Bound;
 pub use super::recovery::suffix::SuffixLimits;
 use super::recovery::suffix::widest_span;
@@ -1968,7 +1968,7 @@ impl SlotReader {
         (limits, destinations): (&LoadLimits, usize),
         (read_len, windows): (u64, usize),
     ) -> Result<usize, ReaderRefusal> {
-        let mut runs = replayed(ancestry, cut, layout);
+        let mut runs = reads(ancestry, cut, layout);
         runs.try_fold(0u64, |sum, run| {
             sum.checked_add(run.end.saturating_sub(run.start))
         })
@@ -2077,7 +2077,7 @@ impl SlotReader {
             .and_then(|end| end.checked_mul(unit))
             .filter(|end| end.checked_add(READ_LEN).is_some())
             .ok_or(ReaderRefusal::Slot)?;
-        let runs: Vec<(u64, u64)> = replayed(ancestry, cut, layout)
+        let runs: Vec<(u64, u64)> = reads(ancestry, cut, layout)
             .filter(|lsns| lsns.start < lsns.end)
             .map(|lsns| (lsns.start, lsns.end))
             .rev()

@@ -443,13 +443,12 @@ fn sets_above(hole: usize) -> impl Iterator<Item = u32> {
 }
 
 #[test]
-fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_successor_s_suffix_follows_and_by_no_load_behind_it()
+fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_successor_s_suffix_follows_and_for_its_removals_alone_behind_it()
  {
     let base = base();
     let lost_changes = changes(&base, RUN);
     let command = sent(&mut log_of(SESSION, 0, RUN), &lost_changes);
     let whole = (1_u32 << RUN) - 1;
-    let mut applied_late = 0;
     for certified in 0..=RUN {
         let own = suffix_of(SESSION, 0, certified as u64, LOST_END);
         for ahead in sets_above(certified) {
@@ -478,6 +477,14 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
             ];
             let wanted = held(&taken.entries, &next);
             for behind in [ahead, whole] {
+                // Behind the successor's suffix a landed block at or above the lost owner's certified end counts
+                // for its REMOVE alone, which names the entry of the checkpoint in its slot.
+                let removed: Vec<_> = (hole..RUN)
+                    .filter(|n| n % 2 == 1 && behind >> n & 1 == 1)
+                    .map(|n| identity_of(&base[n]))
+                    .collect();
+                let stays = |entry: &&CaptureEntry| !removed.contains(&identity_of(entry));
+                let counted: Vec<CaptureEntry> = wanted.iter().filter(stays).cloned().collect();
                 let mut read = Vec::new();
                 let mut start = || {
                     load(SESSION + 4, &base, &ancestry, |lsn, unit| {
@@ -492,29 +499,37 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
                 };
                 let second = start();
                 assert!(second.installable(), "{row}: {:?}", second.report);
-                assert_eq!(second.entries, wanted, "{row}, {behind:#018b} at the end");
+                assert_eq!(second.entries, counted, "{row}, {behind:#018b} at the end");
                 PLANT.set(Some(Plant::OpenTail));
                 let open = start();
                 PLANT.set(None);
-                applied_late += u32::from(behind == whole && open.entries != wanted);
+                // The control reads the lost owner's suffix as the record's last. Where the command landed whole it
+                // applies the same removals, and each insert of the command shares its slot and its unit with an
+                // entry of the successor, which supersedes it. Where a block of the command is missing, that
+                // block is the control's tail, and it counts no removal behind it.
+                let taken = if behind == whole { &counted } else { &wanted };
+                assert_eq!(
+                    &open.entries, taken,
+                    "{row}, {behind:#018b} at the end: the control"
+                );
                 let closed = hole as u64..LOST_END;
                 let reads = read.iter().filter(|lsn| closed.contains(lsn)).count();
                 assert_eq!(
                     reads,
-                    LOST_END as usize - hole,
-                    "{row}: the control alone reads"
+                    2 * (LOST_END as usize - hole),
+                    "{row}: the load and the control each read every block at and above the end once"
                 );
             }
         }
     }
-    assert!(
-        applied_late > 0,
-        "a reader that takes the lost owner's suffix whole applies the late command: {applied_late}"
-    );
 }
 
+/// The lost owner's command lands but for the block at `hole`, which its successor certified as the end. Behind a
+/// suffix of the owner's own session the hole is the tail, and the removals behind it stay out. Behind a suffix of
+/// another session the end is closed, and each landed block behind it counts for its REMOVE alone.
 #[test]
-fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_as_of_another() {
+fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_and_count_behind_a_closed_end()
+ {
     let base = base();
     let lost_changes = changes(&base, RUN);
     let command = sent(&mut log_of(SESSION, 0, RUN), &lost_changes);
@@ -539,12 +554,14 @@ fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_as_of_
         });
         let row = format!("a suffix of session {session} behind the tail at block {hole}");
         assert!(second.installable(), "{row}: {:?}", second.report);
-        assert_eq!(
-            second.entries,
-            held(&taken, &next),
-            "{row}: {:?}",
-            second.report.tails
-        );
+        let removed: Vec<_> = (hole + 1..RUN)
+            .filter(|n| session != SESSION && n % 2 == 1)
+            .map(|n| identity_of(&base[n]))
+            .collect();
+        let stays = |entry: &CaptureEntry| !removed.contains(&identity_of(entry));
+        let mut wanted = held(&taken, &next);
+        wanted.retain(stays);
+        assert_eq!(second.entries, wanted, "{row}: {:?}", second.report.tails);
     }
 }
 

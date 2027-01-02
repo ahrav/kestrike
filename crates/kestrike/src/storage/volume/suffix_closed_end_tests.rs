@@ -7,14 +7,20 @@
 //!
 //! | The block | Behind the suffix | The start | Case |
 //! |---|---|---|---|
-//! | at the end or two above it, in each state | another session's suffix, opened warm | opens, applies nothing of it | [`another_sessions_suffix_closes_its_predecessors_end`] |
-//! | at the end, in each state | another session's suffix, opened cold, or with no block | opens, applies nothing of it | [`another_sessions_suffix_closes_its_predecessors_end`] |
+//! | at the end or two above it, in each state | another session's suffix, opened warm | opens; each block at or above the end that reads whole counts for its removals alone | [`another_sessions_suffix_closes_its_predecessors_end`] |
+//! | at the end, in each state | another session's suffix, opened cold, or with no block | opens; counts as the row above | [`another_sessions_suffix_closes_its_predecessors_end`] |
+//! | at the end, failing in each of four ways, two whole blocks behind it | another session's suffix, opened warm | opens; the failing block stands in no count and the two behind it count | [`a_failing_block_at_a_closed_end_holds_no_start_and_the_whole_blocks_behind_it_count`] |
+//! | at and above the end, never written | another session's suffix, opened warm | opens; reads each block once | [`a_start_behind_a_closed_end_reads_each_block_of_a_never_written_range_once`] |
 //! | just below the end, unreadable or disputed | another session's suffix | holds | [`a_block_below_a_closed_end_holds`] |
 //! | at the end, unreadable | the same session's extension, a held start, a start with no suffix | holds | [`an_end_no_other_sessions_suffix_follows_stays_open`] |
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens behind its second read, the disputed block holds | [`the_last_suffix_keeps_its_unwritten_tail_and_its_second_read`] |
 //!
 //! Behind a warm successor the blocks at and above the end land after the successor's load, as a deposed owner's
-//! late writes do, so the arms that find such a block whole are the late write's.
+//! late writes do, so the arms that find such a block whole are the late write's: an entry that the successor
+//! served and that such a block removes misses at the judged start.
+//!
+//! The histories of a misread ([`misread`]) hold the owner's last block whole on the device throughout: the
+//! successor's reads of it return one wrong image, and the starts behind the successor read it whole.
 //!
 //! Each case runs the owner's restart and the standby's takeover on a volume of shared reach, and the owner's
 //! restart on `Reach::Instance`. Three rows do not arise:
@@ -28,7 +34,7 @@
 
 use crate::failover::evidence::Pair;
 use crate::failover::records::{
-    FIRST_SLOT_UNIT, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord,
+    Ancestry, FIRST_SLOT_UNIT, NamedCheckpoint, ShardRecord, Suffix, VolumeRecord,
 };
 use crate::failover::restart::tests as restart_tests;
 use crate::failover::restart::tests::{Stored, shard_now};
@@ -54,7 +60,7 @@ use crate::storage::lookup_tests::lookup;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::CaptureEntry;
 use crate::storage::recovery::delta::{Block, Record};
-use crate::storage::recovery::delta_tests::packed_at;
+use crate::storage::recovery::delta_tests::{packed_at, renamed};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
@@ -62,8 +68,8 @@ use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::{MAINTENANCE_LEN, attach_under, read_back, writes};
 use crate::storage::warm_sim::{
     Manifest, acknowledged_invalidation, attach_successor, block_unit, fill_beside,
-    invalidation_of, layout, manifest, object_key, payload_unit, removal_of, shard_store, storage,
-    suffix_idle, tenure_replacing, tick,
+    invalidation_of, layout, manifest, object_key, payload_unit, removal_of, sealed_suffix_block,
+    shard_store, storage, suffix_idle, tenure_replacing, tick,
 };
 use crate::storage::{
     EngineBudget, IO_UNIT, LoadRefusal, LoadedEnds, MetadataOutcome, ReadStatus, Readiness,
@@ -116,6 +122,12 @@ enum State {
     Unreadable,
     /// The first read returns every byte XORed with `0x5A`, and a later read the block's bytes.
     Disputed,
+    /// Every read returns every byte XORed with `0x5A`, and the block holds its bytes again behind the load.
+    Misread,
+    /// Each command that covers the block returns none of its units and reports that count.
+    Short,
+    /// The block holds its records under the other block-write encoding.
+    Other,
     /// The block and those behind it hold the bytes they had ahead of the owner's suffix.
     Unwritten,
 }
@@ -167,6 +179,8 @@ enum Then {
     Answers,
     Records,
     RecordsAndFills,
+    /// As `RecordsAndFills`, with [`REFILL`] as the object it publishes.
+    RecordsAndRefills,
 }
 
 /// What one start shows.
@@ -182,6 +196,8 @@ struct Shown {
     issues: usize,
     /// The read submissions that held a block of the owner's suffix in `END..BLOCKS`.
     above: usize,
+    /// The read commands that held one block or more of the owner's suffix in `END..BLOCKS`.
+    commands: usize,
     /// The device's write commands and the store's write requests behind the start's own tenure.
     wrote: (usize, u64),
     media_kept: bool,
@@ -420,6 +436,22 @@ fn reads_of(control: &SimControl, lsn: u64) -> usize {
     control.capture().events.iter().filter(covers).count()
 }
 
+/// The read commands of `control` whose range holds one block or more of `lsns`.
+fn commands_over(control: &SimControl, lsns: std::ops::Range<u64>) -> usize {
+    let covers = |event: &&Captured| match event {
+        Captured::Submitted {
+            operation: Operation::Read,
+            device,
+            ..
+        } => lsns.clone().any(|lsn| {
+            let at = block_range(lsn).start as u64;
+            device.start() <= at && at < device.end()
+        }),
+        _ => false,
+    };
+    control.capture().events.iter().filter(covers).count()
+}
+
 /// The bytes and the command statuses a start's reads of the owner's blocks return.
 struct Reads {
     at: u64,
@@ -442,8 +474,12 @@ impl Reads {
     /// Sets what the submitted reads of the block return, ahead of the device's next step.
     fn arm(&mut self, media: &Media, control: &SimControl) {
         match self.state {
-            State::Whole | State::Unwritten => {}
-            State::Unreadable => {
+            State::Whole | State::Unwritten | State::Other => {}
+            State::Unreadable | State::Short => {
+                let fault = match self.state {
+                    State::Short => Fault::Short { units: 0 },
+                    _ => Fault::Status(DeviceStatus::Kernel(-5)),
+                };
                 let unit = block_range(self.at).start as u64;
                 let events = control.capture().events;
                 for event in &events[self.faulted..] {
@@ -457,7 +493,7 @@ impl Reads {
                         continue;
                     };
                     if device.start() <= unit && unit < device.end() {
-                        control.fault(*token, Fault::Status(DeviceStatus::Kernel(-5)));
+                        control.fault(*token, fault);
                     }
                 }
                 self.faulted = events.len();
@@ -466,6 +502,10 @@ impl Reads {
                 let first = reads_of(control, self.at) <= 1;
                 let read = |byte: &u8| if first { byte ^ 0x5A } else { *byte };
                 let image: Vec<u8> = self.rest.iter().map(read).collect();
+                media.borrow_mut()[block_range(self.at)].copy_from_slice(&image);
+            }
+            State::Misread => {
+                let image: Vec<u8> = self.rest.iter().map(|byte| byte ^ 0x5A).collect();
                 media.borrow_mut()[block_range(self.at)].copy_from_slice(&image);
             }
         }
@@ -536,6 +576,7 @@ impl Stage {
             ends: (certified.as_ref()).map_or(Vec::new(), |ends| ends.as_slice().to_vec()),
             issues: reads_of(control, END),
             above: (END..BLOCKS).map(|lsn| reads_of(control, lsn)).sum(),
+            commands: commands_over(control, END..BLOCKS),
             wrote: (
                 writes(control),
                 restart_tests::writes(&self.records) - requests,
@@ -551,9 +592,12 @@ impl Stage {
                 let ends = certified.expect("premise: an open volume holds its load's ends");
                 self.records_suffix(storage, &ends);
             }
-            if then == Then::RecordsAndFills {
-                shown.filled = Some(filled(storage, volume, control));
-            }
+            let fill = match then {
+                Then::RecordsAndFills => Some(LATER_FILL),
+                Then::RecordsAndRefills => Some(REFILL),
+                Then::Answers | Then::Records => None,
+            };
+            shown.filled = fill.map(|n| filled(storage, volume, control, n));
             shown.answers = answers(storage, volume, control);
         }
         PARK.with(|park| park.set(false));
@@ -606,9 +650,10 @@ fn filled<'s, D: Disk>(
     storage: &'s Storage<TestPlatform>,
     volume: &mut Volume<'s, '_, TestPlatform, D>,
     control: &SimControl,
+    n: u8,
 ) -> (usize, u64) {
-    let key = object_key(LATER_FILL);
-    let (_, filled) = fill_beside(storage, volume, control, &key, (&key, &[LATER_FILL; 40]));
+    let key = object_key(n);
+    let (_, filled) = fill_beside(storage, volume, control, &key, (&key, &[n; 40]));
     assert_eq!(filled, Ok(()), "premise: the start publishes its fill");
     for _ in 0..256 {
         if suffix_idle(storage) && volume.metadata.delta.is_none() {
@@ -733,25 +778,55 @@ impl Arm {
         (stage, shown, displaced)
     }
 
-    /// Whether the judged start opened warm without a record of the blocks at or above the end, with `tails` tails
-    /// and `closed` closed suffixes in its report. With no suffix behind the owner's, the tail stands on a second
-    /// read of the block at `END`. Closing the owner's suffix requires zero read submissions for its blocks in
-    /// `END..BLOCKS`.
-    fn opens_without_them(self, (tails, closed): (u32, u32)) -> Result<(), String> {
+    /// Whether the read of the owner's block at `lsn`, at or above `END`, returns the block whole at the judged
+    /// start. A failed command returns no block it covers, and a command covers the blocks of one window of the
+    /// arm's buffer.
+    fn returned(self, lsn: u64) -> bool {
+        let window = |lsn: u64| block_range(lsn).start / IO_UNIT.max(self.buffer as usize);
+        match self.state {
+            State::Whole => true,
+            State::Unwritten => false,
+            State::Unreadable | State::Short => window(lsn) != window(self.at),
+            State::Disputed | State::Misread | State::Other => lsn != self.at,
+        }
+    }
+
+    /// Whether the judged start opened warm, with `tails` tails and `closed` closed suffixes in its report. With a
+    /// closed suffix it asks once for each block of `END..BLOCKS`, each whole block there counts for its removals
+    /// alone, and the others stand in no count. With no suffix behind the owner's, the tail stands on a second read
+    /// of the block at `END`, and the arm's blocks at and above it are unwritten.
+    fn opens_with_the_removals_alone(self, (tails, closed): (u32, u32)) -> Result<(), String> {
         let (stage, shown, displaced) = self.judged();
         let publishes = matches!(self.behind, Behind::Warm | Behind::Cold);
+        let changes = self.at.max(END);
+        let counted = |lsn: u64| closed > 0 && self.returned(lsn);
+        // The blocks beside the one of the four changes hold the REMOVE of one object of `BESIDE` each, in order.
+        let beside = (END..BLOCKS).filter(|lsn| *lsn != changes).zip(BESIDE);
+        let removed: Vec<u8> = (beside.filter(|(lsn, _)| counted(*lsn)).map(|(_, n)| n))
+            .chain(
+                counted(changes)
+                    .then_some([EVICTED, REPLACED])
+                    .into_iter()
+                    .flatten(),
+            )
+            .collect();
         let answers: Vec<(u8, Answer)> = (1..=LATER_FILL)
             .map(|n| match n {
                 BELOW | INVALIDATED | FILLED => (n, Answer::Missing),
                 LATER_FILL if !publishes => (n, Answer::Missing),
-                _ if displaced.contains(&n) => (n, Answer::Missing),
+                _ if displaced.contains(&n) || removed.contains(&n) => (n, Answer::Missing),
                 _ => (n, Answer::Bytes(content(n))),
             })
             .collect();
         let hits = answers
             .iter()
             .filter(|(_, answer)| *answer != Answer::Missing);
-        let omitted = u64::from(!displaced.contains(&INVALIDATED));
+        // The conversion omits the invalidated entry by its page where no record and no later entry took it out.
+        let omitted = u64::from(!displaced.contains(&INVALIDATED) && !counted(changes));
+        let asked = match closed {
+            0 => 0,
+            _ => (BLOCKS - END) as usize,
+        };
         let warm = shown.warm;
         let passes = shown.outcome == MetadataOutcome::Open
             && (warm.suffix_tails, warm.suffix_closed, warm.suffix_damage) == (tails, closed, 0)
@@ -764,7 +839,7 @@ impl Arm {
             && shown.manifests[0] == shown.manifests[1]
             && shown.media_kept
             && (self.behind != Behind::Nothing || shown.issues == 2)
-            && (closed == 0 || shown.above == 0)
+            && (closed == 0 || shown.above == asked)
             && shown.answers == answers;
         let told = || format!("{self:?}, displaced {displaced:?}: {shown:?}");
         passes.then_some(()).ok_or_else(told)
@@ -828,7 +903,7 @@ fn another_sessions_suffix_closes_its_predecessors_end() {
     }
     arms.push((Behind::Warm, END + 2, State::Unreadable, TWO_BLOCKS));
     arms.push((Behind::Warm, END, State::Unreadable, TWO_BLOCKS));
-    each(&arms, |arm| arm.opens_without_them((1, 1)));
+    each(&arms, |arm| arm.opens_with_the_removals_alone((1, 1)));
 }
 
 #[test]
@@ -853,7 +928,359 @@ fn an_end_no_other_sessions_suffix_follows_stays_open() {
 #[test]
 fn the_last_suffix_keeps_its_unwritten_tail_and_its_second_read() {
     let unwritten = (Behind::Nothing, END, State::Unwritten, 0);
-    each(&[unwritten], |arm| arm.opens_without_them((1, 0)));
+    each(&[unwritten], |arm| {
+        arm.opens_with_the_removals_alone((1, 0))
+    });
     let disputed = (Behind::Nothing, END, State::Disputed, 0);
     each(&[disputed], Arm::holds);
+}
+
+/// `LAST` is the owner's last block in the histories of a misread: the block at its suffix's end, which the
+/// successor certifies.
+const LAST: u64 = START + 1;
+/// `REFILL` is the object the third start of a misread history publishes.
+const REFILL: u8 = LATER_FILL + 1;
+
+/// The owner reserves a suffix of one block for each of `blocks`, and those blocks, each holding its records, stand
+/// whole on the device from `START`.
+fn lands(stage: &Stage, blocks: &[Vec<Record>]) {
+    let mut sequence = 0..;
+    let packed: Vec<Vec<u8>> = (START..)
+        .zip(blocks)
+        .map(|(lsn, records)| {
+            let block = Block {
+                shard: shard(),
+                session: stage.owner,
+                lsn,
+            };
+            let packed = packed_at(block, sequence.by_ref().zip(records).take(records.len()));
+            assert_eq!(packed.len(), 1, "premise: the records fill one block");
+            packed[0].to_vec()
+        })
+        .collect();
+    stage.reserves(START + blocks.len() as u64);
+    stage.land(START, &packed);
+}
+
+/// The successor of a history whose owner's suffix is `[START, LAST + 1)`: its two reads of the block at `LAST`
+/// return one wrong image, so it takes the block for the unwritten end. With `then` it certifies the suffix below
+/// the block, records its own suffix and publishes a fill. The block holds its bytes again behind that load.
+fn misreads(stage: &Stage, then: Then) -> Shown {
+    let successor = stage.start(true, (LAST, State::Misread), 0, then);
+    assert!(
+        successor.outcome == MetadataOutcome::Open
+            && successor.ends == [(stage.owner, LAST)]
+            && successor.issues == 2
+            && successor.filled.is_some() == (then == Then::RecordsAndFills),
+        "premise, {:?}: the successor reads the block twice and opens below it: {successor:?}",
+        stage.path
+    );
+    successor
+}
+
+/// The history of a block the successor misreads: the owner's last block holds the REPLACE of [`REPLACED`], and the
+/// successor of [`misreads`] records its suffix and fills.
+fn misread(path: Path) -> Stage {
+    let stage = Stage::new(path);
+    let below = vec![removal_of(stage.entry(BELOW))];
+    lands(&stage, &[below, vec![stage.replacement.clone()]]);
+    let _ = misreads(&stage, Then::RecordsAndFills);
+    stage
+}
+
+/// What a start answers for [`REPLACED`], where it opened.
+fn replaced_answer(shown: &Shown) -> Result<Answer, String> {
+    let answer = shown.answers.iter().find(|(n, _)| *n == REPLACED);
+    let answer = answer.map(|(_, answer)| answer.clone());
+    match (shown.outcome, answer) {
+        (MetadataOutcome::Open, Some(answer)) => Ok(answer),
+        (outcome, answer) => Err(format!(
+            "the start ended {outcome:?} and answers {answer:?}"
+        )),
+    }
+}
+
+/// The start behind the successor of [`misread`] reads the owner's last block whole. It opens, and the replaced key
+/// answers its second publication or misses: the acknowledged replacement is not undone.
+#[test]
+fn a_replacement_in_a_block_the_successor_misread_is_not_undone_by_the_start_behind_it() {
+    let mut failures = Vec::new();
+    for path in PATHS {
+        let stage = misread(path);
+        let third = stage.start(true, (LAST, State::Whole), 0, Then::Answers);
+        let recorded: Vec<(bool, u64, u64)> = (third.manifests[0].4.as_slice().iter())
+            .map(|suffix| (suffix.session == stage.owner, suffix.certified, suffix.end))
+            .collect();
+        assert_eq!(
+            recorded,
+            [(true, LAST, LAST + 1), (false, LAST + 1, LAST + 3)],
+            "premise, {path:?}: the successor closed the owner's suffix below the block and recorded its own"
+        );
+        match replaced_answer(&third) {
+            Ok(Answer::Missing) => {}
+            Ok(answer) if answer == Answer::Bytes(replaced()) => {}
+            Ok(answer) => failures.push(format!(
+                "{path:?}: the third start ended Open and object {REPLACED} answers {answer:?}, its first \
+                 publication: {}",
+                answer == Answer::Bytes(content(REPLACED))
+            )),
+            Err(ended) => failures.push(format!("{path:?}: {ended}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The third start of [`misread`] records a suffix of its own, and the fourth reads the owner's last block again:
+/// the replaced key misses at both, so no later start brings the first publication back. The takeover's path has two
+/// hosts behind the owner, so its third start is its last.
+#[test]
+fn the_fourth_start_answers_the_replaced_key_as_the_third_did() {
+    let mut failures = Vec::new();
+    for path in [Path::Restart, Path::InstanceRestart] {
+        let stage = misread(path);
+        let third = stage.start(true, (LAST, State::Whole), 0, Then::Records);
+        let fourth = stage.start(true, (LAST, State::Whole), 0, Then::Answers);
+        assert_eq!(
+            fourth.manifests[0].4.as_slice().len(),
+            3,
+            "premise, {path:?}: the fourth start reads the suffixes of the owner, the successor and the third"
+        );
+        let answers = [&third, &fourth].map(replaced_answer);
+        if answers != [Ok(Answer::Missing), Ok(Answer::Missing)] {
+            failures.push(format!(
+                "{path:?}: the third and the fourth start: {answers:?}"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The third start of [`misread`] reads the owner's last block whole, so the first publication of the replaced key
+/// is out and its place is free, and that start's own fill takes the slot or the unit of it. The fourth start reads
+/// the block wrong. The first publication's entry then shares its place with a later suffix's entry, so the key
+/// misses or its read fails, and no read returns the first publication.
+#[test]
+fn a_removal_read_at_one_start_and_misread_at_the_next_returns_no_older_value_from_a_refilled_place()
+ {
+    let mut failures = Vec::new();
+    for path in [Path::Restart, Path::InstanceRestart] {
+        let stage = misread(path);
+        let third = stage.start(true, (LAST, State::Whole), 0, Then::RecordsAndRefills);
+        let (first, taken) = (stage.entry(REPLACED), third.filled);
+        assert!(
+            taken.is_some_and(|(slot, unit)| {
+                first.slot() == slot || u64::from(payload_unit(first)) == unit
+            }),
+            "premise, {path:?}: the third start's fill took the slot or the unit of the first publication: {taken:?}"
+        );
+        let fourth = stage.start(true, (LAST, State::Misread), 0, Then::Answers);
+        match replaced_answer(&fourth) {
+            Ok(Answer::Missing | Answer::Other(_)) => {}
+            answer => failures.push(format!("{path:?}: the fourth start: {answer:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A start that certified the owner's suffix below the misread block and ended ahead of its own reservation leaves
+/// the owner's suffix the record's last. The start behind it reads the block whole and applies both halves of its
+/// REPLACE: the key answers its second publication. The case writes the certified end into the record as the
+/// opening's first write does.
+#[test]
+fn a_start_behind_one_that_certified_the_end_and_recorded_no_suffix_applies_both_halves_of_the_block()
+ {
+    for path in PATHS {
+        let stage = Stage::new(path);
+        let below = vec![removal_of(stage.entry(BELOW))];
+        lands(&stage, &[below, vec![stage.replacement.clone()]]);
+        let _ = misreads(&stage, Then::Answers);
+        rewrite(&stage.records, |record| {
+            let mut chain = record.ancestry.as_slice().to_vec();
+            chain[0].certified = LAST;
+            let ancestry = Ancestry::new(&chain).expect("premise: the owner's one suffix");
+            ShardRecord { ancestry, ..record }
+        });
+        let third = stage.start(true, (LAST, State::Whole), 0, Then::Answers);
+        let recorded: Vec<(bool, u64, u64)> = (third.manifests[0].4.as_slice().iter())
+            .map(|suffix| (suffix.session == stage.owner, suffix.certified, suffix.end))
+            .collect();
+        assert_eq!(recorded, [(true, LAST, LAST + 1)], "premise, {path:?}");
+        assert_eq!(
+            replaced_answer(&third),
+            Ok(Answer::Bytes(replaced())),
+            "{path:?}: the owner's suffix is the last, so the whole block applies"
+        );
+    }
+}
+
+/// A key that the owner filled, invalidated and filled again. The coverage page holds the INVALIDATE, and the
+/// owner's last block holds the second fill's INSERT, alone or behind the REMOVE of the INVALIDATE. The successor
+/// misreads that block, and the start behind it reads it whole. At each start the key misses or answers its second
+/// fill, and never its first.
+#[test]
+fn a_key_filled_invalidated_and_filled_again_never_answers_its_first_fill_behind_a_misread_block() {
+    let mut failures = Vec::new();
+    for path in PATHS {
+        for removal_above in [false, true] {
+            let stage = Stage::new(path);
+            acknowledged_invalidation(&stage.records, object_key(REPLACED));
+            let Record::Replace { new, .. } = stage.replacement.clone() else {
+                panic!("premise: the replacement's record");
+            };
+            let removal = invalidation_of(stage.entry(REPLACED));
+            let blocks = match removal_above {
+                false => [vec![removal], vec![Record::Insert(new)]],
+                true => [
+                    vec![removal_of(stage.entry(BELOW))],
+                    vec![removal, Record::Insert(new)],
+                ],
+            };
+            lands(&stage, &blocks);
+            let successor = misreads(&stage, Then::RecordsAndFills);
+            let third = stage.start(true, (LAST, State::Whole), 0, Then::Answers);
+            for (start, shown) in [("successor", &successor), ("third", &third)] {
+                match replaced_answer(shown) {
+                    Ok(Answer::Missing) => {}
+                    Ok(answer) if answer == Answer::Bytes(replaced()) => {}
+                    answer => failures.push(format!(
+                        "{path:?}, the REMOVE in the last block {removal_above}, the {start} start: {answer:?}"
+                    )),
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A key that the owner filled and invalidated, and that nothing fills again. One command of the owner wrote its
+/// last two blocks. The successor reads the first of them wrong twice and takes it for the unwritten end, and the
+/// second, which stands whole, holds the REMOVE of the INVALIDATE. For [`INVALIDATED`] the coverage page holds the
+/// acknowledged INVALIDATE, so the key misses at the successor and at the start behind it. For `BESIDE[0]` the
+/// REMOVE stands with no page, as where the owner went ahead of the acknowledgement: the start behind the
+/// successor reads the block above the closed end, and the key misses there.
+#[test]
+fn an_invalidation_whose_removal_stands_behind_a_block_the_successor_misread_takes_its_key_out_behind_the_closed_end()
+ {
+    let mut failures = Vec::new();
+    for path in PATHS {
+        let stage = Stage::new(path);
+        let removals = vec![
+            invalidation_of(stage.entry(INVALIDATED)),
+            invalidation_of(stage.entry(BESIDE[0])),
+        ];
+        let torn = vec![removal_of(stage.entry(EVICTED))];
+        let below = vec![removal_of(stage.entry(BELOW))];
+        lands(&stage, &[below, torn, removals]);
+        let second = Block {
+            shard: shard(),
+            session: stage.owner,
+            lsn: LAST + 1,
+        };
+        let named = renamed(second, LAST, &stage.media.borrow()[block_range(LAST + 1)]);
+        stage.land(LAST + 1, &[named.to_vec()]);
+        let successor = misreads(&stage, Then::RecordsAndFills);
+        let third = stage.start(true, (LAST, State::Whole), 0, Then::Answers);
+        let answer = |shown: &Shown, n: u8| {
+            let answer = shown.answers.iter().find(|(object, _)| *object == n);
+            answer.map(|(_, answer)| answer.clone())
+        };
+        let acknowledged = [&successor, &third].map(|shown| answer(shown, INVALIDATED));
+        if acknowledged != [Some(Answer::Missing), Some(Answer::Missing)] {
+            failures.push(format!(
+                "{path:?}: object {INVALIDATED}, whose INVALIDATE the owner acknowledged, answers the version \
+                 that was deleted at the successor or at the third start: {acknowledged:?}"
+            ));
+        }
+        let alone = answer(&third, BESIDE[0]);
+        if alone != Some(Answer::Missing) {
+            failures.push(format!(
+                "{path:?}: object {} answers the version that was deleted at the third start, which reads \
+                 the REMOVE whole: {alone:?}",
+                BESIDE[0]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A block at a closed end that a read fails, returns short, returns with another image than the device holds, or
+/// that stands under the other block-write encoding is the unwritten end: the start opens, and the block stands in
+/// no count of its report. The two whole blocks behind it count: the REMOVE of the block beside it and the
+/// removals of the block of four changes apply, and that block's INSERT does not.
+#[test]
+fn a_failing_block_at_a_closed_end_holds_no_start_and_the_whole_blocks_behind_it_count() {
+    let mut failures = Vec::new();
+    for path in PATHS {
+        for state in [
+            State::Unreadable,
+            State::Short,
+            State::Disputed,
+            State::Other,
+        ] {
+            let stage = Stage::new(path);
+            let blocks = stage.blocks(END + 2, BLOCKS);
+            let (below, rest) = blocks.split_at(END as usize);
+            stage.reserves(BLOCKS);
+            stage.land(START, below);
+            let ahead = stage.start(true, (END, State::Unwritten), 0, Then::RecordsAndFills);
+            assert!(
+                (ahead.outcome, &ahead.ends) == (MetadataOutcome::Open, &vec![(stage.owner, END)]),
+                "premise, {path:?}: the successor opens over the unwritten blocks: {ahead:?}"
+            );
+            stage.land(END, rest);
+            if state == State::Other {
+                let records = [removal_of(stage.entry(BESIDE[0]))];
+                stage.land(END, &[sealed_suffix_block(stage.owner, END, &records)]);
+            }
+            let shown = stage.start(true, (END, state), 0, Then::Answers);
+            let taken = ahead.filled.expect("premise: the successor's fill");
+            let displaced = |n: u8| {
+                let entry = stage.entry(n);
+                entry.slot() == taken.0 || u64::from(payload_unit(entry)) == taken.1
+            };
+            let answers: Vec<(u8, Answer)> = (1..=LATER_FILL)
+                .map(|n| match n {
+                    BELOW | INVALIDATED | FILLED | EVICTED | REPLACED => (n, Answer::Missing),
+                    n if n == BESIDE[1] => (n, Answer::Missing),
+                    LATER_FILL => (n, Answer::Bytes(content(n))),
+                    n if displaced(n) => (n, Answer::Missing),
+                    n => (n, Answer::Bytes(content(n))),
+                })
+                .collect();
+            let warm = shown.warm;
+            let passes = shown.outcome == MetadataOutcome::Open
+                && (warm.suffix_tails, warm.suffix_closed, warm.suffix_damage) == (1, 1, 0)
+                && (warm.suffix_unread, warm.suffix_missed, warm.disputed_blocks) == (0, 0, 0)
+                && warm.cause.is_none()
+                && shown.manifests[0] == shown.manifests[1]
+                && shown.media_kept
+                && shown.answers == answers;
+            if !passes {
+                failures.push(format!("{path:?}, {state:?}: {shown:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A start behind a closed end reads each block of the owner's reserved and never written range once, in
+/// commands that hold no block below the end: three blocks in three commands of one block, and in two commands
+/// where a read spans two blocks. No block of the range holds the start or stands in a count of its report.
+#[test]
+fn a_start_behind_a_closed_end_reads_each_block_of_a_never_written_range_once() {
+    for (buffer, commands) in [(0, 3), (TWO_BLOCKS, 2)] {
+        each(&[(Behind::Warm, END, State::Unwritten, buffer)], |arm| {
+            let (_, shown, _) = arm.judged();
+            let warm = shown.warm;
+            let passes = shown.outcome == MetadataOutcome::Open
+                && (shown.above, shown.commands) == ((BLOCKS - END) as usize, commands)
+                && (warm.suffix_tails, warm.suffix_closed, warm.suffix_damage) == (1, 1, 0)
+                && (warm.suffix_unread, warm.suffix_missed, warm.disputed_blocks) == (0, 0, 0)
+                && shown.manifests[0] == shown.manifests[1]
+                && shown.media_kept;
+            passes
+                .then_some(())
+                .ok_or_else(|| format!("{arm:?}: {shown:?}"))
+        });
+    }
 }

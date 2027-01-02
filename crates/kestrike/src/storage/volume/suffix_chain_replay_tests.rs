@@ -2,6 +2,14 @@
 //!
 //! A split record's block is filled with REMOVEs of identities whose versions no trace holds. They change no compared
 //! membership and no lookup, so they are no step of the model.
+//!
+//! Two traces end where the code leaves the model ([`DEPARTS`]). In each a REMOVE lands in a block at or above an
+//! end that a later session closed, and the model's later load installs the removed entry again: its rule
+//! `ClosedEndExact` of `quint/suffix.qnt`, under which a later load takes from a closed suffix what the load that
+//! established the end took, is one the code no longer follows above a closed end. The code counts a whole removal
+//! there (CLOSED-TAIL of `storage::recovery::delta_replay`), so in these two histories it keeps the model's
+//! `NoResurrection` where the model's own load does not. The code loads less than the model here and never more:
+//! the one entry it leaves out is the one that the whole REMOVE names.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +94,9 @@ const RUNS: [(&str, usize); 26] = [
 ];
 /// The runs whose successor drops a damaged history and whose next tenure opens cold, each to its last state.
 const DROPS: [(&str, usize); 2] = [(REMOVED, 1), ("coldFallback", 1)];
+/// The runs that the code leaves, each with its last state, a recovery at which the replay ends on the installed
+/// entries: the load there counts a removal above a closed end, which the model's load leaves out.
+const DEPARTS: [(&str, usize); 2] = [("removedAgain", 14), ("landBeforeRaise", 12)];
 const REMOVED: &str = "coldFallbackRemovedKey";
 const BLOCKS: u64 = 4;
 const RESERVE: u64 = 3;
@@ -849,8 +860,36 @@ fn replay(json: &str, driver: Driver) -> Result<usize, String> {
 #[test]
 fn committed_traces_replay_through_each_restart_of_their_chain() {
     let replayed = RUNS.map(|(name, _)| (name, replay(run(name).json, Driver::Faithful)));
-    let expected = RUNS.map(|(name, loads)| (name, Ok(loads)));
+    let expected = RUNS.map(|(name, loads)| {
+        let departs = DEPARTS.iter().find(|(run, _)| *run == name);
+        let ended = |(_, at): &(&str, usize)| Err(format!("state {at}: installed entries"));
+        (name, departs.map_or(Ok(loads), ended))
+    });
     assert_eq!(replayed, expected);
+    // The model's recovery at each departure holds one entry, the one whose REMOVE stands whole above the closed
+    // end. The code installs none: against the state with that entry taken out the replay passes the installed
+    // entries, the look-ups and every later comparison of the state, and ends with the run's loads.
+    for (name, at) in DEPARTS {
+        let counted = altered(run(name).json, |trace| {
+            let recovered = var(trace, at, "recovered");
+            let entries = recovered["#set"].as_array().expect("the recovered set");
+            let removed: Vec<_> = entries
+                .iter()
+                .map(|entry| &entry["id"]["#bigint"])
+                .collect();
+            assert_eq!(
+                removed,
+                ["1"],
+                "premise, {name}: the model recovers the removed entry alone"
+            );
+            *recovered = serde_json::json!({ "#set": [] });
+        });
+        let loads = RUNS
+            .iter()
+            .find(|(run, _)| *run == name)
+            .map(|(_, loads)| *loads);
+        assert_eq!(replay(&counted, Driver::Faithful).ok(), loads, "{name}");
+    }
 }
 
 #[test]
@@ -862,11 +901,6 @@ fn a_replay_past_a_closed_end_and_a_driver_that_departs_fail_at_their_states() {
         replayed.unwrap_err()
     };
     for (plant, name, error) in [
-        (
-            ReplayPlant::OpenTail,
-            "removedAgain",
-            "state 14: installed entries",
-        ),
         (
             ReplayPlant::OpenTail,
             "splitAtClosedEnd",
@@ -901,7 +935,7 @@ fn var<'v>(trace: &'v mut Value, i: usize, name: &str) -> &'v mut Value {
 #[test]
 fn an_altered_chain_trace_fails_at_the_state_it_changes() {
     type Edit = fn(&mut Value);
-    let rows: [(&str, &str, Edit); 15] = [
+    let rows: [(&str, &str, Edit); 16] = [
         ("removedAgain", "state 7: ends of the load", |trace| {
             *var(trace, 7, "owed") = int(2);
         }),
@@ -924,7 +958,11 @@ fn an_altered_chain_trace_fails_at_the_state_it_changes() {
         ("removedAgain", "state 9: ancestry", |trace| {
             var(trace, 9, "chain")[0]["end"] = int(2);
         }),
+        ("removedAgain", "state 14: installed entries", |trace| {
+            var(trace, 14, "chain")[0]["certified"] = int(3);
+        }),
         ("removedAgain", "state 14: closed suffixes", |trace| {
+            *var(trace, 14, "recovered") = serde_json::json!({ "#set": [] });
             var(trace, 14, "chain")[0]["certified"] = int(3);
         }),
         ("midRegion", "state 7: cut", |trace| {

@@ -601,8 +601,12 @@ fn a_refused_warm_load_over_a_lower_root_of_another_id_drops_once_and_the_next_i
     }
 }
 
+/// A restart on single reach behind a later suffix of another session, whose record holds the owner's suffix
+/// closed below its one block, the REPLACE of object 2. While the block's read fails the start opens warm and
+/// object 2 answers its first publication, as the start that closed the suffix served it. The start that reads
+/// the block counts the REPLACE's removing half and not its insert: it opens warm without object 2.
 #[test]
-fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replacement_at_the_closed_end()
+fn a_single_reach_restart_behind_a_later_suffix_opens_warm_and_counts_the_removal_of_the_replacement_at_the_closed_end()
  {
     let mut first = None;
     let (store, media, replaced) = warm_volume_holding((0, 1), false, |replace, entries| {
@@ -647,10 +651,15 @@ fn a_single_reach_restart_behind_a_later_suffix_opens_warm_without_the_replaceme
             )
         });
         let Ok((readiness, residents, writes, bound)) = opened;
+        let served = match failing {
+            Some(_) => (Readiness::Live, 4, Some(u64::from(first))),
+            None => (Readiness::Live, 3, None),
+        };
         assert_eq!(
             (readiness, residents, bound),
-            (Readiness::Live, 4, Some(u64::from(first))),
-            "start {start}, the block failing {}: the load opens warm and object 2 answers its first publication",
+            served,
+            "start {start}, the block failing {}: the load opens warm; object 2 answers its first publication \
+             while the block's read fails and misses once the block reads whole",
             failing.is_some()
         );
         assert_eq!(

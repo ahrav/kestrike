@@ -160,9 +160,15 @@ fn said(log: &Log) -> Vec<Said> {
     for (level, suffix) in log.chain.iter().enumerate() {
         let mut later = log.chain[level + 1..].iter();
         let closed = later.any(|later| later.session != suffix.session);
-        let end = if closed { suffix.certified } else { suffix.end };
-        let blocks = suffix.start.max(log.cut)..end;
+        let low = suffix.start.max(log.cut);
+        let end = if closed {
+            suffix.certified.max(low)
+        } else {
+            suffix.end
+        };
+        let blocks = low..end;
         let (mut body, mut next) = (Vec::new(), None);
+        let mut read = low;
         for (lsn, payload) in blocks.map_while(|lsn| Some((lsn, log.landed.get(&lsn)?))) {
             let mut at = 10;
             for _ in 0..payload[8] {
@@ -178,6 +184,47 @@ fn said(log: &Log) -> Vec<Said> {
                 if ends {
                     let block = (level, lsn, suffix.session);
                     records.push(Said::of(block, part[0], &body));
+                    body.clear();
+                }
+            }
+            read = lsn + 1;
+        }
+        if !closed {
+            continue;
+        }
+        // The blocks at and above a closed end say their removals alone. A block that did not land ends the
+        // record that was open, and the parts of a record whose first part is unseen say nothing.
+        let mut open = read == end && !body.is_empty();
+        if !open {
+            body.clear();
+        }
+        for lsn in end..suffix.end.max(end) {
+            let Some(payload) = log.landed.get(&lsn) else {
+                open = false;
+                body.clear();
+                continue;
+            };
+            let mut at = 10;
+            for _ in 0..payload[8] {
+                let part = &payload[at..];
+                let len = le(&part[2..4]) as usize;
+                at += 16 + len;
+                let index = le(&part[12..14]);
+                if !open && index > 0 {
+                    continue;
+                }
+                body.extend_from_slice(&part[16..16 + len]);
+                open = index + 1 < le(&part[14..16]);
+                if !open {
+                    let block = (level, lsn, suffix.session);
+                    let gone = Said::of(block, part[0], &body).gone;
+                    records.extend(gone.map(|gone| Said {
+                        level,
+                        lsn,
+                        gone: Some(gone),
+                        new: None,
+                        moved: None,
+                    }));
                     body.clear();
                 }
             }
@@ -299,11 +346,20 @@ fn loaded(log: &Log, length: u64, (ahead, late): (usize, Late), case: &str) -> V
     windows[..ahead]
         .iter()
         .for_each(|run| land(&mut decode, run));
+    // A suffix that another follows is asked for below its certified end and then, in reads of their own, at and
+    // above it.
     for (level, suffix) in log.chain.iter().enumerate() {
         let last = level + 1 == log.chain.len();
-        let end = if last { suffix.end } else { suffix.certified };
-        for run in runs(suffix.start.max(log.cut)..end, length) {
-            half = blocks(&mut decode, run.start, run.end - run.start).or(half);
+        let low = suffix.start.max(log.cut);
+        let end = if last {
+            suffix.end
+        } else {
+            suffix.certified.max(low)
+        };
+        for part in [low..end, end..suffix.end] {
+            for run in runs(part, length) {
+                half = blocks(&mut decode, run.start, run.end - run.start).or(half);
+            }
         }
     }
     let mut behind = windows[ahead..].iter();

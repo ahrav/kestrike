@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 280 |
+| Revision | 281 |
 | Status | DRAFT |
 | Outcome | The operator knows which check holds the shard, the hold ends by the event the code names for it, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume retained. For a host that serves below the record's tenure, the stale process stops serving or the procedure ends at its blocked stop; for an owner that no rollback restarts, the shard serves on its own host on the earlier build, or the procedure ends at step B1's blocked shell or restart or at its escalation; for a host that suspects itself, the reach of the suspicion is read and the network repair is escalated. For a tenure withdrawn on an unverified registrant, the poll's judgment is watched to one of its three ends, or the wait is escalated at its timeout. For a tenure withdrawn with no flip request and no hold, the operator knows how the tenure ended: a retirement request, a later tenure, the next incarnation's restart, or a stop, which only a planned transfer brings: its commit, or a stop request that finds it outstanding. For a lost owner whose standby cannot gather a quorum, the operator knows the premise the loop read, and the return of the standby's probers is escalated. For a held owner whose volume's stored format this build refuses, the refusal and its reach are read; a volume another build formatted (`foreign-format`) on a shard of shared reach is retired to the spare through [RB-retirement](RB-retirement.md) exit B, unless [step M1](#step-m1-recognise-the-refusal) holds its request, which is then escalated; every other refusal is escalated, with the volume retained and unchanged. For a single-reach open that ends parked `other-device` or `blank-device`, or held `format-mismatch`, the operator retains both root slots (on an atomic area the whole root area, the device's first 32,768 bytes) and the shard record and escalates to `{escalation_owner}` with the owner entry and the shard record item, and for `format-mismatch` also with the device's persistence unit where read and the `build.digest` of the last report in which an entry read `serving` for the volume, which names the last serving build only behind step M1's check that the two digests are equal. The record's label prints in the `label:` line of `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)), by its state and its format ID in hexadecimal; the retained bytes' root format IDs print in the `roots:` line of `kestrike-inspect --image`, as [the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one) states. |
 | Applies to / excludes | A restart or takeover that refused and holds or parks, a tenure withdrawn on an unverified registrant, a lost owner whose standby cannot gather a quorum, a tenure withdrawn with no flip request and no hold under a foreign registrant label or under an attachment listing that reads `foreign` or `duplicate`, a shard the reconciler reads blocked, a single-reach shard whose owner's host does not answer, a stopped takeover, a held owner on a live host, a held owner whose volume's stored format this build refuses, an owner that stalls while its health bit reads true, an owner that no rollback restarts, a host that serves below the record's tenure and a host that suspects itself. Excludes a device hold or an impaired volume ([RB-hold-device](RB-hold-device.md)), a retirement request ([RB-retirement](RB-retirement.md)) and a write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). It also applies to a parked owner over a single-reach device whose entry reads `entries.metadata` `other-device` or `blank-device` ([the single-reach section](#a-single-reach-device-that-is-not-the-recorded-one)). `device-refused` (ticket) reads the label on the parked entry and enters through [the recovery route guide](RB-route-recovery.md#decision-table); at `E > 0` a held or parked owner entry at the record's tenure on a fresh owner report classes its shard blocked where the shard's state fixes no class and the loop does not read the owner lost (step 1's Action states the order), so `shard-blocked` can ticket it through step 1 as well. One such entry is the exception: the entry of a restart held on a bump that was not sent ([A restart held on a store error](#a-restart-held-on-a-store-error)) gives its shard no class, so the shard reads `silent` unless its state, a lost owner or a successor's entry fixes another class, and `hold-store` is its page. |
@@ -1382,9 +1382,10 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   and, where no read of a block failed, of each block behind a tail up to the suffix's recorded end or, for a
   suffix recorded longer than the delta region, the region's end. Where the replay withholds an entry of a suffix,
   two entries of one tenure on one unit or slot with no removal between them, it issues once more each read of that
-  suffix's blocks. A suffix that another session's
-  suffix follows in the shard record is read below its certified end alone, at this start and at every later one:
-  its stop takes no second read, and a block at or above that end holds no start, whether it reads whole, fails a
+  suffix's blocks. The records of a suffix that another session's
+  suffix follows in the shard record apply in full below its certified end alone, at this start and at every later
+  one: its stop takes no second read. The start reads each block at or above that end once, for its removals alone:
+  such a block holds no start and takes no second read, whether it reads whole, fails a
   check or cannot be read. A block below that end holds as every other block does. It compares the two reads of every
   unit and block in them, one that passed its checks among them: both by a crc32c over all their bytes, whose equality
   does not prove the bytes the same, and a unit by the result of its checks as well. Where all
@@ -1397,10 +1398,12 @@ The drop is issued exactly when all of these hold (`decide` and `fall_back`, mod
   refusal of the load guard or of the warm install and a slot entry withheld for its session rest on images that
   passed their checks, and no second read confirms them. The same wrong bytes on both reads pass the comparison:
   a first hole at or above the certified end that fails alike twice reads as the tail where no later block shows it
-  as damage, and a REPLACE or an eviction in it is lost. Behind a suffix read below its certified end alone, the
-  records at or above that end stay out at every later start of a build with this rule, an acknowledged fill,
-  REPLACE or eviction among them; a replaced key can answer its earlier publication, and an acknowledged INVALIDATE
-  stays held by its coverage page, the one holder of it there. The load's `WarmReport` counts such a suffix in
+  as damage, and a REPLACE or an eviction in it is lost. Behind a suffix that is closed at its certified end, an
+  acknowledged fill at or above that end stays out at every later start of a build with this rule. A REPLACE or an
+  eviction there counts at each start that reads its block whole, and the replaced key then misses. While the
+  block's read fails or returns wrong bytes, and behind a tenure that published a checkpoint of the older entry, a
+  replaced key can answer its earlier publication. An acknowledged INVALIDATE
+  stays held by its coverage page. The load's `WarmReport` counts such a suffix in
   `suffix_closed`, apart from `suffix_tails`, where that end is the suffix's first hole; a suffix with an earlier
   hole counts by that one. The host report's `entries.retention` carries `suffix_tails`, the
   owner's recovery line carries the same count under its label `suffix-tails`, and neither carries a count of
@@ -2132,10 +2135,12 @@ Which unread unit or block holds (`Fold::apply` in `storage/recovery/delta_repla
   that landed the tenure may have written the blocks that follow, so a block behind such a hole holds as well.
 - A block of a suffix that a later suffix of another session follows in the record's ancestry holds only below
   that suffix's certified end. The later suffix's tenure certified the earlier suffix to the first hole that its
-  own load read, ahead of its own reservation, and that end closes the earlier suffix: a start reads it below the
-  end alone, its commands end there, and a block at or above the end takes no read, holds no start and counts in
+  own load read, ahead of its own reservation, and that end closes the earlier suffix: a start applies its records
+  in full below the end alone, its commands over the blocks below the end stop there, and a block at or above the
+  end is read once, in a command that holds no block below the end, holds no start and counts in
   neither `suffix_unread` nor `suffix_missed`. Such a block can be the last block the earlier tenure wrote, with
-  acknowledged records, and no start applies them, also once the block reads whole. The end stands in the shard
+  acknowledged records: once it reads whole, a start counts its removals, so an entry that it replaced or evicted is
+  out, and applies none of its inserts. The end stands in the shard
   record the start loads under: once the later suffix follows, a write raises it no higher than that write's cut. This
   holds for the starts of a build with this rule; [RB-rollback](RB-rollback.md) stops a rollback on a build that is
   not shown to carry it.

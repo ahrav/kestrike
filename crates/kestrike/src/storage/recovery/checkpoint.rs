@@ -91,7 +91,7 @@ use super::super::tail_page::{ReadPlaces, TailPlace};
 use super::capture::{CaptureEntry, Captured};
 use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{
-    Fate, Fold, Listed, Patch, Seek, Settle, SuffixReport, Unlisted, replayed,
+    Fate, Fold, Listed, Patch, Seek, Settle, SuffixReport, Unlisted, reads, replayed,
 };
 use super::held::{Lists, Live, LiveEntry};
 use super::load_guard::{
@@ -2674,7 +2674,7 @@ pub fn run(work: Work) -> Done {
 
 impl ReplayJob {
     fn after(&self, lsn: u64) -> Option<u64> {
-        let mut runs = replayed(&self.ancestry, self.cut, &self.prefix);
+        let mut runs = reads(&self.ancestry, self.cut, &self.prefix);
         let run = runs.find(|run| run.start.max(lsn) < run.end)?;
         Some(run.start.max(lsn))
     }
@@ -2766,9 +2766,12 @@ impl ReplayJob {
         }
     }
 
+    /// The reads that take a second read. No read of a block at or above a closed end is among them: the stop of a
+    /// closed suffix names no block that the replay judged, and the blocks behind it count by one read.
     fn judged(&self, report: &SuffixReport, checked: &[(u64, u64)]) -> BTreeSet<usize> {
         let holes = report.damage.iter().chain(&report.tails);
-        let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
+        let holes =
+            holes.filter(|hole| !matches!(hole.cause, BlockHole::Unread | BlockHole::Closed));
         let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
         let rested = (holes.map(|hole| hole.lsn))
             .chain(report.other.iter().copied())
@@ -3195,7 +3198,7 @@ impl SlotDecode {
             counts: Counts::of(write),
             ..Regroup::default()
         };
-        let mut lsns = replayed(ancestry, cut, &prefix);
+        let mut lsns = reads(ancestry, cut, &prefix);
         let (mut homes, mut queues) = (Vec::new(), Vec::new());
         homes.try_reserve_exact(destinations).ok()?;
         queues.try_reserve_exact(destinations).ok()?;

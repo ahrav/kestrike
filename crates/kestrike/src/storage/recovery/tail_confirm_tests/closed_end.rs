@@ -2,7 +2,6 @@ use super::super::checkpoint::*;
 use super::super::checkpoint_tests::{SESSION, canonical, loaded, settle};
 use super::super::confirm_read_tests::{chain_decode, misread};
 use super::super::delta::BlockHole;
-use super::super::delta_replay_tests::open_tail;
 use super::{GuardedLoad, Journal, Rest, Unwritten, Whole, holes};
 use crate::failover::records::Suffix;
 
@@ -135,6 +134,7 @@ fn warm_without(gone: &[usize]) -> GuardedLoad {
     GuardedLoad::Warm(canonical(kept.map(|(_, entry)| entry).collect()))
 }
 
+/// What the load shows where the block at the end does not count: the record of block 0 alone applies.
 fn opens_without_the_block(issues: &[usize]) -> Seen {
     Seen {
         installs: true,
@@ -165,19 +165,43 @@ fn below_the_end(first: Issue) -> impl Fn((u64, u64), usize) -> Issue {
 }
 
 #[test]
-fn the_decode_of_a_closed_suffix_is_done_behind_the_reads_below_its_end_and_its_followers() {
-    let reads = BELOW_THE_END_AND_THE_FOLLOWER;
-    let seen = load(Successor::OtherSession, &reads, |_, _| Issue::AtRest);
+fn the_decode_of_a_closed_suffix_counts_the_removal_of_the_whole_block_at_its_end_by_one_read() {
+    let seen = load(Successor::OtherSession, &ONE_BLOCK_A_READ, |_, _| {
+        Issue::AtRest
+    });
+    let counted = Seen {
+        load: warm_without(&[0, 1]),
+        removed: vec![0, 1],
+        ..opens_without_the_block(&[1, 1, 2])
+    };
     assert_eq!(
-        seen,
-        opens_without_the_block(&[1, 2]),
-        "the decode asks for no block at or above the end, applies the record below it and installs"
+        seen, counted,
+        "the decode asks once for the block at the end, counts its REMOVE beside the record below the end, keeps \
+         the stop at the end and installs"
     );
 }
 
 #[test]
+fn a_block_at_a_closed_end_that_no_read_returns_or_that_reads_wrong_is_read_once_and_holds_no_load()
+{
+    for first in [Issue::FailedCommand, Issue::WrongBytes] {
+        let seen = load(
+            Successor::OtherSession,
+            &ONE_BLOCK_A_READ,
+            at_the_end(first),
+        );
+        assert_eq!(
+            seen,
+            opens_without_the_block(&[1, 1, 2]),
+            "{first:?}: the block is the suffix's unwritten end: it is read once, stands in no count and the load \
+             installs without its record"
+        );
+    }
+}
+
+#[test]
 fn a_block_just_below_a_closed_end_holds_unreadable_or_disputed_with_its_cause() {
-    let reads = BELOW_THE_END_AND_THE_FOLLOWER;
+    let reads = ONE_BLOCK_A_READ;
     let failed = load(
         Successor::OtherSession,
         &reads,
@@ -253,13 +277,15 @@ fn a_block_at_the_end_keeps_the_open_tails_rule_with_no_successor_of_another_ses
 }
 
 #[test]
-fn control_with_the_closed_suffix_read_the_decode_waits_on_the_block_at_the_end() {
-    let failed = open_tail(
-        the_decode_of_a_closed_suffix_is_done_behind_the_reads_below_its_end_and_its_followers,
-    );
+fn the_decode_of_a_closed_suffix_waits_on_the_block_at_its_end() {
+    let without = || {
+        let reads = BELOW_THE_END_AND_THE_FOLLOWER;
+        _ = load(Successor::OtherSession, &reads, |_, _| Issue::AtRest);
+    };
+    let failed = crate::sim::unwind::caught(without);
+    let failed = failed.expect_err("the decode is done with no read of the block at the end");
     assert!(
         failed.contains("the decode is done behind the reads of the case"),
-        "under the replay's plant OpenTail the decode waits on the block at the end, which no read of the \
-         case holds: {failed}"
+        "the decode waits on the block at the end, which no read of the case holds: {failed}"
     );
 }

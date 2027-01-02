@@ -206,7 +206,7 @@ fn history(seed: u64) -> History {
         units: FIRST_SLOT_UNIT + 256,
         ..no_suffix()
     };
-    for run in super::delta_replay::replayed(&ancestry, 0, &layout) {
+    for run in super::delta_replay::reads(&ancestry, 0, &layout) {
         let mut lsn = run.start;
         while lsn < run.end {
             let count = (1 + rng.below(5)).min(run.end - lsn);
@@ -1049,6 +1049,81 @@ fn an_owner_s_logs_of_short_removals_stay_below_the_bound() {
     };
     for mix in [replaced(625_000), replaced(300_000), removes, churned] {
         crowded(Mix { short: true, ..mix }, 0x695, &[]);
+    }
+}
+
+/// The ranges a replay reads of a chain, those at and above each closed end among them, lie apart from one another
+/// above the cut. A chain that fills one region therefore counts each block above the cut once and no more than
+/// the region's blocks, and its charge is at most the charge of the region's blocks under `MAX_CHAIN` suffixes
+/// that are read whole. The region is the largest that the bound's cases size, 262,144 blocks, and the chains put
+/// each certified end at its suffix's start, in its middle and at its end, under a cut in each of those places.
+#[test]
+fn a_chain_s_blocks_with_those_above_each_closed_end_fit_one_region_at_262_144_blocks() {
+    use crate::failover::records::MAX_CHAIN;
+    const REGION: u64 = 262_144;
+    let layout = Layout {
+        units: FIRST_SLOT_UNIT + REGION,
+        ..no_suffix()
+    };
+    assert_eq!(blocks(&layout), REGION, "premise: the region");
+    let limits = LoadLimits {
+        slot_count: 1_834_944,
+        n_max: 1_834_944,
+        ..limits()
+    };
+    let quarter = REGION / MAX_CHAIN as u64;
+    let whole: Vec<Suffix> = (0..MAX_CHAIN as u64)
+        .map(|at| Suffix {
+            session: SESSION + 2 * at,
+            start: at * quarter,
+            certified: (at + 1) * quarter,
+            end: (at + 1) * quarter,
+        })
+        .collect();
+    let full = Bound::of(&whole, 0, &layout, &limits).expect("premise: the bound");
+    assert_eq!(
+        (full.blocks, full.levels),
+        (REGION, MAX_CHAIN),
+        "premise: four suffixes that fill the region and are read whole"
+    );
+    let most = full.bytes(READ_LEN).expect("premise: the charge fits");
+    for certified in [0, 1, quarter / 2, quarter - 1, quarter] {
+        for cut in [
+            0,
+            1,
+            quarter / 2,
+            quarter - 1,
+            quarter,
+            quarter + quarter / 2,
+        ] {
+            let what = format!("certified ends {certified} above each start, the cut at {cut}");
+            let chain: Vec<Suffix> = (whole.iter())
+                .map(|suffix| Suffix {
+                    certified: suffix.start + certified,
+                    ..*suffix
+                })
+                .collect();
+            let runs = super::delta_replay::reads(&chain, cut, &layout);
+            let runs: Vec<_> = runs.filter(|run| !run.is_empty()).collect();
+            assert!(
+                runs.windows(2).all(|pair| pair[0].end <= pair[1].start),
+                "{what}: the ranges lie apart and rise: {runs:?}"
+            );
+            let read: u64 = runs.iter().map(|run| run.end - run.start).sum();
+            assert_eq!(
+                read,
+                REGION - cut,
+                "{what}: the replay reads each block above the cut once"
+            );
+            let bound = Bound::of(&chain, cut, &layout, &limits).expect("the bound");
+            assert_eq!(bound.blocks, read, "{what}: the bound counts those blocks");
+            let charge = bound.bytes(READ_LEN).expect("the charge fits");
+            assert!(
+                bound.levels <= MAX_CHAIN && charge <= most,
+                "{what}: {charge} bytes under {} suffixes, within the full region's {most}",
+                bound.levels
+            );
+        }
     }
 }
 

@@ -1126,31 +1126,39 @@ fn a_readmitted_owners_blocks_end_at_its_recorded_reservation_and_the_next_recov
     );
 }
 
-/// The history in which the readmitted owner holds an INVALIDATE of object 1: its REMOVE lands in a block and the
-/// recovery serves what D served.
-fn applies_no_held_removal() {
+/// The history in which the readmitted owner holds an INVALIDATE of object 1: its REMOVE lands in a block above the
+/// end D certified, and the recovery counts it. Object 1, which D served, misses, and the history's rules read the
+/// miss as the loss of an entry that D retained.
+fn counts_a_held_removal() {
     let (name, shown) = seen(Row::of(&[Act::Drop(1)]));
     assert_eq!(
         (shown.changed, moved(&name, &shown), &shown.history),
-        ((0, 1, 0), (Vec::new(), Vec::new()), &Ok(4)),
-        "an INVALIDATE C held and never acknowledged lands in a block and removes no entry D served: {name}"
+        (
+            (0, 1, 0),
+            (Vec::new(), firsts(&[1])),
+            &Err(LOST.to_string())
+        ),
+        "an INVALIDATE C held and never acknowledged lands in a block, and its REMOVE takes out the entry D \
+         served: {name}"
     );
 }
 
 /// The history in which the readmitted owner replaces an object of the cut by the one refill of `acts`: its
-/// REPLACE lands in a block and the recovery serves what D served.
-fn applies_no_replacement(acts: &'static [Act]) {
+/// REPLACE lands in a block above the end D certified. The recovery counts its removing half and not its insert,
+/// so the object misses under both labels. `history` is what the history's rules say of the miss.
+fn counts_the_removing_half_of_a_replacement(acts: &'static [Act], history: Result<usize, String>) {
     let (name, shown) = seen(Row::of(acts));
     assert_eq!(
         (shown.changed, moved(&name, &shown), &shown.history),
-        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
-        "C's replacement of an object of the cut lands, and the recovery serves the cut's version: {name}"
+        ((0, 1, 1), (Vec::new(), firsts(&[1])), &history),
+        "C's replacement of an object of the cut lands, and the recovery serves neither the cut's version nor \
+         the replacement: {name}"
     );
 }
 
 #[test]
-fn the_next_recovery_applies_no_removal_and_no_replacement_of_a_readmitted_owner() {
-    applies_no_held_removal();
+fn the_next_recovery_counts_each_removal_and_applies_no_insert_of_a_readmitted_owner() {
+    counts_a_held_removal();
     let (name, shown) = seen(Row::of(&DROPS));
     assert_eq!(
         (
@@ -1158,13 +1166,12 @@ fn the_next_recovery_applies_no_removal_and_no_replacement_of_a_readmitted_owner
             recovered(&name, &shown).report.warm.installed,
             shown.changed
         ),
-        ((Vec::new(), Vec::new()), 5, (0, 1, 0)),
-        "one block of removals lands and the recovery keeps every object of the cut: {name}"
+        ((Vec::new(), firsts(&[1, 2, 3, 4])), 1, (0, 1, 0)),
+        "one block of removals lands and the recovery keeps no object of the cut that it names: {name}"
     );
-    const REFILLS: [[Act; 1]; 2] = [[Act::Refill(1, 0)], [Act::Refill(1, 1)]];
-    for acts in &REFILLS {
-        applies_no_replacement(acts);
-    }
+    // The history's rules hold behind each replacement: they name no lost entry for the replaced object.
+    counts_the_removing_half_of_a_replacement(&[Act::Refill(1, 0)], Ok(4));
+    counts_the_removing_half_of_a_replacement(&[Act::Refill(1, 1)], Ok(4));
 }
 
 #[test]
@@ -1557,8 +1564,9 @@ fn the_restart_and_a_takeover_refuse_the_unheld_table_behind_the_interval() {
 
 /// The history in which the readmitted owner publishes fill 9 and holds an INVALIDATE of object 1, with the
 /// recoveries `exit` names behind the interval: D's restarts, or A's takeover and A's restart. C's two records land
-/// in one block, and the first recovery serves what D served.
-fn serves_what_d_served_behind_a_fill_and_a_held_removal(exit: Exit) -> (String, Shown) {
+/// in one block above the end D certified, and the first recovery counts the REMOVE and not the fill: it serves
+/// what D served less object 1.
+fn counts_the_removal_behind_a_fill_and_a_held_removal(exit: Exit) -> (String, Shown) {
     const ACTS: [Act; 2] = [F9, Act::Drop(1)];
     let row = Row {
         exit,
@@ -1567,16 +1575,20 @@ fn serves_what_d_served_behind_a_fill_and_a_held_removal(exit: Exit) -> (String,
     let (name, shown) = seen(row);
     assert_eq!(
         (shown.changed, moved(&name, &shown), &shown.history),
-        ((0, 1, 1), (Vec::new(), Vec::new()), &Ok(4)),
-        "the first recovery behind the interval serves what D served: {name}"
+        (
+            (0, 1, 1),
+            (Vec::new(), firsts(&[1])),
+            &Err(LOST.to_string())
+        ),
+        "the first recovery behind the interval serves what D served less the object C removed: {name}"
     );
     (name, shown)
 }
 
 #[test]
-fn a_takeover_by_a_third_host_reads_no_block_of_the_interval_as_the_restart_reads_none() {
-    let (_, restart) = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::StandIn);
-    let (name, takeover) = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::Successor);
+fn a_takeover_by_a_third_host_counts_the_removal_of_the_interval_as_the_restart_counts_it() {
+    let (_, restart) = counts_the_removal_behind_a_fill_and_a_held_removal(Exit::StandIn);
+    let (name, takeover) = counts_the_removal_behind_a_fill_and_a_held_removal(Exit::Successor);
     assert_eq!(
         (loads(&takeover), &takeover.history),
         (loads(&restart), &restart.history),
@@ -1593,32 +1605,44 @@ fn a_takeover_by_a_third_host_reads_no_block_of_the_interval_as_the_restart_read
 }
 
 #[test]
-fn the_next_recovery_serves_what_the_successor_served_behind_each_journal_act_of_a_readmitted_owner()
+fn the_next_recovery_serves_what_the_successor_served_behind_each_journal_act_of_a_readmitted_owner_less_what_it_removed()
  {
+    let kept = (Vec::new(), Ok(4));
+    let less = |objects: &[u8]| (firsts(objects), Err(LOST.to_string()));
     let journal = [
-        Row::of(&[F9]),
-        Row::of(&SEVEN),
-        Row::of(&DROPS),
-        Row::of(&[Act::Refill(1, 0)]),
-        Row::of(&[Act::Refill(1, 1)]),
-        covered(2, 0, &[Act::Refill(2, 1)]),
-        covered(2, 5, &[Act::Refill(2, 6)]),
-        covered(5, 0, &[F9]),
-        lived(false, &[F9, Act::Clocked(2_000)]),
-        lived(false, &[Act::Drop(1), Act::Clocked(2_000)]),
+        (Row::of(&[F9]), kept.clone()),
+        (Row::of(&SEVEN), kept.clone()),
+        (Row::of(&DROPS), less(&[1, 2, 3, 4])),
+        (Row::of(&[Act::Refill(1, 0)]), (firsts(&[1]), Ok(4))),
+        (Row::of(&[Act::Refill(1, 1)]), (firsts(&[1]), Ok(4))),
+        (covered(2, 0, &[Act::Refill(2, 1)]), kept.clone()),
+        (covered(2, 5, &[Act::Refill(2, 6)]), kept.clone()),
+        (covered(5, 0, &[F9]), kept.clone()),
+        (lived(false, &[F9, Act::Clocked(2_000)]), kept.clone()),
+        (
+            lived(false, &[Act::Drop(1), Act::Clocked(2_000)]),
+            less(&[1]),
+        ),
     ];
-    for row in journal {
+    let mut differing = Vec::new();
+    for (row, (lost, history)) in journal {
         let (name, shown) = seen(row);
         assert!(
             shown.changed.1 > 0,
             "premise: C's act wrote a journal block inside its recorded suffix: {name}"
         );
-        assert_eq!(
-            (moved(&name, &shown), &shown.history),
-            ((Vec::new(), Vec::new()), &Ok(4)),
-            "the recovery serves what D served: {name}"
-        );
+        let got = (moved(&name, &shown), shown.history.clone());
+        if got != ((Vec::new(), lost.clone()), history.clone()) {
+            differing.push(format!(
+                "{got:?}, where {lost:?} lost and {history:?}: {name}"
+            ));
+        }
     }
+    assert!(
+        differing.is_empty(),
+        "the recovery installs no fill of C and serves what D served less each object that a REMOVE or a \
+         REPLACE of C names: {differing:#?}"
+    );
 }
 
 /// `row` with D's registration standing through C's acts: the conflict withdraws C, the media keeps its bytes and
@@ -1663,7 +1687,7 @@ const TURNS: u64 = 2_000;
 /// The history in which the readmitted owner publishes fill 9 and its duties turn under the platform clock: the
 /// volume's tick writes the fill's block, the duties exit `Deposed` at their next record view, and the recovery
 /// serves what D served.
-fn reads_no_block_the_tick_wrote() {
+fn installs_no_fill_the_tick_wrote() {
     let (name, shown) = seen(lived(false, &[F9, Act::Clocked(TURNS)]));
     assert_eq!(
         (
@@ -1680,13 +1704,13 @@ fn reads_no_block_the_tick_wrote() {
             (Vec::new(), Vec::new()),
             &Ok(4)
         ),
-        "the tick writes the fill's block, the duties' next record view ends C, and the recovery reads no \
-         block of it: {name}"
+        "the tick writes the fill's block, the duties' next record view ends C, and the recovery installs no \
+         fill of it: {name}"
     );
 }
 
 #[test]
-fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_and_the_recovery_reads_none()
+fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_and_the_recovery_counts_its_removal_alone()
  {
     let (name, sibling) = seen(lived(false, &[]));
     assert_eq!(
@@ -1694,7 +1718,7 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
         ((Vec::new(), Vec::new()), &Ok(4)),
         "with C stopped the recovery serves what D served: {name}"
     );
-    reads_no_block_the_tick_wrote();
+    installs_no_fill_the_tick_wrote();
     let (name, shown) = seen(lived(false, &[Act::Drop(1), Act::Clocked(TURNS)]));
     assert_eq!(
         (
@@ -1706,12 +1730,12 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
         (
             "clocked: 4 turns, exit Some(Deposed)",
             (0, 1, 0),
-            (Vec::new(), Vec::new()),
-            &Ok(4)
+            (Vec::new(), firsts(&[1])),
+            &Err(LOST.to_string())
         ),
-        "the tick writes the removal's block ahead of the refused coverage write, and the recovery keeps the \
-         object; a tenure that takes its journal blocks again exits at the fourth turn, and one that takes them \
-         once at the fifth: {name}"
+        "the tick writes the removal's block ahead of the refused coverage write, and the recovery counts the \
+         REMOVE, so the object misses; a tenure that takes its journal blocks again exits at the fourth turn, and \
+         one that takes them once at the fifth: {name}"
     );
     let turning: &'static [Act] = &[F9, Act::Turn(TURNS)];
     let waiting = Row {
@@ -1794,39 +1818,34 @@ fn the_volumes_flush_writes_a_readmitted_owners_block_ahead_of_its_duties_exit_a
 /// The history rows' rule for an entry a recovery installs that no cut of the history captured.
 const RESTORED: &str = "a recovery restored an entry its cut never captured";
 
-/// Five histories in which the closed end decides what the recovery serves, each run once under the replay's
-/// planted `OpenTail`, which reads C's suffix over its recorded range. Each fails at its own assertion of what the
-/// recovery serves, with the record of C's block applied: C's fill restored behind D's restart, behind a third
-/// host's takeover and from the block the volume's tick wrote, the object of C's held INVALIDATE lost, and C's
-/// replacement served in place of the cut's version.
+/// Four histories in which the closed end decides what the recovery serves, each run once under the replay's
+/// planted `OpenTail`, which applies C's suffix in full over its recorded range. Each fails at its own assertion of
+/// what the recovery serves, with the inserts of C's block applied: C's fill restored behind D's restart, behind a
+/// third host's takeover and from the block the volume's tick wrote, and C's replacement served. The history of
+/// C's held INVALIDATE alone reads the same with and without the plant, since the rule counts its REMOVE.
 #[test]
 fn control_with_the_closed_suffix_read_the_next_recovery_applies_a_readmitted_owners_blocks() {
     let restored = format!("Err({RESTORED:?}))");
     let lost = format!("Err({LOST:?}))");
-    let runs: [(fn(), &str, String); 5] = [
+    let runs: [(fn(), &str, String); 4] = [
         (
             || installs_no_fill_of_the_interval(&[F9]),
             "the recovery installs no fill of the interval and serves what D served",
             format!("left: (([(9, 9)], []), 6, [], {restored}"),
         ),
         (
-            applies_no_held_removal,
-            "an INVALIDATE C held and never acknowledged lands in a block and removes no entry D served",
-            format!("left: ((0, 1, 0), ([], [(1, 1)]), {lost}"),
-        ),
-        (
-            || applies_no_replacement(&[Act::Refill(1, 1)]),
-            "C's replacement of an object of the cut lands, and the recovery serves the cut's version",
+            || counts_the_removing_half_of_a_replacement(&[Act::Refill(1, 1)], Ok(4)),
+            "the recovery serves neither the cut's version nor",
             format!("left: ((0, 1, 1), ([(1, 111)], [(1, 1)]), {restored}"),
         ),
         (
-            || _ = serves_what_d_served_behind_a_fill_and_a_held_removal(Exit::Successor),
-            "the first recovery behind the interval serves what D served",
+            || _ = counts_the_removal_behind_a_fill_and_a_held_removal(Exit::Successor),
+            "the first recovery behind the interval serves what D served less the object C removed",
             format!("left: ((0, 1, 1), ([(9, 9)], [(1, 1)]), {lost}"),
         ),
         (
-            reads_no_block_the_tick_wrote,
-            "the recovery reads no block of it",
+            installs_no_fill_the_tick_wrote,
+            "the recovery installs no fill of it",
             format!("(0, 1, 1), ([(9, 9)], []), {restored}"),
         ),
     ];

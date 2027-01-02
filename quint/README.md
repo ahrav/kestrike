@@ -5637,7 +5637,7 @@ recipe.
 | `run-damagedTombReused` | X's REMOVE lands above the end that the successor closed and is damaged there: no load reports it. The successor's publish drops the first suffix, a later tenure's landing takes the damaged block's unit, and X recovers with its own payload. |
 | `run-splitTombFirstDamaged` | A split REPLACE of X completes and is certified, a fill takes X's released unit, and the REPLACE's first block is damaged: X resurrects over the fill's payload with the damage reported. |
 | `run-splitTombLastDamaged` | The same with the REPLACE's second block damaged. |
-| `run-removedAgain` | X's REMOVE is pending when A is lost and lands once B has recorded its suffix. B, which loaded X, removes it again and is lost before that REMOVE lands: C reads A below its closed end alone and loads X once more, with A's REMOVE whole on the medium. |
+| `run-removedAgain` | X's REMOVE is pending when A is lost and lands once B has recorded its suffix. B, which loaded X, removes it again and is lost before that REMOVE lands: C reads A below its closed end alone and loads X once more, with A's REMOVE whole on the medium. The crate's load counts that REMOVE and installs no X: `committed_traces_replay_through_each_restart_of_their_chain` of `storage/volume/suffix_chain_replay_tests.rs` holds the replay to its end at that state. |
 | `run-coldFallback` | X and Y are durable and certified and Y's block is damaged: the successor drops the checkpoint, the cut and the chain, and the next incarnation opens cold, loads nothing, X's intact INSERT included, and reports no damage. |
 | `run-coldFallbackRemovedKey` | The dropped checkpoint held X, whose REMOVE is whole on the medium above the dropped cut, beside Y's damaged INSERT: the cold open loads neither. |
 | `run-coldThenWarm` | The cold tenure inserts an entry of its own and publishes its first checkpoint, and the recovery after its host loss loads exactly that entry. |
@@ -5646,7 +5646,7 @@ recipe.
 | `run-stopBetweenWrites` | B raises A's certified end and is lost ahead of its own suffix's record. X's REMOVE lands, and C, for which A is the last suffix, reads it and excludes X. |
 | `run-splitAtClosedEnd` | A's certified end stands between the two blocks of one INSERT. The second block lands behind B's suffix, and C applies nothing of the INSERT. |
 | `run-damageBelowClosedEnd` | A block below A's closed end is damaged: C's load is refused and installs nothing. |
-| `run-landBeforeRaise` | X's REMOVE lands between B's load and B's first store write. The write raises A's end to the one that the load established, below that REMOVE, and C loads X as B did. |
+| `run-landBeforeRaise` | X's REMOVE lands between B's load and B's first store write. The write raises A's end to the one that the load established, below that REMOVE, and C loads X as B did. The crate's load counts that REMOVE and installs no X: the same case holds the replay to its end at that state. |
 | `run-wholeBehindDamage` | Two blocks are durable, each in a command of its own, and neither is certified, and the first is damaged: the whole block of the later command behind it shows the damage, and the load is refused. |
 | `run-damagedTail` | The same with the second block damaged: the load takes it for the tail, installs X alone and raises the end to it. |
 | `run-appenderWrap` | A successor's REMOVE and INSERT land behind a publish, the INSERT's block on the unit of a block below the cut, and the next recovery reads both back. |
@@ -6687,7 +6687,10 @@ Which of the two a load is, the replay reads from the model's `phase` and holds 
 outcome of the warm load, `Unloadable` for `refused`; and it holds the model's
 `damage` to whether that load counted suffix damage. At every state, that of a refused load among them, it compares the stored cut and
 the stored ancestry, with each suffix's session, start, certified end and reserved
-end. All 302 steps agree. At the last step of `frontierBehindHole` both open the
+end. Of the 302 steps, 300 agree. The last step of `removedAgain` and the last of
+`landBeforeRaise` are recoveries at which the crate installs the model's entries
+less X, whose REMOVE stands whole above a closed end: the model's `ClosedEndExact`
+leaves that REMOVE out, and the crate counts it. At the last step of `frontierBehindHole` both open the
 load, since block 2 stands behind a hole of its own command. In
 `landBeforeRaise` a block lands between a load and its first store write, and the
 stored end is the one from the load.
@@ -6722,7 +6725,7 @@ writes the blocks. The opener's own bounds check is skipped, since a region of f
 blocks lies below the least that a shipped configuration admits. The commands that a
 load issues are not read here: `another_sessions_suffix_closes_its_predecessors_end`
 of `storage/volume/suffix_closed_end_tests.rs` and
-`a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end` of
+`a_reader_s_commands_end_at_a_closed_end_and_ask_once_for_each_block_above_it` of
 `storage/checkpoint_tests.rs` count the reads at and above a closed end.
 
 Three differences stand between the two. The model reserves up to its capacity,
@@ -6734,8 +6737,10 @@ suffix log compares the two that `logFull` and `uncertifiedCap` hold, and the on
 at the end of `wrapRefused` stands behind its stop.
 
 A replay with the plant `OpenTail`, which reads a followed suffix whole, fails
-`removedAgain` at state 14 and `splitAtClosedEnd` at state 10 on the installed
-entries. One with the plant `NoExclusion`, under which no record excludes, fails
+`splitAtClosedEnd` at state 10 on the installed
+entries. The replay of `removedAgain` ends at state 14 and that of
+`landBeforeRaise` at state 12 on them with no plant, and each passes that state
+once X is taken out of the trace's recovered entries. One with the plant `NoExclusion`, under which no record excludes, fails
 `refillTombLanded` at state 10 on them, and `refillNeitherLanded` with its
 recorded `recovered` altered to the second entry fails at state 9 on them.
 A driver that hands `open_suffix` no ends, or an end one block past the

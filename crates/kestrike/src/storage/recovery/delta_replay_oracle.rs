@@ -18,7 +18,7 @@ use super::delta::{
 };
 use super::delta_replay::{
     Bucketed, Checked, Exclusions, Fate, Hole, PLANT, PROBES, Patch, Plant, Seek, SuffixReport,
-    closed, lsns, patch, planted, region_end, replayed,
+    closed, lsns, patch, planted, reads, region_end, replayed,
 };
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range, fingerprint, sort_high,
@@ -142,7 +142,7 @@ fn units(
         let arrived = read(lsn, &mut unit);
         (lsn, arrived.then_some(unit))
     };
-    let runs = replayed(ancestry, cut, layout);
+    let runs = reads(ancestry, cut, layout);
     runs.flatten().map(read).collect()
 }
 
@@ -459,10 +459,12 @@ fn records(
         let (session, region) = (suffix.session, region_end(suffix, layout));
         load.unread.extend((suffix.end > region).then_some(region));
         load.overlong += u64::from(suffix.end > region);
-        // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end.
+        // CLOSED-TAIL: a later suffix of another session closes this suffix at its certified end. The blocks at and
+        // above that end count for their removals alone.
         let closed = closed(ancestry, level);
         for lsn in lsns(suffix, cut, layout) {
-            if closed && lsn >= suffix.certified {
+            let late = closed && lsn >= suffix.certified;
+            if late {
                 let cause = BlockHole::Closed;
                 first.get_or_insert(FirstHole {
                     hole: Hole { lsn, cause },
@@ -471,7 +473,6 @@ fn records(
                     kept: load.kept(),
                     behind: 0,
                 });
-                break;
             }
             let block = Block {
                 shard,
@@ -485,7 +486,7 @@ fn records(
             let decoded = if arrived {
                 match open(crc, write, block, reader, &mut unit[..], spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
-                        if !below || first.is_none() =>
+                        if !late && (!below || first.is_none()) =>
                     {
                         #[cfg(test)]
                         PROBES.with(|probes| probes.set(probes.get() + 1));
@@ -504,18 +505,18 @@ fn records(
             let ahead = lsn.saturating_sub(1).max(suffix.start.max(cut));
             let from = opened.then(|| began.unwrap_or(ahead));
             let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
-            let missed = matches!(failed, Some((BlockHole::Unread, ..)));
+            let missed = !late && matches!(failed, Some((BlockHole::Unread, ..)));
             if missed {
                 load.miss(lsn);
             }
             #[cfg(test)]
             let missed = missed && !planted(Plant::HideUnread);
             load.unread.extend(missed.then_some(lsn));
-            if let (Some(first), true) = (first.as_mut(), passed) {
+            if let (Some(first), true) = (first.as_mut(), passed && !late) {
                 first.behind = first.behind.saturating_add(1);
             }
             let start = if opened { named } else { lsn };
-            let classes = passed && first.is_some_and(|first| start > first.hole.lsn);
+            let classes = passed && !late && first.is_some_and(|first| start > first.hole.lsn);
             if let (Some(first), true) = (first.as_mut(), classes) {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
@@ -580,8 +581,8 @@ fn records(
                         wide_at.extend(wide(&entry).then_some(entries.len()));
                         entries.push(entry);
                     }
-                    Some(entry) => load.dropped.push(identity_of(&entry)),
-                    None => {}
+                    Some(entry) if !late => load.dropped.push(identity_of(&entry)),
+                    _ => {}
                 }
             }
             if let Some((cause, limited, from)) = failed {
@@ -632,8 +633,11 @@ fn records(
                 load.tails.push(hole);
                 load.behind
                     .extend((behind > 0).then_some((hole.lsn, behind)));
-                load.excluded.truncate(kept.0);
-                load.short.truncate(kept.1);
+                // The removals behind a stop at a closed end stand; those behind any other tail fall.
+                if hole.cause != BlockHole::Closed {
+                    load.excluded.truncate(kept.0);
+                    load.short.truncate(kept.1);
+                }
                 load.dropped.truncate(kept.2);
             }
             None if assembler.open.is_some() => {
@@ -821,7 +825,7 @@ pub fn judged(
     (ancestry, cut, prefix): (&[Suffix], u64, &Layout),
 ) -> BTreeSet<u64> {
     let holes = report.damage.iter().chain(&report.tails);
-    let holes = holes.filter(|hole| hole.cause != BlockHole::Unread);
+    let holes = holes.filter(|hole| !matches!(hole.cause, BlockHole::Unread | BlockHole::Closed));
     let ranges = checked.iter().flat_map(|&(from, at)| from..=at);
     let rested = (holes.map(|hole| hole.lsn))
         .chain(report.other.iter().copied())

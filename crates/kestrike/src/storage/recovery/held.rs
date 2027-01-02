@@ -13,7 +13,9 @@ use super::delta::{
     COMMAND_BLOCKS_READ, INSERT_FIXED, Identity, Inserted, Move, Name, PART_HEADER, Part,
     REMOVE_LEN, Removed, SHORT_LEN, UNIT_LEN, name_of, removes_a_block, room, span,
 };
-use super::delta_replay::{Bucketed, Exclusions, Listed, SuffixReport, Unlisted, Whole, replayed};
+use super::delta_replay::{
+    Bucketed, Exclusions, Listed, SuffixReport, Unlisted, Whole, late, replayed,
+};
 use super::load_guard::{LoadLimits, apart_in_bounds, fingerprint, key_high, sort_high};
 
 const CHUNK: usize = 1 << 10;
@@ -67,11 +69,15 @@ pub struct Bound {
 }
 
 impl Bound {
+    /// The bound of a replay of `ancestry` from `cut`: the blocks it reads, those at and above a closed end among
+    /// them, and the suffixes whose inserts it applies.
     pub fn of(ancestry: &[Suffix], cut: u64, layout: &Layout, limits: &LoadLimits) -> Option<Self> {
-        let runs = replayed(ancestry, cut, layout);
-        let mut runs = runs.map(|lsns| lsns.end.saturating_sub(lsns.start));
-        let (blocks, levels) = runs.try_fold((0u64, 0), |(sum, levels), blocks| {
-            Some((sum.checked_add(blocks)?, levels + usize::from(blocks > 0)))
+        let blocks = |lsns: std::ops::Range<u64>| lsns.end.saturating_sub(lsns.start);
+        let runs = replayed(ancestry, cut, layout).map(blocks);
+        let mut runs = runs.zip(late(ancestry, cut, layout).map(blocks));
+        let (blocks, levels) = runs.try_fold((0u64, 0), |(sum, levels), (blocks, late)| {
+            let sum = sum.checked_add(blocks)?.checked_add(late)?;
+            Some((sum, levels + usize::from(blocks > 0)))
         })?;
         Some(Self {
             blocks,

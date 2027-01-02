@@ -8,12 +8,12 @@
 //!
 //! | The block | Behind the suffix | The start | Case |
 //! |---|---|---|---|
-//! | at the end or two above it, in each state | D's suffix, opened warm | opens, applies nothing of it | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
-//! | at the end, in each state | D's suffix, opened cold, or with no block | opens, applies nothing of it | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
+//! | at the end or two above it, in each state | D's suffix, opened warm | opens; a whole block there counts for its removals alone | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
+//! | at the end, in each state | D's suffix, opened cold, or with no block | opens; counts as the row above | [`a_later_start_serves_nothing_at_or_above_the_end_another_session_closed`] |
 //! | just below the end, unreadable or disputed | D's suffix | holds | [`a_later_start_holds_on_a_block_below_the_end_another_session_closed`] |
 //! | at the end, unreadable | C's own extension, D's held start, D's start with no suffix | holds | [`a_start_holds_on_an_unreadable_block_at_an_end_no_other_session_closed`] |
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens, the disputed block holds | [`a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_on_a_disputed_one`] |
-//! | at the end, whole, written by the deposed C while nobody holds | D's suffix, opened warm | opens, applies nothing of it | [`a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed`] |
+//! | at the end, whole, written by the deposed C while nobody holds | D's suffix, opened warm | opens; counts the block's REMOVE, so the object D served misses | [`a_later_start_counts_the_removal_a_deposed_owner_wrote_at_the_end_its_successor_closed`] |
 //!
 //! Each case runs the owner's restart and the standby's takeover. The stage's driver states reservation limits
 //! and no single reach, so a kind of single reach has its rows in `storage::volume::suffix_closed_end_tests`, which
@@ -471,7 +471,10 @@ impl Arm {
         if matches!(self.behind, Behind::Warm | Behind::Cold) {
             served.push(LATER_FILL);
         }
-        served.retain(|n| !ran.displaced.contains(n));
+        // A whole block of C's changes at or above a closed end counts for its removals alone: the REPLACE takes
+        // the replaced object's first publication out and inserts nothing.
+        let counted = stops.1 > 0 && self.state == State::Whole;
+        served.retain(|n| !ran.displaced.contains(n) && !(counted && *n == REPLACED));
         let told = |why: &str| {
             let (displaced, start) = (&ran.displaced, told(&ran.shown.tenured));
             format!("{self:?}, displaced {displaced:?}: {why}: {start}")
@@ -576,8 +579,8 @@ fn held(shown: &Shown, (blocks, disputed): (u64, u64)) -> Result<(), &'static st
 
 const PATHS: [Path; 2] = [Path::Restart, Path::Takeover];
 
-/// Maintenance buffers of two units put D's blocks 4 and 5 in one command. A closed suffix's run ends at its
-/// certified end, so the start reads C's block 0 alone.
+/// Maintenance buffers of two units put D's blocks 4 and 5 in one command. The reads of a closed suffix end at its
+/// certified end and begin anew there, so one command holds C's block 0 alone.
 const TWO_BLOCKS: u32 = 2 * IO_UNIT as u32;
 
 /// Runs `judge` over each arm on each path and fails with every arm that `judge` refuses.
@@ -650,9 +653,11 @@ fn a_start_over_the_last_suffix_takes_an_unwritten_block_for_the_tail_and_holds_
 
 /// C stays attached through D's tenure with one fill's record in its open block. D's registration then leaves the
 /// shared table with the type at 0, and C's owner removes an object D serves and writes that block at the end D
-/// certified. D's pair holds again ahead of the start.
+/// certified. D's pair holds again ahead of the start. The start counts the block's REMOVE and not its fill: the
+/// object D served misses, every other object D served answers, and the history's rules read the miss as the loss
+/// of an entry that D retained.
 #[test]
-fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor_closed() {
+fn a_later_start_counts_the_removal_a_deposed_owner_wrote_at_the_end_its_successor_closed() {
     let mut failures = Vec::new();
     for path in PATHS {
         let arm = Arm {
@@ -695,14 +700,14 @@ fn a_later_start_applies_no_block_a_deposed_owner_wrote_at_the_end_its_successor
             holds(world, true);
         });
         let shown = judged_start(&mut world, path, (END, State::Whole), 0);
-        let served = [REPLACED, INVALIDATED, 3, 4, BELOW, LATER_FILL];
+        let served = [INVALIDATED, 3, 4, BELOW, LATER_FILL];
         let told = |why: &str| format!("{arm:?}: {why}: {}", told(&shown.tenured));
         failures.extend(opened(&world, &shown, (1, 1), &served).map_err(told).err());
-        failures.extend(
-            rule_of(world.judged_history())
-                .map_err(|rule| told(&rule))
-                .err(),
-        );
+        let lost = "a retained entry outside every damage set was lost on host loss";
+        let judged = rule_of(world.judged_history()).map(drop);
+        if judged != Err(lost.to_string()) {
+            failures.push(told(&format!("the history's rules: {judged:?}")));
+        }
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
@@ -754,12 +759,32 @@ fn an_invalidate_recorded_above_a_closed_end_misses_across_a_restart_and_a_takeo
     for path in PATHS {
         let (hit, omitted, start) = start_behind(&mut world, path);
         assert!(!hit, "a GET of the invalidated object misses: {start}");
-        assert_eq!(omitted, 1, "the page alone keeps its entry out: {start}");
+        assert_eq!(
+            omitted, 0,
+            "the start counts the REMOVE above the closed end, so the page finds no entry to keep out: {start}"
+        );
         let (page, cleared) = cleared(&world);
         let refused = store_client(&world.records).replace(&page, cleared);
         let blocked = StoreError::Successor(SuccessorRule::Blocked);
         assert_eq!(refused.map(drop), Err(blocked), "a write that clears it");
     }
+}
+
+/// The history of an INVALIDATE recorded above a closed end whose block never reaches the medium: the page is the
+/// one holder of the INVALIDATE.
+fn invalidated_in_a_block_that_never_landed() -> World {
+    let arm = Arm {
+        path: Path::Takeover,
+        behind: Behind::Empty,
+        at: END,
+        state: State::Unwritten,
+        buffer: 0,
+    };
+    let mut world = World::new(CUT, false);
+    let (blocks, _) = arm.predecessor(&mut world);
+    lands(&world, END, &vec![vec![0; IO_UNIT]; blocks.len()]);
+    arm.successor(&mut world);
+    world
 }
 
 #[test]
@@ -768,14 +793,15 @@ fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_inval
         "the start serves the invalidated object from a payload unit that no tenure returned",
     );
     for path in PATHS {
-        let mut standing = invalidated_above_a_closed_end();
+        let mut standing = invalidated_in_a_block_that_never_landed();
         let (hit, omitted, start) = start_behind(&mut standing, path);
         assert_eq!(
             (hit, omitted),
             (false, 1),
-            "premise: with the page standing the same history misses the invalidated object: {start}"
+            "premise: with the page standing and the REMOVE's block unwritten the page alone keeps the \
+             invalidated object out: {start}"
         );
-        let mut world = invalidated_above_a_closed_end();
+        let mut world = invalidated_in_a_block_that_never_landed();
         let key = world.page_key(INVALIDATED);
         let (_, cleared) = cleared(&world);
         plant_page(&world.records, key, &cleared);
@@ -784,6 +810,17 @@ fn control_with_the_page_cleared_in_the_store_a_start_serves_the_object_an_inval
             (hit, omitted),
             (true, 0),
             "with the page cleared in the store the invalidated object is served: {start}"
+        );
+        let mut counted = invalidated_above_a_closed_end();
+        let key = counted.page_key(INVALIDATED);
+        let (_, cleared) = self::cleared(&counted);
+        plant_page(&counted.records, key, &cleared);
+        let (hit, omitted, start) = start_behind(&mut counted, path);
+        assert_eq!(
+            (hit, omitted),
+            (false, 0),
+            "with the page cleared and the REMOVE's block whole above the closed end, the counted REMOVE keeps \
+             the invalidated object out: {start}"
         );
     }
 }

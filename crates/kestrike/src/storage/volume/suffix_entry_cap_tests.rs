@@ -1567,9 +1567,9 @@ fn every_fill_a_successor_acknowledges_behind_a_misread_suffix_block_is_served_a
     );
     assert_eq!(
         third.reads_of(first_block()),
-        0,
+        1,
         "behind a second tenure that recorded its suffix, the third tenure's load reads the unit of the misread \
-         block: {:?}",
+         block once, for the removals it holds: {:?}",
         third.reads
     );
 }
@@ -1761,9 +1761,9 @@ fn every_fill_a_successor_acknowledges_behind_a_misread_removal_is_served_after_
             third.reads_of(first_block()),
             third.reads_of(first_block() + 1)
         ),
-        (0, 0),
-        "behind a second tenure that recorded its suffix, the third tenure's load reads the unit of a misread \
-         block: {:?}",
+        (1, 1),
+        "behind a second tenure that recorded its suffix, the third tenure's load reads the unit of each misread \
+         block once: {:?}",
         third.reads
     );
 }
@@ -3309,7 +3309,7 @@ fn behind_an_eviction(reuse: Reuse) -> (u8, Tenure, Tenure) {
 }
 
 #[test]
-fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_behind_the_closed_end()
+fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_at_the_successor_and_misses_behind_the_closed_end()
  {
     use crate::storage::HeaderMismatch;
     let tenures = ["the second tenure", "the third tenure"];
@@ -3321,15 +3321,21 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
     let mismatch = vec![(evicted, ReadStatus::HeaderMismatch(HeaderMismatch::Key), 0)];
     for (what, tenure) in tenures.into_iter().zip([&second, &third]) {
         assert_eq!(tenure.outcome, MetadataOutcome::Open, "{what}");
-        assert_eq!(
-            (&tenure.lost, &tenure.missing, &tenure.refused),
-            (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
-            "{what}: the read of the evicted object ends as a key mismatch at its first extent with no byte delivered, \
-             which a GET answers `Missing`; the fill that took its unit answers missing; and every other object \
-             serves its bytes, at the third tenure the fill that the second tenure acknowledged among them \
-             (Plant::OpenTail fails here)"
-        );
     }
+    assert_eq!(
+        (&second.lost, &second.missing, &second.refused),
+        (&vec![evicted, REUSER], &vec![REUSER], &mismatch),
+        "the second tenure: the read of the evicted object ends as a key mismatch at its first extent with no byte \
+         delivered, which a GET answers `Missing`; the fill that took its unit answers missing; and every other \
+         object serves its bytes"
+    );
+    assert_eq!(
+        (&third.lost, &third.missing, &third.refused),
+        (&vec![evicted, REUSER], &vec![evicted, REUSER], &vec![]),
+        "the third tenure counts the eviction's REMOVE above the closed end and no INSERT there: the evicted key \
+         and the fill that took its unit find no entry, no read ends short of complete, and every other object \
+         serves its bytes, the fill that the second tenure acknowledged among them (Plant::OpenTail fails here)"
+    );
     assert_eq!(
         (second.report.suffix_tails, third.report.suffix_closed),
         (1, 1),
@@ -3340,22 +3346,28 @@ fn an_evicted_key_whose_unit_the_owners_next_fill_took_reads_as_a_key_mismatch_b
         second.published,
         "premise: the second tenure recorded its suffix and acknowledged its fill"
     );
-    for (what, tenure) in tenures.into_iter().zip([&second, &third]) {
-        let allocation = match tenure.refused.as_slice() {
-            [
-                (n, ReadStatus::HeaderMismatch(HeaderMismatch::Allocation { expected, found }), 0),
-            ] => *n == evicted && expected != found,
-            _ => false,
-        };
-        assert!(
-            allocation && !tenure.missing.contains(&evicted),
-            "{what}: the lookup finds the evicted key's entry, and its read ends as an allocation mismatch with \
-             no byte delivered, which a GET answers `IntegrityError` and not `Missing`: missing {:?}, short of \
-             complete {:?}",
-            tenure.missing,
-            tenure.refused
-        );
-    }
+    let allocation = match second.refused.as_slice() {
+        [(n, ReadStatus::HeaderMismatch(HeaderMismatch::Allocation { expected, found }), 0)] => {
+            *n == evicted && expected != found
+        }
+        _ => false,
+    };
+    assert!(
+        allocation && !second.missing.contains(&evicted),
+        "the second tenure: the lookup finds the evicted key's entry, and its read ends as an allocation mismatch \
+         with no byte delivered, which a GET answers `IntegrityError` and not `Missing`: missing {:?}, short of \
+         complete {:?}",
+        second.missing,
+        second.refused
+    );
+    assert!(
+        third.refused.is_empty() && third.missing.contains(&evicted),
+        "the third tenure counts the eviction's REMOVE above the closed end and not the later version's INSERT: \
+         the evicted key finds no entry, which a GET answers `Missing`, and no read ends short of complete: \
+         missing {:?}, short of complete {:?}",
+        third.missing,
+        third.refused
+    );
 }
 
 fn behind_an_open_tail<R>(history: impl FnOnce() -> R) -> R {
@@ -3406,11 +3418,11 @@ fn a_fill_beside_a_covered_entry_whose_removal_stands_in_a_closed_block_is_serve
             third.report.installed,
             third.report.omitted
         ),
-        (MetadataOutcome::Open, 1, 49, 1),
-        "the third tenure's load stops the first tenure's suffix at its certified end, below the REMOVE, and its \
-         conversion omits the covered entry again (Plant::OpenTail fails here)"
+        (MetadataOutcome::Open, 1, 49, 0),
+        "the third tenure's load counts the REMOVE above the first tenure's certified end, so the covered entry is \
+         out ahead of its conversion, which omits none (Plant::OpenTail fails here)"
     );
-    judge_served(&seen, (49, 1));
+    judge_served(&seen, (49, 0));
 }
 
 #[test]
@@ -3771,6 +3783,16 @@ fn judge_omitted_entry(seen: &OmittedEntry) {
         );
         return;
     }
+    if matches!(seen.kind, Omitted::Widened { evicted: true, .. }) {
+        assert_eq!(
+            ended(&seen.third),
+            (MetadataOutcome::Open, None, (2, skipped(0), 2), Vec::new()),
+            "the REMOVE of the kept entry stands whole above the first tenure's closed end, so the third load \
+             counts it: under the wider reading it restores no entry beside the two fills, opens at the unit \
+             capacity and serves both"
+        );
+        return;
+    }
     assert_eq!(
         ended(&seen.third),
         (
@@ -3963,7 +3985,7 @@ fn judge_held(seen: &OmittedEntry) {
 }
 
 #[test]
-fn an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_wider_reading_and_refuses_units()
+fn an_evicted_entry_whose_removal_stands_in_a_closed_block_stays_out_under_a_wider_reading_and_the_load_opens()
  {
     let seen = omitted_entry(Omitted::Widened {
         over: false,
@@ -3978,8 +4000,8 @@ fn an_evicted_entry_whose_removal_stands_in_a_closed_block_is_restored_under_a_w
             third.suffix_closed
         ),
         (1, 0, 1),
-        "the second load takes the block of the eviction's REMOVE for the tail, and the third stops the first \
-         tenure's suffix at its certified end, below the REMOVE"
+        "the second load takes the block of the eviction's REMOVE for the tail, and the third keeps the stop of the \
+         first tenure's suffix at its certified end and counts the REMOVE above it"
     );
 }
 

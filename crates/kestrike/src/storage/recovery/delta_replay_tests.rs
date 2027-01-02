@@ -2767,15 +2767,19 @@ fn closed_tail_from(
 }
 
 #[test]
-fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
+fn a_replay_from_a_cut_past_a_closed_end_counts_the_removal_at_the_cut() {
     let sessions = (SESSION - 2, SESSION);
     let (load, asked, [p, _, _, z]) = closed_tail_from(2, sessions, Vec::from, |_| true);
     assert_eq!(
-        load.entries,
-        vec![p, z],
-        "the REMOVE of P at the cut, above A's certified end, applies no record"
+        (&load.entries, &load.report.excluded),
+        (&vec![z], &ids(&[p])),
+        "the REMOVE of P at the cut, above A's certified end, excludes P"
     );
-    assert_eq!(asked, [3], "the replay asks for B's block alone");
+    assert_eq!(
+        asked,
+        [2, 3],
+        "the replay asks for A's block at the cut and for B's block"
+    );
     let stop = Hole {
         lsn: 2,
         cause: BlockHole::Closed,
@@ -2786,6 +2790,17 @@ fn a_replay_from_a_cut_past_a_closed_end_applies_no_record_of_the_suffix() {
         "the stop stands at the cut"
     );
     assert!(load.report.installable());
+}
+
+/// A cut at or above the recorded end of A's closed suffix leaves every block of it outside the replay: the REMOVE
+/// of P above A's certified end is not read, and P, which the checkpoint of that cut holds, stays.
+#[test]
+fn a_cut_past_a_closed_suffix_leaves_its_blocks_unread_and_its_removal_uncounted() {
+    let sessions = (SESSION - 2, SESSION);
+    let (load, asked, [p, _, _, z]) = closed_tail_from(3, sessions, Vec::from, |_| true);
+    assert_eq!(load.entries, vec![p, z]);
+    assert_eq!(asked, [3], "the replay asks for B's block alone");
+    assert_eq!(load.report, Report::default());
 }
 
 /// The failure `case` ends in under the replay's planted `OpenTail`, as its location and its message with each
@@ -2811,52 +2826,62 @@ pub(crate) fn with_open_tail<R>(history: impl FnOnce() -> R) -> R {
     history()
 }
 
-fn stopped_at_the_certified_end() -> (SuffixLoad, Vec<u64>) {
+fn counted_above_the_certified_end() -> (SuffixLoad, Vec<u64>, CaptureEntry) {
     let (load, asked, [p, y, _, z]) = closed_tail((SESSION - 2, SESSION), Vec::from, |_| true);
     assert_eq!(
         load.entries,
-        vec![p, y, z],
-        "the INSERT of X and the REMOVE of P above A's certified end apply no record (Plant::OpenTail fails \
-         here)"
+        vec![y, z],
+        "above A's certified end the REMOVE of P excludes P and the INSERT of X is not applied \
+         (Plant::OpenTail fails here)"
     );
-    (load, asked)
+    (load, asked, p)
 }
 
 #[test]
-fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end() {
+fn a_suffix_another_sessions_suffix_follows_counts_the_removals_alone_at_and_above_its_certified_end()
+ {
     let older = SESSION - 2;
-    let (load, asked) = stopped_at_the_certified_end();
-    let failed = open_tail(|| _ = stopped_at_the_certified_end());
+    let (load, asked, p) = counted_above_the_certified_end();
+    let failed = open_tail(|| _ = counted_above_the_certified_end());
     assert!(
-        failed.contains("certified end apply no record (Plant::OpenTail fails here)"),
+        failed.contains("the INSERT of X is not applied (Plant::OpenTail fails here)"),
         "{failed}"
     );
     assert_eq!(
         asked,
-        vec![0, 3],
-        "the replay reads A's suffix below its end"
+        vec![0, 1, 2, 3],
+        "the replay reads A's suffix to its recorded end"
     );
     let stop = Hole {
         lsn: 1,
         cause: BlockHole::Closed,
     };
     let closed = Report {
+        excluded: ids(std::slice::from_ref(&p)),
         tails: vec![stop],
         ..Report::default()
     };
-    assert_eq!(load.report, closed, "the stop is the report's one finding");
+    assert_eq!(
+        load.report, closed,
+        "the stop and the exclusion are the report's findings"
+    );
     assert!(load.installable(), "a load with the stop's tail installs");
 
     let above = |lsn: u64| lsn != 1 && lsn != 2;
-    let (unreadable, asked, _) = closed_tail((older, SESSION), Vec::from, above);
+    let (unreadable, asked, [p, y, _, z]) = closed_tail((older, SESSION), Vec::from, above);
+    let unwritten = Report {
+        tails: vec![stop],
+        ..Report::default()
+    };
     assert_eq!(
-        (&unreadable, asked),
-        (&load, vec![0, 3]),
-        "unreadable blocks above A's certified end change no part of the load"
+        (&unreadable.entries, &unreadable.report, asked),
+        (&vec![p, y, z], &unwritten, vec![0, 1, 2, 3]),
+        "unreadable blocks above A's certified end are its unwritten end: they stand in no count of the report"
     );
+    assert!(unreadable.installable());
     let (held, asked, [p, _, _, z]) = closed_tail((older, SESSION), Vec::from, |lsn| lsn != 0);
-    assert_eq!(asked, vec![0, 3]);
-    assert_eq!(held.entries, vec![p, z]);
+    assert_eq!(asked, vec![0, 1, 2, 3]);
+    assert_eq!(held.entries, vec![z]);
     let unread = Hole {
         lsn: 0,
         cause: BlockHole::Unread,
@@ -2866,6 +2891,7 @@ fn a_suffix_another_sessions_suffix_follows_is_read_only_below_its_certified_end
         (&vec![0], &vec![unread], 1),
         "an unreadable block below A's certified end is unread damage"
     );
+    assert_eq!(held.report.excluded, ids(&[p]));
     assert!(held.report.tails.is_empty() && !held.installable());
 
     let (load, asked, [p, y, x, z]) = closed_tail((SESSION, SESSION), Vec::from, |_| true);
@@ -2919,6 +2945,240 @@ fn a_suffix_is_closed_by_a_suffix_of_another_session_at_any_distance_behind_it()
             "sessions {sessions:?}: a suffix is closed exactly where a later suffix is of another session"
         );
     }
+}
+
+/// A REPLACE whose parts lie in the last block below A's certified end and in the block at that end. With both
+/// blocks whole the record is whole: its old entry is excluded and its new entry is not inserted. With the block at
+/// the end unread the record is cut: nothing is excluded, and the load stands as it does for a block that was never
+/// written.
+#[test]
+fn a_replace_that_spans_a_closed_end_excludes_its_old_entry_once_both_blocks_read_whole() {
+    let (a, b) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let old = of(a, wide(0, 0, 1));
+    let mut new = of(a, wide(0, 8, 600));
+    new.allocation += 1;
+    let z = of(b, owner(3, &[(2000, 1)]));
+    let replace = Record::Replace {
+        old: identity_of(&old),
+        cause: Cause::Evict,
+        new,
+    };
+    let first = Block {
+        session: a,
+        ..block(0)
+    };
+    let units = packed_at(first, [(0, &replace)]);
+    assert_eq!(units.len(), 2, "premise: the REPLACE spans two blocks");
+    let mut medium = Medium::default();
+    medium.write(0, units);
+    let first = Block {
+        session: b,
+        ..block(2)
+    };
+    medium.write(2, packed_as(first, &[Record::Insert(z.clone())]));
+    let chain = [
+        Suffix {
+            session: a,
+            ..suffix(0, 1, 2)
+        },
+        Suffix {
+            session: b,
+            ..suffix(2, 3, 3)
+        },
+    ];
+    let stop = Hole {
+        lsn: 1,
+        cause: BlockHole::Closed,
+    };
+    let base = std::slice::from_ref(&old);
+    let load = medium.replay(base, 0, &chain);
+    assert_eq!(
+        (&load.entries, &load.report.excluded),
+        (&vec![z.clone()], &ids(base)),
+        "the whole REPLACE excludes its old entry and inserts nothing"
+    );
+    assert_eq!(
+        (&load.report.tails, &load.report.damage, &load.report.unread),
+        (&vec![stop], &vec![], &vec![]),
+    );
+    assert!(load.installable());
+    let cut = medium.replay_in(1 << 20, base, 0, &chain, |lsn| lsn != 1);
+    assert_eq!(
+        (&cut.entries, &cut.report.excluded),
+        (&vec![old.clone(), z], &vec![]),
+        "the REPLACE whose second block no read returns excludes nothing"
+    );
+    assert_eq!(
+        (&cut.report.tails, &cut.report.damage, &cut.report.unread),
+        (&vec![stop], &vec![], &vec![]),
+    );
+    assert_eq!((cut.report.missed, cut.installable()), (0, true));
+}
+
+/// A's REMOVE of P stands above A's certified end. B, the session behind A, restored P and wrote an entry of its
+/// own on P's key and P's unit: on P's slot under the next incarnation, or under P's whole allocation word. The
+/// REMOVE names P by A's session, so it excludes P and takes B's entry out in neither case.
+#[test]
+fn a_removal_above_a_closed_end_takes_out_no_entry_of_a_later_session() {
+    let (a, b) = (SESSION - 2, SESSION);
+    for next_incarnation in [true, false] {
+        let mut p = owner(0, &[(2, 1)]);
+        p.session = a;
+        let mut q = p.clone();
+        q.session = b;
+        q.allocation += u64::from(next_incarnation);
+        let mut medium = Medium::default();
+        let first = Block {
+            session: a,
+            ..block(1)
+        };
+        medium.write(1, packed_at(first, [(0, &remove(&p, Cause::Evict))]));
+        let first = Block {
+            session: b,
+            ..block(3)
+        };
+        medium.write(3, packed_as(first, &[Record::Insert(q.clone())]));
+        let chain = [
+            Suffix {
+                session: a,
+                ..suffix(1, 1, 3)
+            },
+            Suffix {
+                session: b,
+                ..suffix(3, 4, 4)
+            },
+        ];
+        let load = medium.replay(std::slice::from_ref(&p), 0, &chain);
+        assert_eq!(
+            load.entries,
+            vec![q],
+            "next incarnation {next_incarnation}: B's entry stays"
+        );
+        assert_eq!(
+            load.report.excluded,
+            ids(&[p]),
+            "next incarnation {next_incarnation}: the REMOVE above A's end excludes P"
+        );
+        assert!(load.installable(), "next incarnation {next_incarnation}");
+    }
+}
+
+/// The checkpoint holds X0 under a key. Below A's certified end A's suffix puts X1 on another unit under that key,
+/// and above the end it removes X1, which then supersedes nothing (ONE-OWNER). Where a REPLACE of X0 put X1 there,
+/// the REPLACE excluded X0 and the key holds no entry. Where an INSERT alone did, no record of the ancestry removes
+/// X0, and the replay gives X0 back as it does for the same records below an end: a writer appends such an INSERT
+/// only behind the REMOVE of X0 in its own suffix or over an entry that its coverage page leaves out.
+#[test]
+fn an_entry_that_a_removal_above_a_closed_end_takes_out_supersedes_nothing() {
+    let (a, b) = (SESSION - 2, SESSION);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    for replaces in [true, false] {
+        let x0 = of(a, owner(0, &[(2, 1)]));
+        let mut x1 = of(a, owner(1, &[(4, 1)]));
+        x1.key = x0.key;
+        let z = of(b, owner(3, &[(8, 1)]));
+        let put = match replaces {
+            true => Record::Replace {
+                old: identity_of(&x0),
+                cause: Cause::Evict,
+                new: x1.clone(),
+            },
+            false => Record::Insert(x1.clone()),
+        };
+        let mut medium = Medium::default();
+        for (lsn, record) in [(0, &put), (1, &remove(&x1, Cause::Evict))] {
+            let first = Block {
+                session: a,
+                ..block(lsn)
+            };
+            medium.write(lsn, packed_at(first, [(lsn, record)]));
+        }
+        let first = Block {
+            session: b,
+            ..block(2)
+        };
+        medium.write(2, packed_as(first, &[Record::Insert(z.clone())]));
+        let chain = [
+            Suffix {
+                session: a,
+                ..suffix(0, 1, 2)
+            },
+            Suffix {
+                session: b,
+                ..suffix(2, 3, 3)
+            },
+        ];
+        let load = medium.replay(std::slice::from_ref(&x0), 0, &chain);
+        let live = match replaces {
+            true => vec![z],
+            false => vec![x0, z],
+        };
+        assert_eq!(load.entries, live, "a REPLACE {replaces}");
+        assert!(
+            !load.entries.contains(&x1) && load.installable(),
+            "a REPLACE {replaces}: X1 is out"
+        );
+    }
+}
+
+/// A chain of three sessions closes A's suffix and B's; the third suffix holds no block. Each of the two holds a
+/// REMOVE in a block above its own certified end: A's names the checkpoint's P, and B's names Y, which B inserted
+/// below its end. Both are excluded, and each suffix keeps its own stop.
+#[test]
+fn each_closed_suffix_of_a_chain_counts_the_removals_above_its_own_end() {
+    let (a, b, c) = (SESSION - 2, SESSION, SESSION + 2);
+    let of = |session: u64, mut entry: CaptureEntry| {
+        entry.session = session;
+        entry
+    };
+    let p = of(a, owner(0, &[(2, 1)]));
+    let y = of(b, owner(1, &[(4, 1)]));
+    let blocks = [
+        (a, 1, 0, remove(&p, Cause::Evict)),
+        (b, 2, 0, Record::Insert(y.clone())),
+        (b, 3, 1, remove(&y, Cause::Evict)),
+    ];
+    let mut medium = Medium::default();
+    for (session, lsn, sequence, record) in &blocks {
+        let first = Block {
+            session: *session,
+            ..block(*lsn)
+        };
+        medium.write(*lsn, packed_at(first, [(*sequence, record)]));
+    }
+    let chain = [
+        Suffix {
+            session: a,
+            ..suffix(1, 1, 2)
+        },
+        Suffix {
+            session: b,
+            ..suffix(2, 3, 4)
+        },
+        Suffix {
+            session: c,
+            ..suffix(4, 4, 4)
+        },
+    ];
+    let load = medium.replay(std::slice::from_ref(&p), 0, &chain);
+    assert_eq!(load.entries, vec![]);
+    assert_eq!(load.report.excluded, ids(&[p, y]));
+    let stops = [1, 3].map(|lsn| Hole {
+        lsn,
+        cause: BlockHole::Closed,
+    });
+    assert_eq!(
+        (&load.report.tails[..], &load.report.damage[..]),
+        (&stops[..], &[][..])
+    );
+    assert!(load.installable());
 }
 
 /// Pins what the replay does with a whole REMOVE that no correct writer produces: one in an earlier tenure's suffix
@@ -5360,7 +5620,7 @@ fn a_part_of_a_failed_command_of_256_blocks_behind_a_shorter_retry_leaves_the_ne
 }
 
 #[test]
-fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behind_it_reads_below_the_certified_end()
+fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behind_it_reads_the_landed_part_for_its_removals()
  {
     let (first, second) = (SESSION - 2, SESSION);
     let of = |session: u64, mut entry: CaptureEntry| {
@@ -5435,19 +5695,20 @@ fn a_successor_reads_a_torn_command_of_256_blocks_as_its_tail_and_the_start_behi
         "the third start reads the successor's records, which name X"
     );
     assert!(at_c.installable());
-    let expected: Vec<u64> = (0..COMMAND).chain([LONG, LONG + 1]).collect();
+    let expected: Vec<u64> = (0..LONG).chain([LONG, LONG + 1]).collect();
     assert_eq!(
         issued, expected,
-        "the third start reads the first suffix below its certified end, ahead of the landed part"
+        "the third start reads the first suffix to its recorded end, the landed part behind its certified end \
+         among it, and each block once"
     );
 }
 
 /// A lost owner's command of 16 blocks lands behind the preempt, whole or in part. The successor's load read the owner's
 /// suffix to LSN 1 and certified that end. Ahead of the successor's own suffix in the record, a further start still reads
-/// the owner's suffix past that end and takes what landed up to the first hole. Behind it no start reads a block of the
-/// command, so its INSERTs and its REMOVE of X change nothing.
+/// the owner's suffix past that end and takes what landed up to the first hole. Behind it each start reads each block
+/// of the command once: its INSERTs change nothing, and its REMOVE of X, where its block landed, excludes X.
 #[test]
-fn a_displaced_owner_s_command_that_lands_behind_the_preempt_is_read_by_no_load_behind_the_successor_s_suffix()
+fn a_displaced_owner_s_command_that_lands_behind_the_preempt_counts_for_its_removal_alone_behind_the_successor_s_suffix()
  {
     let (first, second) = (SESSION - 2, SESSION);
     let of = |session: u64, mut entry: CaptureEntry| {
@@ -5516,15 +5777,18 @@ fn a_displaced_owner_s_command_that_lands_behind_the_preempt_is_read_by_no_load_
             issued.push(lsn);
             true
         });
+        let removed = landed >> 1 & 1 == 1;
+        let live = base.iter().filter(|_| !removed).chain([&y]).cloned();
         assert_eq!(
             late.entries,
-            [x.clone(), y.clone()],
+            Vec::from_iter(live),
             "behind B's suffix, {landed:#018b}"
         );
-        assert!(late.installable() && late.report.excluded.len() == 1);
-        assert!(
-            issued.iter().all(|lsn| !(1..32).contains(lsn)),
-            "{landed:#018b}: {issued:?}"
+        assert!(late.installable() && late.report.excluded.len() == 1 + usize::from(removed));
+        assert_eq!(
+            issued,
+            Vec::from_iter(0..40),
+            "{landed:#018b}: each block of both suffixes once"
         );
     }
 }

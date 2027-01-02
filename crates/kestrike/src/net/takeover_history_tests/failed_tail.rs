@@ -328,8 +328,10 @@ fn no_tenure_behind_a_failed_last_block_serves_a_version_its_acknowledged_invali
 }
 
 /// The history of `plan`, whose successor records a suffix. D's load takes the failed blocks for the tail and
-/// certifies C's suffix to the first of them, D and each later tenure open and serve what D served with D's own
-/// fill, each refuses a FILL of the invalidated object at the last covered version, and the history's rules hold.
+/// certifies C's suffix to the first of them, and D serves the replaced object by its first publication. Each
+/// later tenure opens. Where the failed blocks read whole again behind D, it counts their removals alone: the
+/// replaced object misses, since its first publication is out and its replacement is not inserted. Where they
+/// still fail, it serves what D served. Each refuses a FILL of the invalidated object at the last covered version.
 fn each_tenure_serves_what_d_served(plan: Plan) {
     let (name, shown) = seen(plan);
     let warm = shown.d.report.warm;
@@ -357,12 +359,19 @@ fn each_tenure_serves_what_d_served(plan: Plan) {
     );
     let mut served = firsts(&kept);
     served.extend(firsts(&[6]));
-    for tenured in std::iter::once(&shown.d).chain(&shown.later) {
+    assert_eq!(
+        (shown.d.outcome, last_sweep(&name, &shown.d)),
+        (MetadataOutcome::Open, (&served, &lost)),
+        "D serves what its load kept, its own fill with it, and the invalidated object misses: {name}"
+    );
+    let counted = plan.reread == Reread::Whole;
+    let (served, lost) = behind_d((served, lost), counted);
+    for tenured in &shown.later {
         assert_eq!(
             (tenured.outcome, last_sweep(&name, tenured)),
             (MetadataOutcome::Open, (&served, &lost)),
-            "each tenure behind the failed blocks serves what D served, D's own fill with it, and the \
-             invalidated object misses: {name}"
+            "each tenure behind the failed blocks serves what D served, D's own fill with it, less the replaced \
+             object where its REPLACE reads whole again, and the invalidated object misses: {name}"
         );
     }
     assert_eq!(
@@ -386,6 +395,18 @@ fn each_tenure_serves_what_d_served(plan: Plan) {
         Ok(4),
         "the history's rules hold over the four tenures: {name}"
     );
+}
+
+/// What a tenure behind D serves and misses, from what D's last sweep served and missed. Where the block of C's
+/// REPLACE reads whole again behind D, `counted`, the tenure counts its removing half: the replaced object's first
+/// publication is out and misses.
+fn behind_d((mut served, mut lost): (Hits, Vec<u8>), counted: bool) -> (Hits, Vec<u8>) {
+    if counted {
+        served.retain(|(n, _)| *n != REPLACED);
+        lost.push(REPLACED);
+        lost.sort_unstable();
+    }
+    (served, lost)
 }
 
 #[test]
@@ -570,9 +591,10 @@ fn replaced_in_the_last_block(later: Later) -> Plan {
     }
 }
 
-/// The history of [`replaced_in_the_last_block`] under the recovery sequence `later`: D answers C's fill missing,
-/// each later start opens and serves what D's last sweep served, ahead of its reservation and behind it, each
-/// records its suffix, and the history's rules hold over the four tenures.
+/// The history of [`replaced_in_the_last_block`] under the recovery sequence `later`: D answers C's fill missing.
+/// The blocks of C's fill, REMOVE and REPLACE read whole again behind D, so each later start opens and serves what
+/// D's last sweep served less the replaced object, ahead of its reservation and behind it, and each records its
+/// suffix.
 fn later_starts_serve_what_d_served(later: Later) {
     let (name, shown) = seen(replaced_in_the_last_block(later));
     let d = last_sweep(&name, &shown.d);
@@ -580,6 +602,7 @@ fn later_starts_serve_what_d_served(later: Later) {
         d.1.contains(&FILLED),
         "premise: D answers C's fill missing: {name}"
     );
+    let (served, lost) = behind_d((d.0.clone(), d.1.clone()), true);
     for (start, tenured) in shown.later.iter().enumerate() {
         assert!(
             !tenured.sweeps.is_empty(),
@@ -588,9 +611,9 @@ fn later_starts_serve_what_d_served(later: Later) {
         for (sweep, swept) in tenured.sweeps.iter().enumerate() {
             assert_eq!(
                 (tenured.outcome, (&swept.hits, &swept.missed)),
-                (MetadataOutcome::Open, d),
-                "each later start serves what D served (Plant::OpenTail fails here): start {start} sweep \
-                 {sweep}: {name}"
+                (MetadataOutcome::Open, (&served, &lost)),
+                "each later start serves what D served less the replaced object (Plant::OpenTail fails here): \
+                 start {start} sweep {sweep}: {name}"
             );
         }
     }
@@ -607,7 +630,8 @@ fn later_starts_serve_what_d_served(later: Later) {
 }
 
 #[test]
-fn a_later_start_applies_no_block_of_a_closed_suffix_whose_first_blocks_read_whole_again() {
+fn a_later_start_counts_the_removals_alone_of_a_closed_suffix_whose_first_blocks_read_whole_again()
+{
     for later in LATERS {
         later_starts_serve_what_d_served(later);
     }
@@ -631,7 +655,8 @@ fn control_with_the_closed_suffix_read_a_later_start_serves_a_replacement_from_t
     });
     assert!(
         failed.contains(
-            "each later start serves what D served (Plant::OpenTail fails here): start 0 sweep 0: "
+            "each later start serves what D served less the replaced object (Plant::OpenTail fails here): start 0 \
+             sweep 0: "
         ),
         "the first later start fails the witness's comparison with what D served on its first sweep, the \
          one ahead of its reservation: {failed}"
@@ -639,13 +664,16 @@ fn control_with_the_closed_suffix_read_a_later_start_serves_a_replacement_from_t
     let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
     let mut applied = vec![replacement];
     applied.extend(firsts(&[3, 4, BELOW_THE_END, 6]));
-    let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
+    let counted = firsts(&[3, 4, BELOW_THE_END, 6]);
     let lost = [IN_CHECKPOINT, FILLED];
-    let read = sides((&applied, &lost), (&d, &lost));
+    let read = sides(
+        (&applied, &lost),
+        (&counted, &[REPLACED, IN_CHECKPOINT, FILLED]),
+    );
     assert!(
         failed.contains(&read),
-        "D answers the replaced object by its first publication, and the later start serves the replacement \
-         that a block that reads whole again holds; both answer C's fill missing: {read}: {failed}"
+        "the later start of the rule answers the replaced object missing, and the one under the plant serves the \
+         replacement that a block that reads whole again holds; both answer C's fill missing: {read}: {failed}"
     );
     assert!(
         failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),
@@ -665,14 +693,17 @@ fn control_with_the_closed_suffix_read_a_later_start_applies_the_failed_blocks_t
     let replacement = (REPLACED, relabelled(REPLACED, REPLACEMENT_VERSION).0);
     let mut applied = vec![replacement];
     applied.extend(firsts(&[3, 4, BELOW_THE_END, 6]));
-    let d = firsts(&[REPLACED, 3, 4, BELOW_THE_END, 6]);
+    let counted = firsts(&[3, 4, BELOW_THE_END, 6]);
     let lost = [IN_CHECKPOINT, FILLED];
-    let read = sides((&applied, &lost), (&d, &lost));
+    let read = sides(
+        (&applied, &lost),
+        (&counted, &[REPLACED, IN_CHECKPOINT, FILLED]),
+    );
     assert!(
         failed.contains("each tenure behind the failed blocks serves what D served")
             && failed.contains(&read),
-        "the first later start serves C's replacement, which D answered by its first publication, and both \
-         answer C's fill missing: {read}: {failed}"
+        "the first later start under the plant serves C's replacement, which the rule's start answers missing, \
+         and both answer C's fill missing: {read}: {failed}"
     );
     assert!(
         failed.contains("| opens [Err(\"Store(Successor(Ancestry))\"), "),

@@ -6,15 +6,21 @@
 //!   only when whole; any failed check is a hole.
 //! - FRONTIER: In any suffix, each REMOVE, including the REMOVE half of a REPLACE, in a record that decodes whole
 //!   excludes its identity before the suffix's first hole and behind a damage hole. An identity names one
-//!   incarnation. A tail hole ends its suffix's exclusions.
+//!   incarnation. A tail hole ends its suffix's exclusions. The stop of a closed suffix does not: behind it
+//!   CLOSED-TAIL counts each whole removal.
 //! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
 //!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
 //!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
 //!   hole is the tail. Replay counts the inserts it drops behind damage and drops the records behind a tail. A block
 //!   that passed its identity and crc checks and fails its content check names its own LSN.
-//! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
-//!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
-//!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
+//! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, the earlier suffix is closed at
+//!   its certified end. The first LSN in its range at or above that end is its stop: that suffix's first hole when
+//!   no earlier hole stands, and a tail, so the report stays installable. Replay reads the blocks from the stop to
+//!   the end of the suffix's range for their removals alone. Of a block there that passes its checks, each record
+//!   that is whole excludes what it removes, also where the record began below the stop, and no INSERT, no
+//!   inserting half of a REPLACE and no MOVE applies. A block there that no read returned or that fails a check is
+//!   the suffix's unwritten end: it enters no count of the report, classes no hole and takes no second read. No
+//!   load raises a certified end by what it reads there. Replay reads the ancestry's last suffix, and a
 //!   suffix followed by suffixes of its own session alone, over its whole range.
 //! - ONE-OWNER: the checkpoint is level 0 and suffix `k` level `k + 1`. A later entry of a key supersedes earlier
 //!   ones; an entry sharing a payload unit or a slot with an entry of a later level, superseded or not, is
@@ -561,8 +567,8 @@ pub(crate) enum Plant {
     /// Every insert, a REPLACE's new entry included, leaves the replay before it applies: it supersedes nothing and
     /// enters no level.
     DropInserts,
-    /// `OpenTail` reads the entire predecessor suffix when another session's suffix follows it, including records
-    /// above its certified end.
+    /// `OpenTail` applies in full the records of a predecessor suffix that another session's suffix follows, its
+    /// inserts at and above its certified end among them.
     OpenTail,
     /// With `HideUnread`, a failed read increments `load.missed` and leaves `load.unread` unchanged.
     HideUnread,
@@ -595,8 +601,8 @@ pub fn lsns(suffix: &Suffix, cut: u64, layout: &Layout) -> std::ops::Range<u64> 
     suffix.start.max(cut)..suffix.end.min(region_end(suffix, layout))
 }
 
-/// Under CLOSED-TAIL, a later suffix from another session makes `ancestry[level].certified` an exclusive upper bound
-/// on replay.
+/// Under CLOSED-TAIL, a later suffix from another session closes `ancestry[level]` at its certified end: replay
+/// applies its records in full below that end alone.
 pub fn closed(ancestry: &[Suffix], level: usize) -> bool {
     let session = ancestry[level].session;
     let later = &ancestry[level + 1..];
@@ -606,13 +612,13 @@ pub fn closed(ancestry: &[Suffix], level: usize) -> bool {
     closed
 }
 
-/// `replayed` yields, for each suffix of `ancestry`, the LSNs whose blocks a replay from `cut` reads: [`lsns`],
-/// bounded above by the certified end of a [`closed`] suffix.
+/// `replayed` yields, for each suffix of `ancestry`, the LSNs whose blocks a replay from `cut` reads and applies in
+/// full: [`lsns`], bounded above by the certified end of a [`closed`] suffix.
 pub fn replayed<'a>(
     ancestry: &'a [Suffix],
     cut: u64,
     layout: &'a Layout,
-) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + 'a {
+) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + ExactSizeIterator + 'a {
     ancestry.iter().enumerate().map(move |(level, suffix)| {
         let range = lsns(suffix, cut, layout);
         match closed(ancestry, level) {
@@ -620,6 +626,30 @@ pub fn replayed<'a>(
             false => range,
         }
     })
+}
+
+/// `late` yields, for each suffix of `ancestry`, the LSNs behind its [`replayed`] range that a replay from `cut`
+/// reads for their removals alone: the blocks of a [`closed`] suffix from the later of its certified end and the cut
+/// to the end of [`lsns`] (CLOSED-TAIL). The range of a suffix that is not closed is empty.
+pub fn late<'a>(
+    ancestry: &'a [Suffix],
+    cut: u64,
+    layout: &'a Layout,
+) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + ExactSizeIterator + 'a {
+    let runs = ancestry.iter().zip(replayed(ancestry, cut, layout));
+    runs.map(move |(suffix, run)| run.end..lsns(suffix, cut, layout).end)
+}
+
+/// `reads` yields the LSN ranges whose blocks a load from `cut` reads, in the order its replay takes them: the
+/// [`replayed`] range of each suffix and then its [`late`] range. A read command covers blocks of one range, so
+/// none holds a block below a closed end beside one at or above it.
+pub fn reads<'a>(
+    ancestry: &'a [Suffix],
+    cut: u64,
+    layout: &'a Layout,
+) -> impl DoubleEndedIterator<Item = std::ops::Range<u64>> + 'a {
+    let ranges = replayed(ancestry, cut, layout).zip(late(ancestry, cut, layout));
+    ranges.flat_map(|(run, late)| [run, late])
 }
 
 /// At a warm start, this build charges the full suffix for [`BOUND_VERSION`] values in the inclusive range
@@ -672,6 +702,8 @@ pub struct Fold {
     level: usize,
     next: u64,
     end: u64,
+    /// Whether `next..end` is the level's [`late`] range, whose blocks count for their removals alone.
+    late: bool,
     open: Open,
     report: SuffixReport,
     checked: Checked,
@@ -731,6 +763,7 @@ impl Fold {
             level: 0,
             next: 0,
             end: 0,
+            late: false,
             open: Open::default(),
             report: SuffixReport::default(),
             checked: Checked::new(),
@@ -795,11 +828,34 @@ impl Fold {
             let run = replayed(&self.ancestry, self.cut, &self.layout).nth(self.level);
             let run = run.unwrap_or_default();
             (self.next, self.end) = (run.start, run.end);
-            if self.next < self.end {
+            if self.next < self.end || self.closes() {
                 return;
             }
             self.leave();
         }
+    }
+
+    /// Enters the level's [`late`] range behind its replayed one, where it holds a block. The range's first LSN is
+    /// the suffix's stop: its first hole where no earlier hole stands, a tail that no block behind it turns into
+    /// damage. The assembler keeps a record that the last block below the stop left open.
+    fn closes(&mut self) -> bool {
+        let late = late(&self.ancestry, self.cut, &self.layout).nth(self.level);
+        let late = late.unwrap_or_default();
+        if self.late || late.start >= late.end {
+            return false;
+        }
+        self.open.first.get_or_insert(FirstHole {
+            hole: Hole {
+                lsn: late.start,
+                cause: BlockHole::Closed,
+            },
+            damaged: false,
+            limited: false,
+            kept: self.report.dropped,
+            behind: 0,
+        });
+        (self.next, self.end, self.late) = (late.start, late.end, true);
+        true
     }
 
     fn leave(&mut self) {
@@ -807,23 +863,12 @@ impl Fold {
         let whole = lsns(&suffix, self.cut, &self.layout);
         let Open {
             assembler,
-            mut first,
+            first,
             began,
             mut range,
             ..
         } = std::mem::take(&mut self.open);
-        if self.end < whole.end {
-            first.get_or_insert(FirstHole {
-                hole: Hole {
-                    lsn: self.end,
-                    cause: BlockHole::Closed,
-                },
-                damaged: false,
-                limited: false,
-                kept: self.report.dropped,
-                behind: 0,
-            });
-        }
+        self.late = false;
         let lsn = whole.end.saturating_sub(1);
         match first {
             Some(FirstHole {
@@ -935,7 +980,7 @@ impl Fold {
                 named = command(lsn, unit);
                 match open(self.crc, self.write, block, self.reader, unit, spare) {
                     Err(hole @ BlockHole::Header(HeaderMismatch::Key))
-                        if !below || self.open.first.is_none() =>
+                        if !self.late && (!below || self.open.first.is_none()) =>
                     {
                         #[cfg(test)]
                         PROBES.with(|probes| probes.set(probes.get() + 1));
@@ -949,12 +994,15 @@ impl Fold {
         };
         self.apply((lsn, named), (below, crossed), decoded);
         self.next += 1;
-        if self.next >= self.end {
+        if self.next >= self.end && !self.closes() {
             self.leave();
             self.records();
         }
     }
 
+    /// Applies the block at `lsn`. A block of the level's [`late`] range that fails a check or that no read returned
+    /// is the unwritten end of its suffix: it enters no count of the report and classes no hole. Of one that passes,
+    /// each whole record excludes what it removes, and its insert and its move are left out uncounted.
     fn apply(
         &mut self,
         (lsn, named): (u64, u64),
@@ -970,14 +1018,15 @@ impl Fold {
         let floor = self.ancestry[self.level].start.max(self.cut);
         let from = opened.then(|| self.open.began.unwrap_or(lsn.saturating_sub(1).max(floor)));
         let mut failed = (decoded.as_ref().err()).map(|&hole| (hole, crossed, from));
-        let missed = matches!(failed, Some((BlockHole::Unread, ..)));
+        let missed = !self.late && matches!(failed, Some((BlockHole::Unread, ..)));
         if missed {
             self.report.miss(lsn);
         }
         #[cfg(test)]
         let missed = missed && !planted(Plant::HideUnread);
         self.report.unread.extend(missed.then_some(lsn));
-        if let Some(first) = self.open.first.as_mut().filter(|_| passed) {
+        let classing = passed && !self.late;
+        if let Some(first) = self.open.first.as_mut().filter(|_| classing) {
             first.behind = first.behind.saturating_add(1);
             #[cfg(test)]
             let named = if planted(Plant::OwnStart) { lsn } else { named };
@@ -1032,7 +1081,7 @@ impl Fold {
             #[cfg(test)]
             let removed = removed.filter(|_| !planted(Plant::NoExclusion));
             if let Some((gone, _)) = removed {
-                let waits = self.open.first.is_some_and(|first| !first.damaged);
+                let waits = !self.late && self.open.first.is_some_and(|first| !first.damaged);
                 #[cfg(test)]
                 let waits = waits && !planted(Plant::ExcludeBehindHole);
                 match waits {
@@ -1053,6 +1102,9 @@ impl Fold {
             let behind = self.open.first.is_some() || failed.is_some();
             #[cfg(test)]
             let behind = self.drops_planted(behind, failed.is_some(), &new);
+            if self.late {
+                continue;
+            }
             match behind {
                 true => self.report.dropped += 1,
                 false => self.insert(lsn, &new),

@@ -9401,7 +9401,7 @@ fn an_opening_over_an_own_suffix_longer_than_the_delta_region_is_refused_before_
 }
 
 #[test]
-fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
+fn a_reader_s_commands_end_at_a_closed_end_and_ask_once_for_each_block_above_it() {
     use crate::storage::recovery::delta::BlockHole;
     let count = 300;
     let entries = entries(count);
@@ -9435,24 +9435,60 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     );
     let slot = slot.expect("premise: the slot's charge fits");
     let charge = |blocks: u64| slot + replayed_bytes(blocks, 1, &limits);
+    let recorded = first.end - first.start;
     assert_eq!(
         (whole, reader.bytes()),
-        (charge(first.end - first.start), charge(1)),
-        "the estimate of the open suffix charges each of its blocks, and the estimate of the closed one the \
-         one block below the certified end, where the empty suffix behind it holds none"
+        (charge(recorded), charge(recorded)),
+        "the estimate of the closed suffix charges each block the reader asks for, those at and above the \
+         certified end among them, as the estimate of the open suffix does"
+    );
+    // A budget that holds the block below the end alone, or one byte less than the recorded range, refuses the
+    // reader `Memory` ahead of any read, as a start over its limit ends; the charge of the recorded range opens it.
+    let budgeted = |bytes: usize| {
+        let opened = SlotReader::new(
+            Crc32c::detect(),
+            &layout,
+            shard(),
+            (ck, 0, &ancestry),
+            SUFFIX_READER,
+            (limits, &EngineBudget::new(bytes)),
+            routing(4),
+        );
+        opened.map(|_| ())
+    };
+    assert!(
+        charge(1) < charge(recorded),
+        "premise: the blocks above the end add to the charge"
+    );
+    assert_eq!(
+        [charge(1), charge(recorded) - 1, charge(recorded)].map(budgeted),
+        [
+            Err(ReaderRefusal::Memory),
+            Err(ReaderRefusal::Memory),
+            Ok(())
+        ],
+        "a budget short of the blocks at and above the certified end refuses the reader"
     );
     let issued = drive(&mut reader, &bytes, |len| len - 1);
-    let blocks: Vec<u64> = (issued.iter())
+    let commands: Vec<Vec<u64>> = (issued.iter())
         .filter(|(range, _)| range.start() >= delta)
-        .flat_map(|(range, _)| {
+        .map(|(range, _)| {
             let at = (range.start() - delta) / unit;
-            at..at + u64::from(range.byte_len()) / unit
+            (at..at + u64::from(range.byte_len()) / unit).collect()
         })
         .collect();
+    let below = first.start % region;
+    assert!(
+        commands.contains(&vec![below]),
+        "one command covers the one block below the certified end and no block at or above it: {commands:?}"
+    );
+    let mut asked: Vec<u64> = commands.concat();
+    asked.sort_unstable();
+    let mut blocks: Vec<u64> = (first.start..first.end).map(|lsn| lsn % region).collect();
+    blocks.sort_unstable();
     assert_eq!(
-        blocks,
-        [first.start % region],
-        "the reader's one suffix command covers the one block below the certified end"
+        asked, blocks,
+        "the reader asks once for each block of the suffix's recorded range"
     );
     let slot = reader.load();
     let stops: Vec<(u64, BlockHole)> = (slot.suffix.tails.iter())
@@ -9509,10 +9545,13 @@ fn a_second_read_below_a_closed_end_covers_the_blocks_of_its_first_read_alone() 
             reader.decode().landed(run(job));
         }
     }
+    let above = DeviceRange::new(below.end(), ((first.end - first.start - 2) * unit) as u32);
+    let above = above.expect("premise: one read holds the blocks at and above the certified end");
     assert_eq!(
         issued,
-        [below, below],
-        "the first read and its second read cover the two blocks below the certified end and no other"
+        [below, above, below],
+        "the first read and its second read cover the two blocks below the certified end and no other, and one \
+         read covers the blocks at and above it once"
     );
     let slot = reader.load();
     assert_eq!(

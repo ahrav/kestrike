@@ -203,7 +203,9 @@ fn closed_suffixes(inc: &Inc) -> u32 {
     warm.suffix_closed
 }
 
-fn opens_warm_without_reading(
+/// `inc` opens warm over a device that fails the one read of `unit`, a block at a closed end, and answers as
+/// `served` says.
+fn opens_warm_beside_one_failed_read(
     inc: &Inc,
     ledger: (&Held, &Ever),
     served: &Tally,
@@ -225,8 +227,8 @@ fn opens_warm_without_reading(
     );
     assert_eq!(
         (inc.failed, issues(inc, unit)),
-        ([0, 0], 0),
-        "{what}: the start issues no read of the block at the closed end"
+        ([1, 0], 1),
+        "{what}: the start reads the block at the closed end once, and the failed read holds nothing"
     );
     assert_eq!(
         inc.after.attempts,
@@ -270,7 +272,13 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_war
             let mut world = followed(&base, &format!("seed {seed}"));
             let incs = started(&mut world, unreadable(base.unwritten), hosts);
             let what = format!("seed {seed} starts {hosts:?}, at the end a later tenure closed");
-            opens_warm_without_reading(&incs[0], ledger, &whole(ledger.0), base.unwritten, &what);
+            opens_warm_beside_one_failed_read(
+                &incs[0],
+                ledger,
+                &whole(ledger.0),
+                base.unwritten,
+                &what,
+            );
             assert_eq!(
                 closed_suffixes(&incs[0]),
                 1,
@@ -281,7 +289,7 @@ fn the_block_behind_the_last_verified_one_holds_in_the_last_suffix_and_opens_war
 }
 
 #[test]
-fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_end_and_holds_beside_one_the_replay_reads()
+fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_end_and_holds_beside_one_below_it()
  {
     use crate::storage::LoadCause;
     let base = base(1);
@@ -299,8 +307,8 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
             holds_unreadable(inc, &what);
             assert_eq!(
                 (inc.failed, issues(inc, base.unwritten)),
-                ([0, 0], 0),
-                "{what}: the start issues no read of the block at the closed end"
+                ([1, 0], 1),
+                "{what}: the start reads the block at the closed end once"
             );
             assert_eq!(issues(inc, unit), 1, "{what}");
         }
@@ -335,8 +343,8 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
     );
     assert_eq!(
         (inc.failed, issues(inc, base.unwritten)),
-        ([0, 0], 0),
-        "the start issues no read of the block at the closed end"
+        ([1, 0], 1),
+        "the start reads the block at the closed end once, and the failed read bars no drop"
     );
     let (ended, control) = (&inc.after, &dropped[0].after);
     assert_eq!(
@@ -384,9 +392,16 @@ fn a_unit_two_reads_fail_alike_drops_the_checkpoint_beside_a_block_at_a_closed_e
         inc,
         "a unit two reads fail alike beside a failed command that ends at the closed end",
     );
+    let covers = |&&(start, units): &&(u64, u64)| (start..start + units).contains(&wide.last);
+    let failed: Vec<_> = inc.spans.iter().filter(covers).collect();
     assert!(
-        unread_blocks(inc) >= 2 && issues(inc, wide.unwritten) == 0,
-        "the failed command leaves its blocks below the end unread and covers no block at the end: {}",
+        unread_blocks(inc) >= 2
+            && failed
+                .iter()
+                .all(|(start, units)| start + units <= wide.unwritten)
+            && issues(inc, wide.unwritten) == 1,
+        "the failed command leaves its blocks below the end unread and covers no block at the end, which a \
+         command of its own reads once: {} unread, {failed:?}",
         unread_blocks(inc)
     );
 
@@ -461,44 +476,90 @@ fn misread_twice(
     (behind, following.after)
 }
 
-fn stays_out_on(
+/// Whether `later` answers as `earlier` with removals counted and nothing else: the same hits, no key that newly
+/// answers an older version, and each key that no longer answers its replaced version among the lost ones.
+fn counts_removals_alone(earlier: &Tally, later: &Tally) -> bool {
+    let within = |part: &[u8], all: &[u8]| part.iter().all(|key| all.contains(key));
+    let mut lost = earlier.lost.clone();
+    lost.extend(
+        earlier
+            .stale
+            .iter()
+            .filter(|key| !later.stale.contains(key)),
+    );
+    lost.sort_unstable();
+    later.hits == earlier.hits
+        && within(&later.back, &earlier.back)
+        && within(&later.stale, &earlier.stale)
+        && later.lost == lost
+        && later.wrong.is_empty()
+        && later.odd == 0
+}
+
+/// The starts behind a tenure that answered `behind` and closed its predecessor's suffix below `units`, in two
+/// worlds. In one the start reads each of the blocks whole, once, and answers as `behind` with their removals
+/// counted. In the other the device fails the read of `units[0]`: the start reads each block once, opens warm and
+/// counts the blocks it read whole alone. That start publishes a checkpoint of what it serves, so the record's cut
+/// then stands above the closed suffix, and the start behind it reads no block of it and answers as it did. Returns
+/// what the start beside the failed read answers and what the start that reads each block answers.
+fn later_starts_on(
     world: &mut World,
     hosts: (usize, usize),
-    served: &Tally,
+    behind: &Tally,
     ever: &Ever,
     units: &[u64],
-) {
+) -> [Tally; 2] {
     let ledger = world.held.clone();
     let what = format!("starts {hosts:?}");
+    let mut whole = world.fork();
+    let read = started(&mut whole, None, hosts);
+    let counted = tally(read[0].ran(), &ledger, ever);
+    assert!(
+        counts_removals_alone(behind, &counted),
+        "{what}: the start that reads each block answers as the following tenure did, less what the blocks \
+         remove: {counted:?} behind {behind:?}"
+    );
+    assert_eq!(firing(&read[0].ran().entries), NONE, "{what}");
     let incs = started(world, unreadable(units[0]), hosts);
-    opens_warm_without_reading(&incs[0], (&ledger, ever), served, units[0], &what);
-    for unit in units {
+    let failing = tally(incs[0].ran(), &ledger, ever);
+    assert!(
+        counts_removals_alone(behind, &failing) && counts_removals_alone(&failing, &counted),
+        "{what}: beside the failed read the start answers as the following tenure did, less what the blocks \
+         it read whole remove: {failing:?} behind {behind:?}, ahead of {counted:?}"
+    );
+    opens_warm_beside_one_failed_read(&incs[0], (&ledger, ever), &failing, units[0], &what);
+    for inc in [&read[0], &incs[0]] {
+        for unit in units {
+            assert_eq!(
+                issues(inc, *unit),
+                1,
+                "{what}: the start reads each block at or above the closed end once"
+            );
+        }
         assert_eq!(
-            issues(&incs[0], *unit),
-            0,
-            "{what}: the start reads no block at or above the closed end"
+            closed_suffixes(inc),
+            1,
+            "{what}: the start counts the suffix the following tenure closed"
         );
     }
-    assert_eq!(
-        closed_suffixes(&incs[0]),
-        1,
-        "{what}: the start counts the suffix the following tenure closed"
-    );
     let identity = match hosts {
         (_, 0) => Identity::owner(),
         _ => Identity::standby(),
     };
-    let read = world.incarnate(identity, VERIFY, None);
+    let next = world.incarnate(identity, VERIFY, None);
     assert_eq!(
-        &tally(read.ran(), &ledger, ever),
-        served,
-        "{what}: the start over a device that reads answers each key as the following tenure did"
+        (&tally(next.ran(), &ledger, ever), closed_suffixes(&next)),
+        (&failing, 0),
+        "{what}: the start beside the failed read published its checkpoint, so the start behind it reads no \
+         block of the closed suffix and answers each key as that start did"
     );
-    assert_eq!(firing(&read.ran().entries), NONE, "{what}");
+    assert_eq!(firing(&next.ran().entries), NONE, "{what}");
+    [failing, counted]
 }
 
 #[test]
-fn a_block_the_following_tenure_misread_as_the_tail_stays_out_at_each_later_start_on_both_hosts() {
+fn a_block_the_following_tenure_misread_as_the_tail_counts_for_its_removal_alone_at_the_start_that_reads_it_on_both_hosts()
+ {
     for (one, lying) in [One::Fill, One::Replace, One::Remove]
         .into_iter()
         .flat_map(|one| [(one, true), (one, false)])
@@ -530,13 +591,31 @@ fn a_block_the_following_tenure_misread_as_the_tail_stays_out_at_each_later_star
                 "{what}: the filled key answers no version, and the replaced key answers the version the \
                  replacement removed, whose unit no later fill took: {behind:?}"
             );
-            stays_out_on(&mut world, hosts, &behind, &base.ever, &[base.last]);
+            let [failing, reading] =
+                later_starts_on(&mut world, hosts, &behind, &base.ever, &[base.last]);
+            assert_eq!(
+                failing, behind,
+                "{what}: while the block's read fails, the start answers as the following tenure did"
+            );
+            // The start that reads the block whole counts the removing half of the replacement, so the replaced
+            // key misses. A fill in the block stays out, and an invalidated key stays out as it did.
+            let mut counted = behind;
+            if one == One::Replace {
+                counted.stale.retain(|stale| *stale != key);
+                counted.lost.push(key);
+                counted.lost.sort_unstable();
+            }
+            assert_eq!(
+                reading, counted,
+                "{what}: the start that reads the block answers no version that the block replaced"
+            );
         }
     }
 }
 
 #[test]
-fn blocks_the_following_tenure_misread_in_one_read_stay_out_at_each_later_start_on_both_hosts() {
+fn blocks_the_following_tenure_misread_in_one_read_count_for_their_removals_alone_at_the_start_that_reads_them_on_both_hosts()
+ {
     let (seed, units) = (SEEDS.into_iter())
         .flat_map(|seed| [2_u32, 4, 8].map(|units| (seed, units)))
         .find(|&(seed, units)| {
@@ -567,7 +646,13 @@ fn blocks_the_following_tenure_misread_in_one_read_stay_out_at_each_later_start_
             following.before.ancestry.as_slice().len() + 1,
             "{what}: the following tenure's suffix follows the misread one"
         );
-        stays_out_on(&mut world, hosts, &behind, &base.ever, &[base.last, first]);
+        let [_, reading] =
+            later_starts_on(&mut world, hosts, &behind, &base.ever, &[base.last, first]);
+        assert!(
+            reading.back.len() + reading.stale.len() < behind.back.len() + behind.stale.len(),
+            "{what}: the misread blocks hold a removal of an entry the following tenure served: {reading:?} \
+             behind {behind:?}"
+        );
     }
 }
 
