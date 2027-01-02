@@ -5,9 +5,9 @@
 //!
 //! Each attempt reads the header, the body and the header again, three `pread` calls into stack buffers, and accepts the body only when both generations are equal, even and nonzero; it then reads `CLOCK_MONOTONIC` (m0), `CLOCK_REALTIME` and the suspend bracket `CLOCK_MONOTONIC` (m1), `CLOCK_BOOTTIME` (b), `CLOCK_MONOTONIC` (m2), which places the boot offset in `[b - m2, b - m1]`, with the lower bound raised to zero because boot time never runs behind monotonic time; a short read, a torn or rewritten body or a bracket wider than the validated limit fails the attempt. After at most `read_attempts` failed attempts the reader re-evaluates its cached snapshot with one more clock read. The snapshot is the last consistent header and body any attempt read, so a restarted daemon's sequence that returns to a cached generation still replaces the body.
 //! Every bracket since construction, the one construction takes included, is compared with the one before it: a lower bound above the previous upper bound shows a suspend between them. Behind such a bracket, and behind the first one, the reader samples `CLOCK_REALTIME` and then `CLOCK_MONOTONIC` (m3) once more, which stand for the realtime sample, m1 and m2 of that reading. From then on only a snapshot whose `as_of` lies at or after m3 is trusted, so before any suspend shows it is one the daemon wrote after the reader was constructed. Jitter between the three clock reads, within the validated limit, only widens a bracket and never marks a reading untrusted.
-//! The daemon's bound speaks of the realtime clock at `as_of`, and the reading lays it around a later realtime sample, so a realtime clock that somebody set between the two makes the reading wrong by the whole step. `clock_gettime(2)` says which adjustments reach which clock: the incremental ones of adjtime(3) and NTP reach `CLOCK_REALTIME` and `CLOCK_MONOTONIC` alike, and a discontinuous jump reaches the first alone. So a step or a suspend moves the distance of the two. That a time service's steering leaves it still to the nanosecond is how Linux was seen to behave, and no promise of that page; where the distance moves in any other way the brackets cease to meet as well, and the reader trusts less often. The samples m0 and m1 stand around the realtime one and place that distance in `[real - m1, real - m0]`, the realtime bracket. One that shares no value with what the earlier ones share shows a step, and from then on only a snapshot whose `as_of` lies after that bracket's m2 is trusted: one of that very nanosecond can precede the step. A snapshot of before a detected suspend reads `Suspended` for as long as it stands, also behind a later step, and one written behind the suspend and no later than the step's m2 reads `NoWriterUpdate`. `Reader::clocks` states which steps stay unseen.
-//! The width of the realtime bracket alone refuses nothing; the limits on the suspend bracket's width, on the snapshot's age and on the attempt's time hold as they do without it. An `as_of` says when the daemon wrote, and not when its source measured. A snapshot behind a step can therefore carry a bound of before it, and the reader trusts that: behind a step that showed, it is the one thing that the comparison does not reach.
-//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend or step separates `as_of` from now, the snapshot is not the last one that a reading found ahead of the clock, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
+//! The daemon's bound speaks of the realtime clock at `as_of`, and the reading lays it around a later realtime sample, so a realtime clock that somebody set between the two makes the reading wrong by the whole step. `clock_gettime(2)` says which adjustments reach which clock: the incremental ones of adjtime(3) and NTP reach `CLOCK_REALTIME` and `CLOCK_MONOTONIC` alike, and a discontinuous jump reaches the first alone. So a step or a suspend moves the distance of the two. That a time service's steering leaves it still to the nanosecond is how Linux was seen to behave, and no promise of that page; where the distance moves in any other way the brackets may cease to meet as well, and the reader trusts less often. The samples m0 and m1 stand around the realtime one and place that distance in `[real - m1, real - m0]`, the realtime bracket. One that shares no value with what the earlier ones share shows a step, and from then on only a snapshot whose `as_of` lies after that bracket's m2 is trusted: one of that very nanosecond can precede the step. Where every older check passes, a snapshot that the step's floor alone refuses reads `NoWriterUpdate`. A snapshot that the floor of the construction, of a suspend or of a writer's admission refuses, or that is the remembered one found ahead of the clock, keeps the name it has without a step: `Suspended` where a bracket has shown a suspend, and `NoWriterUpdate` otherwise. `Reader::clocks` states which steps stay unseen, and `Reader::unseen` what a trusted reading adds to its error for them.
+//! The validated limit holds for the realtime bracket as for the suspend bracket: an attempt whose realtime bracket is wider fails, and the next one samples anew. The limits on the snapshot's age and on the attempt's time hold as they do without it. An `as_of` says when the daemon wrote, and not when its source measured. A snapshot behind a step can therefore carry a bound of before it, and the reader trusts that: behind a step that showed, it is the one thing that the comparison does not reach.
+//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend or step separates `as_of` from now, the snapshot is not the last one that a reading found ahead of the clock, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`, and by what the realtime brackets can hide of a step. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
 //! The reader keeps the generation and body of the last snapshot that a reading found ahead of the clock, and no later reading trusts that generation and body. A reading finds a snapshot ahead where an attempt yields the body and the monotonic sample the attempt takes behind its three reads lies before the body's `as_of`. The attempt keeps the pair whatever the reading then returns: a reading whose every bracket fails returns `UnboundedBracket`, a reading that reaches the `as_of` check with m1 before `as_of` returns `Malformed`, and a reading whose thread stood still until m1 had passed `as_of` returns the cause that the remembered pair reports. Every m1 is sampled behind the attempt that yielded the snapshot it judges, so a snapshot that reads `Malformed` at the `as_of` check is the pair the reader keeps. The daemon stamps `as_of` on the coarse clock, which never leads the fine one, so an `as_of` after a sample taken behind the body's reads does not date the body's write and shows no writer update since construction. At a reading whose m1 has passed that `as_of`, the remembered generation and body report `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes. A snapshot that differs in its generation or in one field of its body is judged by its own `as_of`, also one below the remembered `as_of`. A restarted daemon that publishes the remembered generation with every field of the remembered body is not told from the refused bytes: every reading of that publication reports `NoWriterUpdate` or `Suspended`, until a publication that differs in the generation or in one field. The memory stands outside the bracket chain, and a detected suspend keeps it. The reader keeps one pair, and nothing but a later snapshot found ahead replaces it. Two limits. A snapshot found ahead and then displaced by a later one found ahead is judged by its `as_of` alone if it returns. A snapshot whose `as_of` lay ahead of the clock when the reader set its floor, at construction, at a detected suspend or step or at the admission of a writer, and that no reading read while it was ahead, is judged by its `as_of` alone; an attempt that yields no body, one longer than one second among them, reads no snapshot.
 //! A reading names only the first check that fails. `Reader::inputs` answers for the two inputs apart from that verdict: whether a snapshot stands, and whether the marker device gives the snapshot's marker. It reads the marker device once and changes neither the snapshot nor the bracket chain, so every reading is the one the reader takes without it.
 //!
@@ -176,7 +176,7 @@ pub(super) enum Attempt {
     Refused(Untrusted),
 }
 
-/// The clock samples of one attempt: realtime, then the suspend bracket's two monotonic samples around the boot-time sample, which place the boot offset in `[offset_low, offset_high]`. Where the chain begins or that offset shows a suspend, `real` is a second realtime sample behind the bracket, and `mono` and `after` are both the monotonic sample behind it.
+/// The clock samples of one attempt: realtime, then the suspend bracket's two monotonic samples around the boot-time sample, which place the boot offset in `[offset_low, offset_high]`. Where the chain begins or that offset shows a suspend, `real` is a second realtime sample behind the bracket, and `mono` and `after` are both the monotonic sample behind it. `spread` is the width of the realtime bracket around `real`.
 #[derive(Debug, Clone, Copy)]
 struct Clocks {
     real: u64,
@@ -185,9 +185,10 @@ struct Clocks {
     after: u64,
     offset_low: u64,
     offset_high: u64,
+    spread: u64,
 }
 
-/// The suspend and step evidence of every bracket since construction: the latest bracket's upper bound on the boot offset, the lower and the upper bound that every realtime bracket since the last suspend or step shares on the realtime clock's distance ahead of the monotonic one, the earliest `as_of` that neither construction nor a detected suspend separates from now, whether a suspend was detected, and the last monotonic sample of the last bracket that showed a step, which an `as_of` has to lie after.
+/// The suspend and step evidence of every bracket since construction: the latest bracket's upper bound on the boot offset, the lower and the upper bound that every realtime bracket since the last suspend or step shares on the realtime clock's distance ahead of the monotonic one, the earliest `as_of` that neither construction nor a detected suspend separates from now, whether a suspend was detected, the last monotonic sample of the last bracket that showed a step, which an `as_of` has to lie after, whether a realtime bracket lay apart from the share that stands, and the widest realtime bracket from each of two brackets on, the older one first, beside that bracket's last monotonic sample.
 #[derive(Debug, Clone, Copy)]
 struct Chain {
     offset_high: u64,
@@ -196,6 +197,8 @@ struct Chain {
     clean_since: u64,
     suspended: bool,
     stepped_at: Option<u64>,
+    parted: bool,
+    widest: [(u64, u64); 2],
 }
 
 /// Why a reader cannot be constructed.
@@ -249,7 +252,7 @@ pub(crate) struct Reader<H> {
 }
 
 impl<H: Host> Reader<H> {
-    /// A reader on `scale` making at most `attempts` attempts a reading, whose suspend brackets admit at most `bracket_limit_ns` between their two monotonic samples; construction takes the first bracket.
+    /// A reader on `scale` making at most `attempts` attempts a reading, whose suspend and realtime brackets admit at most `bracket_limit_ns` between their two monotonic samples; construction takes the first bracket.
     pub(crate) fn new(
         host: H,
         scale: ClockScale,
@@ -353,7 +356,8 @@ impl<H: Host> Reader<H> {
         match self.verdict(snapshot, &clocks) {
             Some(cause) => Reading::untrusted(cause),
             None => {
-                let reading = bounded(&snapshot.1, &clocks);
+                let unseen = self.unseen(snapshot.1.as_of, &clocks);
+                let reading = bounded(&snapshot.1, &clocks, unseen);
                 if reading.trust == Trust::Trusted && self.host.writer() != ClockWriter::Target {
                     self.sampled_at = fresh_at;
                 }
@@ -438,20 +442,26 @@ impl<H: Host> Reader<H> {
         }
     }
 
-    /// The realtime sample between two monotonic ones and the suspend bracket, which the second of them opens, or `None` when a sample fails, the suspend bracket is wider than the limit, the monotonic clock reads backward, or boot time reads below the bracket's first monotonic sample.
+    /// The realtime sample between two monotonic ones and the suspend bracket, which the second of them opens, or `None` when a sample fails, one of the two brackets is wider than the limit, the monotonic clock reads backward, or boot time reads below the bracket's first monotonic sample.
     ///
-    /// A suspend bracket whose lower bound exceeds the previous one's upper bound shows a suspend between them. The realtime sample ahead of that bracket can be one of before the suspend, and the first bracket's can be one of before a suspend that no earlier bracket shows. In both the realtime clock is sampled anew behind the bracket, between its last monotonic sample and one more. The share begins from these three, and only a snapshot written at or after the last of them is trusted: a step between an earlier snapshot and the new share would show in no bracket. Where one of the two samples fails the chain stays as it was, and the next bracket stands in this one's place.
+    /// A suspend bracket whose lower bound exceeds the previous one's upper bound shows a suspend between them. The realtime sample ahead of that bracket can be one of before the suspend, and the first bracket's can be one of before a suspend that no earlier bracket shows. In both the realtime clock is sampled anew behind the bracket, between its last monotonic sample and one more. The share begins from these three, and only a snapshot written at or after the last of them is trusted: a step between an earlier snapshot and the new share would show in no bracket. Where one of the two samples fails, or the new bracket is wider than the limit, the chain stays as it was, and the next bracket stands in this one's place.
     ///
-    /// A realtime bracket that shares no value with what the earlier ones share shows that the realtime clock was set. Only a snapshot written after this bracket is trusted then, since one of the same nanosecond can precede the step, and the share begins anew from this bracket.
+    /// A realtime bracket that shares no value with what the earlier ones share shows that the realtime clock was set. Only a snapshot written after this bracket is trusted then, since one of the same nanosecond can precede the step, and the share begins anew from this bracket. A realtime bracket that is wider than the limit shows the step as well, and so does one whose suspend bracket fails. The attempt then fails with the share and the floors as they were, and the next bracket that holds begins the share anew and sets the step's floor at its own last sample, even where it meets the old share. Where that bracket shows a suspend, the suspend goes first.
     ///
-    /// Every realtime bracket since the share began holds a value that all of them hold, so the distances at any two of their realtime samples lie no further apart than the two brackets are wide together. The comparison shows no more than that: a step that comes back before the next sample is not seen, however long it was, also where the daemon measured between the two. The width of a realtime bracket alone refuses nothing, and a slow read widens its own bracket and never the share.
+    /// Every realtime bracket since the share began holds a value that all of them hold, so the distances at any two of their realtime samples lie no further apart than the two brackets are wide together. The comparison shows no more than that: a step that comes back before the next bracket that holds is not seen, however long it was, also where the daemon measured between the two.
     fn clocks(&mut self) -> Option<Clocks> {
         let mut before = self.host.clock(ClockId::Monotonic)?;
         let real = self.host.clock(ClockId::Realtime)?;
         let mono = self.host.clock(ClockId::Monotonic)?;
+        let spread = mono.checked_sub(before)?;
+        let ahead_of = |real: u64, mono: u64| i128::from(real) - i128::from(mono);
+        if let Some(chain) = &mut self.chain {
+            chain.parted |=
+                ahead_of(real, mono) > chain.real_high || ahead_of(real, before) < chain.real_low;
+        }
         let boot = self.host.clock(ClockId::Boottime)?;
         let after = self.host.clock(ClockId::Monotonic)?;
-        if before > mono || after.checked_sub(mono)? > self.bracket_limit_ns {
+        if spread > self.bracket_limit_ns || after.checked_sub(mono)? > self.bracket_limit_ns {
             return None;
         }
         let mut clocks = Clocks {
@@ -461,6 +471,7 @@ impl<H: Host> Reader<H> {
             // The boot offset is nonnegative, so saturating `boot - after` at zero keeps a lower bound when the read gap exceeds the offset, as on a host that never suspended.
             offset_low: boot.saturating_sub(after),
             offset_high: boot.checked_sub(mono)?,
+            spread,
         };
         let resumed = (self.chain).is_some_and(|chain| clocks.offset_low > chain.offset_high);
         if resumed || self.chain.is_none() {
@@ -468,13 +479,15 @@ impl<H: Host> Reader<H> {
             clocks.real = self.host.clock(ClockId::Realtime)?;
             clocks.mono = self.host.clock(ClockId::Monotonic)?;
             clocks.after = clocks.mono;
-            if before > clocks.mono {
+            clocks.spread = clocks.mono.checked_sub(before)?;
+            if clocks.spread > self.bracket_limit_ns {
                 return None;
             }
         }
-        let ahead_of = |mono: u64| i128::from(clocks.real) - i128::from(mono);
-        let (real_low, real_high) = (ahead_of(clocks.mono), ahead_of(before));
+        let real_low = ahead_of(clocks.real, clocks.mono);
+        let real_high = ahead_of(clocks.real, before);
         let offset_high = clocks.offset_high;
+        let widest = [(clocks.after, clocks.spread); 2];
         self.chain = Some(match self.chain {
             None => Chain {
                 offset_high,
@@ -483,6 +496,8 @@ impl<H: Host> Reader<H> {
                 clean_since: clocks.after,
                 suspended: false,
                 stepped_at: None,
+                parted: false,
+                widest,
             },
             Some(chain) if resumed => Chain {
                 offset_high,
@@ -490,23 +505,46 @@ impl<H: Host> Reader<H> {
                 real_high,
                 clean_since: clocks.after,
                 suspended: true,
+                parted: false,
+                widest,
                 ..chain
             },
-            Some(chain) if real_low > chain.real_high || real_high < chain.real_low => Chain {
+            Some(chain) if chain.parted => Chain {
                 offset_high,
                 real_low,
                 real_high,
                 stepped_at: Some(clocks.after),
+                parted: false,
+                widest,
                 ..chain
             },
             Some(chain) => Chain {
                 offset_high,
                 real_low: real_low.max(chain.real_low),
                 real_high: real_high.min(chain.real_high),
+                widest: (chain.widest).map(|(since, width)| (since, width.max(clocks.spread))),
                 ..chain
             },
         });
         Some(clocks)
+    }
+
+    /// The most by which a step that no bracket shows can have moved the realtime clock between a snapshot dated `as_of` and the realtime sample of `clocks`.
+    ///
+    /// Where each step is in force at the realtime sample of some bracket that holds, the distance at `as_of` is the one at the last of these samples before it or at the first behind it. It lies no further from the distance at this bracket's sample than the two brackets are wide together. So the answer is the width of the widest bracket from the last one before `as_of` on, and the width of this one. The share's width would say less: the first bracket behind a step narrows the share, and the snapshot of before the step is judged again.
+    ///
+    /// The chain keeps the widest bracket from two marks on. Once a snapshot dated at or after the newer mark is judged, the older mark takes its place and the newer one moves to this bracket, so a wide bracket leaves the answer with the snapshots of its time. A snapshot dated before both marks is answered by the limit, which no bracket exceeds.
+    fn unseen(&mut self, as_of: u64, clocks: &Clocks) -> u64 {
+        let mut earlier = self.bracket_limit_ns;
+        if let Some(Chain { widest, .. }) = &mut self.chain {
+            if as_of >= widest[1].0 {
+                *widest = [widest[1], (clocks.after, clocks.spread)];
+            }
+            if as_of >= widest[0].0 {
+                earlier = widest[0].1;
+            }
+        }
+        earlier.saturating_add(clocks.spread)
     }
 
     /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` holds.
@@ -553,14 +591,15 @@ impl<H: Host> Reader<H> {
     }
 }
 
-/// The trusted reading around `clocks.real`: the snapshot's bound grown from `as_of` to the monotonic sample after the realtime one by the drift rate, rounded up; `Malformed` when the bound passes `u64`.
-fn bounded(body: &Body, clocks: &Clocks) -> Reading {
+/// The trusted reading around `clocks.real`: the snapshot's bound grown from `as_of` to the monotonic sample after the realtime one by the drift rate, rounded up, and by `unseen`; `Malformed` when the bound passes `u64`.
+fn bounded(body: &Body, clocks: &Clocks, unseen: u64) -> Reading {
     let elapsed = u128::from(clocks.mono - body.as_of);
     let grown = (elapsed * u128::from(body.drift_ppb)).div_ceil(u128::from(NANOS_PER_SECOND));
     // The drift rate is below one part per one, so the growth is below the elapsed time and fits.
     match body
         .bound
         .checked_add(grown as u64)
+        .and_then(|bound| bound.checked_add(unseen))
         .and_then(|bound| Some((bound, clocks.real.checked_add(bound)?)))
     {
         Some((bound, latest)) => Reading {
@@ -938,7 +977,7 @@ impl SegmentV2 {
     ///
     /// The segment opens with `O_NOATIME`, which suppresses access-time updates on its reads; when that open fails, as it does for a caller that neither owns the file nor holds `CAP_FOWNER`, the reader opens it again without `O_NOATIME`.
     ///
-    /// `scale` is the scale the host's realtime clock follows, `read_attempts` the attempts a reading makes, and `bracket_limit_ns` the widest suspend bracket an attempt admits.
+    /// `scale` is the scale the host's realtime clock follows, `read_attempts` the attempts a reading makes, and `bracket_limit_ns` the widest suspend bracket and the widest realtime bracket an attempt admits.
     pub fn open(
         segment: &Path,
         marker: &Path,

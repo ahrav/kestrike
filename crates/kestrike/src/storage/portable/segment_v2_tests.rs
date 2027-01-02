@@ -98,6 +98,8 @@ pub(super) struct Fake {
     set: i64,
     /// Each entry is a one-based `clock_reads` value, the nanoseconds by which somebody sets the realtime clock ahead of that sample, and those for which the host sleeps ahead of it. The realtime clock goes on through the sleep.
     turns: Vec<(usize, i64, u64)>,
+    /// When `ticking` is `Some`, the clock advances by the second ahead of the sample at the one-based `clock_reads` value of the first, and ahead of that sample's turns.
+    stalls: Vec<(usize, u64)>,
     /// When `ticking` is `Some`, the clock advances by the first ahead of each realtime sample and by the second behind it.
     lags: (u64, u64),
     /// When `ticking` is `Some`, body reads advance the clock by `stall_ns` if `stall_closing` is `false`; otherwise, header reads immediately following a body read advance it.
@@ -214,6 +216,13 @@ impl Host for Fake {
         if self.failing.contains(&self.clock_reads) {
             self.failed.push(clock);
             return None;
+        }
+        for &(at, stall_ns) in &self.stalls {
+            if at == self.clock_reads
+                && let Some(now) = &self.ticking
+            {
+                now.set(now.get() + stall_ns);
+            }
         }
         for &(at, set, slept) in &self.turns {
             if at == self.clock_reads {
@@ -1921,38 +1930,45 @@ fn a_realtime_clock_set_behind_the_snapshot_ends_trust_in_it() {
 }
 
 /// A time service's correction moves both clocks on by more or less than true time and alike, and a thread can stand
-/// still on either side of the realtime sample. A reader that compares two distances as points, or that fails an
-/// attempt over a slow read, ends its trust here.
+/// still on either side of the realtime sample. A reader that compares two distances as points ends its trust here.
+/// A stand that is longer than the limit fails its attempt and no more: one leaves the reading to the next attempt,
+/// one in each attempt refuses that reading alone, and no floor moves, so the same record is trusted at the next one.
 #[test]
 fn a_steered_clock_and_a_slow_read_beside_the_realtime_sample_end_no_trust() {
     let (mut reader, now) = trusting();
     for turn in 0..200_u64 {
         now.set(now.get() + MS + turn * 997);
-        reader.host_mut().lags = match turn % 10 {
-            3 => (40 * MS, 0),
-            6 => (0, 40 * MS),
-            _ => (turn % 7 * 50, turn % 3 * 70),
+        let (lags, expected) = match turn % 10 {
+            3 => ((40 * MS, 0), Some(Untrusted::UnboundedBracket)),
+            6 => ((0, 40 * MS), Some(Untrusted::UnboundedBracket)),
+            8 => ((30_000, 20_000), None),
+            _ => ((turn % 7 * 50, turn % 3 * 70), None),
         };
-        assert_eq!(cause(reader.read()), None, "turn {turn}");
+        reader.host_mut().lags = lags;
+        assert_eq!(cause(reader.read()), expected, "turn {turn}");
     }
+    reader.host_mut().lags = (0, 0);
+    let read = reader.host_mut().clock_reads;
+    reader.host_mut().stalls = vec![(read + 2, 40 * MS)];
+    assert_eq!(cause(reader.read()), None, "one stand");
 }
 
 /// A reader that keeps the last bracket in place of what all of them share takes a slow read's width for the
 /// distance of the clocks.
 #[test]
 fn a_step_shorter_than_an_earlier_slow_read_ends_trust() {
-    for (lags, set) in [((20 * MS, 0), 5), ((0, 20 * MS), -5)] {
+    for (lags, set) in [((40_000, 0), 10_000), ((0, 40_000), -10_000)] {
         let (mut reader, now) = trusting();
         reader.host_mut().lags = lags;
         assert_eq!(cause(reader.read()), None, "premise: the slow read");
         reader.host_mut().lags = (0, 0);
-        reader.host_mut().set = set * MS as i64;
+        reader.host_mut().set = set;
         now.set(now.get() + MS);
         let reading = reader.read();
         assert_eq!(
             cause(reading),
             Some(Untrusted::NoWriterUpdate),
-            "{set} ms behind {lags:?}: {reading:?}"
+            "{set} ns behind {lags:?}: {reading:?}"
         );
     }
 }
@@ -2020,23 +2036,24 @@ fn around(real: u64, grown: u64) -> Reading {
     }
 }
 
-/// The limit of the comparison, in two histories. A slow read's bracket holds the distance of before the step and the
-/// one behind it, the daemon measures while the clock is set ahead, and the step comes back before the next sample.
-/// Then an hour's step comes and goes between two samples of one reading. Both readings are trusted, and the first
-/// one's bounds leave out the clock that the daemon measured.
+/// The limit of the comparison, in two histories. Each bracket of a slow reading is wider than the limit and meets
+/// the distance of before the step, so the reading fails and shows nothing. The daemon measures while the clock is set
+/// ahead, and the step comes back before the next bracket that holds. Then an hour's step comes and goes between two
+/// samples of one reading. Both later readings are trusted, and the first one's bounds leave out the clock that the
+/// daemon measured.
 #[test]
 fn a_step_that_comes_back_before_the_next_sample_is_not_seen() {
     let (mut reader, now) = trusting();
     reader.host_mut().set = 5 * MS as i64;
     reader.host_mut().lags = (0, 5 * MS);
     now.set(MONO + 3 * MS);
-    assert_eq!(reader.read(), around(REAL + 8 * MS, 350), "the slow read");
-    reader.host_mut().current = Some(image(update(8, MONO + 9 * MS)));
+    assert_eq!(cause(reader.read()), Some(Untrusted::UnboundedBracket));
+    reader.host_mut().current = Some(image(update(8, MONO + 30 * MS)));
     reader.host_mut().set = 0;
     reader.host_mut().lags = (0, 0);
     now.set(MONO + 150 * MS);
     let reading = reader.read();
-    assert_eq!(reading, around(REAL + 150 * MS, 7_050));
+    assert_eq!(reading, around(REAL + 150 * MS, 6_000));
     let measured = REAL + 155 * MS;
     assert!(!(reading.earliest..=reading.latest).contains(&measured));
 
@@ -2098,7 +2115,8 @@ fn a_record_written_ahead_of_the_bracket_behind_a_suspend_is_not_trusted() {
     let (mut reader, now) = trusting();
     let (read, opened) = (reader.host_mut().clock_reads, MONO + 3 * MS);
     reader.host_mut().turns = vec![(read + 4, 0, HOUR as u64), (read + 6, HOUR, 0)];
-    reader.host_mut().lags = (20, 30);
+    reader.host_mut().stalls = vec![(read + 2, 20), (read + 6, 20)];
+    reader.host_mut().lags = (0, 30);
     now.set(opened);
     assert_eq!(cause(reader.read()), Some(Untrusted::Suspended));
     assert_eq!(now.get(), opened + 100, "two realtime samples of 50 ns");
@@ -2114,8 +2132,8 @@ fn a_record_written_ahead_of_the_bracket_behind_a_suspend_is_not_trusted() {
     }
 }
 
-/// A record of before a suspend reads `Suspended` for as long as it stands, and so does one that a reading found
-/// ahead of the clock. One written behind the suspend and no later than the step reads as no writer update.
+/// A record that a suspend's floor refuses reads `Suspended` behind a later step as well, and so does one that a
+/// reading found ahead of the clock. One that the step's floor alone refuses reads as no writer update.
 #[test]
 fn a_record_of_before_a_suspend_reads_suspended_behind_a_later_step() {
     let (mut reader, now) = trusting();
@@ -2206,6 +2224,158 @@ fn a_step_ahead_of_a_fresh_attempt_s_own_bracket_ends_trust() {
     }
 }
 
+/// The first attempt samples the step, and its thread then stands still inside the suspend bracket, so the attempt
+/// fails. The second attempt's thread stands still ahead of its realtime sample, so its bracket holds the distance of
+/// before the step as well. In the last row that bracket is inside the limit, and a reader that forgets what the
+/// failed attempt sampled trusts the record. In the second row the host also sleeps inside the failed bracket, and the
+/// suspend goes first.
+#[test]
+fn a_step_sampled_ahead_of_a_suspend_bracket_that_fails_ends_trust() {
+    for (set, stall, slept, expected, spread) in [
+        (-5 * MS as i64, 6 * MS, 0, Untrusted::NoWriterUpdate, 0),
+        (-5 * MS as i64, 6 * MS, HOUR as u64, Untrusted::Suspended, 0),
+        (-40_000, 45_000, 0, Untrusted::NoWriterUpdate, 45_000),
+    ] {
+        let (mut reader, now) = unrecorded();
+        assert_eq!(cause(reader.read()), None, "premise: no sample is held");
+        let read = reader.host_mut().clock_reads;
+        reader.host_mut().turns = vec![(read + 1, set, 0), (read + 6, 0, slept)];
+        reader.host_mut().jitter.push_back(60_000);
+        reader.host_mut().stalls = vec![(read + 11, stall)];
+        now.set(MONO + MS);
+        let reading = reader.read();
+        assert_eq!(cause(reading), Some(expected), "{set}: {reading:?}");
+        assert_eq!(
+            now.get(),
+            MONO + MS + stall + 60_000,
+            "both stalls in one reading"
+        );
+
+        reader.host_mut().current = Some(image(update(6, MONO + 8 * MS)));
+        now.set(MONO + 9 * MS);
+        let real = (REAL + slept + 9 * MS).wrapping_add_signed(set);
+        assert_eq!(reader.read(), around(real, 50 + spread));
+    }
+}
+
+/// A thread stands still for 6 ms inside the bracket that would begin the share, at the reader's construction, behind
+/// a suspend and behind a step. The daemon writes, the clock is set ahead by 5 ms, and a quick reading follows. A
+/// share as wide as the stand holds that step, and the record is then trusted with both bounds 5 ms off.
+#[test]
+fn a_bracket_wider_than_the_limit_begins_no_share() {
+    let (mut reader, now) = unrecorded_on(|host| host.stalls = vec![(6, 6 * MS)]);
+    reader.host_mut().set = 5 * MS as i64;
+    let reading = reader.read();
+    assert_eq!(
+        cause(reading),
+        Some(Untrusted::NoWriterUpdate),
+        "{reading:?}"
+    );
+    reader.host_mut().current = Some(image(update(6, MONO + MS)));
+    now.set(MONO + 2 * MS);
+    assert_eq!(reader.read(), around(REAL + 7 * MS, 50));
+
+    for (slept, stalled, shown) in [
+        (HOUR as u64, 8, Untrusted::Suspended),
+        (0, 4, Untrusted::NoWriterUpdate),
+    ] {
+        let (mut reader, now) = unrecorded();
+        assert_eq!(cause(reader.read()), None, "premise: a share stands");
+        let read = reader.host_mut().clock_reads;
+        reader.host_mut().set = HOUR;
+        reader.host_mut().slept = slept;
+        reader.host_mut().stalls = vec![(read + stalled, 6 * MS)];
+        now.set(MONO + MS);
+        assert_eq!(cause(reader.read()), Some(shown));
+        assert_eq!(now.get(), MONO + 7 * MS, "premise: the stand");
+
+        reader.host_mut().current = Some(image(update(6, MONO + 8 * MS)));
+        reader.host_mut().set = HOUR + 5 * MS as i64;
+        now.set(MONO + 9 * MS);
+        let reading = reader.read();
+        assert_eq!(
+            cause(reading),
+            Some(Untrusted::NoWriterUpdate),
+            "behind {shown:?}: {reading:?}"
+        );
+        reader.host_mut().current = Some(image(update(8, MONO + 10 * MS)));
+        now.set(MONO + 11 * MS);
+        assert_eq!(reader.read(), around(REAL + HOUR as u64 + 16 * MS, 50));
+    }
+}
+
+/// A bracket as wide as the limit begins the share and hides a step as long as it is wide, and the error of each
+/// trusted reading of the record of before the step names that width, also once the share has narrowed to the clock
+/// behind the step. A record behind the step is free of it, and one dated ahead of the brackets that are kept is
+/// answered with the limit. In the last history a wider bracket samples a step that then comes back: the share stays
+/// as narrow as before, and the error names the bracket.
+#[test]
+fn a_trusted_reading_names_the_step_that_its_brackets_can_hide() {
+    let (mut reader, _now) = unrecorded_on(|host| host.stalls = vec![(6, LIMIT + 1)]);
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "control: one nanosecond above the limit begins no share"
+    );
+
+    let (mut reader, now) = unrecorded_on(|host| host.stalls = vec![(6, LIMIT)]);
+    reader.host_mut().set = LIMIT as i64;
+    let real = REAL + LIMIT;
+    assert_eq!(reader.read(), around(real, 50_000 + LIMIT));
+    now.set(MONO + MS);
+    assert_eq!(reader.read(), around(real + MS, 50_050 + LIMIT));
+    reader.host_mut().current = Some(image(update(6, MONO + 2 * MS)));
+    now.set(MONO + 3 * MS);
+    assert_eq!(reader.read(), around(real + 3 * MS, 50));
+    reader.host_mut().current = Some(image(update(8, MONO - 500 * MS)));
+    now.set(MONO + 4 * MS);
+    assert_eq!(reader.read(), around(real + 4 * MS, 25_200 + LIMIT));
+
+    let (mut reader, now) = unrecorded();
+    assert_eq!(cause(reader.read()), None, "premise: a narrow share");
+    reader.host_mut().set = 40_000;
+    reader.host_mut().lags = (0, 40_000);
+    now.set(MONO + MS);
+    assert_eq!(cause(reader.read()), None, "premise: the step is hidden");
+    reader.host_mut().current = Some(image(update(6, MONO + 2 * MS)));
+    reader.host_mut().set = 0;
+    reader.host_mut().lags = (0, 0);
+    now.set(MONO + 3 * MS);
+    assert_eq!(reader.read(), around(REAL + 3 * MS, 50 + 40_000));
+}
+
+/// Three torn attempts take no clock bracket, and the one that the cached snapshot is judged by is the first to
+/// sample the step.
+#[test]
+fn a_step_first_sampled_behind_torn_attempts_ends_trust_in_the_cached_snapshot() {
+    let (mut reader, now) = unrecorded();
+    assert_eq!(cause(reader.read()), None, "premise: a snapshot is cached");
+    let sampled = reader.host_mut().segment_reads;
+    reader.host_mut().current = Some(image(update(5, MONO)));
+    now.set(MONO + MS);
+    assert_eq!(cause(reader.read()), None, "control: torn attempts alone");
+    reader.host_mut().set = HOUR;
+    now.set(MONO + 2 * MS);
+    assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+    assert_eq!(reader.host_mut().segment_reads - sampled, 18);
+}
+
+/// The clock is set ahead and back, and a reading stands behind each. The record written between the two is trusted
+/// until the second step shows. A reader that keeps the date of its first step trusts it on.
+#[test]
+fn a_second_step_refuses_the_record_that_the_first_one_left_trusted() {
+    let (mut reader, now) = trusting();
+    for (set, generation) in [(HOUR, 8), (0, 10)] {
+        reader.host_mut().set = set;
+        now.set(now.get() + MS);
+        assert_eq!(cause(reader.read()), Some(Untrusted::NoWriterUpdate));
+        let written = now.get() + MS;
+        reader.host_mut().current = Some(image(update(generation, written)));
+        now.set(written + MS);
+        assert_eq!(cause(reader.read()), None, "generation {generation}");
+    }
+}
+
 /// A step refuses by date each record of before it: the same one read again, another one, and one dated between the
 /// two samples of the suspend bracket that stands behind the realtime sample.
 #[test]
@@ -2229,35 +2399,46 @@ fn a_step_refuses_every_record_dated_up_to_its_bracket_s_last_sample() {
     }
 }
 
-/// The bounds lie around the realtime sample itself, 20 ms behind the first monotonic sample and 40 ms ahead of the
-/// second, and grow up to the second. A center worked out from the kept distance and the second sample is 40 ms late.
+/// The bounds lie around the realtime sample itself, 20,000 ns behind the first monotonic sample and 30,000 ns ahead
+/// of the second, and grow up to the second. The error also names 50,000 ns for the bracket and as much for the widest
+/// one since the record. A center worked out from the kept distance and the second sample is 30,000 ns late.
 #[test]
 fn a_lagged_reading_lies_around_its_own_realtime_sample() {
     for (later, reads, expected) in [
-        (3 * MS, 0, around(REAL + 23 * MS, 3_100)),
-        (150 * MS, 3, around(REAL + 230 * MS, 13_450)),
+        (3 * MS, 0, around(REAL + 3 * MS + 20_000, 103 + 100_000)),
+        (
+            150 * MS,
+            3,
+            around(REAL + 150 * MS + 70_000, 7_455 + 100_000),
+        ),
     ] {
         let (mut reader, now) = trusting();
         let sampled = reader.host_mut().segment_reads;
-        reader.host_mut().lags = (20 * MS, 40 * MS);
+        reader.host_mut().lags = (20_000, 30_000);
         now.set(MONO + later);
         assert_eq!(reader.read(), expected);
         assert_eq!(reader.host_mut().segment_reads - sampled, reads);
     }
+
+    let (mut reader, now) = unrecorded();
+    assert_eq!(cause(reader.read()), None, "premise: no sample is held");
+    reader.host_mut().lags = (20_000, 30_000);
+    now.set(MONO + MS);
+    assert_eq!(reader.read(), around(REAL + MS + 20_000, 50_053 + 100_000));
 }
 
 /// The first bracket holds the step's both sides, the second one narrows the share to the side of before it, and the
 /// third one shows the step. A reader that keeps an end of its first bracket trusts.
 #[test]
 fn a_step_inside_the_first_bracket_shows_behind_a_second_that_narrows_the_share() {
-    for (lags, set) in [((20 * MS, 0), 5), ((0, 20 * MS), -5)] {
+    for (lags, set) in [((40_000, 0), 10_000), ((0, 40_000), -10_000)] {
         let (mut reader, now) = unrecorded_on(|host| host.lags = lags);
         reader.host_mut().lags = (0, 0);
         assert_eq!(cause(reader.read()), None, "premise: the second bracket");
-        reader.host_mut().set = set * MS as i64;
+        reader.host_mut().set = set;
         now.set(MONO + MS);
         let reading = reader.read();
-        assert_eq!(cause(reading), Some(Untrusted::NoWriterUpdate), "{set} ms");
+        assert_eq!(cause(reading), Some(Untrusted::NoWriterUpdate), "{set} ns");
     }
 }
 

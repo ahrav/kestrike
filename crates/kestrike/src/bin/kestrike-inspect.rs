@@ -3510,7 +3510,8 @@ mod clock_probe_tests {
 
     /// The 80 bytes of a protocol v2 segment behind an update of the daemon at the monotonic instant `as_of`:
     /// generation 4, void an hour behind `as_of`, a bound of 500 µs, the marker `MARKER`, a drift rate of zero,
-    /// the status synchronized and disruption support on. A trusted reading of it is twice the bound wide.
+    /// the status synchronized and disruption support on. A trusted reading of it is twice the bound wide and
+    /// wider by what its realtime brackets can hide.
     fn fresh_segment(as_of: u64) -> Vec<u8> {
         let mut bytes = vec![0; 80];
         bytes[..8].copy_from_slice(&[0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43]);
@@ -3536,12 +3537,13 @@ mod clock_probe_tests {
     /// A fresh segment with an equal marker, through the word's own report, in one thread and with no pause. The
     /// bound of zero and a clock that stands still. The bracket limit it gives the reader is an hour, wider than any
     /// pause of the host, so neither the bracket of the reader's construction nor that of its reading rests on how
-    /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and twice the
-    /// bound wide: with that width given the run ends 0 as inside, and with a width one nanosecond short it ends 1
-    /// as wider. A third run is given no bound, by `--no-wait-bound`, beside the first as its numeric control: the
-    /// same fresh reading inside the width prints behind the word `blocked`, and the run ends 1. On AArch64 the
-    /// reader withholds trust by the writer's order, and each run ends 1 behind two passing reads, the run with no
-    /// bound as failed with that cause and not as blocked.
+    /// soon the case's thread runs again between two clock samples. On x86-64 the reading is trusted and at least twice
+    /// the bound wide, and wider by what a step can hide in its realtime brackets, which is four times the limit at
+    /// most: with both given as the width the run ends 0 as inside, and with a width one nanosecond short of twice the
+    /// bound it ends 1 as wider. A third run is given no bound, by `--no-wait-bound`, beside the first as its numeric
+    /// control: the same fresh reading inside the width prints behind the word `blocked`, and the run ends 1. On
+    /// AArch64 the reader withholds trust by the writer's order, and each run ends 1 behind two passing reads, the run
+    /// with no bound as failed with that cause and not as blocked.
     #[test]
     fn a_fresh_segment_with_an_equal_marker_ends_0_on_x86_64_and_1_by_the_writer_s_order_on_aarch64()
      {
@@ -3570,10 +3572,11 @@ mod clock_probe_tests {
             assert_eq!(names, 0, "{}", path.display());
         }
         let arch = std::env::consts::ARCH;
+        let hidden = 4 * 3_600_000_000_000;
         for (width, inside, mode, bound) in [
-            (2 * BOUND, true, "--wait-ms 0", "wait-ms=0"),
+            (2 * BOUND + hidden, true, "--wait-ms 0", "wait-ms=0"),
             (2 * BOUND - 1, false, "--wait-ms 0", "wait-ms=0"),
-            (2 * BOUND, true, "--no-wait-bound", "no-wait-bound"),
+            (2 * BOUND + hidden, true, "--no-wait-bound", "no-wait-bound"),
         ] {
             let blocked = mode == "--no-wait-bound";
             let settings = format!(
