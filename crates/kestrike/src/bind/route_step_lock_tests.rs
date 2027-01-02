@@ -18,10 +18,12 @@
 //! second name of another file is refused ahead of the wait.
 //! A failed acquisition ends the release's restore under any device name,
 //! and so does the refusal of a kernel that keeps the provided
-//! `Kernel::run_holding`, ahead of any lookup of the device.
+//! `Kernel::run_holding`, ahead of any lookup of the device; a run's
+//! error of that refusal's kind keeps the restore's rerun, and the line
+//! of a bind whose rollback met the refusal names the method.
 //! The system kernel's `run_holding` starts a program that holds the
-//! locked file open, and refuses a file held at descriptor 0, 1 or 2
-//! ahead of the start.
+//! locked file open, refuses a file held at descriptor 0, 1 or 2 ahead of
+//! the start, and starts the program for a file held at descriptor 3.
 //!
 //! The cases probe each regular file of the fixture's state directory and
 //! device lock directory for a lock, so a lock the replay held on any
@@ -104,6 +106,10 @@ const ALIASED: Duration = Duration::from_secs(10);
 const SHORT: Duration = Duration::from_millis(200);
 /// The deadline of the case that runs in a process of its own.
 const ALONE: Duration = Duration::from_secs(60);
+/// The sentence of the provided `Kernel::run_holding`'s refusal, which
+/// names the method.
+const UNSTATED: &str =
+    "Kernel::run_holding: this implementation does not say how a started program holds the file";
 
 /// The regular files of the fixture's state directory and device lock
 /// directory that hold a lock, each as its directory and its name, sorted.
@@ -486,8 +492,6 @@ fn a_release_returns_the_provided_run_holding_s_refusal_ahead_of_any_lookup_of_t
         }) => Some((cause.kind(), cause.to_string())),
         _ => None,
     };
-    let refusal = "Kernel::run_holding: this implementation does not say how a started program holds \
-                   the file";
     assert_eq!(
         (
             left.exists(),
@@ -498,7 +502,7 @@ fn a_release_returns_the_provided_run_holding_s_refusal_ahead_of_any_lookup_of_t
         ),
         (
             true,
-            Some((io::ErrorKind::Unsupported, refusal.to_owned())),
+            Some((io::ErrorKind::Unsupported, UNSTATED.to_owned())),
             1,
             Duration::ZERO,
             true,
@@ -506,6 +510,101 @@ fn a_release_returns_the_provided_run_holding_s_refusal_ahead_of_any_lookup_of_t
         "(the ENI's device moved out of the host's class, the cause of the release's failed network step, \
          the address batches run, the intervals waited, the record's bytes as the bind left them): \
          {answer:?} behind {runs:?}"
+    );
+}
+
+/// A failed bind's rollback restores the ENI through the function a
+/// release restores it through, so over a kernel that keeps the provided
+/// `Kernel::run_holding` the rollback ends at that body's refusal and the
+/// bind answers `Unrestored`, with the refusal as the cause of its second
+/// error's `network` step. The bind's line prints that pair by its debug
+/// print, and an `io::Error` prints the error it carries by that error's
+/// own: the line holds the refusal's sentence, which names the method.
+/// The bind's write of the ENI to `vfio-pci` fails behind the ENI's unbind
+/// from `ena`, over [`Withholding`] with no live program.
+///
+/// The wrong build this rejects prints the refusal by its type's name:
+/// the operator's line then names no method to give a body.
+#[test]
+fn a_bind_whose_rollback_meets_the_provided_run_holding_s_refusal_names_the_method_in_its_line() {
+    let fixture = Fixture::new(4096);
+    let binder = Binder {
+        host: fixture.host.clone(),
+        kernel: Withholding {
+            fake: FakeKernel::new(&fixture.host),
+            live: Rc::new(Cell::new(false)),
+            programs: RefCell::default(),
+        },
+        state_dir: fixture.state_dir(),
+    };
+    binder.kernel.fake.fail.replace(Some("vfio-pci/bind"));
+    let answer = bind_eni(&binder, None, &FakeMetadata::new());
+    let steps = match &answer {
+        Err(BindError::Unrestored(pair)) => match &**pair {
+            (BindError::Step { step: failed, .. }, BindError::Step { step: restore, .. }) => {
+                Some((*failed, *restore))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let line = answer.map_or_else(|error| error.to_string(), |_| String::new());
+    assert_eq!(
+        (steps, line.contains(UNSTATED)),
+        (Some(("bind", "network")), true),
+        "(the failed step of the bind and of its rollback, the bind's line holds the refusal's sentence): \
+         {line}"
+    );
+}
+
+/// The provided body's refusal is told from a run's error by its type and
+/// not by its kind: an error of kind `Unsupported` that holds the
+/// refusal's sentence as its text and no value of that type is a run's
+/// error, and keeps the restore's rerun. The fake kernel, which has a
+/// body of its own for `Kernel::run_holding`, ends the release's first
+/// route batch with such an error, and the ENI's device takes the name
+/// `eth0` during the address batch ahead of it. The release looks the
+/// device up again and replays under the new name, where its route batch
+/// runs: it ends well behind two address batches and two runs handed the
+/// lock's file, the second of which ran the route's one command, and
+/// leaves no record.
+///
+/// The wrong build this rejects ends the restore at every error of kind
+/// `Unsupported`: there the release fails its `network` step behind one
+/// address batch and keeps its record.
+#[test]
+fn an_unsupported_error_that_is_not_the_provided_body_s_refusal_keeps_the_restore_s_rerun() {
+    let fixture = Fixture::new(4096);
+    let binder = new_binder(&fixture);
+    bind_eni(&binder, None, &FakeMetadata::new()).expect("premise: the bind succeeds");
+    let net = fixture.root.join("sys/class/net");
+    let (named, renamed) = (net.join("ens6"), net.join("eth0"));
+    let rename = {
+        let renamed = renamed.clone();
+        move || fs::rename(&named, &renamed).expect("premise: the ENI's device takes a new name")
+    };
+    (binder.kernel.during_run).replace(Some((LONE_ADDRESS.to_owned(), Box::new(rename))));
+    let unmarked = io::Error::new(io::ErrorKind::Unsupported, UNSTATED);
+    binder.kernel.holding_ends.borrow_mut().push_back(unmarked);
+    binder.kernel.runs.borrow_mut().clear();
+    let answer = binder.release(&[]).map_err(|error| error.to_string());
+    let runs = binder.kernel.runs.borrow();
+    let batches = runs.iter().filter(|run| *run == LONE_ADDRESS).count();
+    let routes = (runs.iter())
+        .filter(|run| run.starts_with("ip route replace "))
+        .count();
+    assert_eq!(
+        (
+            answer,
+            renamed.exists(),
+            batches,
+            binder.kernel.holding.borrow().len(),
+            routes,
+            mappings_path(&fixture.state_dir()).exists(),
+        ),
+        (Ok(()), true, 2, 2, 1, false),
+        "(the release's answer, the device under its new name, the address batches run, the runs handed a \
+         file, the route commands run, a record left): {runs:?}"
     );
 }
 
@@ -718,41 +817,45 @@ fn the_system_kernel_s_run_holding_starts_a_program_that_holds_the_locked_file_o
 /// program, whose three standard streams take those numbers in the forked
 /// child. The system kernel's spawn refuses such a file ahead of the
 /// start, with `InvalidInput` in a line that names the descriptor and the
-/// least number it takes, and starts no program. The case takes the lock
-/// and, for each of the three numbers in turn, puts a copy of the lock's
-/// descriptor at that number, asks for `sh` to be started holding it, and
-/// puts the stream back. The program would make a file, its mark, by its
-/// arguments alone; a program that did start is run to its exit before
-/// the case looks for the mark.
+/// least number it takes, and starts no program. At that least number, 3,
+/// the first that no stream takes, the spawn starts the program. The case
+/// takes the lock and, for each of the four numbers in turn, puts a copy
+/// of the lock's descriptor at that number, asks for `sh` to be started
+/// holding it, and puts back what stood there. The program would make a
+/// file, its mark, by its arguments alone; a program that did start is
+/// run to its exit before the case looks for the mark.
 ///
-/// The wrong build this rejects starts the program: there the start
-/// answers `Ok`, the mark stands, and the program ran without the lock's
-/// file, which a stream of the child replaced at that number.
+/// The wrong builds this rejects: one that starts the program at a
+/// stream's number, where the start answers `Ok`, the mark stands, and
+/// the program ran without the lock's file, which a stream of the child
+/// replaced at that number; and one that turns descriptor 3 back as well,
+/// where the start is refused and no mark stands.
 ///
 /// The case runs in a process of its own: it changes its own standard
 /// streams, which every case of a shared process writes to, and a spawn
 /// that is not refused forks.
 #[test]
-fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_no_program_starts() {
+fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the_program_starts() {
     let id = "bind::route_step_lock_tests::\
-              a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_no_program_starts";
+              a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_at_3_the_program_starts";
     exact_child::run(id, ALONE, || {
         let fixture = Fixture::new(4096);
         let guard = RouteStepLock::acquire(&fixture.device_locks())
             .expect("premise: the case takes the route-step lock");
         let mark = fixture.root.join("started");
         let made = mark.to_str().expect("premise: the fixture's root is UTF-8");
-        let asked = |low: RawFd| {
-            // SAFETY: `low` is a standard stream of this process and the guard's descriptor is open. The
-            // copy at `saved` keeps the stream's open file, and the copy at `low` is the lock's.
+        let asked = |number: RawFd| {
+            // SAFETY: the guard's descriptor is open. The copy at `saved` keeps the open file that stood
+            // at `number`, a standard stream of this process at 0, 1 and 2, and is -1 where none stood
+            // there, as at 3 it may. The copy at `number` is the lock's.
             let saved = unsafe {
-                let saved = libc::fcntl(low, libc::F_DUPFD_CLOEXEC, 3);
-                assert!(saved > 2 && libc::dup2(guard.as_fd().as_raw_fd(), low) == low);
+                let saved = libc::fcntl(number, libc::F_DUPFD_CLOEXEC, 3);
+                assert!(libc::dup2(guard.as_fd().as_raw_fd(), number) == number);
                 saved
             };
-            // SAFETY: descriptor `low` is the copy of the lock's descriptor made above, which stays open
-            // until the stream is put back behind the call.
-            let held = unsafe { BorrowedFd::borrow_raw(low) };
+            // SAFETY: descriptor `number` is the copy of the lock's descriptor made above, which stays
+            // open until what stood there is put back behind the call.
+            let held = unsafe { BorrowedFd::borrow_raw(number) };
             let started = SysfsKernel::spawn_holding("sh", &["-c", ": > \"$0\"", made], held);
             let answer = match started {
                 Ok(mut running) => {
@@ -761,8 +864,15 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_no_progr
                 }
                 Err(error) => Err((error.kind(), error.to_string())),
             };
-            // SAFETY: `saved` is open and holds the stream that stood at `low`.
-            unsafe { assert_eq!((libc::dup2(saved, low), libc::close(saved)), (low, 0)) };
+            // SAFETY: `saved` is open and holds what stood at `number`, or is -1 where nothing stood
+            // there and the copy of the lock's descriptor at `number` is closed.
+            unsafe {
+                if saved == -1 {
+                    assert_eq!(libc::close(number), 0);
+                } else {
+                    assert_eq!((libc::dup2(saved, number), libc::close(saved)), (number, 0));
+                }
+            }
             let ran = mark.exists();
             let _ = fs::remove_file(&mark);
             (answer, ran)
@@ -774,11 +884,12 @@ fn a_lock_held_at_descriptor_0_1_or_2_is_refused_ahead_of_the_start_and_no_progr
             );
             (Err((io::ErrorKind::InvalidInput, line)), false)
         };
+        let [zero, one, two] = [0, 1, 2].map(refused);
         assert_eq!(
-            [0, 1, 2].map(asked),
-            [0, 1, 2].map(refused),
+            [0, 1, 2, 3].map(asked),
+            [zero, one, two, (Ok(Ok(String::new())), true)],
             "(the start's answer, whether the program made its mark), for the lock's file at descriptors \
-             0, 1 and 2"
+             0, 1, 2 and 3"
         );
     });
 }

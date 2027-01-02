@@ -597,13 +597,24 @@ pub trait Kernel {
 /// say how a program it starts holds the file. The type tells that answer
 /// apart from a program's error, whose kind can be `Unsupported` as well.
 /// The body started no program, and every call of it answers alike.
-#[derive(Debug)]
+///
+/// The debug print gives the words of the display. An `io::Error` prints
+/// the error it carries by that error's debug print, and a failed
+/// rollback's line prints its two errors by theirs
+/// (`BindError::Unrestored`), so the line of a bind whose rollback met the
+/// refusal names the method as the line of a release does.
 pub(super) struct HoldingUnstated;
 
 impl HoldingUnstated {
     /// Whether `error` carries the provided body's refusal.
     pub(super) fn of(error: &io::Error) -> bool {
         (error.get_ref()).is_some_and(|cause| cause.is::<Self>())
+    }
+}
+
+impl std::fmt::Debug for HoldingUnstated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
 }
 
