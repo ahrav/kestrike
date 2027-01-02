@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-key-file-of-longer-lines-holds-fewer-keys-than-the-ceiling",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/config.rs",
+    "function": "admit and lines_of"
+  },
+  "defect": "The words whatever their principals fail for a key file whose lines are together longer than 64 KiB though it holds no more keys than a configuration names clients. The ceiling is what a key file is guaranteed to hold where each line is at most 76 bytes, and not what loads: the key loader bounds the file's bytes and bounds no line. One longer line does not yet fail the sentence, since a file loads while the whole stays inside the bound; a file of longer lines holds fewer keys than 862. The loader takes three spellings that lengthen a line. A carriage return ahead of each line feed: a line of a ten-digit principal is then 77 bytes, a key file of 851 ten-digit principals, 65,527 bytes, loads and one of 852, 65,604 bytes, is refused as File(Size), as host::keys::tests::a_key_file_whose_lines_end_in_a_carriage_return_holds_fewer_keys_than_the_ceiling shows; its two rows are key files of that one spelling, driven through the key loader alone, and a configuration of 852 clients loads all the same. Leading zeros on a principal: host::keys::tests::a_valid_key_file_loads_into_the_view_an_owners_start_accepts loads a line of that spelling, and no case counts the keys that then fit. A sign ahead of a principal: no case shows it. The count is another refusal, which is kept: a client line at or past 862 is refused as Clients by its number, whatever bytes its key would take (host::config::tests::a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key).",
+  "property": {
+    "text": "a configuration names at most 862 clients, the keys one key file of 64 KiB holds whatever their principals: 862 clients load from a text inside the file bound",
+    "place": "obligation",
+    "pointer": "a-owner-configuration-refuses-before-any-write"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record held these words before the ceiling was tied to a spelling. Its invariant holds in their place: a configuration names at most 862 clients, the keys one key file of 64 KiB holds, whatever their principals, in the spelling the ceiling assumes, in which a key file's line ends in a bare line feed and its principal is at most ten digits with no sign and no leading zero. Those later words make the ceiling's promise smaller in the one place where the key loader does not keep it: the older rule is the wider one. The invariant states as fact the spelling whose lines the ceiling counts, the last line with no line feed, which is one byte shorter, and the two forms that lengthen a line, with the counts of the first. Its clause on a client key whose number does not fit 32 bits is outside this row. A second site: PrincipalKeys::parsed of crates/kestrike/src/host/keys.rs reads a principal by the language's integer grammar, which takes a sign and leading zeros. The record lists the first case named here, which passes as it stands: no line of the loader changes with this row. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}

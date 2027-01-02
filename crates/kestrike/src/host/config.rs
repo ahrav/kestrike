@@ -63,17 +63,33 @@ pub const DEVICE_REPORT_PERIOD_FLOOR_US: u64 = 2 * REPORT_SERVICE_US;
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
 
-/// The most clients a configuration names: the keys one key file of [`FILE_BYTES`] bytes holds, whatever its
-/// principals, in the spelling the ceiling assumes. In that spelling a line ends in a bare line feed and its
-/// principal is written in at most ten digits, with no sign and no leading zero, so a line needs no more than
-/// 76 bytes: the 10 digits of the longest principal, `=`, the 64 hexadecimal digits of a key and the line feed.
-/// 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and not 863, with or without a line feed behind the
-/// last: the key loader takes a last line with no line feed, which is one byte shorter. It takes two spellings
-/// that lengthen a line as well: a carriage return ahead of the line feed, and a sign or leading zeros on a
-/// principal. With the carriage return a line of a ten-digit principal is 77 bytes, and 65,536 bytes hold 851
-/// such lines, 851 × 77 = 65,527, and not 852: a key file of 852 ten-digit principals in that spelling is
-/// refused as [`FileError::Size`], though a configuration of as many clients loads. The longest line the key
-/// loader takes is bounded by the file alone, and the ceiling counts lines of the assumed spelling.
+/// The most clients a configuration names, the keys one key file of [`FILE_BYTES`] bytes holds whatever its
+/// principals: a line of that file is at most 76 bytes, the 10 digits of the longest principal, `=`, the 64
+/// hexadecimal digits of a key and a line feed, and 65,536 bytes hold 862 such lines, 862 × 76 = 65,512, and
+/// not 863.
+///
+/// NOT KEPT as a promise for every key file: the 76 bytes bound a line of one spelling, so the ceiling is what
+/// a key file of that spelling is guaranteed to hold, and not what loads. The key loader bounds the file's
+/// bytes and no line. A file with longer lines still loads while the whole stays inside [`FILE_BYTES`], and a
+/// file of as many keys as the configuration names clients is refused as [`FileError::Size`] once its lines
+/// together pass that bound. With a carriage return ahead of each line feed a line of a ten-digit principal is
+/// 77 bytes, and 65,536 bytes hold 851 such lines, 851 × 77 = 65,527, and not 852: the key loader takes a key
+/// file of 851 ten-digit principals in that spelling and refuses one of 852
+/// (`host::keys::tests::a_key_file_whose_lines_end_in_a_carriage_return_holds_fewer_keys_than_the_ceiling`,
+/// whose two rows are key files of that one spelling, driven through the key loader alone), though a
+/// configuration of as many clients loads.
+///
+/// The two refusals stand apart. The ceiling is the count's: a client line at or past it is refused as
+/// `Clients` by its number, whatever bytes its key would take
+/// (`host::config::tests::a_client_past_the_most_one_key_file_holds_keys_for_is_refused_with_its_key`). The
+/// file bound is the bytes': the key loader refuses a key file above it, whatever its count
+/// (`host::keys::tests::a_key_file_of_the_most_clients_a_configuration_names_loads` holds 862 lines of 76
+/// bytes to a load and one more such line to that refusal).
+///
+/// The ceiling counts lines of one spelling: a line ends in a bare line feed and its principal is written in
+/// at most ten digits, with no sign and no leading zero. 862 such lines fit with or without a line feed behind
+/// the last: the key loader takes a last line with no line feed, which is one byte shorter. A sign or leading
+/// zeros on a principal lengthen a line as the carriage return does, and the key loader takes both.
 pub const CLIENTS_MAX: u16 = 862;
 
 /// The format this reader understands, the value of the file's `format` line.

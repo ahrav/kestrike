@@ -812,6 +812,16 @@ typedef struct kestrike_stop_report {
  * the calls refused for a full table. An entry outside the first count is
  * not thereby free: one whose tickets are spent, and one a stop that gave
  * its outcome discharged with its buffer gone, take no further request.
+ * Each of the two leaves the first count as every entry does, only once
+ * its last ticket, completion, loan or debt has settled, and not when
+ * its tickets are spent or the stop discharges it. The older words of
+ * this comment, "the entries that are not free and the calls refused for
+ * a full table", are NOT KEPT for those two kinds of entry: each stands
+ * outside the first count and is not free. The request table's cases
+ * `an_entry_at_the_last_generation_takes_no_further_request` and
+ * `a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_request_stands`
+ * show it: the second keeps a discharged entry counted until its
+ * completion is returned.
  * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished

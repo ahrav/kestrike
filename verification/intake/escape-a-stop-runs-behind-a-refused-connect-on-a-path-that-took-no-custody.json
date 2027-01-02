@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-stop-runs-behind-a-refused-connect-on-a-path-that-took-no-custody",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "On a path whose connect ran and returned an attach error and that does not park, the incarnation took no custody of a disk and the caller's stop runs exactly once all the same: the fencer releases what says that its connect refused, the end hands the stop the transport in the custody that says the connect ran and refused, and the stop runs on every exit that holds a custody. For a takeover the rows a failed connect, a function bound to another driver and an unnamed role's failed connect of host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released show it: each ends Rerun::Takeover, which does not park, and reads one stop with that custody. For a restart role that holds behind such a connect host::incarnation::tests::refused_connect::a_restart_role_whose_connect_refused_runs_its_stop_once_with_the_same_custody shows it, and for a fresh role whose unused serving clock unwinds as it drops behind such a connect, which ends Rerun::Unwound, host::incarnation::tests::refused_connect::a_refused_connect_s_custody_reaches_the_stop_where_an_unused_clock_s_drop_changes_the_exit.",
+  "property": {
+    "text": "the caller's stop takes the custody exactly once on each path that took one or that parks, ahead of the end of a lane the caller's lane closure handed back and ahead of a park, and on no path that took none and does not park",
+    "place": "obligation",
+    "pointer": "a-incarnation-ends-through-one-exit"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record held this sentence before the caller's stop was run behind a refused connect. Its invariant holds in the sentence's place what the code does: the caller's stop takes the custody exactly once on each path that took one, whose connect ran and returned an attach error, or that parks, and on no path whose connect never ran, or unwound and returned nothing, and that does not park. The older rule forbids a stop on more paths than those later words do, and on the one kind of path this row names the stop is ordered exactly once. The sentence names the paths that come back to the incarnation's one exit, and this row does too: a path that leaves incarnate by an unwind, of the bring-up's setup ahead of its first turn or of the caller's stop itself, is outside both, and the doc of incarnate states what becomes of it. The reason the code gives for that stop: the connect's own closure may have kept a controller, which the stop alone can settle or prove. A fresh role that retires behind such a connect parks, and a path that parks runs the stop under the older rule too, so it is none of this row's paths. A second site: Fencer::release of crates/kestrike/src/host/fencer.rs releases Release::Refused for a connect that returned an attach error. The record lists the three cases named here, and each passes as it stands: no line of code changes with this row. The record's second older sentence stands in escape-an-end-behind-a-refused-connect-hands-its-transport-to-the-stop, and the older sentence of a-standby-arm-takes-over-in-the-fleet-world on the same stop in escape-a-takeover-s-failed-connect-runs-the-stop-once. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}

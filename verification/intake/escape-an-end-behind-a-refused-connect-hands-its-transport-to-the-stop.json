@@ -1,0 +1,19 @@
+{
+  "id": "escape-an-end-behind-a-refused-connect-hands-its-transport-to-the-stop",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "An end whose connect ran and returned an attach error and that does not park took no custody of a disk, and its transport does not return in the result with no stop: the transport goes to the caller's stop, once, in the custody that says the connect ran and refused, and the result reads the stop's answer. For a takeover the rows a failed connect, a function bound to another driver and an unnamed role's failed connect of host::incarnation::tests::standby::a_takeover_that_ends_behind_its_write_hands_the_stop_what_its_fencer_released show it: each ends Rerun::Takeover with no park, its result reads Stopped::Custody and the stop was handed that custody. For a restart role that holds behind such a connect host::incarnation::tests::refused_connect::a_restart_role_whose_connect_refused_runs_its_stop_once_with_the_same_custody shows it, and for a fresh role whose unused serving clock unwinds as it drops behind such a connect host::incarnation::tests::refused_connect::a_refused_connect_s_custody_reaches_the_stop_where_an_unused_clock_s_drop_changes_the_exit.",
+  "property": {
+    "text": "on an end that took no custody and does not park, the end of an unnamed role's wait among them, the transport returns in the result with no stop",
+    "place": "obligation",
+    "pointer": "a-incarnation-ends-through-one-exit"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The record held this sentence before the caller's stop was run behind a refused connect. Its invariant holds in the sentence's place what the code does: on an end whose connect never ran, or unwound and returned nothing, and that does not park, the end of an unnamed role's wait among them, the transport returns in the result with no stop; and ahead of that, that an end whose connect ran and returned an attach error took no disk, and its connect closure may have kept a controller, so the caller's stop is handed the transport in the custody that says the connect ran and refused, once, on an exit that parks and on one that does not. The older sentence holds for the end of an unnamed role's wait and for every other end whose connect never ran; it fails for the one kind of end this row names. A second site: Fencer::release of crates/kestrike/src/host/fencer.rs releases Release::Refused for a connect that returned an attach error. The record lists the three cases named here, and each passes as it stands: no line of code changes with this row. The record's first older sentence stands in escape-a-stop-runs-behind-a-refused-connect-on-a-path-that-took-no-custody. The row names no cause: no sweep of a build and no reading of a simulation's reach was made for it."
+}

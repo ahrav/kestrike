@@ -230,7 +230,21 @@ The head comment of `kestrike-client` lists the other reason codes in the
 order `check` tries them. The `RESULT` line is the standard output. `check`
 also writes one line on the error stream that states what it read, here
 `kestrike-client: check:record: no end record and no ready record stand`;
-[docs/client-host.md](docs/client-host.md) lists those lines.
+[docs/client-host.md](docs/client-host.md) lists those lines. NOT KEPT as a
+line that is always there and always one. `check` writes the `RESULT` line
+itself, and its exit status follows that write alone; a helper writes the
+error stream's lines, none, one or more, and `check` waits on it for at most
+two seconds. A line of the error stream can so be missing, cut or late while
+the status stands. It is missing where the stream takes no byte in that time:
+the case `a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line` of
+`crates/kestrike/tests/client_cli.rs` holds `check` over a full error pipe to
+its `RESULT` line, its status and one wait of two seconds. It is missing as
+well where the error stream cannot be duplicated, where the helper cannot
+start, and where it cannot block the signals SIGXFSZ, SIGPIPE and SIGTTOU on
+itself; no case shows those three. It is cut where the stream takes a part of
+it and refuses the rest, and late where the stream takes it behind the two
+seconds and ahead of the exit; no case shows either. The line of a start that
+is refused ahead of its guard is the same helper's and goes the same way.
 
 Where a directory above `DIR` breaks that rule, `check` prints `check:state`
 in the place of `check:record`, exits 0 as well and leaves no lock file in
