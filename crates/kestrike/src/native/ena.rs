@@ -1630,6 +1630,11 @@ impl EnaPort<'_> {
         self
     }
 
+    /// Gives the port a receive pool's mark, as [`start`](Self::start) leaves one where it takes its pool, so the port's drop stops it from here on. Nothing reads the pointer.
+    pub(crate) fn posted(&mut self) {
+        self.receive = Some(NonNull::dangling());
+    }
+
     /// What the port keeps of its allowance names' lookups, for a case to seed and to read.
     pub(crate) fn allowance_lookups(&self) -> &Cell<[Lookup; ALLOWANCES.len()]> {
         &self.allowance_ids

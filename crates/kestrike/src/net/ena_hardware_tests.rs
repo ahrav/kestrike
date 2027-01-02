@@ -864,10 +864,12 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// asked for a
 /// start that ended ahead of its environment's native initialization,
 /// whose release shows the port's stop proven, whose release asked the
-/// claim's stop itself or whose release is held at its port's stop stage
-/// as expired, where the teardown's deadline had passed by the return of
-/// the release's ask for its watchdog and the stop was not admitted and
-/// not called, and every other end gets
+/// claim's stop itself or whose release its teardown's deadline held at
+/// the caller's stop or at its port's stop stage, with a port attached or
+/// with none: that release admitted no stop of the port and shows no
+/// reset, so the start counts as in reach whatever a clear of the
+/// function's bus mastering would show, and the runner's thread parks.
+/// Every other end gets
 /// the stages' checked stop, once. An unwind out of the bring-up returns
 /// no release to read and tells nothing of where it began, so it is read
 /// as one behind the probe with no stop proven, and gets the stages'

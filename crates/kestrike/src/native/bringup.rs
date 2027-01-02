@@ -63,7 +63,11 @@
 //!   the deadline. A release that runs to its end reads it at the
 //!   environment's finish, and a stage the deadline passed ahead of is
 //!   not admitted. Such a hold starts no stage, and a port the release
-//!   still holds is dropped there. Where that port still runs, as ahead of
+//!   still holds is dropped there. A port that never started holds no
+//!   receive pool, and its drop stops and resets nothing: the function
+//!   keeps what the probe and the driver's configure left it, and the
+//!   start's caller reads such a hold as a function in reach. Where that
+//!   port still runs, as ahead of
 //!   the caller's stop and of the port's stop stage, its drop attempts a
 //!   stop with no watch, since the expired watchdog asks no second time: a
 //!   clear of the function's bus mastering that fails runs neither the
@@ -168,14 +172,19 @@
 //!   controller such a start records beside it is left to its caller's
 //!   stage. The caller shows the claimed function stopped itself at every
 //!   end this stage does not cover, a release held at
-//!   [`ReleaseStage::CallerStop`] among them, so the function is asked
+//!   [`ReleaseStage::CallerStop`] by the caller's own refusal among them,
+//!   so the function is asked
 //!   once a start whose bring-up returns ([`Custody`]), but for a stop
 //!   that is not admitted. The stage makes either stop, of the allowed
 //!   functions or the claim's own, only where the release admits it:
-//!   where the teardown's deadline has passed by then, as for a watchdog
-//!   that is due where its arm returns, neither stop is called, the
+//!   where the teardown's deadline has passed by then, as behind a
+//!   caller's stop that returned late, neither stop is called, the
 //!   release is held at the stage as expired, and the function stands as
-//!   the probe left it, asked by nobody. So three ends stand apart at this
+//!   the probe left it, asked by nobody: the caller of a start whose
+//!   release its deadline held here, or at the caller's stop ahead of
+//!   here, counts the function as in reach and asks no stop in the
+//!   release's place, with a port attached or with none, since a stop
+//!   shows no reset. So three ends stand apart at this
 //!   stage: a stop proven, a stop attempted and unproven, and a stop not
 //!   admitted. Both holds give nothing back.
 //! - One start per process: a start reserves the process's one environment
@@ -1224,7 +1233,7 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach or behind an environment that a refused page hold left live and not ready, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)), and only where the release reaches that stage and admits it: a release whose teardown deadline has passed by then is held there as expired with this not called, and one whose caller's stage attached, as behind a refused port's attach, is held ahead of it, at the caller's stop, where the deadline has passed by that stop. The start's caller calls it for every other end that can have probed the function and shows no stop of a port proven. A release held at the caller's stop is among them, with a port attached or with none: it came to no gate of the port's stop. So is a release of a start that attached its port and that is held at the port's stop stage, as where the port's map refused and the deadline has passed by that stage's gate, where the stage is not called and the port is dropped: no stop of that port is proven to the caller. Where the bring-up returned, the caller calls it for no start that attached no port and whose release made the call or is held at the port's stop stage: that hold keeps the caller from asking only where no port attached. So the function is asked at most once a start whose bring-up returns, and a start that attached no port is not asked at all behind an expired hold at its port's stop. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach or behind an environment that a refused page hold left live and not ready, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)), and only where the release reaches that stage and admits it: a release whose teardown deadline has passed by then is held there as expired with this not called, and one whose caller's stage attached, as behind a refused port's attach, is held ahead of it, at the caller's stop, where the deadline has passed by that stop. The start's caller calls it for every other end that can have probed the function and shows no stop of a port proven, a release held at the caller's stop by the caller's own refusal among them, but for a release that its teardown's deadline held at the caller's stop or at the port's stop stage, with a port attached or with none: that release admitted no stop of the port and shows no reset, so its caller counts the function as in reach and asks no stop, whose answer would lift nothing. Where the bring-up returned, the caller calls it for no start that attached no port and whose release made the call or is held at the port's stop stage. So the function is asked at most once a start whose bring-up returns, and not at all behind a release that its deadline held at the caller's stop or at the port's stop. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///

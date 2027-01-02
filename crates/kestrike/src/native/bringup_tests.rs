@@ -978,9 +978,8 @@ impl Stages<TestPlatform> for Scripted {
             || self.script.plants(Plant::Late(ReleaseStage::PortStop))
             || self.script.plants(Plant::UnprovenDrop);
         let function = Function::file_backed(&self.pci.0).unwrap();
-        // A receive pool makes the port's drop stop it, as a started port's does; nothing reads the pointer.
-        let receive = Some(std::ptr::NonNull::dangling());
-        let port = EnaPort::detached(function, receive, registration.id(), false, supervisor);
+        // An attached port holds no receive pool until its start gives it one, so its drop stops nothing until then, as the drop of a port that never started does.
+        let port = EnaPort::detached(function, None, registration.id(), false, supervisor);
         let port = match self.script.ring.get() {
             Some(ring) => port.ringed(ring),
             None => port,
@@ -1166,6 +1165,8 @@ impl Stages<TestPlatform> for Scripted {
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
         self.script.card.started();
+        // The start gives the port its receive pool, so the port's drop stops it from here on.
+        port.posted();
         assert!(
             !self.script.plants(Plant::Strikes(Stage::PortStart)),
             "planted behind the driver's start"
@@ -4593,11 +4594,16 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     assert_eq!(ended.release, Err(held(undo, foreign, &[stop, port])));
     assert_eq!(downs(&log), [stop, port]);
     assert_eq!(process.stages.armed, 1, "one teardown watchdog");
-    // The stage gave a foreign proof with no stop of the port, which then stops as its drop stops it.
+    // The stage gave a foreign proof with no stop of the port. The port never started, so it holds no receive pool and its drop stops nothing: the function keeps its bus mastering as the probe left it.
     assert_eq!(
         process.watched_stops(),
-        [StopCall::Caller, StopCall::Port, StopCall::Driver],
+        [StopCall::Caller, StopCall::Port],
         "each stop reads at its own call a watchdog whose deadline runs"
+    );
+    let mastering = process.stages.pci.command() & BUS_MASTER;
+    assert_ne!(
+        mastering, 0,
+        "the drop of a port that never started stops nothing"
     );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);

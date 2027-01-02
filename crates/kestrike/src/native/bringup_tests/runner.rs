@@ -378,6 +378,85 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
     });
 }
 
+const TURNED_AWAY: &str = concat!(
+    "native::bringup_tests::runner::",
+    "a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach",
+);
+
+/// A port's stop that the teardown's deadline turned away leaves the function in reach, whatever a clear of its bus mastering would show. The start claims its function, attaches its port and is refused at the registration's verify, so the port is configured and holds no receive pool. The caller's stop is admitted and gives its proof late: the scripted clock passes the deadline inside it, with the expiry published under the first plant and with the worker left in its wait under the second. The release does not admit the port's stop and is held there as expired with the caller's stop alone as ran: the script is called for no stage behind the caller's stop, the card takes no stop of its driver and no reset, nothing is undone, the arena makes no unmap call and stays mapped, and the function's bus mastering reads as the probe left it. The reading of that start answers in reach and asks the function's stop no question: the stop would clear bus mastering and read the clear back, which resets nothing, and the card's event queue writes until its own reset. The runner then holds its thread on the same start under the hardware cases' own supervisor, which panics on the watchdog's thread: the park is told with the notice of a function in reach, behind no ask and over the register as the probe left it, and no return and no unwind of the runner's call is told behind it.
+///
+/// The case rejects a reading that asks the function's stop behind a port's stop that was not admitted and takes its answer: the coordinator's rows then read one ask and a function out of reach, and the runner's call leaves its thread with the start's error, so a failed case unwinds and exits while the card can still write.
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach() {
+    use crate::native::in_reach;
+    run_in_scratch(TURNED_AWAY, CHILD, || {
+        let (caller, stop) = (ReleaseStage::CallerStop, ReleaseStage::PortStop);
+        for plant in [Plant::Expire(stop), Plant::Cross(stop)] {
+            let mut process = Process::new();
+            Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
+                .expect("the scripted function is claimed");
+            let (ended, log) = process.served(Some(Stage::Verify), Some(plant));
+            let held = Held {
+                stage: stop,
+                cause: Cause::Expired,
+                ran: vec![caller],
+            };
+            assert_eq!(ended.release, Err(held), "{plant:?}: the hold of the start");
+            assert_eq!(downs(&log), [caller], "{plant:?}: no stage behind the stop");
+            let acts = process.script.card.acts();
+            assert_eq!(
+                acts,
+                [Act::Release(caller)],
+                "{plant:?}: a port with no receive pool takes no stop and no reset at its drop"
+            );
+            let asked = Cell::new(false);
+            let reach = in_reach(ended.body.as_ref().err(), Some(&ended.release), || {
+                asked.set(true);
+                Stages::<TestPlatform>::stop_function(&mut process.stages)
+            });
+            assert_eq!(
+                (reach, asked.get(), process.script.counted.clears()),
+                (true, false, 0),
+                "{plant:?}: in reach, with the function's stop not asked"
+            );
+            assert_eq!(
+                process.script.counted.undone(),
+                0,
+                "{plant:?}: nothing undone"
+            );
+            assert_eq!(
+                (process.unmaps(), process.mapped()),
+                (0, 1),
+                "{plant:?}: no unmap call, and the arena mapped"
+            );
+            let mastering = process.stages.pci.command() & BUS_MASTER;
+            assert_ne!(mastering, 0, "{plant:?}: the function as the probe left it");
+            assert_eq!(
+                process.supervisor.requests(),
+                1,
+                "{plant:?}: the watchdog asked"
+            );
+        }
+        let hardware = Scene {
+            hardware: true,
+            ..Scene::default()
+        };
+        let ending = (Some(Stage::Verify), Some(Plant::Expire(stop)), false);
+        let seen = told(hardware, ending);
+        let read = (seen.recv_timeout(PROMPT), seen.recv_timeout(UNRETURNED));
+        let parked = Told::Parked(HELD_IN_REACH.to_owned(), 0, Some(LIVE));
+        assert_eq!(
+            read,
+            (Ok(parked), Err(mpsc::RecvTimeoutError::Timeout)),
+            "the runner parks behind no ask, and its call tells no end behind the park"
+        );
+    });
+}
+
 const REFUSED: &str = concat!(
     "native::bringup_tests::runner::",
     "the_runner_refuses_a_function_it_cannot_claim_ahead_of_every_stage",
