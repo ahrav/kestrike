@@ -2756,9 +2756,9 @@ fn searched(place: &Place) -> super::Search {
 }
 
 /// A file that a turn found rules its case for good, also where it is gone ahead of any word.
-/// The case's file stands with no byte in it, and a turn finds it and holds it. The file is
+/// The case's file stands with no byte in it, and a turn finds it. The file is
 /// then removed, and standard output gets the line `READY`: no later turn notes a readiness,
-/// since the search reads the file it holds and looks at the path no more. A search that looks
+/// since no turn reads a stream behind the look that showed the entry. A search that looks
 /// the file up anew at each turn, and reads the streams on a turn that finds no entry, notes
 /// the stream's line. The case reaches the module's private `Search`.
 #[test]
@@ -2781,13 +2781,13 @@ fn a_file_that_a_turn_found_and_that_is_gone_again_keeps_the_streams_from_counti
     }
 }
 
-/// An entry that a look found and never held rules its case as well. A directory stands at
-/// the file's path: the look finds an entry and holds nothing. The directory is then removed,
+/// An entry that is no regular file rules its case as well. A directory stands at the file's
+/// path: the look shows an entry, of which nothing is read. The directory is then removed,
 /// and standard output gets the line `READY`: no later turn notes a readiness. A search that
-/// lets the streams count again once no entry stands and no file is held notes the stream's
+/// lets the streams count again once no entry stands notes the stream's
 /// line. The case reaches the module's private `Search`.
 #[test]
-fn an_entry_that_was_never_held_and_is_gone_again_keeps_the_streams_from_counting() {
+fn an_entry_that_is_no_file_and_is_gone_again_keeps_the_streams_from_counting() {
     let place = Place::new("run-ready-entry-gone");
     let mut search = searched(&place);
     let ready = Text::from("READY");
