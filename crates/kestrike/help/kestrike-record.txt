@@ -12,6 +12,7 @@ the store writes it, each number in decimal with no leading zero:
   page#<shard>#<page>    a coverage page
   standbys#<zone>        the standby census of a zone
   replacement#<shard>    a replacement receipt
+  acting#<zone>          the record of a zone's acting loop
 
 Standard input holds the bytes of the item's val, the record's encoding, at
 most 409600 bytes, the store's item limit. The command reads no store, no

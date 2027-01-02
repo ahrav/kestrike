@@ -1,7 +1,8 @@
 //! The lab build's acting start: it judges the start's premises, and where all four hold it makes the standby
 //! gate from the qualification of its own host's assignment and carries each round's plan out through
 //! `ZoneLoop::actuate`, the one call that runs a plan. A round acts behind the rules of `act` (ZONE-WORDS,
-//! OWN-HOST, SHARED-REACH).
+//! OWN-HOST, SHARED-REACH) and behind its own acknowledged write of the record of the zone's acting loop
+//! (HOLD-PER-ROUND in `holder`).
 //!
 //! - TAKEOVER-ROAD: the effects the loop is given ([`Effects`]) attach and detach through the attacher and list
 //!   a volume's attachments through the listing they were built with, so each provider call is the adapter's
@@ -19,13 +20,14 @@
 //!   loop's origin, read behind the step's return ([`Carries`]): the owner host whose takeover fence the round's
 //!   plan first holds, with what the service read of it; each step's answer, printed where it first appears
 //!   and where it changes; and the standby a `Designate` step named.
-//! - ONE-LOOP: nothing here keeps a second host's loop off the zone. The start prints that it rests on one
-//!   reconciler a zone.
+//! - ONE-LOOP: the record of the zone's acting loop parts two loops that act (`holder`). The start also prints
+//!   that it rests on one reconciler a zone, since a round of a loop whose record another took can be out at
+//!   the provider for as long as one tick and one call last.
 //! - LAST-CALL: each attach and detach is one blocking request of the adapter, made inside a round, and the
 //!   loop reads its stop flag between rounds alone. So the loop's end has no call of this run open at the
 //!   provider, and the start's last line names the last call, its reply and `at_us` of its round's return, or
-//!   that none was sent. The act keeps no state outside the process: a start builds its memory empty, so a
-//!   start over another table carries nothing over.
+//!   that none was sent. The act keeps no state outside the process: a start builds its memory empty and reads
+//!   the zone's record from the table, so a start over another table carries nothing over.
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -57,6 +59,7 @@ use kestrike::storage::store::{Store, WatermarkLog};
 use kestrike_aws::CallFaults;
 use kestrike_aws::ec2::{VolumeActions, VolumeSpec, Volumes};
 
+use super::holder::{Hold, Holder, Shared};
 use super::{Acts, Plans, Premises, Round, SETTING, Words};
 use crate::cli;
 use crate::config::{LabActs, Service};
@@ -173,9 +176,11 @@ type Answer = (
 
 /// The rounds of a service that acts: each carries its survey's plan out under the standby gate and prints the
 /// lines of ACT-LINES, where the zone's words and the service's own host let it (ZONE-WORDS, OWN-HOST).
-pub struct Carries<A, L, J> {
+pub struct Carries<A, L, J, X> {
     gate: StandbyGate,
     effects: Effects<A, L>,
+    /// The loop's hold on the record of the zone's acting loop.
+    holder: Holder<X>,
     /// The count of the effects' attach and detach calls at the last round's end, and `at_us` of the last
     /// round in which one was made.
     called: (u32, Option<u64>),
@@ -188,6 +193,8 @@ pub struct Carries<A, L, J> {
     judged: Option<(Directory<ReconcilerProjection>, Words, Option<Host>)>,
     /// Why the last round carried nothing out, as printed; `None` behind a round that was carried out.
     held: Option<String>,
+    /// Whether the loop's first round was entered.
+    entered: bool,
     listed: Rc<RefCell<Vec<Instance>>>,
     /// Each instance a listing showed in another state than `running`: that state and `at_us` of the first
     /// round whose listing showed it. A listing that shows the instance running again drops its row.
@@ -238,24 +245,26 @@ fn records(view: &ZoneView, shard: Shard) -> Option<&ShardRecords> {
     held.records.as_ref().ok()?.as_ref()
 }
 
-impl<A, L, J> Carries<A, L, J>
+impl<A, L, J, X> Carries<A, L, J, X>
 where
     J: FnMut(&Directory<ReconcilerProjection>) -> Words,
 {
     fn new(
         gate: StandbyGate,
         effects: Effects<A, L>,
-        (words, instance): (J, String),
+        (words, instance, holder): (J, String, Holder<X>),
         listed: Rc<RefCell<Vec<Instance>>>,
     ) -> Self {
         Self {
             gate,
             effects,
+            holder,
             called: (0, None),
             words,
             instance,
             judged: None,
             held: None,
+            entered: false,
             listed,
             shown: Vec::new(),
             fenced: Vec::new(),
@@ -533,11 +542,12 @@ where
     }
 }
 
-impl<A, L, J> Acts for Carries<A, L, J>
+impl<A, L, J, X> Acts for Carries<A, L, J, X>
 where
     A: Attacher,
     L: ControlPlane,
     J: FnMut(&Directory<ReconcilerProjection>) -> Words,
+    X: Exchange,
 {
     fn act<S, T, C>(
         &mut self,
@@ -550,16 +560,39 @@ where
         C: FnMut() -> io::Result<u64>,
     {
         let tick = survey.status().tick;
+        let first = !std::mem::replace(&mut self.entered, true);
         let entered_us = round.elapsed_us();
         self.note_shown(entered_us);
         let view = survey.observation().zone.as_ref().ok();
-        let held = match view {
+        let mut held = match view {
             Some(view) => {
                 self.judge(tick, &view.directory);
                 self.holds(view, &survey.plan().steps)
             }
             None => Some("the round's survey holds no view of the zone".to_owned()),
         };
+        let own = self.judged.as_ref().and_then(|(.., own)| *own);
+        if let (None, Some(own)) = (&held, own) {
+            // HOLD-PER-ROUND: the round's own acknowledged write of the zone's record, ahead of its first act.
+            match self.holder.hold(own, first) {
+                Hold::Held => {}
+                Hold::TookOver(from) => cli::report(format_args!(
+                    "tick {tick}: act: this loop of host {} took the zone over from host {} by the \
+                     configuration's word, in the first round of its start, and carries its first step out \
+                     behind that start's warm-up",
+                    own.get(),
+                    from.get()
+                )),
+                Hold::No(cause) => held = Some(cause),
+                Hold::Overtaken(cause) => {
+                    cli::report(format_args!(
+                        "tick {tick}: act: another loop wrote the record of the zone's acting loop ahead of \
+                         this round's write, which lost its condition"
+                    ));
+                    held = Some(cause);
+                }
+            }
+        }
         if let Some(cause) = &held
             && self.held.as_ref() != Some(cause)
         {
@@ -675,7 +708,7 @@ where
     L: ControlPlane,
 {
     let config = service.bounds().config();
-    let name = &config.name;
+    let (name, zone) = (&config.name, config.zone);
     let premises = Premises {
         marks: start.marks,
         reports: start.reports.is_some(),
@@ -687,14 +720,28 @@ where
         (Some(reports), Some(words), Ok(own)) if missing.is_empty() => {
             cli::report(format_args!(
                 "act: {SETTING} is set and this start's premises hold, so each round carries its plan out behind \
-                 its survey where every host's word for the zone holds. No code keeps a second host's loop off \
-                 zone {name}: this start rests on one reconciler a zone, which a person confirms at step 2 of \
-                 RB-activation and step 3 of RB-control-plane"
+                 its survey where every host's word for the zone holds and behind its own acknowledged write of \
+                 the record acting#{} of the zone's acting loop. A round of a loop whose record another took \
+                 can still be out at the provider for one tick and one call, so zone {name} rests on one \
+                 reconciler a zone as well, which a person confirms at step 2 of RB-activation and step 3 of \
+                 RB-control-plane",
+                zone.0
             ));
             let listed = Rc::default();
             let effects = Effects::new(start.attacher, start.lists);
             let gate = StandbyGate::lab(&own.qualification);
-            let judged = (words, own.instance);
+            // The record of the zone's acting loop is read and written through a second handle of the
+            // exchange the table opens.
+            let opened: Rc<RefCell<Option<Rc<RefCell<X>>>>> = Rc::default();
+            let word = service.lab_acts().and_then(|files| files.takes_over);
+            let holder = Holder::new(Rc::clone(&opened), zone, word);
+            let table = move || {
+                let (exchange, faults) = table()?;
+                let exchange = Rc::new(RefCell::new(exchange));
+                *opened.borrow_mut() = Some(Rc::clone(&exchange));
+                Ok((Shared(exchange), faults))
+            };
+            let judged = (words, own.instance, holder);
             let carries = Carries::new(gate, effects, judged, Rc::clone(&listed));
             let instances = Shown {
                 instances,

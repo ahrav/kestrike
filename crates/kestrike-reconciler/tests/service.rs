@@ -1565,13 +1565,14 @@ mod init {
 
         use kestrike::failover::rollout::Family;
         use kestrike_reconciler::status;
-        // The four record families a loop writes where it acts read as written in a lab build alone.
+        // The four record families a loop writes where it acts read as written in a lab build alone, which
+        // declares the record of the zone's acting loop as well.
         let lab = kestrike_reconciler::act::LAB;
         let record = |family: Family| match lab {
             true => version::both(family),
             false => version::reads(family),
         };
-        let formats = [
+        let mut formats = vec![
             record(Family::ShardRecord),
             record(Family::VolumeRecord),
             record(Family::Census),
@@ -1587,6 +1588,9 @@ mod init {
             ),
             format!("family=status.sealed writes={SCHEMA}-{SCHEMA}"),
         ];
+        if lab {
+            formats.push("family=acting-loop reads=1-1 writes=1-1".to_owned());
+        }
         let answered = |args: &[&std::ffi::OsStr]| {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
             command.env_clear().args(args).output().unwrap()

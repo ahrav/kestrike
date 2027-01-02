@@ -1070,6 +1070,7 @@ fn a_build_without_the_lab_cfg_refuses_the_setting_by_name_and_a_lab_build_takes
             held.assignment,
             Path::new("/zq7-marked-by-the-case/assignment")
         );
+        assert_eq!(held.takes_over, None);
         assert!(target(&path).is_ok());
         return;
     }

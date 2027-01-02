@@ -42,6 +42,7 @@ use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
 
 use fixture::Scratch;
+use kestrike::failover::acting_loop::ActingLoop;
 use kestrike::failover::assignment::{self, ASSIGNMENT_BYTES};
 use kestrike::failover::attachments::{ControlPlane, InstanceId, Unlisted};
 use kestrike::failover::records::{EventKind, Host, Namespace, Record, VolumeId, VolumeRecord};
@@ -193,22 +194,63 @@ impl World {
 type Shared = Rc<RefCell<World>>;
 
 /// The store's table: items by key, a conditional write applied as the exchange's contract states it, and each
-/// write's key in arrival order.
+/// write's key in arrival order. It plays another loop's part on the record of the zone's acting loop where
+/// the scenario has one.
 struct Table {
     items: BTreeMap<String, Item>,
     writes: Vec<String>,
+    now: Rc<Cell<u64>>,
+    /// Each read and write of the record of the zone's acting loop, in arrival order: what it met, and the
+    /// loop clock.
+    holds: Vec<(String, u64)>,
+    /// Whether another loop creates the record behind this table's first answer that it holds none.
+    races: bool,
+    /// The write of the record, counted from 1, whose reply does not come, and whether that write lands.
+    unanswered: Option<(usize, bool)>,
+}
+
+/// The key of the record of the acting loop of the cases' zone.
+const ACTING: &str = "acting#1";
+
+/// The record's value where host `holder` holds the zone.
+fn acting(holder: u64) -> Vec<u8> {
+    let holder = Host::new(holder).unwrap();
+    let record = ActingLoop {
+        zone: Zone(1),
+        holder,
+    };
+    record.encode()
 }
 
 struct TableHandle(Rc<RefCell<Table>>);
 
 impl Exchange for TableHandle {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
-        Ok(self.0.borrow().items.get(key).cloned())
+        let mut table = self.0.borrow_mut();
+        let item = table.items.get(key).cloned();
+        if key == ACTING {
+            let met = item.as_ref().map(|item| format!("v{}", item.version.get()));
+            let (met, at) = (met.unwrap_or("absent".to_owned()), table.now.get());
+            table.holds.push((format!("get {met}"), at));
+            if item.is_none() && std::mem::take(&mut table.races) {
+                let other = Item {
+                    version: Version::FIRST,
+                    value: acting(6),
+                };
+                table.items.insert(key.to_owned(), other);
+            }
+        }
+        Ok(item)
     }
 
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
         let mut table = self.0.borrow_mut();
         table.writes.push(key.to_owned());
+        let at = table.now.get();
+        let puts = table.holds.iter().filter(|(met, _)| met.starts_with("put"));
+        let nth = puts.count() + 1;
+        let silent = (key == ACTING).then_some(table.unanswered).flatten();
+        let silent = silent.filter(|(unanswered, _)| *unanswered == nth);
         let held = table.items.get(key).map(|item| item.version);
         let refused = || Fault::Error("ConditionalCheckFailedException".to_owned());
         let (version, value) = match (write, held) {
@@ -216,11 +258,27 @@ impl Exchange for TableHandle {
             (Write::Exact { expect, value }, Some(held)) if held == *expect => {
                 (expect.next().unwrap(), value)
             }
-            _ => return Err(refused()),
+            _ => {
+                if key == ACTING {
+                    table.holds.push(("put lost".to_owned(), at));
+                }
+                return Err(refused());
+            }
         };
+        if let Some((_, lands)) = silent {
+            table.holds.push(("put unanswered".to_owned(), at));
+            if !lands {
+                return Err(Fault::Transport);
+            }
+        } else if key == ACTING {
+            table.holds.push((format!("put v{}", version.get()), at));
+        }
         let value = value.clone();
         table.items.insert(key.to_owned(), Item { version, value });
-        Ok(version)
+        match silent {
+            Some(_) => Err(Fault::Transport),
+            None => Ok(version),
+        }
     }
 
     fn namespace(&self) -> Namespace {
@@ -514,12 +572,33 @@ fn child() {
     let table = Rc::new(RefCell::new(Table {
         items: BTreeMap::new(),
         writes: Vec::new(),
+        now: Rc::clone(&now),
+        holds: Vec::new(),
+        races: scenario == "claim-race",
+        unanswered: match scenario.as_str() {
+            "unknown-landed" => Some((5, true)),
+            "unknown-unlanded" => Some((5, false)),
+            _ => None,
+        },
     }));
     for (key, item) in fenced["items"].as_object().unwrap() {
         let version = Version::new(item["version"].as_u64().unwrap()).unwrap();
         let value = unhex(item["value"].as_str().unwrap());
         let item = Item { version, value };
         table.borrow_mut().items.insert(key.clone(), item);
+    }
+    // The record of the zone's acting loop as an earlier run left it: this host's own, or another host's.
+    let left = match scenario.as_str() {
+        "same-host" => Some((7, STANDBY)),
+        "wrong-word" | "right-word" | "late-word" => Some((3, 6)),
+        _ => None,
+    };
+    if let Some((version, holder)) = left {
+        let item = Item {
+            version: Version::new(version).unwrap(),
+            value: acting(holder),
+        };
+        table.borrow_mut().items.insert(ACTING.to_owned(), item);
     }
     let quiet = scenario == "silent-running";
     let world: Shared = Rc::new(RefCell::new(World {
@@ -555,7 +634,8 @@ fn child() {
         "real-start" => 3,
         scenario if quiet || scenario.starts_with("missing-") => 45,
         "word-fails" | "new-directory" | "unnamed-volume" | "on-owner" => 45,
-        "disk-listed" | "absent-record" => 45,
+        "disk-listed" | "absent-record" | "claim-race" | "taken-between" | "wrong-word" => 45,
+        "late-word" => 45,
         _ => 140,
     };
     let opener = {
@@ -593,8 +673,20 @@ fn child() {
             let mut world = world.borrow_mut();
             world.round += 1;
             world.lost = world.round >= LOSS_ROUND;
-            if scenario == "new-directory" && world.round == LOSS_ROUND - 2 {
+            if matches!(scenario.as_str(), "new-directory" | "late-word")
+                && world.round == LOSS_ROUND - 2
+            {
                 next_directory(&scratch);
+            }
+            if scenario == "taken-between" && world.round == LOSS_ROUND + 1 {
+                // Another loop takes the zone's record behind the round that ended the owner's attach entry.
+                let mut table = table.borrow_mut();
+                let held = table.items[ACTING].version;
+                let taken = Item {
+                    version: held.next().unwrap(),
+                    value: acting(6),
+                };
+                table.items.insert(ACTING.to_owned(), taken);
             }
             now.set(now.get().max(until_us));
             // A run ends behind its rounds, or where the owner's mark stands; the run of a refused attach goes
@@ -623,6 +715,7 @@ fn child() {
             let fails = match scenario.as_str() {
                 "word-fails" => true,
                 "new-directory" => directory.version() == 2,
+                "late-word" => directory.version() == 1,
                 _ => false,
             };
             let word = |host: Host| match fails && host.get() == 5 {
@@ -661,6 +754,7 @@ fn child() {
         "writes": table.writes,
         "items": items,
         "rounds": world.round,
+        "holds": table.holds,
         "wrong_reads": world.wrong_reads.get(),
         "detached_us": world.detached_us,
         "marked": marked(&table),
@@ -690,6 +784,12 @@ fn configured(scratch: &Scratch, scenario: &str) -> PathBuf {
     let config = scratch.config(|config| {
         config["population_cap"] = json!(8);
         config["lab_acts"] = json!({ "assignment": assignment, "host_key": key });
+        // A person's word: the holder that this service's loop takes the zone over from.
+        match scenario {
+            "wrong-word" => config["lab_acts"]["takes_over"] = json!(5),
+            "right-word" | "late-word" => config["lab_acts"]["takes_over"] = json!(6),
+            _ => {}
+        }
         if real {
             config["tick_us"] = json!(50_000);
             config["report_period_us"] = json!(3_000_001);
@@ -761,9 +861,11 @@ fn ran(scenario: &str) -> Ran {
 }
 
 const ACTS: &str = "act: lab_acts is set and this start's premises hold, so each round carries its plan out \
-                    behind its survey where every host's word for the zone holds. No code keeps a second \
-                    host's loop off zone zz-fixture-1a: this start rests on one reconciler a zone, which a \
-                    person confirms at step 2 of RB-activation and step 3 of RB-control-plane";
+                    behind its survey where every host's word for the zone holds and behind its own \
+                    acknowledged write of the record acting#1 of the zone's acting loop. A round of a loop \
+                    whose record another took can still be out at the provider for one tick and one call, so \
+                    zone zz-fixture-1a rests on one reconciler a zone as well, which a person confirms at step \
+                    2 of RB-activation and step 3 of RB-control-plane";
 const PLANS: &str = "act: lab_acts is set and this start plans only: ";
 const HELD: &str = "act: the round's plan is not carried out: ";
 
@@ -812,6 +914,25 @@ impl Ran {
         self.calls("AttachVolume").is_empty() && self.calls("DetachVolume").is_empty()
     }
 
+    /// Whether each write of the run is one of the record of the zone's acting loop.
+    fn wrote_its_hold_alone(&self) -> bool {
+        let writes = self.record["writes"].as_array().unwrap();
+        writes.iter().all(|key| key == ACTING)
+    }
+
+    /// What each read and write of the record of the zone's acting loop met, in arrival order.
+    fn holds(&self) -> Vec<&str> {
+        let holds = self.record["holds"].as_array().unwrap().iter();
+        holds.map(|row| row[0].as_str().unwrap()).collect()
+    }
+
+    /// The holder the table's record of the zone's acting loop names at the run's end, with its version.
+    fn holder(&self) -> (u64, u64) {
+        let item = &self.record["items"][ACTING];
+        let record = ActingLoop::decode(&unhex(item[1].as_str().unwrap())).unwrap();
+        (record.holder.get(), item[0].as_u64().unwrap())
+    }
+
     /// Whether the table holds the value of the shard record as the fixture gave it, at any version: the
     /// owner, the standby and the tenure stand.
     fn shard_stands(&self) -> bool {
@@ -852,7 +973,7 @@ fn a_lost_owner_is_ended_detached_and_marked_behind_two_settled_lists_with_no_pe
     assert_eq!(detaches.len(), 1, "{:#?}", ran.record["calls"]);
     assert_eq!(ran.calls("AttachVolume"), [0u64; 0]);
     let writes = ran.record["writes"].as_array().unwrap();
-    let fence = |key: &Value| key == "volume#vol-a1" || key == "shard#1";
+    let fence = |key: &Value| key == "volume#vol-a1" || key == "shard#1" || key == ACTING;
     assert!(writes.iter().all(fence), "{writes:?}");
     assert!(ran.shard_stands());
     let quiet =
@@ -864,6 +985,10 @@ fn a_lost_owner_is_ended_detached_and_marked_behind_two_settled_lists_with_no_pe
          i-00000002, answered Accepted, in the round that returned at_us={detach_us}"
     );
     assert_eq!(ran.lines.last(), Some(&ended));
+    // The hold: the round's first act stands behind the round's own acknowledged write of the zone's record.
+    let holds = ran.holds();
+    assert_eq!(holds[..3], ["get absent", "put v1", "put v2"], "{holds:?}");
+    assert_eq!(ran.holder().0, STANDBY);
 }
 
 /// A start that lacks one premise names it, and that one alone, stays a planner through the owner's loss and
@@ -952,7 +1077,18 @@ fn a_host_s_word_that_does_not_hold_keeps_the_service_a_planner_at_the_start_and
         let held = ran.opening(HELD);
         assert_eq!(held.len(), 1, "{scenario}: {:#?}", ran.lines);
         assert!(held[0].starts_with(&format!("{HELD}the word of host 5 does not hold; at_us=")));
-        assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
+        // Behind the word that failed no round writes the zone's record or asks the provider.
+        let puts = ran
+            .holds()
+            .iter()
+            .filter(|met| met.starts_with("put"))
+            .count();
+        assert_eq!(puts, [0, 2][version - 1], "{scenario}: {:?}", ran.holds());
+        assert!(
+            ran.asked_nothing() && ran.wrote_its_hold_alone(),
+            "{scenario}: {}",
+            ran.record
+        );
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
     }
 }
@@ -981,7 +1117,18 @@ fn a_round_is_held_whole_over_an_unnamed_volume_and_on_the_owner_s_own_host() {
             held[0].starts_with(&format!("{HELD}{cause}; at_us=")),
             "{scenario}: {held:?}"
         );
-        assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
+        // The rounds ahead of the loss hold an empty plan and act; from the held round on nothing is written.
+        let puts = ran
+            .holds()
+            .iter()
+            .filter(|met| met.starts_with("put"))
+            .count();
+        assert_eq!(puts, 4, "{scenario}: {:?}", ran.holds());
+        assert!(
+            ran.asked_nothing() && ran.wrote_its_hold_alone(),
+            "{scenario}: {}",
+            ran.record
+        );
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
     }
 }
@@ -1000,7 +1147,11 @@ fn a_silent_owner_that_the_provider_lists_running_beside_no_refused_takeover_is_
         "{:#?}",
         ran.lines
     );
-    assert!(ran.wrote_and_asked_nothing(), "{}", ran.record);
+    assert!(
+        ran.asked_nothing() && ran.wrote_its_hold_alone(),
+        "{}",
+        ran.record
+    );
     assert!(ran.steps().is_empty(), "{:#?}", ran.lines);
     let ended = "act: the service ends with no call of it open at the provider: it sent no attach and no detach";
     assert_eq!(ran.lines.last().map(String::as_str), Some(ended));
@@ -1193,5 +1344,149 @@ fn a_round_is_held_whole_over_a_listed_disk_and_over_a_shard_with_no_record() {
         );
         assert!(ran.wrote_and_asked_nothing(), "{scenario}: {}", ran.record);
         assert!(ran.steps().is_empty(), "{scenario}: {:#?}", ran.lines);
+    }
+}
+
+const AWAY: &str = "host 6's loop holds zone 1 by the record acting#1, so this loop carries nothing out until its \
+                    next start, and a start takes the zone over only in its first round and only by \
+                    `takes_over` of `lab_acts` naming host 6";
+
+/// Two loops that start at one instant: the other's create of the zone's record lands between this loop's
+/// read and its own create, which loses its condition. This loop names the holder, sends the provider no call
+/// through the owner's loss and reads the record no more.
+#[test]
+fn of_two_loops_that_start_at_one_instant_the_one_whose_create_loses_is_turned_away() {
+    let ran = ran("claim-race");
+    assert_eq!(ran.code, Some(0), "{:#?}", ran.lines);
+    assert_eq!(ran.holds(), ["get absent", "put lost", "get v1"]);
+    let lost = "act: another loop wrote the record of the zone's acting loop ahead of this round's write, which \
+                lost its condition";
+    assert_eq!(ran.opening(lost), [lost]);
+    let held = ran.opening(HELD);
+    assert_eq!(held.len(), 1, "{:#?}", ran.lines);
+    assert!(
+        held[0].starts_with(&format!("{HELD}{AWAY}; at_us=")),
+        "{held:?}"
+    );
+    assert!(
+        ran.asked_nothing() && ran.wrote_its_hold_alone(),
+        "{}",
+        ran.record
+    );
+    assert!(ran.steps().is_empty(), "{:#?}", ran.lines);
+    assert_eq!(ran.holder(), (6, 1));
+}
+
+/// A loop whose record another loop took between two rounds sends no call in the second: the round that ended
+/// the owner's attach entry stands, the detach of the next round is never asked for, and the loop names the
+/// holder.
+#[test]
+fn a_loop_whose_record_another_took_between_two_rounds_sends_no_call_in_the_second() {
+    let ran = ran("taken-between");
+    assert_eq!(ran.code, Some(0), "{:#?}", ran.lines);
+    let answers: Vec<&str> = ran.steps().iter().map(|(answer, _)| *answer).collect();
+    assert_eq!(answers, [END], "{:#?}", ran.lines);
+    assert!(ran.asked_nothing(), "{}", ran.record["calls"]);
+    let held = ran.opening(HELD);
+    assert_eq!(held.len(), 1, "{:#?}", ran.lines);
+    assert!(
+        held[0].starts_with(&format!("{HELD}{AWAY}; at_us=")),
+        "{held:?}"
+    );
+    let holds = ran.holds();
+    assert_eq!(
+        holds[holds.len() - 2..],
+        ["put lost", "get v6"],
+        "{holds:?}"
+    );
+    assert_eq!(ran.holder(), (6, 6));
+}
+
+/// The same host's next start goes on by itself over the record its earlier run left, and a start over another
+/// host's record takes the zone over only where the configuration's word names that very host and only in its
+/// first round: a word that names another host, and the matching word behind rounds that were held, take
+/// nothing over and write nothing.
+#[test]
+fn a_start_goes_on_over_its_own_record_and_takes_another_s_over_by_the_matching_word_alone() {
+    let same = ran("same-host");
+    assert_eq!(same.holds()[..2], ["get v7", "put v8"], "{:#?}", same.lines);
+    assert_eq!(same.record["marked"], json!(true), "{:#?}", same.lines);
+    assert!(same.opening("act: this loop of host").is_empty());
+
+    let wrong = ran("wrong-word");
+    assert_eq!(wrong.holds(), ["get v3"], "{:#?}", wrong.lines);
+    let held = wrong.opening(HELD);
+    assert_eq!(held.len(), 1, "{:#?}", wrong.lines);
+    assert!(
+        held[0].starts_with(&format!("{HELD}{AWAY}; at_us=")),
+        "{held:?}"
+    );
+    assert!(wrong.wrote_and_asked_nothing(), "{}", wrong.record);
+    assert_eq!(wrong.holder(), (6, 3));
+
+    let right = ran("right-word");
+    assert_eq!(
+        right.holds()[..2],
+        ["get v3", "put v4"],
+        "{:#?}",
+        right.lines
+    );
+    let took = "act: this loop of host 1 took the zone over from host 6 by the configuration's word, in the \
+                first round of its start, and carries its first step out behind that start's warm-up";
+    assert_eq!(right.opening(took), [took]);
+    assert_eq!(right.record["marked"], json!(true), "{:#?}", right.lines);
+    assert_eq!(right.holder().0, STANDBY);
+
+    // The matching word in a start whose first rounds were held, here by a host's word that held only from
+    // the second directory file on, takes nothing over: the loop reads the record in a later round than its
+    // first, is turned away and writes nothing. A holder that let the word take over at its first reading of
+    // the record, whichever round made it, writes here, past the warm-up of its start.
+    let late = ran("late-word");
+    assert_eq!(late.holds(), ["get v3"], "{:#?}", late.lines);
+    let held = late.opening(HELD);
+    assert_eq!(held.len(), 2, "{:#?}", late.lines);
+    assert!(held[0].starts_with(&format!("{HELD}the word of host 5 does not hold; at_us=")));
+    assert!(
+        held[1].starts_with(&format!("{HELD}{AWAY}; at_us=")),
+        "{held:?}"
+    );
+    assert!(late.wrote_and_asked_nothing(), "{}", late.record);
+    assert_eq!(late.holder(), (6, 3));
+}
+
+/// A write of the zone's record whose reply does not come ends its round with nothing carried out, whether it
+/// landed or not, and the next round reads the record first and goes on: the end of the owner's attach entry,
+/// which the silent round would have made, comes one round later, and the road ends at the mark.
+#[test]
+fn an_unanswered_write_of_the_zone_s_record_ends_its_round_and_the_next_round_reads_first() {
+    for (scenario, met) in [("unknown-landed", "get v5"), ("unknown-unlanded", "get v4")] {
+        let ran = ran(scenario);
+        assert_eq!(ran.code, Some(0), "{scenario}: {:#?}", ran.lines);
+        let holds = ran.holds();
+        let silent = holds
+            .iter()
+            .position(|hold| *hold == "put unanswered")
+            .unwrap();
+        assert_eq!(holds[silent + 1], met, "{scenario}: {holds:?}");
+        assert!(
+            holds[silent + 2].starts_with("put v"),
+            "{scenario}: {holds:?}"
+        );
+        let held = ran.opening(HELD);
+        let cause = format!(
+            "{HELD}this round's write of the record of the zone's acting loop got no acknowledgement \
+             (Transport), and the next round reads the record first; at_us="
+        );
+        assert_eq!(held.len(), 1, "{scenario}: {:#?}", ran.lines);
+        assert!(held[0].starts_with(&cause), "{scenario}: {held:?}");
+        let steps = ran.steps();
+        assert_eq!(steps[0].0, END, "{scenario}: {:#?}", ran.lines);
+        assert!(steps[0].1 >= 5 * TICK_US, "{scenario}: {:#?}", ran.lines);
+        assert_eq!(
+            ran.record["marked"],
+            json!(true),
+            "{scenario}: {:#?}",
+            ran.lines
+        );
     }
 }

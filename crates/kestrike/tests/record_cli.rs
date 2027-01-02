@@ -2530,3 +2530,31 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     assert_eq!(asked(&text(&held.stderr)), "");
     assert_eq!(decodes(&dir), 0);
 }
+
+/// The record of a zone's acting loop through the binary. The case stands in a module of its own, so the test
+/// inventory names it as a case the target must hold.
+mod acting_loop {
+    use super::*;
+
+    /// The record of a zone's acting loop prints under `acting#<zone>` from its 16 bytes, written out here by
+    /// hand (the magic, format 1, zone 3 and host 12), and is refused under another zone's key and where its
+    /// decoder refuses it. The store client holds no key of this record, so the command reads the key's text
+    /// itself: a command that took `acting#3` for no key of a record fails here.
+    #[test]
+    fn the_record_of_a_zone_s_acting_loop_prints_its_zone_and_its_holder() {
+        let value = [b'A', b'C', b'T', b'G', 0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 12];
+        let printed = "key: acting#3\nformat: 1\nzone: 3\nholder: 12\n";
+        assert_prints("acting#3", &value, printed);
+        let other = "kestrike-record: the value is the record of acting#3, not of acting#4\n";
+        assert_refused("acting#4", &decode(&["acting#4"], &value), other);
+        let cut = "kestrike-record: the 15 bytes do not decode as the record of acting#3: Length\n";
+        assert_refused("acting#3", &decode(&["acting#3"], &value[..15]), cut);
+        let mut later = value;
+        later[5] = 2;
+        let version =
+            "kestrike-record: the 16 bytes do not decode as the record of acting#3: Version\n";
+        assert_refused("acting#3", &decode(&["acting#3"], &later), version);
+        // A zone spelled with a leading zero is no key that the record's writer spells.
+        assert_usage("a padded zone", &decode(&["acting#03"], &value));
+    }
+}

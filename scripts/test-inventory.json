@@ -6198,7 +6198,9 @@
             "host::owners::tests::control_an_owner_that_keeps_publishing_is_asked_at_no_grace",
             "host::owners::tests::a_clean_up_publishes_at_each_step_of_the_close_and_returns_the_arena_on_the_tenure_s_proof",
             "host::ranges::tests::an_owner_of_a_later_range_takes_its_inputs_from_the_constructor_that_states_its_drive_s_head",
-            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error"
+            "failover::report::tests::a_file_s_bytes_give_their_sha_256_and_a_file_that_gives_none_gives_its_error",
+            "failover::acting_loop::tests::a_record_encodes_as_its_sixteen_bytes_in_layout_order",
+            "failover::acting_loop::tests::the_decoder_refuses_a_length_a_magic_a_version_and_a_zero_holder_in_that_order"
           ]
         },
         "inspect_cli": {
@@ -8220,10 +8222,12 @@
         },
         "record_cli": {
           "modules": [
+            "acting_loop",
             "format_set"
           ],
           "tests": [
-            "format_set::format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it"
+            "format_set::format_set_prints_the_decoder_s_own_digest_and_declared_set_and_takes_no_word_behind_it",
+            "acting_loop::the_record_of_a_zone_s_acting_loop_prints_its_zone_and_its_holder"
           ]
         },
         "sim_worker": {

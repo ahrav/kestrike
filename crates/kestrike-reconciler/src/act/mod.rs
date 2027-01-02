@@ -29,6 +29,8 @@
 //!   no record and sends the provider nothing.
 
 #[cfg(kestrike_lab)]
+mod holder;
+#[cfg(kestrike_lab)]
 pub mod lab;
 mod premises;
 mod rounds;

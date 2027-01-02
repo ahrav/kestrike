@@ -2,7 +2,8 @@
 //! key names.
 //!
 //! It prints a value only after the record's own decoder accepts it (`Record::decode` of the shard record, the volume
-//! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
+//! record, the coverage page, the census and the replacement receipt, and `ActingLoop::decode` of the record of a
+//! zone's acting loop), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
 //!
 //! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
@@ -17,6 +18,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::process::ExitCode;
 
+use kestrike::failover::acting_loop::{ACTING_VERSION, ActingLoop};
 use kestrike::failover::evidence::Pair;
 use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
@@ -47,8 +49,8 @@ const FORMATS: [Format; 6] = [
 const HELP: &str = include_str!("../../help/kestrike-record.txt");
 
 const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#<shard>, volume#<volume id>, \
-                     page#<shard>#<page>, standbys#<zone> or replacement#<shard> and standard input holds the \
-                     item's val bytes; kestrike-record --help prints the help";
+                     page#<shard>#<page>, standbys#<zone>, replacement#<shard> or acting#<zone> and standard input \
+                     holds the item's val bytes; kestrike-record --help prints the help";
 
 /// The entry bytes of a coverage page that one `bytes` line prints.
 const BYTES_PER_LINE: usize = 32;
@@ -667,6 +669,40 @@ fn main() -> ExitCode {
     }
 }
 
+/// The zone of `pk` where it is the key of the record of a zone's acting loop, `acting#<zone>`, spelled as
+/// `ActingLoop::key` writes it. The store client holds no key of that record, so it has no [`Key`].
+fn acting_zone(pk: &str) -> Option<Zone> {
+    let zone = Zone(pk.strip_prefix("acting#")?.parse().ok()?);
+    (ActingLoop::key(zone) == pk).then_some(zone)
+}
+
+/// Prints the record of the acting loop of `zone` that standard input holds, only after the record's decoder
+/// accepts it and only where it names `zone`.
+fn acting(pk: &str, zone: Zone) -> ExitCode {
+    let value = match input(io::stdin().lock()) {
+        Ok(value) => value,
+        Err(cause) => return usage(&cause),
+    };
+    match ActingLoop::decode(&value) {
+        Ok(record) if record.zone == zone => written(&format!(
+            "key: {pk}\nformat: {ACTING_VERSION}\nzone: {}\nholder: {}\n",
+            zone.0,
+            record.holder.get()
+        )),
+        Ok(record) => {
+            let own = ActingLoop::key(record.zone);
+            refused(1, &format!("the value is the record of {own}, not of {pk}"))
+        }
+        Err(error) => refused(
+            1,
+            &format!(
+                "the {} bytes do not decode as the record of {pk}: {error:?}",
+                value.len()
+            ),
+        ),
+    }
+}
+
 /// Reads `args`, the command line behind the program's name, as one key, and prints the record that standard
 /// input holds under it; `--help` and `-h` in the key's place print the help text.
 fn keyed(mut args: impl Iterator<Item = OsString>) -> ExitCode {
@@ -679,6 +715,9 @@ fn keyed(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let Some(pk) = first.to_str() else {
         return usage(&format!("the key {first:?} is not UTF-8"));
     };
+    if let Some(zone) = acting_zone(pk) {
+        return acting(pk, zone);
+    }
     let Some(key) = key(pk) else {
         return usage(&format!("{pk:?} is no key of a store record"));
     };

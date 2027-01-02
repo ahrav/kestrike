@@ -14,7 +14,7 @@
 //! One optional member beside those, `lab_acts`, asks the service to carry its plans out (ACT-SETTING in `act`).
 //! A build without the lab cfg refuses a file that holds it, at every loader of this module, with
 //! [`ConfigError::LabActs`], which names the member and no value of it. A lab build takes its two absolute paths
-//! into the [`Service`] and reads neither file at the load.
+//! and its optional `takes_over`, a host number, into the [`Service`] and reads neither file at the load.
 //!
 //! NO-FILE-VALUE: three refusals of the configuration file print no value that the file gives. A parse error
 //! reads as `file::shape`'s text: the kind of a fault with its line and column, or the parser's text for a
@@ -424,14 +424,19 @@ struct FractionFile {
 struct LabActsFile {
     assignment: PathBuf,
     host_key: PathBuf,
+    #[serde(default, deserialize_with = "present")]
+    takes_over: Option<u64>,
 }
 
 /// What the member `lab_acts` holds. Its two files, each an absolute path, are a lab host's signed assignment and
 /// the host key it verifies under, which `kestrike-owner init` writes as `assignment` and `host.key`.
+/// `takes_over` is a person's word: the number of the host whose loop holds the zone, from which this service's
+/// loop takes the zone over at its start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LabActs {
     pub assignment: PathBuf,
     pub host_key: PathBuf,
+    pub takes_over: Option<Host>,
 }
 
 /// A present optional field: its value decoded as `T`, so an explicit `null` is refused like any other value outside
@@ -683,9 +688,14 @@ fn loaded(path: &Path, read: Reader) -> Result<Service, ConfigError> {
                     return Err(ConfigError::Value(SETTING));
                 }
             }
+            let takes_over = match files.takes_over {
+                None => None,
+                Some(host) => Some(Host::new(host).ok_or(ConfigError::Value(SETTING))?),
+            };
             Some(LabActs {
                 assignment: files.assignment.clone(),
                 host_key: files.host_key.clone(),
+                takes_over,
             })
         }
     };

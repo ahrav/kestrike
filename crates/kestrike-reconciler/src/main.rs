@@ -30,6 +30,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
 
+use kestrike::failover::acting_loop::ACTING_VERSION;
 use kestrike::failover::report::status::SCHEMA;
 use kestrike::failover::rollout::{Family, Versions, print};
 use kestrike::storage::store::{UnreadFormat, Watermark};
@@ -57,7 +58,7 @@ const RECORDS: Access = if act::LAB {
     Access::Reads
 };
 
-const FORMATS: [Format; 11] = [
+const FORMATS: [Format; 12] = [
     Format::Family(Family::ShardRecord, RECORDS),
     Format::Family(Family::VolumeRecord, RECORDS),
     Format::Family(Family::Census, RECORDS),
@@ -84,7 +85,20 @@ const FORMATS: [Format; 11] = [
         Access::Both,
     ),
     Format::Own(status::SEALED, Versions::one(SCHEMA as u32), Access::Writes),
+    Format::Own(
+        "acting-loop",
+        Versions::one(ACTING_VERSION as u32),
+        Access::Both,
+    ),
 ];
+
+/// The formats this build declares: [`FORMATS`] whole in a lab build, and without its last row, the record of
+/// the zone's acting loop, in every other build, which neither reads nor writes that record.
+const DECLARED: &[Format] = if act::LAB {
+    &FORMATS
+} else {
+    FORMATS.split_at(FORMATS.len() - 1).0
+};
 
 fn main() -> ExitCode {
     if let Err(error) = kestrike::soak::limits_as_errors() {
@@ -100,7 +114,7 @@ fn main() -> ExitCode {
     };
     let words: Vec<OsString> = std::env::args_os().skip(1).collect();
     if version::asked(&words) || words.first().is_some_and(|word| word == "version") {
-        return ExitCode::from(version::answer("kestrike-reconciler", REVISION, &FORMATS));
+        return ExitCode::from(version::answer("kestrike-reconciler", REVISION, DECLARED));
     }
     let args: Result<Vec<String>, _> = words.into_iter().map(OsString::into_string).collect();
     let parsed = args

@@ -23,6 +23,8 @@ macro_rules! unit_test {
 }
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub mod acting_loop;
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod acts;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub mod admission;
