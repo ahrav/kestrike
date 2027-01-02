@@ -1061,6 +1061,11 @@ fn fenced_behind_a_rewrite(
         false => first_tenure_over(&record, Taken::new(store.clone(), table, takes)),
     };
     let outcome = outcome.map(|fencing| held(&fencing));
+    // A refused fence leaves the page under the fence of its seeding, which is zero.
+    let own = session_at(record.generation.get(), 0).get();
+    let fenced = if outcome.is_ok() { own } else { 0 };
+    let stored = crate::storage::store_tests::page(&store, 0).fence;
+    assert_eq!(stored, fenced, "the page as the store holds it");
     let (writes, waits) = (metered.writes.take(), metered.waits.take());
     (outcome, writes, waits, commits(&store, 1))
 }
