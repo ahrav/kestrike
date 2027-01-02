@@ -6186,12 +6186,13 @@ family=SuffixBound reads=1-2 writes=2-2
     /// file's 1,000 builds of that digest differs in it, so each verdict repeats the name twice and the
     /// report holds more than 500 MiB; a shell sets the address space limit of the run to 256 MiB and becomes
     /// the program. A `compare` that gathered its report ahead of the first write would end there by a failed
-    /// allocation, with no status. The probe shows that the program runs under that limit, apart from what
-    /// `compare` makes of the two files. The bare `formats` probe isolates startup under the 256 MiB limit
-    /// from the memory `formats compare` needs to process both files.
-    /// Where it does not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
-    /// whose body cannot run does. Behind the probe every other end of `compare` fails the case, a refusal of
-    /// the long name among them.
+    /// allocation, with no status. The control shows that the program starts under that limit, apart from
+    /// the `formats` dispatch and from what `compare` makes of the two files: its answer to `--version`,
+    /// which it gives ahead of that dispatch, is under the limit the answer it gives with none.
+    /// Where it is not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
+    /// whose body cannot run does. Behind the control the dispatch owes its answers under the limit: bare
+    /// `formats` its usage with status 2, so a dispatch that passes the limit fails the case and is no
+    /// `not run`, and every other end of `compare` fails the case, a refusal of the long name among them.
     #[test]
     fn compare_writes_each_verdict_as_it_decides_it_and_holds_no_report() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
@@ -6219,12 +6220,24 @@ family=SuffixBound reads=1-2 writes=2-2
             usage,
             "premise: with no limit, bare `formats` prints its usage and ends 2"
         );
-        let probe = limited(&["formats"], Stdio::piped())
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        let said = |output: &Output| (status(output), text(&output.stdout), text(&output.stderr));
+        let version = Command::new(PROGRAM)
+            .env_clear()
+            .current_dir(&files.0)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            status(&version).is_some() && version.stdout.starts_with(b"kestrike-inspect "),
+            "premise: with no limit, `--version` prints the program's version and ends with a status: {version:?}"
+        );
+        let control = limited(&["--version"], Stdio::piped())
             .wait_with_output()
             .unwrap();
-        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        if (status(&probe), text(&probe.stdout), text(&probe.stderr)) != usage {
-            let reason = "the program does not run under an address space limit of 256 MiB";
+        if said(&control) != said(&version) {
+            let reason = "the program does not start under an address space limit of 256 MiB";
             assert!(
                 std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
                 "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
@@ -6232,6 +6245,15 @@ family=SuffixBound reads=1-2 writes=2-2
             eprintln!("not run: {reason}");
             return;
         }
+        let probe = limited(&["formats"], Stdio::piped())
+            .wait_with_output()
+            .unwrap();
+        assert_eq!(
+            said(&probe),
+            usage,
+            "the program starts under the limit, so bare `formats` owes its usage there: a dispatch that \
+             passes the limit is a failure and no `not run`"
+        );
         let mut run = limited(&["formats", "compare", "listed", "printed"], Stdio::null());
         let mut report = BufReader::new(run.stdout.take().unwrap());
         let name = long.split(' ').next().unwrap();
