@@ -34,6 +34,25 @@
 //! representation by the lint its row denies, and the crate's root,
 //! [`root`], this target's own build of the exported items.
 //!
+//! This target's own build is not the release build, so its Rust readings
+//! do not measure the library that ships. On AArch64 Linux the cache crate
+//! holds the committed rows itself: its file `boundary/layout.rs` states
+//! them as constant items, which each build of that crate for that system
+//! evaluates, the release build of the library among them. There a build in
+//! which a record's size, its alignment, a member's offset or a member's
+//! width is another than its committed row does not compile. A case here
+//! holds that file, behind its text, to the committed rows byte for byte,
+//! and the boundary's root to its one line for the module. One more stored
+//! patch, [`EXCHANGED`], makes two members of a record change places in a
+//! build without debug assertions alone. A case of each host holds its text
+//! and the two rows it changes. The case of the module `release`, which a
+//! build for AArch64 alone holds, builds a copy of the crate under the
+//! patch and reads that release build stop at the member's row; a build
+//! for another architecture holds no such case, and no case there asks
+//! anything of a release build's layout. A member's type, the header's
+//! text, each value of the table and each call's type stay this target's
+//! own readings: no assertion of the release build holds them.
+//!
 //! The cases need `cc`, `c++`, `nm`, `readelf`, `sha256sum` and `git` beside
 //! the native install, and have no skip: a host without one of them fails
 //! the case that starts it, with the tool's name in the failure.
@@ -737,15 +756,20 @@ trait Spelled {
     fn spelled() -> String;
 }
 
-/// Spells each Rust type as the header's type of the same layout.
+/// Spells each Rust type as the header's type of the same layout, and
+/// lists each type's Rust name, as the list writes it, beside the header's.
 macro_rules! spelled {
-    ($($rust:ty => $header:literal,)*) => {$(
-        impl Spelled for $rust {
-            fn spelled() -> String {
-                $header.to_owned()
+    ($($rust:ty => $header:literal,)*) => {
+        $(
+            impl Spelled for $rust {
+                fn spelled() -> String {
+                    $header.to_owned()
+                }
             }
-        }
-    )*};
+        )*
+
+        const SPELLINGS: &[(&str, &str)] = &[$((stringify!($rust), $header)),*];
+    };
 }
 
 spelled! {
@@ -823,6 +847,149 @@ macro_rules! items {
 }
 
 items! { () (A B) (A B C) (A B C D) (A B C D E) (A B C D E F G) }
+
+/// The architecture of the committed rows, as a condition names it and as
+/// `std::env::consts::ARCH` names a build's own. The cache crate's file of
+/// rows stands under it, and the module `release` is built for it alone.
+const ROWS: &str = "aarch64";
+
+/// The lines of the cache crate's file of rows ([`LAYOUT`]) between its
+/// one condition, which [`asserting`] writes from [`ROWS`], and its block,
+/// as they should stand: its imports, the function that reads a member's
+/// width and the macro the block calls, each assertion of it with the
+/// numbers it holds. This copy is what holds those lines: a macro that
+/// asserts less is another text.
+const ASSERTING: &str = r#"
+use std::mem::offset_of;
+
+use super::abi;
+
+const fn width<Record, Member>(_: fn(&Record) -> &Member) -> usize {
+    size_of::<Member>()
+}
+
+macro_rules! committed {
+    ($(
+        struct $name:ident size $size:literal alignment $alignment:literal for $record:path;
+        $(field $of:ident $member:ident offset $offset:literal width $width:literal;)*
+    )*) => {$(
+        const _: () = {
+            assert!(
+                size_of::<$record>() == $size && align_of::<$record>() == $alignment,
+                concat!("struct ", stringify!($name), " size ", $size, " alignment ", $alignment)
+            );
+            $(assert!(
+                offset_of!($record, $member) == $offset
+                    && width(|record: &$record| &record.$member) == $width,
+                concat!(
+                    "field ", stringify!($of), " ", stringify!($member),
+                    " offset ", $offset, " width ", $width
+                )
+            );)*
+        };
+    )*};
+}
+"#;
+
+/// The cache crate's file of rows behind its text, as it should stand:
+/// [`ASSERTING`] and the block, with one line for each line of `rows`, the
+/// committed rows' text: a member's row up to its type, and a struct's row
+/// with its record's name in the boundary's module `abi` behind it, the
+/// name [`SPELLINGS`] holds for the struct.
+fn asserting(rows: &str) -> String {
+    let row = |line: &str| {
+        let row = line.split_once(" type ").map_or(line, |(row, _)| row);
+        let record = row.strip_prefix("struct ");
+        let Some(record) = record.and_then(|sized| sized.split(' ').next()) else {
+            return format!("    {row};\n");
+        };
+        let held = SPELLINGS.iter().find(|(_, header)| *header == record);
+        let (rust, _) = held.unwrap_or_else(|| panic!("`{record}` is no type of the list"));
+        let rust = rust.strip_prefix("boundary::");
+        let rust = rust.unwrap_or_else(|| panic!("`{record}` is no record of the boundary"));
+        format!("    {row} for abi::{rust};\n")
+    };
+    let rows: String = rows.lines().map(row).collect();
+    format!("\n#![cfg(target_arch = \"{ROWS}\")]\n{ASSERTING}\ncommitted! {{\n{rows}}}\n")
+}
+
+/// `source`, a module's text, behind its module text: from the first line
+/// that opens with no `//!`.
+fn behind(source: &str) -> &str {
+    let text = source.lines().take_while(|line| line.starts_with("//!"));
+    let text: usize = text.map(|line| line.len() + 1).sum();
+    &source[text.min(source.len())..]
+}
+
+/// Whether `root`, the text of the boundary's root, declares the module of
+/// the rows under no condition, read as the closed form that the
+/// declaration is. One line of the root is `mod layout;` and no more. Each
+/// line ahead of it is of one of four forms: an empty line, a line comment,
+/// as the root's own text is, a module's declaration `mod <name>;`, or an
+/// attribute that opens and closes on its line and holds names,
+/// parentheses, commas and spaces alone. A block, a block comment and a
+/// literal each open with a line of another form, so the declaration
+/// stands in none of them. And the last line ahead of it that is neither
+/// empty nor a line comment is a declaration, or there is none: an
+/// attribute in that place is the module's own.
+fn unconditional(root: &str) -> bool {
+    let lines: Vec<&str> = root.lines().collect();
+    let mut stands = (0..lines.len()).filter(|at| lines[*at] == "mod layout;");
+    let (Some(at), None) = (stands.next(), stands.next()) else {
+        return false;
+    };
+    let silent = |line: &str| line.is_empty() || line.starts_with("//");
+    let declares = |line: &str| {
+        let name = line.strip_prefix("mod ");
+        let name = name.and_then(|rest| rest.strip_suffix(';'));
+        name.is_some_and(named)
+    };
+    let attribute = |line: &str| {
+        let word = |byte: u8| byte.is_ascii_alphanumeric() || b"_(), ".contains(&byte);
+        let words = line.strip_prefix("#[");
+        let words = words.and_then(|rest| rest.strip_suffix(']'));
+        words.is_some_and(|words| words.bytes().all(word))
+    };
+    let ahead = || lines[..at].iter().copied();
+    let formed = |line: &str| silent(line) || declares(line) || attribute(line);
+    let item = ahead().rev().find(|&line| !silent(line));
+    ahead().all(formed) && item.is_none_or(declares)
+}
+
+/// The file of the cache crate that holds the boundary's records, below the
+/// workspace's directory of crates.
+const RECORDS: &str = "kestrike/src/native/hosted/boundary/abi.rs";
+
+/// The file of the cache crate that holds the committed rows as constant
+/// items, beside [`RECORDS`].
+const LAYOUT: &str = "kestrike/src/native/hosted/boundary/layout.rs";
+
+/// The boundary's root in the cache crate, which names the module of
+/// [`LAYOUT`].
+const BOUNDARY: &str = "kestrike/src/native/hosted/boundary.rs";
+
+/// One more stored patch, of [`RECORDS`], below the crate's directory. It
+/// stands outside the plants' directory and is no plant for a reader to
+/// apply: under it the counters' members `busy` and `late_results` change
+/// places in a build without debug assertions alone, so this target's own
+/// build lays the record out as committed. The case of the module
+/// `release` applies it to a private copy of what the release build
+/// needs.
+const EXCHANGED: &str = "tests/abi/release/two-members-exchanged-in-the-release-build-alone.patch";
+
+/// `git`, to be started in `directory` with the search path as its whole
+/// environment and with its search for a repository ended at `ceiling`. A
+/// caller's own `GIT_DIR` and `GIT_WORK_TREE`, as a hook's, so select no
+/// other tree for it: under them `git apply` in a copy below the caller's
+/// checkout takes the copy for a directory of that checkout, changes no
+/// file and ends with 0.
+fn git(directory: &Path, ceiling: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.env_clear().current_dir(directory);
+    git.env("PATH", std::env::var_os("PATH").unwrap_or_default());
+    git.env("GIT_CEILING_DIRECTORIES", ceiling);
+    git
+}
 
 /// The row of each exported item of the crate's root, by the item's own
 /// types, in the order of [`EXPORTS`]. An item is named with a place for
@@ -989,8 +1156,9 @@ mod pins {
     use std::process::Command;
 
     use super::{
-        EXPORTS, LANGUAGES, Row, STRICT, alike, compiled, declared, defined, digest, exported,
-        header, kept, object, printed, probe, reading, rows, rust, shipped, uncommented, written,
+        BOUNDARY, EXCHANGED, EXPORTS, LANGUAGES, LAYOUT, RECORDS, Row, STRICT, alike, asserting,
+        behind, compiled, declared, defined, digest, exported, git, header, kept, object, printed,
+        probe, reading, rows, rust, shipped, uncommented, unconditional, written,
     };
 
     /// The stored plants, each beside the case of this target that reads it
@@ -1011,13 +1179,24 @@ mod pins {
         ),
     ];
 
+    /// The committed rows' text, read from the checkout under test.
+    fn stored() -> String {
+        let table = shipped::crate_dir().join("tests/abi/layout.aarch64");
+        fs::read_to_string(table).expect("the committed rows")
+    }
+
     /// The committed rows, read from the checkout under test, which are of
     /// the closed form, and the structs they lay out, each member under its
     /// committed type.
     fn committed() -> (Vec<Row>, super::Structs) {
-        let table = shipped::crate_dir().join("tests/abi/layout.aarch64");
-        let table = fs::read_to_string(table).expect("the committed rows");
-        rows(&table).expect("the committed rows are of the one closed form")
+        rows(&stored()).expect("the committed rows are of the one closed form")
+    }
+
+    /// The text of `file`, a file of the cache crate below the workspace's
+    /// directory of crates, in the checkout under test.
+    fn cached(file: &str) -> String {
+        let file = shipped::crate_dir().join("..").join(file);
+        fs::read_to_string(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()))
     }
 
     /// The layout pin. Each compiler's probe prints its reading of the
@@ -1347,6 +1526,283 @@ mod pins {
             let refused = inside.expect_err("a line inside a prototype");
             assert!(refused.starts_with(&format!("a `{}` in the header", &line[..2])));
         }
+    }
+
+    /// What each build of the cache crate for AArch64 Linux asserts, the
+    /// release build of the library among them, is the committed rows.
+    /// Behind its text the crate's file of rows is, byte for byte, what
+    /// this target renders: its own copy of the lines ahead of the block,
+    /// the file's one condition among them, and the block from the
+    /// committed rows' text. So no row stands without its line, and no
+    /// line, condition or macro stands there that this target does not
+    /// state. The boundary's root declares the file's module in the closed
+    /// form that [`unconditional`] reads, so no attribute and no comment
+    /// there leaves the file out of a build. Where the file differs, the
+    /// case prints the text as it should stand.
+    #[test]
+    fn the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition() {
+        let rendered = asserting(&stored());
+        assert!(
+            behind(&cached(LAYOUT)) == rendered,
+            "behind its text `crates/{LAYOUT}` should read:\n{rendered}"
+        );
+        assert!(
+            unconditional(&cached(BOUNDARY)),
+            "`crates/{BOUNDARY}` holds one line `mod layout;`, behind whole lines of declarations, attributes and comments alone, with no attribute directly ahead of it"
+        );
+    }
+
+    /// The comparison of the file of rows fails on a file with one number
+    /// of a row changed, with one row left out, with a second condition
+    /// laid on the file and with a macro that asserts no alignment; and on
+    /// the file as it stands once a committed row changed a number. The
+    /// reading of the boundary's root fails on a root that declares the
+    /// module under an attribute: on the line ahead, on the same line,
+    /// ahead of a comment, ahead of an empty line and in an attribute that
+    /// breaks over lines. It fails on a root whose declaration is commented
+    /// out: by a line comment, by a block comment on its line, by one
+    /// around it, and by one that opens lines ahead, behind a declaration,
+    /// behind an attribute or on a line of its own. It fails on a root that
+    /// declares the module inside a block, and on one that does not declare
+    /// it. A comment ahead of the declaration and an attribute of another
+    /// module further ahead each leave the reading as it was.
+    #[test]
+    fn control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro() {
+        let (source, rendered) = (cached(LAYOUT), asserting(&stored()));
+        assert!(behind(&source) == rendered);
+        let row = "    field kestrike_counters_record busy offset 8 width 8;\n";
+        let file = "#![cfg(target_arch = \"aarch64\")]\n";
+        let aligned = " && align_of::<$record>() == $alignment";
+        for (stated, planted) in [
+            (row, row.replacen("offset 8", "offset 16", 1)),
+            (row, String::new()),
+            (file, format!("{file}#![cfg(debug_assertions)]\n")),
+            (aligned, String::new()),
+        ] {
+            assert!(source.contains(stated), "the file holds `{stated}`");
+            let planted = source.replacen(stated, &planted, 1);
+            assert!(behind(&planted) != rendered, "a file without `{stated}`");
+        }
+        let moved = stored().replacen("busy offset 8 ", "busy offset 16 ", 1);
+        assert!(behind(&source) != asserting(&moved), "a moved row");
+        let (root, named) = (cached(BOUNDARY), "\nmod layout;\n");
+        assert!(unconditional(&root) && root.contains(named));
+        for planted in [
+            "\n#[cfg(debug_assertions)]\nmod layout;\n",
+            "\n#[cfg(debug_assertions)] mod layout;\n",
+            "\n#[cfg(debug_assertions)]\n// The rows.\nmod layout;\n",
+            "\n#[cfg(debug_assertions)]\n\nmod layout;\n",
+            "\n#[cfg(\n    debug_assertions\n)]\nmod layout;\n",
+            "\n// mod layout;\n",
+            "\n/* mod layout; */\n",
+            "\n/*\nmod layout;\n*/\n",
+            "\nmod spare; /*\nmod layout;\n*/\n",
+            "\n#[cfg(test)] /* ]\nmod spare;\nmod layout;\n*/\n",
+            "\n#[cfg(debug_assertions)]\nmod gone {\nmod spare;\nmod layout;\n}\n",
+            "\n",
+        ] {
+            let root = root.replacen(named, planted, 1);
+            assert!(!unconditional(&root), "a root with `{planted}`");
+        }
+        let opened = root.replacen("\nmod ", "\n/*\nmod ", 1);
+        let opened = opened.replacen(named, "\nmod layout;\n*/\n", 1);
+        assert!(
+            !unconditional(&opened),
+            "a comment from the first module on"
+        );
+        for kept in [
+            "\n// The rows.\n\nmod layout;\n",
+            "\n#[cfg(test)]\nmod spare;\nmod layout;\n",
+        ] {
+            let root = root.replacen(named, kept, 1);
+            assert!(unconditional(&root), "a root with `{kept}`");
+        }
+    }
+
+    /// The stored patch of [`EXCHANGED`], read on each host, with no build.
+    /// It changes [`RECORDS`] and no other file, in one hunk: it moves
+    /// `busy` behind `late_results`, the member directly behind it, in a
+    /// build without debug assertions, and changes nothing else. The two
+    /// members' committed rows stand directly behind each other at one
+    /// width, so the patch changes those two rows, and the first of them
+    /// is the row of `busy`. The patch applies to the checkout forward: a
+    /// checkout in which it stands applied gives the case of the module
+    /// `release` a file the patch no longer applies to.
+    #[test]
+    fn the_stored_exchange_moves_busy_behind_late_results_in_a_build_without_debug_assertions() {
+        let stored_at = shipped::crate_dir().join(EXCHANGED);
+        let plant = fs::read_to_string(&stored_at).expect("the stored patch");
+        let (file, hunk) = plant.split_once("\n@@").unwrap_or_default();
+        let records = format!("crates/{RECORDS}");
+        assert_eq!(
+            file,
+            format!("diff --git a/{records} b/{records}\n--- a/{records}\n+++ b/{records}"),
+            "the patch changes the records' file and no other"
+        );
+        let line = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let moved = "pub entries_in_use: u64,|+ #[cfg(debug_assertions)]|pub busy: u64,|pub late_results: u64,|+ #[cfg(not(debug_assertions))]|+ pub busy: u64,|pub fetch_get_retries: u64,";
+        assert_eq!(
+            hunk.lines().skip(1).map(line).collect::<Vec<_>>().join("|"),
+            moved,
+            "the patch moves `busy` behind `late_results` and nothing else"
+        );
+        let rows = "field kestrike_counters_record busy offset 8 width 8 type uint64_t\n\
+                    field kestrike_counters_record late_results offset 16 width 8 type uint64_t\n";
+        assert!(stored().contains(rows), "the two rows the patch changes");
+        let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
+        let above = top.parent().expect("a directory above the checkout");
+        let mut apply = git(&top, above);
+        apply.args(["apply", "--check"]).arg(&stored_at);
+        let applied = apply.output().expect("git starts");
+        assert!(
+            applied.status.success(),
+            "the patch applies to the checkout: {}",
+            String::from_utf8_lossy(&applied.stderr)
+        );
+    }
+}
+
+/// The case that asks the release build itself, in a module of its own,
+/// which a build for the rows' architecture alone holds. The cache crate
+/// holds no row on another architecture, so a build there has no such case
+/// and no pass of one, and the test inventory declares the module unbuilt
+/// for it.
+#[cfg(target_arch = "aarch64")]
+mod release {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::process::Command;
+
+    use super::{EXCHANGED, RECORDS, ROWS, git, shipped};
+
+    /// Makes `to` a copy of the directory `from` for a build that changes
+    /// `file`, a path below `from`: a link for each entry but the one on the
+    /// way to `file`, which is made as a directory in the same way, and
+    /// `file` itself, which is copied.
+    fn mirrored(from: &Path, to: &Path, file: &Path) {
+        fs::create_dir(to).expect("the copy's directory is made");
+        let mut rest = file.components();
+        let head = rest.next().expect("a path below the directory");
+        for entry in fs::read_dir(from).expect("the directory is listed") {
+            let entry = entry.expect("an entry of the directory");
+            let (name, path) = (entry.file_name(), entry.path());
+            let copy = to.join(&name);
+            match (name == head.as_os_str(), rest.as_path()) {
+                (false, _) => symlink(&path, &copy).expect("an entry is linked"),
+                (true, rest) if rest.as_os_str().is_empty() => {
+                    fs::copy(&path, &copy).expect("the file is copied");
+                }
+                (true, rest) => mirrored(&path, &copy, rest),
+            }
+        }
+    }
+
+    /// The Cargo command `act` of the release profile for the crate alone,
+    /// on a private copy of what the build needs, made in `own`; `build` is
+    /// the command that builds the library that ships. The copy is the
+    /// workspace's manifest and lock, a link for each crate, and the cache
+    /// crate mirrored down to [`RECORDS`], a copy that the stored patch
+    /// changes where `planted`. The command's target directory stands in
+    /// `own` as well. The command states the compiler's flags itself, in
+    /// the variable that Cargo reads ahead of each other source of them:
+    /// the feature that the workspace's configuration gives a build for
+    /// the rows' architecture, and the debug assertions as `asserted`,
+    /// which stand last on a compiler's line and so decide. A flag of a
+    /// caller's environment or of a configuration file so reaches the
+    /// command in no way, and its error stream holds no mark of a color.
+    fn private(own: &Path, planted: bool, act: &str, asserted: bool) -> Command {
+        let top = fs::canonicalize(shipped::crate_dir().join("../..")).expect("the checkout's top");
+        let (tree, target) = (own.join("tree"), own.join("target"));
+        fs::create_dir_all(&tree).expect("the copy's directory is made");
+        for file in ["Cargo.toml", "Cargo.lock"] {
+            fs::copy(top.join(file), tree.join(file)).expect("the manifest and the lock");
+        }
+        mirrored(
+            &top.join("crates"),
+            &tree.join("crates"),
+            Path::new(RECORDS),
+        );
+        if planted {
+            let patch = shipped::crate_dir().join(EXCHANGED);
+            shipped::output(git(&tree, own).arg("apply").arg(patch));
+        }
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo.args([act, "--locked", "--release", "-p", "kestrike-c"]);
+        cargo.arg("--manifest-path");
+        cargo.arg(tree.join("crates/kestrike-c/Cargo.toml"));
+        cargo.env("CARGO_TARGET_DIR", &target);
+        cargo.env("CARGO_BUILD_BUILD_DIR", &target);
+        let asserted = format!("debug-assertions={asserted}");
+        let flags = ["-C", "target-feature=+lse", "-C", &asserted];
+        cargo.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"));
+        cargo.env("CARGO_TERM_COLOR", "never");
+        cargo.current_dir(shipped::crate_dir());
+        cargo
+    }
+
+    /// Whether `cargo` ran to a status of 0, and its error stream where not.
+    fn passed(mut cargo: Command) -> Result<(), String> {
+        let run = cargo.output().expect("Cargo starts");
+        match run.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&run.stderr).into_owned()),
+        }
+    }
+
+    /// The release build holds the committed rows by itself. The release
+    /// build of a private copy of the crate under the stored patch stops,
+    /// and its error stream names one failed assertion, found by the
+    /// error's code wherever its line holds it: the row of `busy` up to
+    /// its type, the first of the two rows the patch changes, at which the
+    /// record's block ends. The same build of a copy without the patch
+    /// passes, by its own status, and a check of a copy under the patch
+    /// with debug assertions on passes as well: the members change places
+    /// in a build without them alone, and a patch that exchanges them in
+    /// each build fails that check. The three commands state the
+    /// compiler's flags themselves ([`private`]), so a caller's flags do
+    /// not reach them; the two builds are otherwise the command that
+    /// builds the library that ships. Each command writes below the case's
+    /// own directory alone, which the case removes ahead of its
+    /// assertions. The three run at once, so the host holds the memory of
+    /// two release builds of the crate and of one check while the case
+    /// runs, and of a third build where the helper's own build of the
+    /// library runs in the same minutes. The build is of the architecture
+    /// of the committed rows, [`ROWS`], which is this module's condition.
+    #[test]
+    fn the_release_build_stops_at_its_row_where_two_members_change_places_in_it_alone() {
+        assert_eq!(std::env::consts::ARCH, ROWS, "the rows' architecture");
+        let own = shipped::own_dir("abi");
+        let run = |name: &str, planted, act, asserted| {
+            passed(private(&own.join(name), planted, act, asserted))
+        };
+        let (plain, planted, asserted) = std::thread::scope(|acts| {
+            let planted = acts.spawn(|| run("planted", true, "build", false));
+            let asserted = acts.spawn(|| run("asserted", true, "check", true));
+            let plain = run("plain", false, "build", false);
+            let planted = planted.join().expect("the planted copy's build");
+            let asserted = asserted.join().expect("the planted copy's check");
+            (plain, planted, asserted)
+        });
+        fs::remove_dir_all(&own).expect("the copies' directory is removed");
+        assert_eq!(plain, Ok(()), "the copy with no patch builds");
+        assert_eq!(
+            asserted,
+            Ok(()),
+            "the planted copy with debug assertions on"
+        );
+        let refused = planted.expect_err("the planted copy builds");
+        let named = |line| str::split_once(line, "error[E0080]: evaluation panicked: ");
+        let named: Vec<&str> = refused
+            .lines()
+            .filter_map(named)
+            .map(|(_, row)| row)
+            .collect();
+        assert_eq!(
+            named,
+            ["field kestrike_counters_record busy offset 8 width 8"],
+            "the rows the compiler names in the planted copy's build: {refused}"
+        );
     }
 }
 

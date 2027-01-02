@@ -1,0 +1,11 @@
+diff --git a/crates/kestrike/src/native/hosted/boundary/abi.rs b/crates/kestrike/src/native/hosted/boundary/abi.rs
+--- a/crates/kestrike/src/native/hosted/boundary/abi.rs
++++ b/crates/kestrike/src/native/hosted/boundary/abi.rs
+@@ -194,4 +194,7 @@ pub struct CountersRecord {
+     pub entries_in_use: u64,
++    #[cfg(debug_assertions)]
+     pub busy: u64,
+     pub late_results: u64,
++    #[cfg(not(debug_assertions))]
++    pub busy: u64,
+     pub fetch_get_retries: u64,

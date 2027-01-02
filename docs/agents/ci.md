@@ -1517,6 +1517,7 @@ input lists in data files too.
 | --- | --- |
 | `crates/kestrike/src/bind/local_fs.rs` | `kestrike-c`, `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
 | `host/config.rs`, `host/keys.rs`, `native/containment.rs`, `native/hosted.rs`, `native/hosted/words.rs`, `net/driver/mod.rs`, `net/geometry.rs`, `net/session.rs` and `soak/mod.rs` under `crates/kestrike/src/` | `kestrike-c`: values that the C programs state again |
+| `boundary.rs`, `boundary/abi.rs` and `boundary/layout.rs` under `crates/kestrike/src/native/hosted/` | `kestrike-c`: the `abi` target's cases of the committed rows that a release build holds, which read the root's and the rows' text and apply a stored patch to the records |
 | `net/observe.rs`, `net/world_tests.rs`, `oracle/obligation.rs`, `sim/trace.rs`, and `bundle.rs`, `catalog.rs`, `cluster.rs`, `fleet.rs` and `narrate/rules.rs` under `net/world_tests/`, all under `crates/kestrike/src/` | `campaign-supervisor`: calibration controls |
 | `crates/kestrike/src/host/plan.rs` | `kestrike-aws`: the owner's service |
 | `crates/kestrike/src/scratch.rs` | `kestrike-reconciler` and the owner command tests of `kestrike-aws` |
@@ -2209,8 +2210,12 @@ receipt. A run of the tool writes no receipt and credits no record.
 no runnable test of a required module at or below it and no ignored test of
 the registry under it, and refuses a listing that holds a test of one; the
 lanes pass no `--arch` and require every control, module and ignore. The
-inventory declares no module unbuilt, so the
-two judgments ask the same of a host of either architecture, as
+inventory declares one module unbuilt, `release` of the C crate's `abi`
+target for `x86_64`, and lists no control and no required module under it,
+so the
+two judgments ask the same controls, modules and ignores of a host of either
+architecture, and the one with `--arch x86_64` also refuses a listing that
+holds a test of that module, as
 [the lane evidence rules](#lane-evidence-and-flaky-tests) state with the
 rule for such a declaration. The
 workspace lane's `cargo fmt --all -- --check` reads the workspace's packages
@@ -9708,7 +9713,15 @@ pull request that cites a mutation report, follow
   The lanes and the receipts pass no `--arch` and require every control,
   so the workspace lane refuses on an architecture a module is declared
   unbuilt for, and only a command that names `--arch` judges a listing
-  there. The inventory declares no module unbuilt.
+  there. The inventory declares one module unbuilt: `release` of the C
+  crate's `abi` target, for `x86_64`. Its one case builds the C interface's
+  release library under a stored patch, and a build for AArch64 alone holds
+  it, since the committed rows of that interface are an AArch64 build's. No
+  record cites the case, and the target's `tests` and `modules` list nothing
+  under the module, so a lane requires nothing there and the workspace lane
+  refuses on neither architecture for it. The cases named below hold the
+  declaration to the module's condition in the sources, and a command that
+  names `--arch x86_64` refuses a listing that holds a test of the module.
   The cases of `crates/kestrike-tools/src/selector/lane_build_tests.rs`,
   `each_lane_architecture_lists_every_required_control` with the cases of
   the listing reader in

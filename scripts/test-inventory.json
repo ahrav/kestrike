@@ -11377,11 +11377,19 @@
             "pins::control_the_set_comparison_fails_on_an_added_name_a_stray_name_and_a_lost_export",
             "pins::control_the_flag_s_read_is_red_on_an_object_linked_without_it",
             "pins::control_each_closed_form_refuses_what_stands_outside_it",
+            "pins::the_boundary_s_layout_holds_each_committed_row_and_stands_under_one_condition",
+            "pins::control_the_assertions_comparison_fails_on_a_changed_line_a_condition_and_a_lesser_macro",
+            "pins::the_stored_exchange_moves_busy_behind_late_results_in_a_build_without_debug_assertions",
             "table::rust_reads_each_value_and_each_call_of_the_table_as_the_library_s_own",
             "table::c_and_cpp_read_each_value_and_each_call_of_the_table_from_the_header",
             "table::the_table_holds_every_number_the_header_defines_and_every_exported_name_s_call",
             "table::control_a_planted_row_reads_red_in_each_reader"
-          ]
+          ],
+          "unbuilt": {
+            "x86_64": [
+              "release"
+            ]
+          }
         },
         "c_abi": {
           "modules": [
