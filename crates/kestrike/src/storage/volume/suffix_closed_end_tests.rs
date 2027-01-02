@@ -14,7 +14,8 @@
 //! | at the end, unwritten or disputed | nothing | the unwritten tail opens behind its second read, the disputed block holds | [`the_last_suffix_keeps_its_unwritten_tail_and_its_second_read`] |
 //!
 //! Behind a warm successor the blocks at and above the end land after the successor's load, as a deposed owner's
-//! late writes do, so the arms that find such a block whole are the late write's.
+//! late writes do, so the arms that find such a block whole are the late write's. The cases of [`pair_alone`] run the
+//! owner's restart alone, each start under a physical clock of its own.
 //!
 //! Each case runs the owner's restart and the standby's takeover on a volume of shared reach, and the owner's
 //! restart on `Reach::Instance`. Three rows do not arise:
@@ -76,6 +77,8 @@ use super::gate_fixture::{ZeroClock, arena_with, bounds_of, limits};
 use super::helpers::PARK;
 use super::report::WarmReport;
 use super::warm_sim::{SUFFIX_LIMITS, predecessor_session};
+
+mod pair_alone;
 
 /// `START` is the first LSN of the owner's suffix and the record's cut.
 const START: u64 = 0;
@@ -167,6 +170,8 @@ enum Then {
     Answers,
     Records,
     RecordsAndFills,
+    /// It records its suffix and publishes the evicted and the replaced key again ([`pair_alone::refills`]).
+    RecordsAndRefills,
 }
 
 /// What one start shows.
@@ -554,6 +559,9 @@ impl Stage {
             if then == Then::RecordsAndFills {
                 shown.filled = Some(filled(storage, volume, control));
             }
+            if then == Then::RecordsAndRefills {
+                pair_alone::refills(storage, volume, control);
+            }
             shown.answers = answers(storage, volume, control);
         }
         PARK.with(|park| park.set(false));
@@ -601,15 +609,12 @@ fn live<D: Disk>(storage: &Storage<TestPlatform>, volume: &mut Volume<'_, '_, Te
     assert_eq!(live, Ok(Readiness::Live), "premise: an open load goes live");
 }
 
-/// The tenure publishes `LATER_FILL` and lands its record. Returns the fill's slot and device unit.
-fn filled<'s, D: Disk>(
-    storage: &'s Storage<TestPlatform>,
-    volume: &mut Volume<'s, '_, TestPlatform, D>,
+/// Steps the device until every record of the tenure's suffix has landed.
+fn lands<D: Disk>(
+    storage: &Storage<TestPlatform>,
+    volume: &mut Volume<'_, '_, TestPlatform, D>,
     control: &SimControl,
-) -> (usize, u64) {
-    let key = object_key(LATER_FILL);
-    let (_, filled) = fill_beside(storage, volume, control, &key, (&key, &[LATER_FILL; 40]));
-    assert_eq!(filled, Ok(()), "premise: the start publishes its fill");
+) {
     for _ in 0..256 {
         if suffix_idle(storage) && volume.metadata.delta.is_none() {
             break;
@@ -620,6 +625,18 @@ fn filled<'s, D: Disk>(
         suffix_idle(storage) && volume.metadata.delta.is_none(),
         "premise: the fill's record lands"
     );
+}
+
+/// The tenure publishes `LATER_FILL` and lands its record. Returns the fill's slot and device unit.
+fn filled<'s, D: Disk>(
+    storage: &'s Storage<TestPlatform>,
+    volume: &mut Volume<'s, '_, TestPlatform, D>,
+    control: &SimControl,
+) -> (usize, u64) {
+    let key = object_key(LATER_FILL);
+    let (_, filled) = fill_beside(storage, volume, control, &key, (&key, &[LATER_FILL; 40]));
+    assert_eq!(filled, Ok(()), "premise: the start publishes its fill");
+    lands(storage, volume, control);
     let (mut facts, own) = (Vec::new(), volume.session());
     (storage.slot_facts_into(&mut facts)).expect("premise: a live pool");
     let mut slots = facts.iter().enumerate();
