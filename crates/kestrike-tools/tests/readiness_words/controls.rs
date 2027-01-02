@@ -2143,17 +2143,24 @@ fn a_word_row_refuses_a_document_one_byte_over_sixteen_mib() {
 
 const CATALOG: &str = "verification/obligations.json";
 
-/// Every committed word row over the obligation catalog holds on a copy of the catalog that blanks pad
-/// to 16,777,216 bytes, the longest file the reader takes. A row check that reads or parses a document
-/// under a lower limit fails each of these rows.
+/// Every committed word row over the obligation catalog holds on a copy of the catalog of 16,777,216
+/// bytes, the longest file the reader takes. A row check that reads or parses a document under a lower
+/// limit fails each of these rows. Blanks fill the copy ahead of the document's closing brace, so a
+/// reader that loses the file's last byte reads no whole document. On an empty document of that length
+/// one of the rows fails, so the rows read the copy and not the committed file.
 #[test]
 fn every_word_row_over_the_obligation_catalog_holds_on_a_catalog_of_sixteen_mib() {
-    let mut catalog = read_file(&top(), Path::new(CATALOG))
-        .expect("the committed catalog reads")
-        .into_bytes();
-    catalog.resize(16 << 20, b' ');
-    let tree = Tree::new();
-    tree.write(CATALOG, &catalog);
+    let filled = |document: &str| {
+        let (open, close) = document.trim_end().split_at(document.trim_end().len() - 1);
+        assert_eq!(close, "}", "premise: the document is an object");
+        let mut bytes = open.as_bytes().to_vec();
+        bytes.resize((16 << 20) - 1, b' ');
+        bytes.push(b'}');
+        let tree = Tree::new();
+        tree.write(CATALOG, &bytes);
+        tree
+    };
+    let catalog = read_file(&top(), Path::new(CATALOG)).expect("the committed catalog reads");
     let (tables, refused) = super::walking::tables(&super::tables());
     assert_eq!(refused, NONE);
     let rows: Vec<&Row> = tables
@@ -2165,9 +2172,15 @@ fn every_word_row_over_the_obligation_catalog_holds_on_a_catalog_of_sixteen_mib(
         !rows.is_empty(),
         "premise: a committed word row names the catalog"
     );
-    for row in rows {
+    let tree = filled(&catalog);
+    for row in &rows {
         assert_eq!(tree.held(row), NONE);
     }
+    let empty = filled("{}");
+    assert!(
+        rows.iter().any(|row| empty.held(row) != NONE),
+        "every row holds on an empty document: the rows do not read the copy"
+    );
 }
 
 #[test]
