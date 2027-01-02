@@ -1,23 +1,26 @@
-//! Cases of the hosted runtime's containment over the bring-up's scripted stages, under a supervisor that holds the thread that asks it until the case lets it go. While it holds, a case reads what the callers were told: each request's outcome, the start's or the stop's return, and what the release did and did not run. One case runs over the simulated link beside an owner in place of the scripted stages: a turn's unwind with a get in flight, which reads the frames that link took.
+//! Cases of the hosted runtime's containment over the bring-up's scripted stages, under a supervisor that holds the thread that asks it until the case lets it go. While it holds, a case reads what the callers were told: each request's outcome, the start's or the stop's return, and what the release did and did not run. One case runs over the simulated link beside an owner in place of the scripted stages: a turn's unwind with a get in flight, which reads the frames that link took. Three cases hold the lock of the terminal signals' latch while a containment is asked, each in a process of its own: a stop under a silent controller, a stop under the parking supervisor and a start whose function stays in reach each return only behind that lock, with SIGINT, SIGHUP and SIGQUIT ignored.
 
+use std::fs::File;
 use std::mem::ManuallyDrop;
-use std::sync::atomic::Ordering;
+use std::os::fd::OwnedFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::Supervision;
 use super::super::contained;
 use super::super::handle::{Handle, Refusal, Shell, Taken, Ticket};
 use super::super::runtime::{Plant, Runtime, StartError, StopReport};
+use super::super::{Controller, Supervision};
 use super::{
-    Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done, get,
-    link_up, stop_returned,
+    Bound, Custody, FAR_US, Gate, KEY, PROMPT, QUIET, RELEASE, Scripted, config, dark_start, done,
+    get, link_up, stop_returned,
 };
 use crate::native::bringup::{self, ReleaseStage};
 use crate::native::bringup_tests::{self, UP, run_in_scratch};
 use crate::native::dma::DmaPolicy;
 use crate::native::env::Environment;
+use crate::native::hosted_tests::handler_of;
 use crate::native::pin_tests::{Event, Made};
 use crate::native::registration::RegistrationStep;
 use crate::native::registration_tests::{new_arena, ready};
@@ -631,4 +634,145 @@ fn a_runtime_dropped_behind_a_contained_stop_parks_the_thread_that_drops_it() {
     held.0.let_go();
     ended(&scene);
     std::mem::forget(dropping);
+}
+
+/// How long a case holds the lock of the terminal signals' latch where the call it makes under that lock does not return.
+const LATCHED: Duration = Duration::from_millis(500);
+
+/// Runs `call`, which returns on a containment, while another thread holds the lock of the terminal signals' latch, and returns what `call` answered with what stood directly behind its return: whether the lock had been given back, and the actions of SIGINT, SIGHUP and SIGQUIT, which start at their defaults. No thread sets the three while the lock is held, so a call that returns under it returned ahead of their setting. The lock stands until the case has read the three behind the return, and is given back after [`LATCHED`] where the call has not returned by then.
+fn under_the_latch<T>(call: impl FnOnce() -> T) -> (T, (bool, [libc::sighandler_t; 3])) {
+    let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+    for signal in terminal {
+        crate::exact_child::default_action(signal);
+    }
+    let open = terminal.map(handler_of);
+    assert_eq!(
+        open,
+        [libc::SIG_DFL; 3],
+        "the premise: the three at default"
+    );
+    let (held, holds) = mpsc::channel();
+    let (read, reads) = mpsc::channel::<()>();
+    let given_back = Arc::new(AtomicBool::new(false));
+    let holder = {
+        let given_back = Arc::clone(&given_back);
+        thread::spawn(move || {
+            let latch = crate::net::serving::signals_ignored();
+            let _ = held.send(());
+            let _ = reads.recv_timeout(LATCHED);
+            given_back.store(true, Ordering::SeqCst);
+            drop(latch);
+        })
+    };
+    holds
+        .recv_timeout(PROMPT)
+        .expect("the latch's lock is held");
+    let answer = call();
+    let found = (given_back.load(Ordering::SeqCst), terminal.map(handler_of));
+    let _ = read.send(());
+    holder.join().expect("the holder gives the lock back");
+    (answer, found)
+}
+
+/// What [`under_the_latch`] reads behind a call that told nobody ahead of the three signals' setting: the lock given back, and each of the three ignored.
+const SET_FIRST: (bool, [libc::sighandler_t; 3]) = (true, [libc::SIG_IGN; 3]);
+
+/// A stop of a start whose port's stop stays unproven, under `given` as the supervisor the start's rig holds and under the latch's held lock: the stop's report, with what [`under_the_latch`] read behind its return.
+fn a_stop_under_the_latch(
+    given: Arc<dyn Supervisor>,
+) -> (StopReport, (bool, [libc::sighandler_t; 3])) {
+    let scene = Scripted {
+        staged: Some(bringup_tests::Plant::Refuse(ReleaseStage::PortStop)),
+        supervisor: Some(given),
+        ..Scripted::new()
+    };
+    let runtime = (scene.start(config(), None, None)).expect("the start needs no owner");
+    under_the_latch(|| runtime.stop())
+}
+
+const SILENT_CONTROLLER: &str = "native::hosted::runtime_tests::contained::a_stop_returns_on_the_notice_of_a_silent_controller_s_containment_with_the_terminal_signals_ignored";
+
+/// WAKE FIRST, THEN HOLD, with the three terminal signals ahead of the wake, under the controller supervisor. The controller is the product's own over two descriptors: its requests go to the null device and its acknowledgements' end is a pipe that the case writes nothing to, so the exchange waits with no end. The stop's port's stop stays unproven, the port asks the supervisor, and the stop returns on the notice with no release. Behind that return SIGINT, SIGHUP and SIGQUIT read ignored, and the return stands behind the latch's lock, which the case held while the containment was asked: nobody was told while one of the three could still end the process.
+///
+/// The case rejects a containment that tells its callers and leaves the three to the supervisor it asks behind the telling: the stop then returns while the supervisor waits for the latch, with the three at their defaults.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_returns_on_the_notice_of_a_silent_controller_s_containment_with_the_terminal_signals_ignored()
+ {
+    run_in_scratch(SILENT_CONTROLLER, Duration::from_secs(120), || {
+        let (acknowledgements, silent) = std::io::pipe().expect("a pipe");
+        let requests = File::options().write(true).open("/dev/null");
+        let channel = Controller {
+            endpoint: "endpoint-0".to_owned(),
+            requests: Arc::new(requests.expect("the null device opens")),
+            acknowledgements: Arc::new(File::from(OwnedFd::from(acknowledgements))),
+        };
+        let given = Supervision::Controller(channel).supervisor();
+        let (report, found) = a_stop_under_the_latch(given.expect("the endpoint's id is one"));
+        assert_eq!(report, on_the_notice(), "the stop joined no held thread");
+        assert_eq!(
+            found, SET_FIRST,
+            "the stop returned on the notice ahead of the three signals' setting"
+        );
+        // The controller's end stays open to here: no read of the exchange saw the stream's end.
+        drop(silent);
+    });
+}
+
+const HELD_PARKING: &str = "native::hosted::runtime_tests::contained::a_stop_returns_on_the_notice_of_a_parking_supervisor_s_containment_with_the_terminal_signals_ignored";
+
+/// The case above under the parking supervisor, the configuration's default, which sets the three itself ahead of its notice. The latch's lock holds that supervisor ahead of its own setting, so what the stop reads behind its return is what the containment set ahead of the telling.
+///
+/// The case rejects a containment that tells its callers and leaves the three to the park behind the telling.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_stop_returns_on_the_notice_of_a_parking_supervisor_s_containment_with_the_terminal_signals_ignored()
+ {
+    run_in_scratch(HELD_PARKING, Duration::from_secs(120), || {
+        let given = Supervision::Parking.supervisor();
+        let (report, found) = a_stop_under_the_latch(given.expect("the parking supervisor"));
+        assert_eq!(report, on_the_notice(), "the stop joined no held thread");
+        assert_eq!(
+            found, SET_FIRST,
+            "the stop returned on the notice ahead of the three signals' setting"
+        );
+    });
+}
+
+const IN_REACH_FIRST: &str = "native::hosted::runtime_tests::contained::a_start_whose_function_stays_in_reach_returns_contained_with_the_terminal_signals_ignored";
+
+/// The polling thread's own hold for a function in reach, on the public start's path, where no starter pays the hold: the start is refused at its port's attach over a command register of all zeroes, its clear is not shown, and the polling thread tells the containment and parks. The start returns contained with the stages it completed. Behind that return SIGINT, SIGHUP and SIGQUIT read ignored, and the return stands behind the latch's lock, which the case held from ahead of the start.
+///
+/// The case rejects a polling thread that tells the containment and leaves the three to its park behind the telling.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_function_stays_in_reach_returns_contained_with_the_terminal_signals_ignored() {
+    run_in_scratch(IN_REACH_FIRST, Duration::from_secs(120), || {
+        let bound = Bound::new("in-reach-signals-first");
+        let scene = Scripted {
+            refuses: Some(bringup::Stage::PortAttach),
+            function: Some(0),
+            ..Scripted::new()
+        };
+        let (started, found) = under_the_latch(|| scene.public(bound.config()).0.err());
+        let held = UP[..4].to_vec();
+        assert_eq!(
+            started,
+            Some(StartError::Contained { held }),
+            "the start names the four stages it completed"
+        );
+        assert_eq!(
+            found, SET_FIRST,
+            "the start returned contained ahead of the three signals' setting"
+        );
+    });
 }

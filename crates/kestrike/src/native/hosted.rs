@@ -1916,7 +1916,8 @@ impl Observer for Probe {
 /// program's supervisor, [`Logged`], writes that log ahead of this park,
 /// and the public start, which watches nothing, writes none of it.
 /// The runtime
-/// tells the containment to every caller ahead of this park.
+/// sets SIGINT, SIGHUP and SIGQUIT ignored and then tells the containment to
+/// every caller, both ahead of this park.
 struct Parked;
 
 impl Supervisor for Parked {

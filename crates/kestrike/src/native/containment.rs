@@ -10,8 +10,10 @@
 //! SIGHUP and SIGQUIT to be ignored for the process. It reads no answer to
 //! the three changes: one that the host turns down leaves that signal's
 //! action as it stood, and the call goes on. The rule starts at a change and
-//! not at the containment's notice, which a runtime tells its callers ahead
-//! of this call, and it says nothing of a containment that asks no
+//! not at a containment's notice: a hosted runtime tells its callers ahead of
+//! this call and sets the three itself ahead of that telling, and a program
+//! that asks this supervisor with no such runtime has this call's changes
+//! alone. The rule says nothing of a containment that asks no
 //! supervisor. The library sets none of the three back: each change that
 //! the host made stands until the program changes that signal's action,
 //! behind an acknowledgement, where the release goes on and the process

@@ -1296,10 +1296,11 @@ where
             Stages::<P>::stop_function(&mut rig.stages)
         });
     if in_reach {
-        // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame. WAKE FIRST, THEN HOLD: the thread tells the containment ahead of its park, so the start or the stop that waits on it returns contained, and no refusal, no release and no panic leaves the runtime.
+        // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. A start with no such starter is held here, for good, with the lock of the mappings' directory in this frame. WAKE FIRST, THEN HOLD: the thread sets SIGINT, SIGHUP and SIGQUIT ignored and then tells the containment, both ahead of its park, so the start or the stop that waits on it returns contained with none of the three able to end the process, and no refusal, no release and no panic leaves the runtime.
         match &rig.hold {
             Some(owed) => owed.arm(),
             None => {
+                crate::net::serving::ignore_terminal_signals();
                 shell.contain();
                 hold_once(HELD_IN_REACH)
             }

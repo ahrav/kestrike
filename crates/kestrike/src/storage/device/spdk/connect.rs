@@ -772,20 +772,25 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
-/// Whether a containment asked for the terminal's signals to be ignored for good: a thread ahead of its park, or a
+/// Whether a containment asked for the terminal's signals to be ignored for good: a hosted runtime ahead of its telling
+/// of a containment, a thread ahead of its park, or a
 /// controller supervisor ahead of its exchange. The value stays `true` also where no thread is parked, as behind an
 /// exchange that the controller acknowledged, and where the host turned a change down; no program of this repository
 /// that installs the guard starts a controller supervisor. Who installs or restores the action of SIGINT or SIGHUP holds
 /// the lock over it, and leaves the action as it is while the value is `true`.
 static PARKED: Mutex<bool> = Mutex::new(false);
 
-/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
+/// Locks [`PARKED`]. NO HOLDER WAITS UNDER THE LOCK: each holder outside the cases makes calls that set or read a signal's action or the
+/// calling thread's mask and nothing else, so what stands behind [`ignore_terminal_signals`], a hosted runtime's telling
+/// of a containment among it, stands behind no wait on a thread, a file or a clock. A caller that installs or restores
+/// the action of SIGINT or SIGHUP holds the returned lock across
 /// the change, and makes none while the value is `true`.
 pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
     PARKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Asks for SIGINT, SIGHUP and SIGQUIT to be ignored for the process, ahead of a park or of a controller supervisor's
+/// Asks for SIGINT, SIGHUP and SIGQUIT to be ignored for the process, ahead of a hosted runtime's telling of a
+/// containment, of a park or of a controller supervisor's
 /// exchange, and sets [`PARKED`]. It reads no result of the three `signal` calls: a change the host turns down leaves
 /// that signal's action as it stood, the latch reads `true` all the same, and the caller goes on. The serving guard's
 /// install and its drop change neither SIGINT's action nor SIGHUP's while the latch reads `true`. This function, which

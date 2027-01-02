@@ -2,7 +2,7 @@
 //!
 //! Invariants owned by this module:
 //!
-//! - WAKE FIRST, THEN HOLD: asked to contain, [`Containing`] first publishes the containment through [`Shell::contain`]. The table is contained under its lock, so every request that has no terminal ends `Contained`, every later lend, get, invalidate, put and rekey is refused `Contained`, a published terminal stays readable and every waiter is woken, a rekey's caller among them; the notice then wakes a start or a stop that waits on the polling thread. Only then does it call the supervisor the start was given, on the asking thread. That supervisor may never return, the parking one by its rule and the controller one where no acknowledgement comes, so nothing a caller waits on stands behind its call.
+//! - WAKE FIRST, THEN HOLD: asked to contain, [`Containing`] first sets SIGINT, SIGHUP and SIGQUIT ignored for the process and then publishes the containment through [`Shell::contain`]. The setting is the call's first statement and waits for nobody: it takes the lock of the signals' latch, which no holder waits under, makes three `signal` calls and allocates nothing. So no start and no stop returns on this notice while one of the three can still end the process, and no caller's answer stands behind a wait. The table is contained under its lock, so every request that has no terminal ends `Contained`, every later lend, get, invalidate, put and rekey is refused `Contained`, a published terminal stays readable and every waiter is woken, a rekey's caller among them; the notice then wakes a start or a stop that waits on the polling thread. Only then does it call the supervisor the start was given, on the asking thread. That supervisor may never return, the parking one by its rule and the controller one where no acknowledgement comes, so nothing a caller waits on stands behind its call.
 //! - NO RELEASE BEHIND A CONTAINMENT: this module releases nothing, unmaps nothing and ends no process. What a release does behind a supervisor that returned is the bring-up's rule: no stage behind an unproven stop runs, and a stage the teardown watchdog expired ahead of does not begin.
 //! - ONE POLICY: the supervisor asked is the one the start was given, by its configuration or its rig, and what that supervisor verified is passed through unchanged.
 
@@ -33,8 +33,10 @@ pub(super) fn over(shell: &Arc<Shell>, given: Arc<dyn Supervisor>) -> Arc<dyn Su
 }
 
 impl Supervisor for Containing {
-    /// WAKE FIRST, THEN HOLD: every caller has its answer before the given supervisor is asked.
+    /// WAKE FIRST, THEN HOLD: the three terminal signals are ignored before any caller has its answer, and every caller has its answer before the given supervisor is asked.
     fn contain(&self) {
+        // Ahead of the telling and of the given supervisor, whichever that is: the supervisors set the three for themselves as well, for the programs that ask one with no shell over it.
+        crate::net::serving::ignore_terminal_signals();
         #[cfg(test)]
         if self.silent {
             return self.given.contain();
