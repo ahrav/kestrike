@@ -707,6 +707,103 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
     storage.platform.ticks(samples);
 }
 
+/// A reader of the blocks of `session` in `shard`'s suffix, given each with its LSN and the bytes of its unit, in LSN
+/// order. It gives the records that a block holds whole, and `None` when the unit does not verify as that block, its
+/// payload's checksum included, when the bytes do not decode as it, when the block does not continue the sequence of
+/// the one read ahead of it, when it opens or ends inside a record, and when it is a pad, which holds no record. A
+/// caller ends its read at the first `None`.
+///
+/// The check by [`verifies`](super::recovery::delta::verifies) stands apart from the decoder's own, so a unit that only
+/// a wrong decoder admits gives no record.
+pub(crate) fn whole_suffix_records(
+    (shard, session): (crate::net::ownership::Shard, u64),
+) -> impl FnMut(u64, &[u8]) -> Option<Vec<super::warm_sim::SuffixRecord>> {
+    use super::recovery::delta::{Assembler, Block, decode, verifies};
+    let (crc, write) = (Crc32c::detect(), super::device::BlockWrite::Atomic);
+    let mut assembler = Assembler::default();
+    move |lsn, block| {
+        let expected = Block {
+            shard,
+            session,
+            lsn,
+        };
+        if !verifies(crc, write, expected, session, block) {
+            return None;
+        }
+        let parts = decode(crc, expected, session, block, Vec::new()).ok()?;
+        let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
+        assembler.admit(&parts).ok()?;
+        let mut records = Vec::new();
+        for part in parts {
+            records.extend(super::recovery::delta_tests::fed(&mut assembler, part).ok()?);
+        }
+        closed.then_some(records)
+    }
+}
+
+/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each, the
+/// first record at sequence `seq`. A record that the rest of a block cannot hold goes on in the next block, which so
+/// opens inside it.
+pub(crate) fn suffix_blocks(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    seq: u64,
+    records: &[super::warm_sim::SuffixRecord],
+) -> Vec<Box<[u8; IO_UNIT]>> {
+    let first = super::recovery::delta::Block {
+        shard,
+        session,
+        lsn,
+    };
+    super::recovery::delta_tests::packed_at(first, (seq..).zip(records))
+}
+
+/// A valid pad as delta block `lsn` of `session` in `shard`'s suffix, a command of its own. It holds no record, and a load
+/// reads on behind it.
+pub(crate) fn suffix_pad(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+) -> Box<[u8; IO_UNIT]> {
+    let block = super::recovery::delta::Block {
+        shard,
+        session,
+        lsn,
+    };
+    let write = super::device::BlockWrite::Atomic;
+    super::recovery::delta_tests::pad_unit(write, block, 0, |_| {})
+}
+
+/// `unit` with another payload's checksum in its header, where it holds delta block `lsn` of `session` in `shard`'s
+/// suffix, and `None` where it does not verify as that block. The decoder refuses the result by the checksum alone: the
+/// header passes each of its checks, which come first, and the payload's bytes are the unit's own.
+pub(crate) fn missummed(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    unit: &[u8],
+) -> Option<Box<[u8; IO_UNIT]>> {
+    use super::recovery::delta::{Block, BlockHole, decode, room, seal, verifies};
+    let (crc, write) = (Crc32c::detect(), super::device::BlockWrite::Atomic);
+    let block = Block {
+        shard,
+        session,
+        lsn,
+    };
+    if !verifies(crc, write, block, session, unit) {
+        return None;
+    }
+    let payload = &unit[IO_UNIT - room()..];
+    let mut other = payload.to_vec();
+    other[0] ^= 1;
+    let mut missummed = seal(crc, block, &other);
+    missummed[IO_UNIT - room()..].copy_from_slice(payload);
+    let refused = decode(crc, block, session, &missummed[..], Vec::new()).err();
+    assert_eq!(refused, Some(BlockHole::Chunk), "the checksum alone fails");
+    Some(missummed)
+}
+
+/// Until the returned guard drops, the decoder of suffix blocks on the calling thread admits a block by its magic
+/// alone, whatever its checksums hold.
+pub(crate) fn admit_by_magic() -> impl Drop {
+    super::recovery::sealed_tests::magic_alone()
+}
+
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
 }

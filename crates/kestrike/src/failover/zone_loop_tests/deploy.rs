@@ -5509,16 +5509,19 @@ fn seated(record: &ShardRecord) -> Actuated {
     cell
 }
 
-/// The last tick of a zone loop over a cell [`seated`] on `record`, whose owner publishes each of `reports` in turn,
-/// one a tick: the bytes that the agent fixture of that host sealed. The directory gives the host that fixture's
-/// report key from its next version on, so the loop's own intake reads the bytes, and behind each tick the latest
-/// report that the loop holds of the host is the one published. Every other host reports what its records ask.
+/// The ticks of a zone loop over a cell [`seated`] on `record`, whose owner publishes each of `reports` in turn, one a
+/// tick: the bytes that the agent fixture of that host sealed. One loop runs the whole stream, so each tick plans
+/// behind what the loop kept of the ticks ahead of it. The directory gives the host that fixture's report key from its
+/// next version on, so the loop's own intake reads the bytes, and behind each tick the latest report that the loop holds
+/// of the host is the one published, and the store holds the shard's record as it was seated. Every other host reports
+/// what its records ask. `reports` holds at least one.
 pub(crate) fn ticked_behind(
     record: &ShardRecord,
     reports: &[Vec<u8>],
-) -> crate::failover::zone_loop::Tick {
+) -> Vec<crate::failover::zone_loop::Tick> {
     use crate::failover::report::{Reader, ReportKey};
     use crate::failover::zone_loop::directory::{DerivedKey, Directory};
+    assert!(!reports.is_empty(), "a report");
     let mut cell = seated(record);
     cell.run_until(40, Actuated::designated);
     let mut listing = cell.fixture.listing.clone().unwrap();
@@ -5530,7 +5533,7 @@ pub(crate) fn ticked_behind(
             *key = DerivedKey::Report(ReportKey::derive(&sealed_under));
         }
     }
-    let mut last = None;
+    let mut ticks = Vec::new();
     for report in reports {
         publish_waiting(&mut cell, |_| true, |_, _| true);
         (cell.fixture.world.reports).insert(record.owner, report.clone());
@@ -5540,10 +5543,11 @@ pub(crate) fn ticked_behind(
         let sent = Reader::default().accept(report, crate::host::agent::tests::reader_key);
         let taken = cell.zone.reports.latest(record.owner);
         assert_eq!(taken.map(|taken| &**taken), sent.as_ref().ok());
-        last = Some(ticked);
+        ticks.push(ticked);
+        let stored = cell.shard(record.shard.get());
+        assert_eq!(stored, *record, "behind tick {}", ticks.len());
     }
-    assert_eq!(cell.shard(record.shard.get()), *record);
-    last.expect("a report")
+    ticks
 }
 
 /// Rebuilds the gate of a loop over a cell [`seated`] on `record` with the transfer `id` of its shard unreleased,
