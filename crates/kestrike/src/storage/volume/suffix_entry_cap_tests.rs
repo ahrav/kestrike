@@ -2274,7 +2274,8 @@ fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> 
 /// returned extent included; the shard hold that would build its owner reads the cutoff.
 ///
 /// 1. A cold tenure fills the bystander and then the entry, one extent each, publishes a checkpoint of both
-///    through the store double and opens its suffix. Once the helper's wait at the suffix's open ended the history
+///    through the store double and opens its suffix. Once the suffix's blocks landed, which the helper reads at the
+///    end of its wait at the suffix's open from the log, the volume and the device, the history
 ///    calls nothing on the volume but the reads of its readiness word and of its durable prefix word, so the
 ///    tenure's device is given no command from there to the crash.
 /// 2. A fill of an object of two extents is promised. The entry is removed by `Storage::remove`, which tells no
@@ -2342,6 +2343,26 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         landed(&storage, &mut dev),
         0,
         "premise: the opened suffix is idle, so the wait for its blocks ticks the volume no time"
+    );
+    // The blocks of the opened suffix landed, read from the log, the volume and the device, by the first block that
+    // the store's record names for the suffix: the log's open block is that one, so the suffix holds no block below
+    // it, the log's durable end and the volume's durable prefix word name it, and the device holds no command and
+    // has accepted no write of the delta region.
+    let first = (read.value().ancestry.as_slice().last()).map(|suffix| suffix.start);
+    let log = {
+        let capture = (storage.pool().capture_lock()).expect("premise: the capture mutex");
+        (capture.suffix.head(), capture.suffix.durable())
+    };
+    assert_eq!(
+        (
+            Some(log),
+            Some(dev.volume.journal_words.prefix.load(Ordering::Acquire)),
+            super::delta_units(&dev.control),
+            (dev.control.pending(), dev.control.outstanding())
+        ),
+        (first.map(|first| (first, first)), first, vec![], (0, 0)),
+        "premise: the blocks of the opened suffix landed: the log's open block and its durable end, the volume's \
+         durable prefix word, the delta units the device accepted a write of, and the commands it holds"
     );
     let checkpoint = read.value().checkpoint;
     assert_eq!(
@@ -2512,7 +2533,8 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     }
 }
 
-/// Judges one placement history in the order of its steps 4 to 8. After the helper's wait at the suffix's open the
+/// Judges one placement history in the order of its steps 4 to 8. Behind the suffix's landing, which the helper
+/// reads at the end of its wait at the suffix's open, the
 /// history calls nothing on the volume but the reads of its readiness word and of its durable prefix word, which
 /// stage and submit no command, so the device's count cannot move from there whatever the storage does: its two
 /// comparisons pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at
