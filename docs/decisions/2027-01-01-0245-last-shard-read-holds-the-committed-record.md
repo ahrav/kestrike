@@ -179,8 +179,12 @@ compare-and-swap (`takeover.rs:483`). A takeover requests no flip
 is fenced and no warm source is built; the reservation stays with the own
 pair, as Report #2 showed it.
 
-What follows the refusal turns on whether a same-host restart would judge
-the rule. A restart holds no earlier record. Its first read is
+Every rule that reaches the comparison holds, which is the third column.
+The second column turns on a restart that holds no earlier record, which
+is one whose host holds no kept record: a restart that does is judged
+against that record ahead of its first device command (`turned_down` in
+`restart.rs`), as the text behind the table states. The first read of a
+restart that holds none is
 `Restart::records`, `Restart::judge` and `completable` in `restart.rs`
 and `takeover.rs`, and the client's read under them. The sequence's own
 checks judge a record by itself and never against another. The client's
@@ -196,15 +200,13 @@ function that is its place and with what a first read cannot tell:
 | `Checkpoint` | In part. `completable` judges the named checkpoint against the layout and the writer's bound, ahead of the rule in the takeover as well. The client's read holds the checkpoint to the one that this host's log kept: it refuses as a regression a record at that generation that names an earlier checkpoint, or the same one with another slot or unit count (`Watermark::check_checkpoint` in `storage/store/watermark.rs`, beside `check_presence`, which holds the record to the checkpoint that the last read named), for the takeover's own last read as well. What a first read cannot tell: a lowered cut, which no mark keeps, and a checkpoint that differs from one this host's log never held. | holds |
 | `Pages` | No. No first read reads a count, and no mark keeps one. The fence behind the restart's bump, with one `E` taken, refuses a lowered count at the key one past it where that key holds a page that is not the empty page at its first version. No step refuses a raised count as a count: where a key below it holds no page, the fence withdraws at that page's read, as it does for a page that is absent or misplaced under a rightful count, and where blank pages stand at every key below it, the raise passes. | holds |
 | `PageCap` | No. `completable` refuses a cap below the empty page, ahead of the rule in the takeover as well; another cap is compared with nothing. | holds |
-| `Namespace` | Yes. The client's read refuses a record of another store instance and withdraws (`Client::namespaced` in `client.rs`), for the takeover's own last read as well. | keeps its rerun; not reachable at the rule |
-| `Identity` | Yes. The client's read decodes the bytes as the record of its key (`Client::read` in `client.rs`). | keeps its rerun; not reachable at the rule |
-| `Tenure` | In part. Behind the tenure compare it holds the reach, the label, the binding and a standby that the read clears. `Restart::records` judges the reach (`Check::Reach`). A label and a binding stand in a record of single reach alone (`ShardRecord::decode` in `records.rs` reads neither from a record of shared reach), so a record that changed either is of another reach and refuses there. What a first read cannot tell is a standby that the read clears. | reads `Superseded` and keeps its rerun |
+| `Namespace` | Yes. The client's read refuses a record of another store instance and withdraws (`Client::namespaced` in `client.rs`), for the takeover's own last read as well. | holds; not reachable at the rule |
+| `Identity` | Yes. The client's read decodes the bytes as the record of its key (`Client::read` in `client.rs`). | holds; not reachable at the rule |
+| `Tenure` | In part. Behind the tenure compare it holds the reach, the label, the binding and a standby that the read clears. `Restart::records` judges the reach (`Check::Reach`). A label and a binding stand in a record of single reach alone (`ShardRecord::decode` in `records.rs` reads neither from a record of shared reach), so a record that changed either is of another reach and refuses there. What a first read cannot tell is a standby that the read clears. | holds |
 | `Shard`, `Source`, `Lineage`, `Layout`, `Events`, `State`, `Modification`, `Pairs` | A volume record's rules: the last read judges a shard record. | none |
 | `Fence`, `Saturation`, `Blocked` | A coverage page's rules. | none |
 
-This paragraph replaces the third column of the rows `Tenure`,
-`Namespace` and `Identity`: each reads `holds`, as the third column does
-for every rule that reaches the comparison. `Takeover::next` gives
+`Takeover::next` gives
 `Next::Hold` at the own tenure and no
 restart for each `Records` of `StoreError::Successor`
 (`Refused::held` in `takeover.rs`), the host ends the incarnation
@@ -312,7 +314,11 @@ host. Each line names what a start meets there and what an operator does:
 - **A build that does not read the file.** Behind a rollback to a build
   from before this record, the log loads without the file and the restart
   completes as it did. No family of the deploy gate's format table names
-  the file, so the gate does not refuse that build. The operator rolls no
+  the file, so the gate does not refuse that build. What closes this is
+  a family of its own for the file in that table
+  (`crates/kestrike/src/failover/rollout/formats.rs`), under which the
+  gate refuses a build that does not read the file; that family is not
+  built here. The operator rolls no
   host back while its `hold-store` entry of this hold stands.
 - **A file that was removed while the log stands.** An absent file is no
   turn-down (`FileLog::turned`), and the code cannot tell it from a host
@@ -323,6 +329,17 @@ host. Each line names what a start meets there and what an operator does:
   withdrawn with the alarm `log` where the log refused each try, and the
   next start meets no kept record. The operator who reads `hold-store`
   beside a watermark alarm of the same host treats the hold as not kept.
+- **A takeover that the kept record turns down.** A takeover of the kept
+  record's host that `turned_down` refuses ahead of its compare-and-swap
+  reports `records` with the store class `successor` and the next step
+  `stop` in its standby's status, and no row of
+  `crates/kestrike/src/failover/report/alarms.json` reads that entry:
+  `hold-store`, the one row that lists `successor`, reads the next step
+  `hold` alone, `fresh-refused` reads the kind `fresh`, and no other row
+  on an entry's recovery lists the check `records`. Nothing pages for
+  that refusal. The hold of the turn-down itself was told by `hold-store`
+  when it was made, by the final held entry of the sequence that kept the
+  record, and the operator acts on that page.
 
 A start that holds no kept record judges the record by its own first
 read. What it meets there:
