@@ -11687,6 +11687,7 @@
             "hardware_run::run_files::a_release_given_the_exit_event_and_the_word_of_a_later_run_of_the_role_earns_no_credit",
             "hardware_run::an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run",
             "hardware_run::a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case",
+            "hardware_run::a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_digests",
             "hardware_run::ways_out::a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_summary_rewritten",
             "hardware_run::ways_out::a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit",
             "hardware_run::ways_out::a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_no_credit",

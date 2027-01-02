@@ -535,6 +535,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "hardware_host::launch::tests::the_type_check_reads_the_opened_descriptor_and_not_the_name",
     "hardware_run::an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run",
     "hardware_run::a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case",
+    "hardware_run::a_mappings_file_rewritten_within_the_limit_while_its_case_runs_records_both_digests",
     "hardware_run::ways_out::a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_summary_rewritten",
     "hardware_run::ways_out::a_release_whose_path_holds_a_directory_behind_the_case_earns_no_credit",
     "hardware_run::ways_out::a_release_s_end_digest_set_to_the_recorded_one_beside_the_lane_s_word_earns_no_credit",
