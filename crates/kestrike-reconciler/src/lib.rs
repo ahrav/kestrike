@@ -16,9 +16,11 @@
 //! the directory file ([`host_report`] renders it). One more starts no file that it names and writes nothing
 //! ([`running_file`]): `running-file` prints the SHA-256 of the file that the unit's main process executes at the
 //! word's read and of each executable the deployment can start. The operator's guide is
-//! `docs/agents/reconciler.md`. The word `builds-enter` puts the entry that this build leaves of itself in the
-//! store table and writes nothing else ([`builds`]); it opens the store table and neither the state directory
-//! nor a zone listing. [`run`] reads its own build's entry once and puts none.
+//! `docs/agents/reconciler.md`. Three words work on the entries that builds leave of themselves in the store
+//! table ([`builds`]): `builds-enter` puts this build's entry and writes nothing else, `builds-origin` makes the
+//! origin of the table's list of entries for a table that holds no record, and `builds-capture` prints the
+//! capture that `kestrike-record builds` reads. Each opens the store table and neither the state directory nor
+//! a zone listing. [`run`] reads its own build's entry once and puts none.
 //!
 //! STANDBY-GATE: the reconciler's standby, census, replacement and flip steps take a `StandbyGate` or an
 //! `OperatorRelease`, whose constructors exist only in `kestrike`'s own test builds and, for `StandbyGate`, in a

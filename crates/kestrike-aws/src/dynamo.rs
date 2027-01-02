@@ -50,6 +50,13 @@
 //!   Requests address the table by name. When DynamoDB recreates or
 //!   restores the table under that name, an existing `Table` keeps the old
 //!   namespace, and a `Table` opened afterwards reads the new one.
+//! - `Table::keys` reads one page of the table's keys with a strongly
+//!   consistent `Scan` that projects `pk` alone, under one deadline like
+//!   `get`. It is no call of `Exchange`: the store client and the zone's loop
+//!   hold a `Table` as an `Exchange` and cannot send it. An HTTP 200 is a page
+//!   where `Items` holds objects of one string `pk` each, `Count` is their
+//!   number and `LastEvaluatedKey`, where present, is such an object; any
+//!   other HTTP 200 is `Fault::Transport`.
 
 use std::fmt;
 use std::io;
@@ -85,6 +92,22 @@ const OLD_ITEM: (&str, &str) = ("ReturnValues", "ALL_OLD");
 
 /// DynamoDB returns the capacity each write of a `write_all` call consumed.
 const CAPACITY: (&str, &str) = ("ReturnConsumedCapacity", "TOTAL");
+
+/// The most items one page of `Table::keys` evaluates. A partition key
+/// holds at most 2,048 bytes, so a page of this many keys stays under the
+/// reply body cap of `DYNAMODB` whatever keys the table holds.
+const KEYS_A_PAGE: usize = 256;
+
+/// One page of a table's keys (`Table::keys`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keys {
+    /// The `pk` of each item the page read, in the reply's order.
+    pub keys: Vec<String>,
+    /// The key that the next page is read behind, `None` where this page
+    /// ends the table. A page that holds no key and names a next one does
+    /// not end the table.
+    pub next: Option<String>,
+}
 
 /// The bytes of an item outside `pk`'s value and `val`'s bytes, by
 /// DynamoDB's item sizing: the attribute names `pk`, `ver`, `val` and `wid`
@@ -357,6 +380,44 @@ impl<W: Wire, C: Clock> Table<W, C> {
     }
 }
 
+impl<W: Wire, C: Clock> Table<W, C> {
+    /// One page of the table's keys: a strongly consistent `Scan` that
+    /// projects `pk` alone and evaluates at most `KEYS_A_PAGE` items, from
+    /// the table's start for `None` and else behind the key `behind`, the
+    /// `next` of the page before. The call makes one `Client::send` call
+    /// under its one deadline. The pages of one reading are no one moment: an
+    /// item written while they are read stands in them or not.
+    ///
+    /// # Errors
+    ///
+    /// The faults of `get`: a coded 4xx reply is `Fault::Error`, a call that
+    /// ended ahead of its first request byte `Fault::Unsent`, and every
+    /// other end `Fault::Transport`, a reply that is no page of keys among
+    /// them.
+    pub fn keys(&mut self, behind: Option<&str>) -> Result<Keys, Fault> {
+        let mut request = json!({
+            "TableName": self.name,
+            "ConsistentRead": true,
+            "ProjectionExpression": "pk",
+            "Limit": KEYS_A_PAGE,
+        });
+        if let Some(behind) = behind {
+            request["ExclusiveStartKey"] = json!({ "pk": { "S": behind } });
+        }
+        let body = request.to_string().into_bytes();
+        let start = Instant::now();
+        let sent = self.client.send(&Call {
+            action: "Scan",
+            headers: &SCAN_HEADERS,
+            body: &body,
+        });
+        self.ended(start);
+        let reply = sent.map_err(|fault| self.faults.noted(Failure::Call(fault)))?;
+        let reply = parsed(&reply, "Items")?;
+        page(&reply).ok_or(Fault::Transport)
+    }
+}
+
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
         let body = self.key_body(key);
@@ -606,6 +667,11 @@ const PUT_HEADERS: [(&str, &str); 2] = [
     ("x-amz-target", "DynamoDB_20120810.PutItem"),
 ];
 
+const SCAN_HEADERS: [(&str, &str); 2] = [
+    ("content-type", CONTENT_TYPE),
+    ("x-amz-target", "DynamoDB_20120810.Scan"),
+];
+
 const GET_HEADERS: [(&str, &str); 2] = [
     ("content-type", CONTENT_TYPE),
     ("x-amz-target", "DynamoDB_20120810.GetItem"),
@@ -648,6 +714,29 @@ fn committed(
         Some(old) => old.version.next().ok_or(Fault::Transport),
         None => Ok(Version::FIRST),
     }
+}
+
+/// A `Scan` reply as a page of keys: `Items` holds objects whose one member
+/// is a string `pk`, `Count` is their number, and `LastEvaluatedKey`, where
+/// the reply holds it, is such an object too. `None` for any other reply.
+fn page(reply: &Map<String, Value>) -> Option<Keys> {
+    let key = |item: &Value| {
+        let alone = item.as_object().is_some_and(|item| item.len() == 1);
+        attribute(item, "pk", "S")
+            .filter(|_| alone)
+            .map(str::to_owned)
+    };
+    let items = reply.get("Items")?.as_array()?;
+    let keys = items.iter().map(key).collect::<Option<Vec<String>>>()?;
+    let counted = reply.get("Count")?.as_u64()?;
+    if u64::try_from(keys.len()).ok() != Some(counted) {
+        return None;
+    }
+    let next = match reply.get("LastEvaluatedKey") {
+        Some(last) => Some(key(last)?),
+        None => None,
+    };
+    Some(Keys { keys, next })
 }
 
 /// `charged` returns `version` when the reply is an HTTP 200 whose one

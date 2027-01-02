@@ -24,11 +24,14 @@
 //! no configuration, opens neither the state directory nor the store table, takes no lock, writes no file and
 //! sends no request, and `/usr/bin/systemctl` is the one program it starts.
 //!
-//! `builds-enter` is a function of the library (`builds`): it loads its configuration with
-//! `config::load_unguarded`, and the dispatch hands it the store table it opened, or the error of that open, and
-//! ends with what it returns. It opens no state directory and calls no EC2 action, and sends `DescribeTable`,
-//! one `PutItem` and one `GetItem`. Cases run the function over a table of their own; no case runs
-//! `fn builds_enter` here, whose table calls the provider.
+//! `builds-enter`, `builds-origin` and `builds-capture` are functions of the library (`builds`): each loads its
+//! configuration with `config::load_unguarded`, and the dispatch hands it the store table it opened, or the
+//! error of that open, and ends with what it returns. None opens the state directory or calls EC2.
+//! `builds-enter` sends `DescribeTable`, one `PutItem` and one `GetItem`; `builds-origin` sends `DescribeTable`,
+//! `Scan` for each page of the table's keys and then at most two `PutItem`, each with its `GetItem`;
+//! `builds-capture` sends `DescribeTable`, `Scan` for each page and `GetItem` for each build entry, and no
+//! write. Cases run the three functions over a table of their own; no case runs the three functions here, whose
+//! table calls the provider.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -148,6 +151,8 @@ fn main() -> ExitCode {
         Command::Run { config } => (config, config::load, run),
         Command::Verdict { config } => (config, config::load_unguarded, verdict),
         Command::BuildsEnter { config } => (config, config::load_unguarded, builds_enter),
+        Command::BuildsOrigin { config } => (config, config::load_unguarded, builds_origin),
+        Command::BuildsCapture { config } => (config, config::load_unguarded, builds_capture),
         Command::Marks { file } => return ExitCode::from(marks(&file)),
         Command::Help => return ExitCode::from(help()),
     };
@@ -337,4 +342,12 @@ fn opened(service: &Service) -> Result<aws::StoreTable, String> {
 
 fn builds_enter(service: &Service) -> u8 {
     builds::enter_word(service, opened(service))
+}
+
+fn builds_origin(service: &Service) -> u8 {
+    builds::origin_word(service, opened(service))
+}
+
+fn builds_capture(service: &Service) -> u8 {
+    builds::capture_word(service, opened(service))
 }

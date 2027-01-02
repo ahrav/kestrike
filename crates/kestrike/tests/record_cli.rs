@@ -2699,3 +2699,122 @@ fn the_unknown_write_runbook_s_capture_keeps_each_reply_once_and_its_check_reads
     assert_eq!(asked(&text(&held.stderr)), "");
     assert_eq!(decodes(&dir), 0);
 }
+
+/// `builds` through the binary. The case stands in a module of its own, so the test inventory names it as a
+/// case the target must hold.
+mod builds {
+    use kestrike::failover::rollout::builds::{Entry, Key, Origin};
+    use kestrike::failover::rollout::capture::{end, head, item, page};
+    use kestrike::failover::standbys::Zone;
+
+    use super::*;
+
+    const TABLE_ID: &str = "01234567-89ab-cdef-1032-547698badcfe";
+    const STAMP: &str = "20270102T131500Z";
+
+    fn entry(byte: u8) -> Entry {
+        Entry::declared(Key::new(Zone(7), "reconciler", [byte; 32]).unwrap(), None)
+    }
+
+    /// A capture of one page that holds the entries of two builds and, where `origin` names a table, the
+    /// origin of that table.
+    fn capture(origin: Option<&str>) -> String {
+        let entries = [entry(0x11), entry(0x22)];
+        let mut text = head("kestrike-store", TABLE_ID);
+        let builds = 2 + usize::from(origin.is_some());
+        text.push_str(&page(1, (None, None), (builds + 1, builds), STAMP));
+        for entry in &entries {
+            text.push_str(&item(&entry.key().to_string(), Some((1, &entry.encode()))));
+        }
+        if let Some(table) = origin {
+            let origin = Origin::new(table).unwrap().encode();
+            text.push_str(&item("build#origin", Some((1, &origin))));
+        }
+        text.push_str(&end(1, builds + 1, builds));
+        text
+    }
+
+    /// `kestrike-record builds` reads a capture from standard input and no key. For a whole capture with its
+    /// table's origin it prints both entries' sets on standard output, a file of sets the inspector's
+    /// `formats listed` reads, then on standard error one line an entry, the count and the verdict `whole`,
+    /// and exits 0. Without the origin, and with the origin of another table, it prints the same sets and
+    /// lines, a verdict that opens `not whole from the start`, and exits 1. A capture that lost its end line
+    /// prints no set, names the line and exits 1. A word behind `builds` and a capture that is no text are
+    /// usage faults: status 2, the usage and nothing on standard output.
+    #[test]
+    fn builds_prints_the_sets_of_a_capture_and_ends_0_only_for_a_whole_list() {
+        let sets = format!("{}{}", entry(0x11).set(), entry(0x22).set());
+        let place = format!(
+            "table \"kestrike-store\", TableId {TABLE_ID}, pages read from {STAMP} to {STAMP}"
+        );
+        let lines = |verdict: &str| {
+            let keyed = [0x11u8, 0x22].map(|byte| {
+                let digits = format!("{byte:02x}").repeat(32);
+                format!(
+                    "kestrike-record: build entry build#7#reconciler#{digits}: kind=reconciler zone=7 \
+                     executable-sha256={digits} revision=unrecorded\n"
+                )
+            });
+            format!(
+                "{}kestrike-record: entries=2\nkestrike-record: {verdict}; {place}\n",
+                keyed.concat()
+            )
+        };
+        let whole = decode(&["builds"], capture(Some(TABLE_ID)).as_bytes());
+        assert_eq!(whole.status.code(), Some(0), "{}", text(&whole.stderr));
+        assert_eq!(text(&whole.stdout), sets);
+        assert_eq!(
+            text(&whole.stderr),
+            lines("whole").replace("whole; ", "whole: ")
+        );
+        let dir = scratch("builds");
+        fs::write(dir.join("sets"), &whole.stdout).unwrap();
+        let listed = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"))
+            .args(["formats", "listed"])
+            .arg(dir.join("sets"))
+            .output()
+            .unwrap();
+        assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
+        assert_eq!(text(&listed.stdout), sets);
+
+        let restored = "8c2b0d9e-6f1a-4c3e-9b7d-2a5e4f6c1d03";
+        let verdicts = [
+            (
+                None,
+                "not whole from the start: the capture holds no build#origin, so the list says nothing of the \
+                 builds that wrote to the table before its first entry"
+                    .to_owned(),
+            ),
+            (
+                Some(restored),
+                format!(
+                    "not whole from the start: build#origin names the table {restored}, so it was made in \
+                     another table than this one"
+                ),
+            ),
+        ];
+        for (origin, verdict) in verdicts {
+            let output = decode(&["builds"], capture(origin).as_bytes());
+            assert_eq!(output.status.code(), Some(1), "{verdict}");
+            assert_eq!(text(&output.stdout), sets, "{verdict}");
+            assert_eq!(text(&output.stderr), lines(&verdict), "{verdict}");
+        }
+
+        let whole = capture(Some(TABLE_ID));
+        let cut = &whole[..whole.rfind("end pages=").unwrap()];
+        let output = decode(&["builds"], cut.as_bytes());
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty(), "{}", text(&output.stdout));
+        assert_eq!(
+            text(&output.stderr),
+            "kestrike-record: not whole: the capture ends at line 6, ahead of its end line\n"
+        );
+
+        let behind = decode(&["builds", "shard#7"], whole.as_bytes());
+        assert_usage("a word behind builds", &behind);
+        assert!(text(&behind.stderr).starts_with("kestrike-record: builds takes no argument\n"));
+        let unread = decode(&["builds"], &[0xff, 0xfe]);
+        assert_usage("a capture that is no text", &unread);
+        assert!(text(&unread.stderr).starts_with("kestrike-record: reading standard input: "));
+    }
+}

@@ -1,5 +1,6 @@
 //! `FakeTable` is a test wire that answers as a DynamoDB table holding
-//! items keyed by the string attribute `pk`. It applies `GetItem`,
+//! items keyed by the string attribute `pk`. It applies `GetItem`, a `Scan`
+//! that projects `pk` under a `Limit`, in the order of the keys' bytes,
 //! `PutItem` conditioned on `attribute_not_exists(pk)` or `ver = :expect`,
 //! and `DescribeTable`; rejects an item over its size limit with
 //! `ValidationException`; logs every commit with its `ver` and `wid`; and
@@ -151,6 +152,29 @@ impl FakeTable {
                     Some(item) => json!({ "Item": item }),
                     None => json!({}),
                 };
+                (200, reply.to_string())
+            }
+            "Scan" => {
+                assert_eq!(body["ConsistentRead"], json!(true), "a strong scan");
+                assert_eq!(body["ProjectionExpression"], json!("pk"), "the keys alone");
+                let limit = body["Limit"].as_u64().expect("a limit");
+                let limit = usize::try_from(limit).expect("a limit of this host's size");
+                let behind = body.get("ExclusiveStartKey");
+                let behind = behind.map(|key| key["pk"]["S"].as_str().expect("a string pk"));
+                let keys = state.items.keys();
+                let keys = keys.filter(|key| behind.is_none_or(|behind| key.as_str() > behind));
+                let page: Vec<&String> = keys.take(limit).collect();
+                let items: Vec<Value> = page
+                    .iter()
+                    .map(|key| json!({ "pk": { "S": key } }))
+                    .collect();
+                let mut reply =
+                    json!({ "Items": items, "Count": page.len(), "ScannedCount": page.len() });
+                // As the service does, a page that reached its limit names its last key, also where no
+                // item follows: the page behind it is then empty and ends the table.
+                if let Some(last) = page.last().filter(|_| page.len() == limit) {
+                    reply["LastEvaluatedKey"] = json!({ "pk": { "S": last } });
+                }
                 (200, reply.to_string())
             }
             "PutItem" => state.put(body, false),

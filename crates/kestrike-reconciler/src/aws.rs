@@ -2,9 +2,11 @@
 //! (`kestrike_aws::Role::instance`), the one credential source. Each zone listing names the first failure of its
 //! latest read in the words of `kestrike_aws::ec2::Refusal` ([`Refused`]).
 
+use kestrike::storage::store::dynamo::Fault;
 use kestrike_aws::ec2::{Instances, Volumes, ZoneListing};
-use kestrike_aws::{Client, Config, Faults, Https, Role, SystemClock, Table};
+use kestrike_aws::{Client, Config, Faults, Https, Keys, Role, SystemClock, Table};
 
+use crate::builds::Keyed;
 use crate::config::Service;
 use crate::sources::Refused;
 
@@ -23,6 +25,12 @@ impl Refused for ZoneInstances {
 impl Refused for ZoneVolumes {
     fn refused(&self) -> Option<String> {
         self.refused().map(ToString::to_string)
+    }
+}
+
+impl Keyed for StoreTable {
+    fn keys(&mut self, behind: Option<&str>) -> Result<Keys, Fault> {
+        Table::keys(self, behind)
     }
 }
 

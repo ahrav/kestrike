@@ -1,9 +1,10 @@
 //! [`gate`] admits planned restarts and transfers. [`mod@print`] holds the word `format-set` of the programs
 //! beside the inspector, which prints a build's declared [`FormatSet`], and reads a file of such sets.
 //! [`builds`] holds the codec of the entry a build leaves of itself in the zone's table and of the origin of
-//! a table's list of entries.
+//! a table's list of entries, and [`capture`] the capture of a table that such a list is read from.
 
 pub mod builds;
+pub mod capture;
 pub mod formats;
 pub mod gate;
 pub mod grade;

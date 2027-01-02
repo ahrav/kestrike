@@ -1429,7 +1429,11 @@ mod init {
         kestrike-reconciler report --config <file> <report file>\n       \
         kestrike-reconciler running-file [--kept <file>]...\n       \
         kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
-        dynamodb:PutItem and dynamodb:GetItem on the store table)\n";
+        dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+        kestrike-reconciler builds-origin --config <file> (its role needs dynamodb:DescribeTable, \
+        dynamodb:Scan, dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+        kestrike-reconciler builds-capture --config <file> (its role needs dynamodb:DescribeTable, \
+        dynamodb:Scan and dynamodb:GetItem on the store table)\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1819,7 +1823,11 @@ mod format_set {
              kestrike-reconciler report --config <file> <report file>\n       \
              kestrike-reconciler running-file [--kept <file>]...\n       \
              kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
-             dynamodb:PutItem and dynamodb:GetItem on the store table)\n"
+             dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+             kestrike-reconciler builds-origin --config <file> (its role needs dynamodb:DescribeTable, \
+             dynamodb:Scan, dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+             kestrike-reconciler builds-capture --config <file> (its role needs dynamodb:DescribeTable, \
+             dynamodb:Scan and dynamodb:GetItem on the store table)\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2288,7 +2296,11 @@ mod check {
                      kestrike-reconciler report --config <file> <report file>\n       \
                      kestrike-reconciler running-file [--kept <file>]...\n       \
                      kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, \
-                     dynamodb:PutItem and dynamodb:GetItem on the store table)\n";
+                     dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+                     kestrike-reconciler builds-origin --config <file> (its role needs dynamodb:DescribeTable, \
+                     dynamodb:Scan, dynamodb:PutItem and dynamodb:GetItem on the store table)\n       \
+                     kestrike-reconciler builds-capture --config <file> (its role needs dynamodb:DescribeTable, \
+                     dynamodb:Scan and dynamodb:GetItem on the store table)\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -7311,6 +7323,6 @@ mod undecoded_lookups;
 #[path = "service/running_file.rs"]
 mod running_file;
 
-/// The word `builds-enter` and the line a run says of its entry.
+/// The words `builds-enter`, `builds-origin` and `builds-capture`, and the line a run says of its entry.
 #[path = "service/builds.rs"]
 mod builds;

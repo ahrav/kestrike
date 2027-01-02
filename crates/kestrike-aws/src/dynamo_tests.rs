@@ -3354,3 +3354,140 @@ fn a_table_times_its_calls_and_a_store_client_over_it_reads_them() {
     assert!(created.is_ok(), "{:?}", created.err());
     assert_eq!(client.call_times().map(|times| times.slow), Some(0));
 }
+
+/// The keys `k000` to `k<count - 1>`, in the order of their bytes, each seeded as an item of one byte.
+fn seeded_keys(fake: &FakeTable, count: usize) -> Vec<String> {
+    let keys: Vec<String> = (0..count).map(|at| format!("k{at:03}")).collect();
+    for key in &keys {
+        fake.seed(key, 1, b"v", [0; 16]);
+    }
+    keys
+}
+
+/// Reads every page of `table`'s keys, each behind the key the page before named, and returns the pages'
+/// keys with the count of each page.
+fn every_key(table: &mut Table<FakeTable, Manual>) -> (Vec<String>, Vec<usize>) {
+    let (mut keys, mut sizes) = (Vec::new(), Vec::new());
+    let mut behind: Option<String> = None;
+    loop {
+        let page = table.keys(behind.as_deref()).unwrap();
+        sizes.push(page.keys.len());
+        keys.extend(page.keys);
+        match page.next {
+            Some(next) => behind = Some(next),
+            None => return (keys, sizes),
+        }
+    }
+}
+
+/// A table of 600 items gives its keys in three pages of 256, 256 and 88, each read behind the last key of
+/// the page before, and a table of 512 in two full pages and an empty third one, which alone ends the
+/// reading: a full page names a key to go on from also where no item follows it. Each request is one
+/// strongly consistent `Scan` that projects `pk` under a limit of 256. A reader that took a page's keys for
+/// the whole table, or an empty page for one with a key behind it, would return other keys.
+#[test]
+fn keys_reads_a_table_page_by_page_behind_the_key_each_page_names_to_the_page_that_names_none() {
+    for (count, pages) in [
+        (600, vec![256, 256, 88]),
+        (512, vec![256, 256, 0]),
+        (0, vec![0]),
+    ] {
+        let fake = FakeTable::new();
+        let seeded = seeded_keys(&fake, count);
+        let mut table = opened(&fake);
+        let (keys, sizes) = every_key(&mut table);
+        assert_eq!(sizes, pages, "{count} items");
+        assert_eq!(keys, seeded, "{count} items");
+        let requests = fake.requests();
+        let scans: Vec<&Value> = (requests.iter())
+            .filter(|(action, _)| action == "Scan")
+            .map(|(_, body)| body)
+            .collect();
+        assert_eq!(scans.len(), pages.len(), "{count} items");
+        let mut behind = vec![Value::Null];
+        behind
+            .extend((1..pages.len()).map(|page| json!({ "pk": { "S": seeded[page * 256 - 1] } })));
+        for (scan, behind) in scans.iter().zip(behind) {
+            let mut expected = json!({
+                "TableName": NAME,
+                "ConsistentRead": true,
+                "ProjectionExpression": "pk",
+                "Limit": 256,
+            });
+            if !behind.is_null() {
+                expected["ExclusiveStartKey"] = behind;
+            }
+            assert_eq!(**scan, expected, "{count} items");
+        }
+    }
+}
+
+/// A page that holds no key and names a key to go on from is a page, and it does not end the table: the
+/// reading goes on behind that key. A reader that stopped at an empty item list would miss `k000`.
+#[test]
+fn an_empty_page_that_names_a_key_to_go_on_from_does_not_end_the_table() {
+    let fake = FakeTable::new();
+    let seeded = seeded_keys(&fake, 1);
+    let mut table = opened(&fake);
+    let empty = json!({ "Items": [], "Count": 0, "ScannedCount": 9, "LastEvaluatedKey": { "pk": { "S": "a" } } });
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: empty.to_string(),
+    });
+    let page = table.keys(None).unwrap();
+    assert_eq!(
+        (page.keys.as_slice(), page.next.as_deref()),
+        (&[][..], Some("a"))
+    );
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 200,
+        body: empty.to_string(),
+    });
+    let (keys, sizes) = every_key(&mut table);
+    assert_eq!((keys, sizes), (seeded, vec![0, 1]));
+}
+
+/// A reply that is no page of keys is a transport fault, so its reader takes the table as not read: `Items`
+/// that is no list, an item with a second member or with a `pk` of another type, a `Count` that is absent
+/// or differs from the items, a key to go on from that is no object of one string `pk`, and a reply that
+/// holds another action's result. A lost reply is a transport fault too, and a coded 4xx keeps its code.
+#[test]
+fn a_scan_reply_that_is_no_page_of_keys_is_a_transport_fault_and_a_refusal_keeps_its_code() {
+    let fake = FakeTable::new();
+    seeded_keys(&fake, 2);
+    let mut table = opened(&fake);
+    let item = json!({ "pk": { "S": "k000" } });
+    let replies = [
+        json!({ "Items": { "pk": { "S": "k000" } }, "Count": 1 }),
+        json!({ "Items": [{ "pk": { "S": "k000" }, "ver": { "N": "1" } }], "Count": 1 }),
+        json!({ "Items": [{ "pk": { "N": "7" } }], "Count": 1 }),
+        json!({ "Items": [item] }),
+        json!({ "Items": [item], "Count": 2 }),
+        json!({ "Items": [item], "Count": 1, "LastEvaluatedKey": "k000" }),
+        json!({ "Items": [item], "Count": 1, "LastEvaluatedKey": { "pk": { "S": "k000" }, "sk": { "S": "a" } } }),
+        json!({ "Items": [item], "Count": 1, "Item": item }),
+        json!({ "Count": 0 }),
+    ];
+    for reply in replies {
+        fake.plant(Plant::Reply {
+            apply: false,
+            status: 200,
+            body: reply.to_string(),
+        });
+        assert_eq!(table.keys(None), Err(Fault::Transport), "{reply}");
+    }
+    fake.plant(Plant::Lose { apply: true });
+    assert_eq!(table.keys(None), Err(Fault::Transport));
+    let denied = "com.amazon.coral.service#AccessDeniedException";
+    fake.plant(Plant::Reply {
+        apply: false,
+        status: 400,
+        body: json!({ "__type": denied, "message": "no dynamodb:Scan" }).to_string(),
+    });
+    assert_eq!(table.keys(None), Err(Fault::Error(denied.to_owned())));
+    let page = table.keys(None).unwrap();
+    assert_eq!(page.keys, ["k000", "k001"]);
+    assert_eq!(page.next, None);
+}

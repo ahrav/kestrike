@@ -15,9 +15,9 @@ use crate::part::Field;
 /// `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read
 /// the zone's volumes complete, whatever the verdicts it printed, `sealed` printed the zone part of a sealed
 /// status its reader accepted, `report` printed a host report its reader accepted, `format-set` printed the
-/// set its build declares, `running-file` read every digest it names, or `builds-enter` read its entry back as
-/// it was to stand.
-/// `init`, `verdict`, `check`, `install`, `sealed`, `report`, `running-file` and `builds-enter` return
+/// set its build declares, `running-file` read every digest it names, or a word of `builds` read its item back
+/// as it was to stand or printed a whole capture.
+/// `init`, `verdict`, `check`, `install`, `sealed`, `report`, `running-file` and the words of `builds` return
 /// [`EXIT_OK`] only if the
 /// report write succeeds ([`reported`]).
 pub const EXIT_OK: u8 = 0;
@@ -27,8 +27,8 @@ pub const EXIT_OK: u8 = 0;
 /// For `sealed`, the state directory's `status.sealed` is absent, could not be read or was refused, or the
 /// accepted status holds no part of the configuration's zone. For `report`, the report file is absent, could not
 /// be read or was refused. For `running-file`, a digest reads `unread` on its line.
-/// For `builds-enter`, its put or its read ended otherwise than the word needs, or the table holds other bytes
-/// under the entry's key.
+/// For a word of `builds`, its put, its read or a page of the table's keys ended otherwise than the word needs,
+/// the table holds other bytes under its key, or it holds a record where an origin was asked.
 /// The program sets the core limit and the file size signal's action at its start: where either fails, every
 /// command, `format-set` among them, first writes that step's line to standard error and ends here once that
 /// write returns, with no set.
@@ -54,7 +54,7 @@ pub const EXIT_DIGEST: u8 = 7;
 pub const EXIT_UNPLACED: u8 = 9;
 pub const EXIT_UNCONFIRMED: u8 = 10;
 
-pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n       kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, dynamodb:PutItem and dynamodb:GetItem on the store table)\n";
+pub const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       kestrike-reconciler run --config <file>\n       kestrike-reconciler verdict --config <file>\n       kestrike-reconciler marks <file>\n       kestrike-reconciler check --config <file> --candidate <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler install --config <file> --candidate <file> --sha256 <digest> --lock <file> --directory <file> [--prior <file> --prior-sha256 <digest>] [--retire <host>]... [--lost <host>]... [--uncompared]\n       kestrike-reconciler format-set\n       kestrike-reconciler sealed --config <file> [--field <name>]\n       kestrike-reconciler report --config <file> <report file>\n       kestrike-reconciler running-file [--kept <file>]...\n       kestrike-reconciler builds-enter --config <file> (its role needs dynamodb:DescribeTable, dynamodb:PutItem and dynamodb:GetItem on the store table)\n       kestrike-reconciler builds-origin --config <file> (its role needs dynamodb:DescribeTable, dynamodb:Scan, dynamodb:PutItem and dynamodb:GetItem on the store table)\n       kestrike-reconciler builds-capture --config <file> (its role needs dynamodb:DescribeTable, dynamodb:Scan and dynamodb:GetItem on the store table)\n";
 
 /// `GUIDE` is relative to the repository root.
 pub const GUIDE: &str = "docs/agents/reconciler.md";
@@ -150,6 +150,17 @@ pub enum Command {
     /// Leaves this build's entry standing in the store table: creates the item where the table holds none
     /// under its key, reads it back, and writes nothing else (`builds`). It opens no state directory.
     BuildsEnter {
+        config: PathBuf,
+    },
+    /// Makes the origin of the table's list of build entries, once, for a table that holds no record: reads
+    /// every page of the table's keys first and makes nothing where one holds a key that is no build
+    /// entry's (`builds`). It opens no state directory.
+    BuildsOrigin {
+        config: PathBuf,
+    },
+    /// Prints a capture of the table's build entries, the text `kestrike-record builds` reads (`builds`).
+    /// It writes nothing to the table and opens no state directory.
+    BuildsCapture {
         config: PathBuf,
     },
 }
@@ -324,8 +335,8 @@ fn running_file(mut args: &[String]) -> Result<Command, String> {
 /// # Errors
 ///
 /// `parse` names unknown commands and reports that `--help` and `-h` must appear alone and that `format-set` takes
-/// no argument. For empty input or malformed `init`, `run`, `verdict` or `builds-enter` arguments, it reports the
-/// expected
+/// no argument. For empty input or malformed `init`, `run`, `verdict`, `builds-enter`, `builds-origin` or
+/// `builds-capture` arguments, it reports the expected
 /// `--config <file>`. It forwards errors from `check`. For `sealed` it reports the expected words or a `--field`
 /// name that names no field, for `report` the expected `--config <file> <report file>`, and for `running-file`
 /// the expected `--kept <file>` words.
@@ -343,6 +354,8 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "run" => |config| Command::Run { config },
         "verdict" => |config| Command::Verdict { config },
         "builds-enter" => |config| Command::BuildsEnter { config },
+        "builds-origin" => |config| Command::BuildsOrigin { config },
+        "builds-capture" => |config| Command::BuildsCapture { config },
         "check" => return check(&args[1..]),
         "install" => return install(&args[1..]),
         "marks" => {

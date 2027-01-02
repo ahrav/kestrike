@@ -2,6 +2,7 @@ kestrike-record <key> < value
 kestrike-record --help
 kestrike-record --version
 kestrike-record format-set
+kestrike-record builds < capture
 
 Decodes one record of the off-volume store and prints labeled lines for
 its fields. <key> is the pk of the record's item in the store table, spelled as
@@ -300,3 +301,40 @@ format-set: ` and the cause, where that line can be written. A word behind
 stands anywhere on the command line: that word takes precedence, as the
 paragraph on the version states, and the decoder answers the version and
 prints no set.
+
+`builds` as the one argument reads no key. Standard input holds a capture
+of a store table's build entries, the text that `kestrike-reconciler
+builds-capture` prints, at most 67108864 bytes. Each start of the zone's
+service that may write to the table leaves an entry of its own build
+there: the item `build#<zone>#<kind>#<digest>`, with the zone's number, the
+kind of the program and the SHA-256 of its executable, whose value holds
+the format set that build declares. The command reads no store, no file and
+no credential. On standard output it prints the set of each entry that it
+decodes, in the capture's order and as the entry's value holds it, so the
+whole output is a file of sets that `kestrike-inspect formats listed`
+reads. On standard error it prints one line for each entry, `build entry
+<key>: kind=<kind> zone=<zone> executable-sha256=<digest>
+revision=<revision>`, or `build entry <key>: not read: ` and the cause for
+an item that is no entry of a form this build knows; then `entries=<n>`,
+the count of the entries it decoded; then the verdict. The verdict reads
+`whole: table "<name>", TableId <id>, pages read from <stamp> to <stamp>`
+and the command exits 0 only where the capture is one reading of the table
+from its first page to its last, every entry decodes, and the item
+`build#origin` stands and names the capture's TableId. That item says that
+the table held no record of a shard, a volume or a standby when it was
+made, so every build that wrote a record the table holds started behind
+it; `kestrike-reconciler builds-origin` makes it, once, for an empty table.
+Every other verdict exits 1 and names its first cause. Without the origin,
+or with the origin of another table, as a table restored from a backup
+holds it, the verdict opens `not whole from the start`: the list says
+nothing of the builds that wrote to the table before the list began. A
+capture that lost a page, a line or its end opens `not whole: ` and names
+the line that shows it, and the command prints no entry of it. Hold the
+TableId of the verdict to the TableId that the zone's running reconciler
+printed when it opened its table, and the two stamps, the capturing host's
+wall clock in UTC at its first and its last page, to the time of the start
+you ask about: a capture shows nothing of a build that started behind its
+last page, and an entry that was put while the pages were read stands in
+it or not. A word behind `builds` is a usage fault and exits 2, and so is
+a capture that is no UTF-8 text or holds more bytes than the bound; where
+standard output refuses the sets the command exits 2 with no verdict.

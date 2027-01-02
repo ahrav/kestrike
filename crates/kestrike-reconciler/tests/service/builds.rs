@@ -1,9 +1,11 @@
-//! The word `builds-enter` over a table of its own, and the line a run says of its build's entry. The
+//! The three words of `builds` over a table of their own, and the line a run says of its build's entry. Each
 //! word runs in a child of this test executable, which is the build whose entry it puts: the entry's key
 //! holds the digest `sha256sum` gives for this executable.
 
 use kestrike::failover::rollout::builds::Entry;
-use kestrike_reconciler::builds;
+use kestrike::failover::rollout::capture;
+use kestrike_aws::Keys;
+use kestrike_reconciler::builds::{self, Keyed};
 
 use super::*;
 
@@ -11,11 +13,21 @@ const CONDITION: &str = "com.amazonaws.dynamodb.v20120810#ConditionalCheckFailed
 
 /// A table whose items are the files of the directory `table` under the scratch directory, each named by its
 /// key and holding its value, at version 1. A create writes the file where none stands under the key and is
-/// refused by the condition where one does; any other write fails the child.
+/// refused by the condition where one does; any other write fails the child. A page holds two keys.
 #[derive(Clone)]
 struct Store {
     dir: PathBuf,
     log: Log,
+}
+
+impl Store {
+    fn keys(&self) -> Vec<String> {
+        let mut keys: Vec<String> = (fs::read_dir(&self.dir).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        keys.sort();
+        keys
+    }
 }
 
 impl Exchange for Store {
@@ -47,6 +59,18 @@ impl Exchange for Store {
     }
 }
 
+impl Keyed for Store {
+    fn keys(&mut self, behind: Option<&str>) -> Result<Keys, Fault> {
+        let asked = format!("Scan {}", behind.unwrap_or("-"));
+        self.log.borrow_mut().push(asked);
+        let keys = Store::keys(self).into_iter();
+        let mut keys = keys.filter(|key| behind.is_none_or(|behind| key.as_str() > behind));
+        let page: Vec<String> = keys.by_ref().take(2).collect();
+        let next = keys.next().and(page.last().cloned());
+        Ok(Keys { keys: page, next })
+    }
+}
+
 /// The child process: runs the word or the run that [`SCENARIO`] names over the table of the scratch
 /// directory [`CHILD`] names, writes its calls to `calls.json` and exits with the word's code.
 #[test]
@@ -64,6 +88,8 @@ fn child() {
     let table = store.clone();
     let code = match scenario.as_str() {
         "enter" => builds::enter_word(&unguarded(), Ok(table)),
+        "origin" => builds::origin_word(&unguarded(), Ok(table)),
+        "capture" => builds::capture_word(&unguarded(), Ok(table)),
         "unopened" => {
             let refused = Err::<Store, _>("DescribeTable refused".to_owned());
             builds::enter_word(&unguarded(), refused)
@@ -221,6 +247,70 @@ fn a_run_without_its_entry_says_so_in_one_line_goes_on_and_sends_no_put_and_no_p
     assert_eq!((counts[0], counts[2], counts[3]), (1, 0, 0), "{calls:?}");
     assert!(counts[1] > PAUSED_TICK, "{calls:?}");
     assert_eq!(status_lines(&scratch).len(), PAUSED_TICK);
+}
+
+/// `builds-origin` over an empty table reads the table's keys, leaves this build's entry standing, creates
+/// the origin with the table's TableId and ends 0; `builds-capture` then prints a capture that reads whole
+/// with that one entry. Over a table that holds a shard record the act ends 1, names the record and puts
+/// nothing, and the capture of that table reads `not whole from the start`.
+#[test]
+fn builds_origin_makes_the_origin_of_an_empty_table_alone_and_the_capture_of_it_reads_whole() {
+    let (scratch, _) = room("builds-origin");
+    let key = own_key();
+    let (output, calls) = word(&scratch, "origin");
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{}", raw_stderr(&output));
+    let made = "build origin build#origin: stands for TableId 07070707-0707-0707-0707-070707070707; pages of keys \
+                read: 1, none with a record; store table \"kestrike-store\"\n";
+    assert!(printed.contains(made), "{printed}");
+    let expected = [
+        "Scan -".to_owned(),
+        format!("PutItem {key}"),
+        format!("GetItem {key}"),
+        "PutItem build#origin".to_owned(),
+        "GetItem build#origin".to_owned(),
+    ];
+    assert_eq!(calls, expected);
+    let table = scratch.path().join("table");
+    assert_eq!(
+        fs::read(table.join("build#origin")).unwrap(),
+        b"build-origin=1\ntable-id=07070707-0707-0707-0707-070707070707\n"
+    );
+    let (output, calls) = word(&scratch, "capture");
+    assert_eq!(output.status.code(), Some(0), "{}", raw_stderr(&output));
+    assert!(
+        calls.iter().all(|call| !call.starts_with("PutItem ")),
+        "{calls:?}"
+    );
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let text = &printed[printed.find("build-capture=1\n").unwrap()..];
+    let listed = capture::list(text);
+    assert!(listed.whole, "{listed:?}");
+    assert_eq!(listed.lines[1], "entries=1", "{listed:?}");
+    assert!(listed.lines[0].starts_with(&format!("build entry {key}: kind=reconciler zone=1 ")));
+
+    let (scratch, _) = room("builds-origin-record");
+    let table = scratch.path().join("table");
+    fs::write(table.join("shard#1"), shard_record().encode()).unwrap();
+    let (output, calls) = word(&scratch, "origin");
+    assert_eq!(output.status.code(), Some(1));
+    let refusal = "kestrike-reconciler: build origin: not made: the table holds the item shard#1, which is no build \
+                   entry, and an origin says that its table held no record when it was made\n";
+    assert!(
+        raw_stderr(&output).contains(refusal),
+        "{}",
+        raw_stderr(&output)
+    );
+    assert_eq!(calls, ["Scan -"]);
+    assert_eq!(fs::read_dir(&table).unwrap().count(), 1);
+    let (output, _) = word(&scratch, "capture");
+    let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+    let listed = capture::list(&printed[printed.find("build-capture=1\n").unwrap()..]);
+    assert!(!listed.whole, "{listed:?}");
+    assert!(
+        listed.lines[1].starts_with("not whole from the start: "),
+        "{listed:?}"
+    );
 }
 
 /// A word whose table does not open ends 1 with the line that names the table and the open's error, and

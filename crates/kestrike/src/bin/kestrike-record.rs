@@ -5,6 +5,12 @@
 //! record, the coverage page, the census and the replacement receipt), and only where the record names the key's
 //! shard, volume or zone. For a coverage page, the key selects the decoder alone.
 //!
+//! `kestrike-record builds` reads no key: standard input holds a capture of a table's build entries, as
+//! `kestrike-reconciler builds-capture` writes one, and the word prints the list the capture gives
+//! (`kestrike::failover::rollout::capture::list`): on standard output each entry's set, a file of sets that
+//! `kestrike-inspect formats listed` reads, and on standard error one line an entry, the count and the
+//! verdict. It ends 0 only for the verdict `whole` and 1 for every other verdict.
+//!
 //! `kestrike-record format-set` reads no key and no value: it prints the SHA-256 of the decoder's own executable
 //! and the format set its build declares, through the word that the programs beside the inspector share
 //! (`kestrike::failover::rollout::print::word`). The inspector holds a word of its own, which prints through
@@ -28,6 +34,7 @@ use kestrike::failover::records::{
 };
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
+use kestrike::failover::rollout::capture;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::text;
@@ -49,7 +56,8 @@ const HELP: &str = include_str!("../../help/kestrike-record.txt");
 
 const USAGE: &str = "usage: kestrike-record <key> < value, where <key> is shard#<shard>, volume#<volume id>, \
                      page#<shard>#<page>, standbys#<zone> or replacement#<shard> and standard input holds the \
-                     item's val bytes; kestrike-record --help prints the help";
+                     item's val bytes; kestrike-record builds < capture lists the build entries of a \
+                     capture; kestrike-record --help prints the help";
 
 /// The entry bytes of a coverage page that one `bytes` line prints.
 const BYTES_PER_LINE: usize = 32;
@@ -641,17 +649,52 @@ fn usage(cause: &str) -> ExitCode {
     refused(2, &format!("{cause}\n{USAGE}"))
 }
 
-fn written(text: &str) -> ExitCode {
-    // `File::write_all` on a duplicate of descriptor 1 returns the descriptor's write error, as `EBADF` for a
-    // read-only output.
-    let wrote = io::stdout()
+/// Writes `text` to a duplicate of descriptor 1, whose `File::write_all` returns the descriptor's write
+/// error, as `EBADF` for a read-only output.
+fn put(text: &str) -> io::Result<()> {
+    io::stdout()
         .as_fd()
         .try_clone_to_owned()
-        .and_then(|descriptor| File::from(descriptor).write_all(text.as_bytes()));
-    match wrote {
+        .and_then(|descriptor| File::from(descriptor).write_all(text.as_bytes()))
+}
+
+fn written(text: &str) -> ExitCode {
+    match put(text) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => usage(&format!("writing standard output: {error}")),
     }
+}
+
+/// The most bytes of a capture that `builds` reads.
+const CAPTURE_LIMIT: u64 = 64 << 20;
+
+/// `kestrike-record builds`: prints the list that the capture on standard input gives. The sets go out
+/// first and whole, so a list whose sets standard output refused ends 2 with no verdict; each line of
+/// standard error is attempted and leaves the status as the verdict gives it, 0 for `whole` and 1 else.
+fn builds() -> ExitCode {
+    let mut text = String::new();
+    let read = io::stdin()
+        .lock()
+        .take(CAPTURE_LIMIT + 1)
+        .read_to_string(&mut text);
+    match read.map(|read| read as u64 > CAPTURE_LIMIT) {
+        Ok(false) => {}
+        Ok(true) => {
+            return usage(&format!(
+                "standard input holds more than {CAPTURE_LIMIT} bytes"
+            ));
+        }
+        Err(error) => return usage(&format!("reading standard input: {error}")),
+    }
+    let listed = capture::list(&text);
+    if let Err(error) = put(&listed.sets) {
+        return usage(&format!("writing standard output: {error}"));
+    }
+    let mut errors = io::stderr().lock();
+    for line in &listed.lines {
+        let _ = writeln!(errors, "kestrike-record: {line}");
+    }
+    ExitCode::from(u8::from(!listed.whole))
 }
 
 fn input(reader: impl Read) -> Result<Vec<u8>, String> {
@@ -681,13 +724,20 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     let mut args = words.into_iter().peekable();
-    // The word `format-set` stands as the first argument and is no key of a store record.
+    // The words `format-set` and `builds` stand as the first argument and are no key of a store record.
     match args.peek().and_then(|first| first.to_str()) {
         Some("format-set") => {
             args.next();
             match args.next() {
                 None => ExitCode::from(kestrike::failover::rollout::print::word("kestrike-record")),
                 Some(_) => usage("format-set takes no argument"),
+            }
+        }
+        Some("builds") => {
+            args.next();
+            match args.next() {
+                None => builds(),
+                Some(_) => usage("builds takes no argument"),
             }
         }
         _ => keyed(args),

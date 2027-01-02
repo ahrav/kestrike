@@ -28,6 +28,7 @@ mod bad_build;
 mod baseline;
 mod builds;
 mod cap_rolls;
+mod capture;
 mod changed;
 mod complete;
 mod debt;

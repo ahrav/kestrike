@@ -360,3 +360,45 @@ fn running_file_keeps_each_kept_path_in_the_command_line_s_order() {
     ];
     assert_eq!(parsed(&three), command(&["/kept/c", "/kept/a", "/kept/b"]));
 }
+
+/// Each of the three words of `builds` takes `--config <file>` and nothing else, and parses as its own
+/// command: a parse that gave one word the command of another would put an entry where a capture was asked,
+/// and a word with no configuration or a further argument is refused with the expected words.
+#[test]
+fn each_word_of_builds_takes_one_configuration_and_parses_as_its_own_command() {
+    let parsed = |words: &[&str]| {
+        let args: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        parse(&args)
+    };
+    let config = PathBuf::from("/etc/config.json");
+    let commands = [
+        (
+            "builds-enter",
+            Command::BuildsEnter {
+                config: config.clone(),
+            },
+        ),
+        (
+            "builds-origin",
+            Command::BuildsOrigin {
+                config: config.clone(),
+            },
+        ),
+        ("builds-capture", Command::BuildsCapture { config }),
+    ];
+    let expected = Err("expected `--config <file>` after the command".to_owned());
+    for (word, command) in commands {
+        assert_eq!(
+            parsed(&[word, "--config", "/etc/config.json"]),
+            Ok(command),
+            "{word}"
+        );
+        assert_eq!(parsed(&[word]), expected, "{word}");
+        assert_eq!(
+            parsed(&[word, "--config", "/etc/config.json", "more"]),
+            expected,
+            "{word}"
+        );
+        assert_eq!(parsed(&[word, "/etc/config.json"]), expected, "{word}");
+    }
+}

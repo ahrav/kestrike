@@ -26,7 +26,7 @@ const DAY: u64 = 86_400;
 
 /// `basic` formats `time` as a SigV4 timestamp (`YYYYMMDDTHHMMSSZ`) and
 /// writes any time before the epoch as `19700101T000000Z`.
-pub(crate) fn basic(time: SystemTime) -> String {
+pub fn basic(time: SystemTime) -> String {
     let seconds = time
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
