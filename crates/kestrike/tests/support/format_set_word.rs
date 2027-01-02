@@ -38,12 +38,17 @@ pub fn declared_rows() -> String {
 
 /// `hashed` returns the host `sha256sum` digest of `file` from its current offset through EOF as 64
 /// lowercase hexadecimal digits. The program is no code of this workspace, so the digest a program prints is
-/// held to another implementation than the one that made it.
+/// held to another implementation than the one that made it. It starts in a directory of the helper's own,
+/// which holds no entry behind it ([`left_empty`]).
 fn hashed(file: File) -> String {
+    let started = working_directory();
     let output = Command::new("sha256sum")
+        .current_dir(&started)
         .stdin(file)
         .output()
         .unwrap_or_else(|error| panic!("premise: sha256sum starts: {error}"));
+    left_empty(&started, "sha256sum");
+    fs::remove_dir(&started).unwrap();
     assert!(output.status.success(), "premise: {output:?}");
     let line = String::from_utf8(output.stdout).unwrap();
     line.split(' ').next().unwrap().to_owned()
@@ -70,16 +75,29 @@ pub fn not_run(reason: &str) {
     eprintln!("not run: {reason}");
 }
 
+/// Holds `dir`, the working directory of the start `what`, which has just ended, to holding no entry.
+fn left_empty(dir: &Path, what: &str) {
+    let left: Vec<_> = (fs::read_dir(dir).unwrap())
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert!(
+        left.is_empty(),
+        "{what} left {left:?} in its working directory {dir:?}"
+    );
+}
+
 /// The run of `command` in `dir` under a file size limit of `bytes`, with an empty environment and no standard
 /// input: a control shell and a limited program alike. Between fork and exec the child sets that limit, the
 /// default action of the limit's signal, that signal unblocked and a core limit of zero (`capped`), so a test
 /// runner that ignores or blocks the signal hands neither to the child, and a child the signal ends leaves no
-/// core file in `dir`.
+/// core file in `dir`. `dir` holds no entry behind the run ([`left_empty`]).
 pub fn run_limited(command: &mut Command, dir: &Path, bytes: u64) -> Output {
     let command = command.env_clear().current_dir(dir).stdin(Stdio::null());
-    crate::file_size_limit::capped(command, bytes)
+    let output = crate::file_size_limit::capped(&mut *command, bytes)
         .output()
-        .unwrap()
+        .unwrap();
+    left_empty(dir, &format!("{command:?}"));
+    output
 }
 
 /// A regular file of no name, open for reading and writing, in the directory `dir`: created under a name that
@@ -179,8 +197,8 @@ fn closed_pipe() -> File {
 /// error that is a regular file whose size limit, [`CUT`] bytes, lies inside the word's line: it ends 2 and
 /// the file holds the line's first [`CUT`] bytes and no other, so a line that its stream takes in part
 /// leaves that part and is no line of no byte. The runs with a working directory start in
-/// [`working_directory`], which holds no entry behind them: a word that made a file beside its set fails
-/// there. Returns the set's text.
+/// [`working_directory`], which holds no entry behind each of them ([`left_empty`]): a word that made a file
+/// beside its set fails there. Returns the set's text.
 pub fn printed_set(program: &Path, name: &str) -> String {
     let dir = working_directory();
     let run = |unwritable: Option<File>| {
@@ -194,7 +212,9 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         if let Some(unwritable) = unwritable {
             command.stdout(unwritable);
         }
-        command.output().unwrap()
+        let output = command.output().unwrap();
+        left_empty(&dir, &format!("{command:?}"));
+        output
     };
     let unwritten = run(Some(File::open(program).unwrap()));
     let full = fs::OpenOptions::new().write(true).open("/dev/full");
@@ -215,6 +235,7 @@ pub fn printed_set(program: &Path, name: &str) -> String {
         });
     }
     let closed = closed.output().unwrap();
+    left_empty(&dir, "the word on a standard output closed at the start");
     let (limited, taken, _) = at_the_file_size_limit(&dir, program, 0, "echo line");
     let (short, prefix, room) = at_the_file_size_limit(&dir, program, 512, "printf '%02000d' 0");
     let mut part = nameless(&dir);
@@ -335,9 +356,10 @@ pub fn printed_set(program: &Path, name: &str) -> String {
 /// its form line changed to another form, which the inspector's reader refuses: in the present set's place,
 /// in the target's and in both, the one file given twice, the word exits 2 with no verdict and a line that
 /// names the file. An inspector that called two operands of one path compatible without reading them
-/// would print `compatible` for that last run.
+/// would print `compatible` for that last run. The inspector starts in a second directory of the helper's
+/// own, which holds no entry behind each start ([`left_empty`]).
 pub fn read_by_format_compare(inspector: &Path, set: &str) {
-    let dir = working_directory();
+    let (dir, started) = (working_directory(), working_directory());
     let [present, target, damaged] = ["present", "target", "damaged"].map(|name| dir.join(name));
     let other = set.replacen("format-set=1\n", "format-set=2\n", 1);
     assert_ne!(other, set, "premise: the set opens with its form line");
@@ -345,17 +367,20 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
         fs::write(file, text).unwrap();
     }
     let compared = |present: &Path, target: &Path| {
-        Command::new(inspector)
+        let mut command = Command::new(inspector);
+        command
             .env_clear()
+            .current_dir(&started)
             .args([
                 "format-compare".as_ref(),
                 "--present".as_ref(),
                 present.as_os_str(),
             ])
             .args(["--target".as_ref(), target.as_os_str()])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
+            .stdin(Stdio::null());
+        let output = command.output().unwrap();
+        left_empty(&started, &format!("{command:?}"));
+        output
     };
     let output = compared(&present, &target);
     let refused = [
@@ -368,6 +393,7 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
         fs::remove_file(file).unwrap();
     }
     fs::remove_dir(&dir).unwrap();
+    fs::remove_dir(&started).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(0), "{set}: {stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "compatible\n");
@@ -396,23 +422,32 @@ pub fn read_by_format_compare(inspector: &Path, set: &str) {
 /// writing could pass to a child of another case, and the kernel starts no file that is open for writing.
 /// Where the case's user opens such a file all the same, as the superuser does, or the scratch directory
 /// starts no program, the helper judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a
-/// case whose body cannot run does.
+/// case whose body cannot run does. The copy starts in a second directory of the helper's own, which holds
+/// no entry behind the start ([`left_empty`]): a word that left a file where it could not read its
+/// executable fails there.
 pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
-    let dir = working_directory();
+    let (dir, started) = (working_directory(), working_directory());
     let copy = dir.join("copy");
-    let copied = Command::new("/bin/cp").arg(program).arg(&copy).status();
+    let copied = Command::new("/bin/cp")
+        .current_dir(&started)
+        .arg(program)
+        .arg(&copy)
+        .status();
     assert!(copied.unwrap().success(), "the copy of the program");
+    left_empty(&started, "the copy's writer");
     fs::set_permissions(&copy, fs::Permissions::from_mode(0o111)).unwrap();
     let ran = if File::open(&copy).is_ok() {
         Err("the case's user opens a file it may only execute")
     } else {
-        let started = Command::new(&copy)
+        let ran = Command::new(&copy)
             .arg0(program)
             .env_clear()
+            .current_dir(&started)
             .arg("format-set")
             .stdin(Stdio::null())
             .output();
-        match started {
+        left_empty(&started, "the copy that may not read its own file");
+        match ran {
             Err(error) if error.kind() == ErrorKind::PermissionDenied => {
                 Err("the copy's directory starts no program")
             }
@@ -421,6 +456,7 @@ pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
     };
     fs::remove_file(&copy).unwrap();
     fs::remove_dir(&dir).unwrap();
+    fs::remove_dir(&started).unwrap();
     let output = match ran {
         Ok(output) => output,
         Err(reason) => return not_run(reason),
@@ -439,27 +475,36 @@ pub fn an_unread_executable_prints_no_set(program: &Path, name: &str) {
 /// `std::env::current_exe()` reports a path that names no file, while `/proc/self/exe` still refers to the
 /// running executable, so a word that resolved the kernel's link to a path and opened that path again
 /// prints no set here. Where the start is refused with `PermissionDenied` or `NotFound` the helper calls
-/// [`not_run`].
+/// [`not_run`]. The copy starts in a second directory of the helper's own, which holds no entry behind the
+/// start ([`left_empty`]).
 #[allow(
     dead_code,
     reason = "one target holds the read through the kernel's link, for the one function every program's word calls"
 )]
 pub fn an_unlinked_executable_prints_its_own_digest(program: &Path) {
-    let dir = working_directory();
+    let (dir, started) = (working_directory(), working_directory());
     let copy = dir.join("copy");
-    let copied = Command::new("/bin/cp").arg(program).arg(&copy).status();
+    let copied = Command::new("/bin/cp")
+        .current_dir(&started)
+        .arg(program)
+        .arg(&copy)
+        .status();
     assert!(copied.unwrap().success(), "the copy of the program");
+    left_empty(&started, "the copy's writer");
     let held = File::open(&copy).unwrap();
     fs::remove_file(&copy).unwrap();
     fs::remove_dir(&dir).unwrap();
     // `/proc/self/fd` gives `Command` an executable path backed by the open descriptor after unlinking.
-    let started = Command::new(format!("/proc/self/fd/{}", held.as_raw_fd()))
+    let ran = Command::new(format!("/proc/self/fd/{}", held.as_raw_fd()))
         .arg0(CALLED)
         .env_clear()
+        .current_dir(&started)
         .arg("format-set")
         .stdin(Stdio::null())
         .output();
-    let output = match started {
+    left_empty(&started, "the copy whose name is unlinked");
+    fs::remove_dir(&started).unwrap();
+    let output = match ran {
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
             return not_run("the copy's directory starts no program");
         }
