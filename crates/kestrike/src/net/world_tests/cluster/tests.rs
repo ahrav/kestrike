@@ -42,6 +42,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         last: None,
         missed: None,
         first: FirstFailure::default(),
+        raised: std::cell::Cell::new(None),
         carried: 0,
         windows: 0,
         planted: false,
@@ -439,42 +440,70 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// the key function the drivers are given, which sends key 0's operations
 /// to the next owner. The case runs each control's roots in their order
 /// and takes the first whose run ends in a violation, and that violation
-/// is the routing rule's; it holds nothing of the turn at which the
-/// violation fell or of the decision that raised it. The rule has two
-/// guards, which other cases hold apart. A publication and an
-/// acknowledged invalidate fail it by the endpoint their terminal names.
-/// A complete read fails it by either of two comparisons: the owner its
-/// upload was sent to against the contract's owner, and the endpoint its
-/// terminal names against that owner.
+/// is the routing rule's. Of the rule's two comparisons, the owner an
+/// upload was sent to against the contract's owner stands first where a
+/// publication is collected and where a complete read is judged, and the
+/// endpoint a terminal names against that owner second, and the checker
+/// keeps which of them raised a run's first failure. At a wrong-owner
+/// control's first violating root the endpoint's comparison raises it, at
+/// the collection of a publication: the upload of a healthy phase's probe
+/// records the probed owner, which is the contract's, and the drivers
+/// send it to the next owner. Among the control's later roots the case
+/// takes the first whose violation the recorded owner raises, which is a
+/// generated upload's publication, collected ahead of the first probe; a
+/// checker that held a publication to its terminal's endpoint alone would
+/// find no such root. The case holds nothing of the turn at which a
+/// violation fell. Other cases hold the second comparison apart: a
+/// publication and an acknowledged invalidate fail the rule by the
+/// endpoint their terminal names, and
 /// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
 /// holds the rule for a read whose upload names the contract's owner.
 #[test]
 fn wrong_owner_and_stale_read_controls_fail_their_checks() {
+    use super::{Comparison, Judgment};
     const ROUTING: &str = "a key was served from an owner its routing contract does not name";
-    for (name, rule, roots) in [
-        ("cluster-wrong-owner", ROUTING, 1..=8),
-        ("cluster-swarm-wrong-owner", ROUTING, 1..=24),
+    for (name, rule, roots, routing) in [
+        ("cluster-wrong-owner", ROUTING, 1..=8, true),
+        ("cluster-swarm-wrong-owner", ROUTING, 1..=24, true),
         (
             "cluster-stale-read",
             "a GET returned a version older than one collected or removed before it",
             1..=8,
+            false,
         ),
     ] {
-        let failed = roots.into_iter().find_map(|root| {
+        // The violation each root's run ends in, in the roots' order, with
+        // the comparison of the routing rule that raised it and its
+        // judgment.
+        let mut violations = roots.into_iter().filter_map(|root| {
             let shape = super::shape_at(name, root).expect("a cluster control");
             assert_ne!(shape.plant, Plant::None);
-            ran(shape, root)
-                .1
+            let ran = run_root(shape, root);
+            ran.failure
                 .filter(|failure| matches!(failure, super::Failure::Violation(..)))
+                .map(|failure| (failure, ran.raised))
         });
+        let violation =
+            || super::Failure::Violation(crate::oracle::Obligation::History, cataloged(rule));
+        let on_the_endpoint = Some((Comparison::Endpoint, Judgment::Publication));
         assert_eq!(
-            failed,
-            Some(super::Failure::Violation(
-                crate::oracle::Obligation::History,
-                cataloged(rule)
-            )),
-            "{name}"
+            violations.next(),
+            Some((violation(), on_the_endpoint.filter(|_| routing))),
+            "{name}: the first violation among its roots"
         );
+        if routing {
+            let recorded = |(_, raised): &(_, Option<(Comparison, Judgment)>)| {
+                matches!(raised, Some((Comparison::Recorded, _)))
+            };
+            assert_eq!(
+                violations.find(recorded),
+                Some((
+                    violation(),
+                    Some((Comparison::Recorded, Judgment::Publication))
+                )),
+                "{name}: the first later root whose violation the upload's recorded owner raises"
+            );
+        }
     }
 }
 

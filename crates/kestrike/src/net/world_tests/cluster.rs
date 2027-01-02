@@ -91,7 +91,13 @@
 //! acknowledged INVALIDATE that another owner than the contract names for
 //! its key decided, or whose terminal names no owner of the run, fails the
 //! routing rule where its terminal is collected, and raises no floor and
-//! earns no count. Every uploaded object's
+//! earns no count. A complete read and a publication are held to the
+//! contract's owner by two comparisons in one order: the owner the upload
+//! was sent to, as the checker recorded it, first, and the endpoint the
+//! terminal names second. The checker keeps, beside the run's first
+//! failure and outside the trace, which of the two raised the rule's
+//! violation and at which judgment ([`Checker::raised`]). Every uploaded
+//! object's
 //! bytes name its key, version and
 //! the owner it was sent to, and the checker matches each completed GET
 //! against the uploads it recorded. A complete GET whose bytes are not
@@ -1310,6 +1316,10 @@ struct Checker {
     /// behind every other GET.
     missed: Option<(u8, u8)>,
     first: FirstFailure,
+    /// Which comparison of the routing rule raised the run's first
+    /// failure, and at which judgment, where that failure is the rule's
+    /// violation: kept beside the failure and outside the trace.
+    raised: std::cell::Cell<Option<(Comparison, Judgment)>>,
     /// The most uploads the checker carried at once.
     carried: usize,
     /// Window cuts so far.
@@ -1417,6 +1427,31 @@ pub(crate) fn coverage_event(topology: Topology, reached: &Reached) -> Event {
 /// publication, or an INVALIDATE it acknowledged.
 const ROUTING: &str = "a key was served from an owner its routing contract does not name";
 
+/// Which comparison of the routing rule raised a violation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Comparison {
+    /// The owner an upload was sent to, as the checker recorded it when
+    /// the upload was invoked, against the owner the contract names for
+    /// the upload's key.
+    Recorded,
+    /// The endpoint a terminal names as the one whose reply decided it,
+    /// against the owner the contract names for the operation's key.
+    Endpoint,
+}
+
+/// The judgment at which the routing rule's violation was raised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Judgment {
+    /// A complete GET.
+    Read,
+    /// A probe's GET that ended with `Missing`.
+    Miss,
+    /// The collection of a publication.
+    Publication,
+    /// The collection of an acknowledged INVALIDATE.
+    Acknowledgment,
+}
+
 /// The rule an owner breaks by reporting a version an invalidation removed
 /// from its index as not published.
 const REMOVED_UNPUBLISHED: &str =
@@ -1444,13 +1479,42 @@ impl Checker {
     /// owner's. A terminal that names no endpoint, one that names a number
     /// no owner has and another owner's decision are each the routing
     /// rule's violation, recorded here, where the decision is collected:
-    /// it moves no floor and earns no count.
-    fn routed(&self, key: u8, endpoint: Option<u32>) -> bool {
+    /// it moves no floor and earns no count. `judgment` names the
+    /// decision for [`unrouted`](Self::unrouted).
+    fn routed(&self, key: u8, endpoint: Option<u32>, judgment: Judgment) -> bool {
         let routed = endpoint == Some(u32::from(self.route(key)));
         if !routed {
-            self.violation(rule!(ROUTING));
+            self.unrouted(Comparison::Endpoint, judgment);
         }
         routed
+    }
+
+    /// Whether the publication of upload `version` of `key`, whose
+    /// terminal names `endpoint`, counts at the owner the routing contract
+    /// names for the key. The owner the upload was sent to, as the checker
+    /// recorded it, is held against that owner first, as a complete
+    /// read's is, and the endpoint the terminal names second, by
+    /// [`routed`](Self::routed). A failure of either is the routing
+    /// rule's violation, recorded here, where the publication is
+    /// collected.
+    fn published_on_route(&self, key: u8, version: u32, endpoint: Option<u32>) -> bool {
+        let sent = self.keys[usize::from(key)].uploads.get(&version);
+        if sent.is_some_and(|upload| upload.owner != self.route(key)) {
+            self.unrouted(Comparison::Recorded, Judgment::Publication);
+            return false;
+        }
+        self.routed(key, endpoint, Judgment::Publication)
+    }
+
+    /// Records the routing rule's violation, and where it is the run's
+    /// first failure keeps which comparison raised it and at which
+    /// judgment. The trace holds the rule's text alone, which both
+    /// comparisons and every judgment share.
+    fn unrouted(&self, comparison: Comparison, judgment: Judgment) {
+        let violation = Failure::Violation(Obligation::History, rule!(ROUTING));
+        if self.first.record(violation) {
+            self.raised.set(Some((comparison, judgment)));
+        }
     }
 
     /// The version the next upload of `key` takes, or `None` once the key's
@@ -1617,7 +1681,7 @@ impl Checker {
     /// them. A binding that comes and goes between those points is not
     /// observed.
     fn acknowledged(&mut self, key: u8, newest: u32, endpoint: Option<u32>) -> bool {
-        if !self.routed(key, endpoint) {
+        if !self.routed(key, endpoint, Judgment::Acknowledgment) {
             return false;
         }
         let owner = self.route(key);
@@ -1917,7 +1981,7 @@ impl Checker {
             }
             Engine(Fetched::Missing) => {
                 self.reached.misses += u64::from(!probe);
-                if probe && endpoint.is_some() && self.routed(key, endpoint) {
+                if probe && endpoint.is_some() && self.routed(key, endpoint, Judgment::Miss) {
                     self.missed = Some((owner, key));
                 }
                 return None;
@@ -1953,8 +2017,12 @@ impl Checker {
         // A complete read is held to the contract's owner twice: by the
         // owner its upload was sent to, and by the endpoint its terminal
         // names, unnarrowed, with no other owner in a missing one's place.
-        if upload.owner != self.route(key) || endpoint != Some(u32::from(upload.owner)) {
-            self.violation(rule!(ROUTING));
+        if upload.owner != self.route(key) {
+            self.unrouted(Comparison::Recorded, Judgment::Read);
+            return None;
+        }
+        if endpoint != Some(u32::from(upload.owner)) {
+            self.unrouted(Comparison::Endpoint, Judgment::Read);
             return None;
         }
         if version < floor {
@@ -2796,9 +2864,11 @@ impl<'s, 'm> Part<'s, 'm> {
     /// Collects the terminal of the partition's upload and reports its
     /// outcome to `checker`. The turn's record names the owner whose reply
     /// decided it, the endpoint its terminal names, or this partition's
-    /// owner where no reply did. A publication is judged under the
-    /// endpoint its terminal names alone: one that another owner than the
-    /// routing contract names for the key decided, or whose terminal names
+    /// owner where no reply did. A publication is judged under the owner
+    /// its upload was sent to and under the endpoint its terminal names,
+    /// in that order: one whose upload records another owner than the
+    /// routing contract names for the key, one that another owner than the
+    /// contract's decided, or one whose terminal names
     /// no owner of the run, fails the routing rule here, raises no floor,
     /// earns no count and is judged against no index.
     /// Under the armed leak plant the collection also plants
@@ -2827,7 +2897,7 @@ impl<'s, 'm> Part<'s, 'm> {
         // The wrong-owner plant's mark is its own, made ahead of the
         // judgment and apart from it.
         checker.acted |= published && self.diverted(plant, key, terminal.endpoint);
-        let routed = !published || checker.routed(key, terminal.endpoint);
+        let routed = !published || checker.published_on_route(key, version, terminal.endpoint);
         match outcome {
             UploadOutcome::Published if !routed => {}
             UploadOutcome::Published => {
@@ -4324,6 +4394,9 @@ impl World for Cluster<'_> {
 pub(crate) struct Ran {
     pub(crate) report: Report,
     pub(crate) failure: Option<Failure>,
+    /// Which comparison of the routing rule raised `failure`, and at which
+    /// judgment, where `failure` is that rule's violation.
+    pub(crate) raised: Option<(Comparison, Judgment)>,
     /// Whether `failure` reached the stream as an event during the run. A
     /// failure the teardown check or the minimum check records after the
     /// controller returns did not.
@@ -4653,6 +4726,7 @@ pub(crate) fn run(
                     last: None,
                     missed: None,
                     first: first.clone(),
+                    raised: std::cell::Cell::new(None),
                     carried: 0,
                     windows: 0,
                     planted: false,
@@ -4720,6 +4794,7 @@ pub(crate) fn run(
             ran = Some(Ran {
                 report,
                 failure: first.get(),
+                raised: world.checker.raised.get(),
                 failure_emitted: world.failure_emitted,
                 acted: world.checker.acted,
                 audit,
