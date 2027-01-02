@@ -1056,8 +1056,9 @@ fn a_range_has_no_verdict_behind_a_reply_that_shows_neither_a_whole_history_nor_
 /// the range has no verdict, where a reader that asks nothing about that parent judges the
 /// range without its oldest commit. With a reply of nothing to that count the range has
 /// none either, where a reader that takes such a reply for a count of `0` gives the
-/// verdict. The stand-in tells the two counts apart by their third word, so each reply of
-/// nothing reaches one count and Git answers the other.
+/// verdict. The stand-in tells the counts apart by their third word, so each reply of
+/// nothing reaches one count and Git answers the others, the count of the commits at which
+/// the base's history ends among them.
 /// The fourth gives an empty listing: Git does not confirm that the base reaches the tip,
 /// where a reader that takes each empty list for such a base judges the tip's tree alone.
 /// The fifth answers that the repository is shallow and names the base, whose header names
@@ -1108,7 +1109,8 @@ fn a_range_has_no_verdict_behind_a_listing_or_a_count_that_lost_its_lines() {
     let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
     let silent = |parent: &str, descent: &str| {
         format!(
-            "\"rev-list --count\") case \"$3\" in --first-parent) {parent};; *) {descent};; esac;;"
+            "\"rev-list --count\") case \"$3\" in --first-parent) {parent};; --max-parents=0) \
+             exec git \"$@\";; *) {descent};; esac;;"
         )
     };
     let (git, nothing) = (r#"exec git "$@""#, "exit 0");
@@ -1323,6 +1325,156 @@ fn the_parentless_commits_of_a_shallow_base_are_read_by_one_child() {
         Ok(vec![(tip.clone(), Some(base.clone()))])
     );
     assert_eq!(batches.get(), 1);
+}
+
+/// The list of the commits at which a shallow base's history ends is held to Git's count of
+/// them. The clone here is the one of the case above: the base joins two branches that the
+/// clone cuts below their commits, so Git names two commits without a parent for the base,
+/// and the tip stands above both. With Git itself the range is listed. The first stand-in
+/// gives that list without its first line, at status 0: one of the two ends is withheld,
+/// the count that Git gives is two, and the range has no verdict, in the line that names
+/// one commit. A `chain` that takes each nonempty list of whole ids reads the one end that
+/// is left, finds the tip above it and lists the range. The second answers the count with
+/// nothing and the third with `3`, the count of a history that changed behind the list:
+/// the range has no verdict either time, where a reader that takes a reply of nothing for
+/// agreement, or holds the list to no count above its own, lists it.
+#[test]
+fn a_list_of_a_shallow_base_s_ends_that_lost_a_line_gives_the_range_no_verdict() {
+    let repo = passing("no-python-range-ends-short");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("side.txt", "s\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit(&[("notes.txt", "m\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "o\n")]);
+    let clone = repo.temp.join("short");
+    let path = clone.to_str().expect("the scratch path is UTF-8");
+    let source = repo.repo.to_str().expect("the scratch path is UTF-8");
+    repo.git(&["clone", "-q", "--no-local", "--depth", "3", source, path]);
+    let ends = repo.git(&["-C", path, "rev-list", "--max-parents=0", &base]);
+    assert_eq!(ends.lines().count(), 2, "{ends}");
+    let started = Cell::new(0);
+    let listed = |arms: &str| {
+        let script =
+            format!("cd ../short || exit 2\ncase \"$1 $2\" in\n{arms}\n*) exec git \"$@\";;\nesac");
+        chain(&scripted(&repo, &script, &started), &tip, &base)
+    };
+    assert_eq!(listed(""), Ok(vec![(tip.clone(), Some(base.clone()))]));
+    let miscounted = |named: usize| {
+        format!(
+            "git rev-list --max-parents=0: Git counts another number than the {named} that the \
+             list names of the commits at which the history of the base {base} ends, so the \
+             range has no verdict"
+        )
+    };
+    let withheld = r#""rev-list --max-parents=0") git "$@" | sed '1d';;"#;
+    assert_eq!(listed(withheld), Err(miscounted(1)));
+    let counted = |reply: &str| {
+        format!(
+            "\"rev-list --count\") case \"$3\" in --max-parents=0) {reply};; *) exec git \
+             \"$@\";; esac;;"
+        )
+    };
+    let uncounted = "git rev-list --count: the reply is no count, so the range has no verdict";
+    assert_eq!(listed(&counted("exit 0")), Err(uncounted.to_owned()));
+    assert_eq!(listed(&counted("echo 3")), Err(miscounted(2)));
+}
+
+/// The two listings of a range are compared as Git gave them, and a listing that holds a
+/// line ends with a line feed. The range here is the one of the case on a listing that
+/// lost its lines: two commits that change a note and the tip, a merge whose second parent
+/// brings the file `a.py`, with the verdict of that case under Git itself. Each stand-in is
+/// Git for every question but the listing of the range, which it tells from the count by
+/// its second word. The first gives the second listing without the last field of its last
+/// line, the merge's second parent: both listings are first-parent chains that end at the
+/// tip, and the range has no verdict, in the line that says the list changed. A `chain`
+/// that compares each commit with its first parent alone finds the two equal and gives the
+/// verdict. The second gives the second listing without its last byte, the line feed, and
+/// the third gives every listing so: the range has no verdict, in the line on a line's
+/// form, where a reader that takes a last line with no line feed for a whole one gives the
+/// verdict both times. A file in the scratch directory tells a stand-in that it listed the
+/// range once.
+#[test]
+fn a_second_listing_that_lost_a_parent_or_a_listing_with_no_line_feed_gives_no_verdict() {
+    let repo = passing("no-python-range-records");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.commit(&[("a.py", "x = 1\n")]);
+    repo.git(&["checkout", "-q", "main"]);
+    let first = repo.commit(&[("notes.txt", "m\n")]);
+    let second = repo.commit(&[("notes.txt", "o\n")]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "side"]);
+    let tip = repo.git(&["rev-parse", "HEAD"]);
+    let started = Cell::new(0);
+    let once = repo.temp.join("listed-once");
+    let since = |arm: &str| {
+        fs::remove_file(&once).ok();
+        let script = format!(
+            "case \"$1 $2\" in\n\"rev-list --first-parent\") {arm};;\n*) exec git \
+             \"$@\";;\nesac"
+        );
+        let start = scripted(&repo, &script, &started);
+        ranged(&start, &tip, &base, usize::MAX, &mut { FOUND })
+    };
+    let named = "a.py: the file's name is a Python file's".to_owned();
+    let clean = |commit: String| (commit, Vec::new());
+    let judged = vec![clean(first), clean(second), (tip.clone(), vec![named])];
+    assert_eq!(since(r#"exec git "$@""#), Ok(judged));
+    let later = |second: &str| {
+        format!(
+            "if [ -e ../listed-once ]; then {second}; else : > ../listed-once; exec git \
+             \"$@\"; fi"
+        )
+    };
+    let changed = format!(
+        "git rev-list --first-parent --parents: the list of the range {base}..{tip} changed \
+         while the history of its base was read, so the range has no verdict: run again"
+    );
+    let parentless = r#"git "$@" | sed '$s/ [0-9a-f]*$//'"#;
+    assert_eq!(since(&later(parentless)), Err(changed));
+    let form = "git rev-list --first-parent --parents: a line has another form";
+    let cut = r#"printf '%s' "$(git "$@")""#;
+    assert_eq!(since(&later(cut)), Err(form.to_owned()));
+    assert_eq!(since(cut), Err(form.to_owned()));
+}
+
+const FIELDS_GIT: &str = r#"#!/bin/sh
+PATH=$STAND_PATH
+export PATH
+for word in "$@"; do
+  if [ "$word" = --first-parent ]; then
+    head -c 33554432 /dev/zero | tr '\0' ' '
+    echo
+    exit 0
+  fi
+done
+exec git "$@"
+"#;
+
+/// A line of the range's listing that opens with no commit id is refused ahead of a list
+/// of its fields. The stand-in answers the listing with one line of 32 MiB of spaces,
+/// which is more than 33 million empty fields. Under a limit of 400,000 KiB of memory the
+/// tool ends at exit 2 with the line on the line's form. A reader that gathers the fields
+/// of a line ahead of the check of its first asks for 16 bytes a field, more than the
+/// limit holds, and is ended with no such line.
+#[test]
+fn a_line_of_empty_fields_in_a_range_s_listing_is_refused_within_the_tool_s_memory() {
+    let repo = passing("no-python-range-fields");
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let tip = repo.commit(&[("notes.txt", "m\n")]);
+    let mut command = limited(&repo, "400000");
+    command.args(["--commit", &tip, "--since", &base]);
+    stood(&mut command, &repo, FIELDS_GIT);
+    let run = finished(spawn_with_input(&mut command, ""));
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (Some(2), ""),
+        "{}",
+        String::from_utf8_lossy(&run.stderr.as_bytes()[..200.min(run.stderr.len())])
+    );
+    let form = "no-python: git rev-list --first-parent --parents: a line has another form\n";
+    assert_eq!(run.stderr, form);
 }
 
 /// A commit of a range to which Git gives no parent is a root only where its stored header
