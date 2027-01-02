@@ -913,7 +913,7 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2 with its one sentence ahead of the usage line and prints nothing on standard output. Each line has a state directory and a mappings' directory of its own, the two apart, so a start that got past its words would lay its lock in each. The state directory holds the records an earlier start left there; behind the run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise.
+/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses, under `serve` and under `start-fail`. Each run ends at 2 with its one sentence ahead of the usage line and prints nothing on standard output. Each line has a state directory and a mappings' directory of its own, the two apart, so a start that got past its words would lay its lock in each. The state directory holds the records an earlier start left there, the ready record as a `serve` publishes it, every pair to its last stage's time, and the end record; behind the run both stand byte for byte, the state directory holds no other entry and the mappings' directory holds none. The case names every line that reads otherwise.
 ///
 /// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; and a program that holds its `--pool` words to the arena's validator inside its start alone, or at its words for `serve` alone, which takes its locks and removes the earlier start's records ahead of its end at 1.
 #[test]
@@ -968,15 +968,12 @@ fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directo
             fs::create_dir(made).unwrap();
             mode(made, 0o700);
         }
-        written(
-            &state.join("ready"),
-            &format!("format=1\nword=serve\nrun={A}\n"),
-        );
-        let ten = "2048kB:10";
+        let (ten, six) = ("2048kB:10", "2048kB:6");
+        written(&state.join("ready"), &ready_text(A, ten, six));
         end_record(
             &state.join("end"),
             ("serve", A),
-            [ten, "2048kB:6", ten],
+            [ten, six, ten],
             "none",
             true,
         );
