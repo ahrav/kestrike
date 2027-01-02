@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 107 |
+| Revision | 104 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -767,17 +767,11 @@ them.
   `to:<host>:`, the name of the host the zone goes to as the fleet's records hold it, ahead of the login and the start time. A login
   holds no `:`, so no other run's word opens with `to:`: the file itself tells a takeover's hold from a
   restore's and names the host on which the zone's reconciler is to be read. This step's Rollback meets it
-  as a hold of another run, and no decision under this step's Retry or reconcile ends it. A `<run>` word
-  that opens with `out:`, ahead of the login and the start time, is that of a stopped put-back of
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares):
-  that entry alone, whoever takes it up, goes on under the word and ends its hold, no decision under this
-  step's Retry or reconcile does, its `returned` states the boot setting alone and no issued start, and
-  since it reads no table, no line of it asks for the table check of
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service).
+  as a hold of another run, and no decision under this step's Retry or reconcile ends it.
 
   Each field is one word, and a line with another count of words is a line of another form. `<run>` is a
   word that no other run in the file uses, the operator's login joined by `-` to the run's start time,
-  behind `to:<host>:` for a takeover's run alone and behind `out:` for a stopped put-back's. A run whose
+  behind `to:<host>:` for a takeover's run alone. A run whose
   name already stands in the file from another run takes another name ahead of its `hold` line, and a run
   uses one name in its `hold`, `held` and `end` lines, also where it resumes from a lost shell. A lost
   shell that still runs keeps the lock it took, and this step's Retry or reconcile ends it first. `<time>` is
@@ -993,11 +987,7 @@ them.
   be reached. Neither decides on a hold whose `<run>` opens with `to:`: the guide gives that hold no end,
   and its own run alone goes on under that word. Under a takeover's hold a
   unit that reads `enabled` or runs shows a start that read no hold, on a zone that the named host may
-  run: the reader changes nothing and escalates to `{escalation_owner}` with the file and both words. Nor does
-  either decide on a hold whose `<run>` opens with `out:`: the reader changes nothing and escalates to
-  `{escalation_owner}`, who decides as
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-  states. The service manager reads neither the lock nor the file, so neither stops a boot or an
+  run: the reader changes nothing and escalates to `{escalation_owner}` with the file and both words. The service manager reads neither the lock nor the file, so neither stops a boot or an
   automatic restart.
 - **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the

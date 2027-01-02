@@ -1002,10 +1002,7 @@
   [the reconciler guide](../../agents/reconciler.md#deployment) gives it no `end` line. For each hold that stands in a
   file that was read, record its lines and the unit's `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler` words, and escalate to `{escalation_owner}`, who reads whether
-  the host of a takeover's line runs the zone's reconciler, for a line whose `<run>` word opens with `out:`
-  decides as
-  [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
-  states, and for any other line reaches the restore's
+  the host of a takeover's line runs the zone's reconciler, and for any other line reaches the restore's
   run through the contact of that step. A unit that reads `enabled` or runs under the hold is named in that escalation and
   changed by nothing here, as that step's Retry or reconcile states: under a takeover's hold a second loop
   can be running on the zone. Where the file stands as a hold because it cannot be read, also record
