@@ -2456,10 +2456,11 @@ fn a_report_that_ends_in_an_error_keeps_no_bytes_and_the_record_states_no_report
 
 #[test]
 fn a_served_write_keeps_exit_3_where_the_owner_s_tenure_states_no_end() {
-    let rows: [(Medium, Option<i32>); 4] = [
+    let rows: [(Medium, Option<i32>); 5] = [
         (Medium::Serves, Some(3)),
         (Medium::Silent, Some(3)),
         (Medium::Late, Some(3)),
+        (Medium::Ends(DeviceStatus::Unsent), Some(3)),
         (Medium::Table, None),
     ];
     for (medium, exit) in rows {

@@ -12111,7 +12111,8 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
 /// That failed sync leaves the final line in place. In the head's form the command confirms it, and in the start's form
 /// it takes the line for another writer's. It says which.
 ///
-/// The case runs in a child with no case beside it, and the child closes each descriptor that it inherited.
+/// The case runs in a child with no case beside it. The looks leave out the numbers of the descriptors that stand at the
+/// child's start. Those stay open, so none of them comes to name a file of the case.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     const ID: &str = concat!(
@@ -12120,18 +12121,14 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     );
     super::tools_tests::in_a_child_this_process_reaps(ID, || {
         let listed = std::fs::read_dir("/proc/self/fd").unwrap();
-        let numbers = listed.map(|entry| entry.unwrap().file_name().into_string().unwrap());
-        let numbers: Vec<libc::c_int> = numbers.map(|number| number.parse().unwrap()).collect();
-        for number in numbers.into_iter().filter(|number| *number > 2) {
-            // SAFETY: the child runs this case alone and has opened nothing but the listing, which is closed by now. So no
-            // value of it owns or borrows a descriptor behind the three standard ones.
-            let _ = unsafe { libc::close(number) };
-        }
-        published_records_leave_no_file_open();
+        let mut standing: Vec<_> = listed.map(|entry| entry.unwrap().path()).collect();
+        // The listing's own descriptor is closed by now, and a file of the case can take its number.
+        standing.retain(|descriptor| std::fs::symlink_metadata(descriptor).is_ok());
+        published_records_leave_no_file_open(&standing);
     });
 }
 
-fn published_records_leave_no_file_open() {
+fn published_records_leave_no_file_open(standing: &[std::path::PathBuf]) {
     use super::binding::{RecordStep, Scripted};
     use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
@@ -12144,7 +12141,9 @@ fn published_records_leave_no_file_open() {
     // A record's file is opened with no name, so its descriptor is known by device and inode alone.
     let held = |records: &[(u64, u64)]| -> Vec<_> {
         (std::fs::read_dir("/proc/self/fd").unwrap())
-            .filter_map(|entry| match std::fs::metadata(entry.unwrap().path()) {
+            .map(|entry| entry.unwrap().path())
+            .filter(|descriptor| !standing.contains(descriptor))
+            .filter_map(|descriptor| match std::fs::metadata(descriptor) {
                 Ok(open) => Some((open.dev(), open.ino())),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
                 Err(error) => panic!("a descriptor of this process: {error}"),

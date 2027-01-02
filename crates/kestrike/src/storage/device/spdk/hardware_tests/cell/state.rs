@@ -322,10 +322,9 @@ thread_local! {
     static ATTEMPTS: std::cell::RefCell<Vec<Slot>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `Attempt` is one call's try to publish the record `name` of `dir`, from [`begin`](Self::begin) to its drop. Until
-/// [`closed`](Self::closed), a write of
-/// that record that reports through [`reported`] leaves the file that it installed with the attempt, also
-/// where the publisher around it then fails or does not return. So a cleanup acts on the file of its own call.
+/// `Attempt` is one call's try to publish the record `name` of `dir`, from [`begin`](Self::begin) to its drop. It keeps
+/// the first file that [`reported`] accepts while this is the free innermost slot, until [`closed`](Self::closed), also
+/// where the publisher around that write then fails or does not return. So a cleanup acts on the file of its own call.
 ///
 /// The ready record is such a call. The attempt stays open across both writes. A failed pending write retains its file for
 /// withdrawal; after pending success the saved file closes before admission. Any file still in the slot closes when the

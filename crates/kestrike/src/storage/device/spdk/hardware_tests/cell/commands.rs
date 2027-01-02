@@ -147,9 +147,9 @@ pub(crate) enum Put {
 }
 
 /// `put` writes the record `name` of `dir` in the form `form` and hands the file that it installed to
-/// [`state::reported`]. An empty innermost slot that has not been closed takes the reported file unless the name is absent
-/// or names another file. After pending success the slot only shields enclosing attempts: the final file drops in
-/// `reported`, on success or failure, without a slot lookup.
+/// [`state::reported`]. A free innermost slot takes the file unless the entry lookup reports absence or replacement. After
+/// pending success `reported` checks the closed innermost slot and drops the final file without looking up the slot's
+/// pathname or handing the file outward.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
     state::reported(match form {
         Put::Replacing => state::published(dir, name, bytes),

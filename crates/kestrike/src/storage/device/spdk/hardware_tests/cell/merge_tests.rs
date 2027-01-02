@@ -5522,6 +5522,9 @@ fn a_run_s_record_whose_refusal_the_merge_writes_at_no_step_its_units_and_phases
 /// A merge's record whose refusal states another writer's samples file alone is the merge's own. The next merge refuses
 /// beside the samples file that stands there, whoever wrote it, and both files stay as they were. With no samples file
 /// beside it the record is cleared like every other refusal.
+///
+/// The case makes that refusal itself, and the merge's reader accepts it. The case of the withdrawal reads the refusal
+/// that a real merge writes, which states the cause of its failure as well.
 #[test]
 fn a_record_refused_for_another_writer_s_entry_alone_keeps_both_files_while_a_samples_file_stands()
 {

@@ -1625,7 +1625,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "the message, byte for byte"
     );
     let source = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    let call = format!("Ok(failed( {unspelled}, ));");
+    let call = format!("failed( {unspelled}");
     assert_eq!(source.matches(&call).count(), 1, "{call}");
     for name in [
         "RUN",
