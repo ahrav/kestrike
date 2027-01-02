@@ -80,6 +80,30 @@ given below `crates/kestrike/src/`.
    `SuffixOnly` ahead of its local record, since the runbook's page for
    such a record, the row `suffix-only`, comes from the standby's attempt
    and from nowhere else.
+7. A restart's request of decision 2 goes by the park. `begin` of
+   `host/incarnation.rs` builds the parked status of one request of a
+   restart's own sequence beside the one of a fresh acquisition: the
+   request whose refused attempt reads the kind `restart`, the store
+   class `successor` and the next step `flip` (`relaid_request` and
+   `relaid_request_status` in `host/recover.rs`). Those three labels tell
+   the turn-down over the layout in each of its three forms and no other
+   refusal of a restart. The status is of the fresh request's form: the
+   phase `parked`, the label `retire`, the request's `(g, owner, E)` as
+   its target, and an entry of the role `owner` with no tenure and no
+   flip flag, whose check reads `records` behind a Report and
+   `recorded-holder` in the lineage arm. The park publishes it as it
+   begins and ahead of each status period. The request goes by the park
+   or by the handover and never by both (RETIRE-HANDED): the handover is
+   built only where `begin` built no status, so this request reaches no
+   intake. Every other request of a restart keeps the handover and
+   publishes no entry, as before: a retained refusal, a volume trigger,
+   exhausted counters and a Report refused on what it shows.
+8. One row of `failover/report/alarms.json` reads that entry:
+   `restart-relaid`, on `entries.recovery.store` in `successor` where
+   the role is `owner`, the kind `restart` and the next step `flip`, over
+   one report, at page severity, on the route `store`, with `RB-blocker`
+   as its runbook. No older row changes: `hold-store` reads the next step
+   `hold` and `retirement-parked-fresh` the kind `fresh`.
 
 ## Reasons
 
@@ -108,6 +132,31 @@ given below `crates/kestrike/src/`.
   the turn-down costs no further store request.
 - `attached` is held as the other rereads are, since a device command,
   the preempt, follows its read.
+- The park for the restart's request, and a row of its own. The flip of
+  decision 2 took the page of `hold-store` from this turn-down, and a
+  request that goes to the intake is read by nobody. Nobody took a
+  handover: the two callers of the driver outside its cases pass an
+  intake that refuses (`host/range_tenure.rs`, and `run/tenure.rs` of the
+  owner program), the refused request comes back in
+  `Ending::unreceived`, which `host/range_serves.rs` drops and the owner
+  program names nowhere, and no tool names either. So the park takes
+  nothing from a reader. A row of its own, and no wider `hold-store`: a
+  `hold-store` that read the next step `flip` would page on each fresh
+  request that carries a store class, which `retirement-parked-fresh`
+  tickets.
+- What an operator sees change with the park, each with its code
+  unchanged. The rollout gate grades the parked entry as a refused
+  restart (`unhealthy` in `failover/rollout/grade.rs`) and halts the
+  wave, where it waited on a report with no entry of the shard; it
+  graded the hold's entry the same way. The case
+  `the_park_of_a_restart_that_asks_to_retire_over_another_layout_grades_as_a_refused_restart`
+  plays it. A status of the phase `parked` stands aside from the agent's
+  silence rule while its receipt is fresh (`Agent::healthy`), so the
+  host reads healthy past the restart grace, where the park's `Starting`
+  status left it unhealthy; the case
+  `a_restart_parked_on_its_request_over_another_layout_leaves_its_host_healthy_past_the_grace`
+  plays both. The sealed entry counts the owner's role as produced, so
+  `producer-missing` no longer tickets the host at its third report.
 
 ## What this does not hold
 
@@ -154,16 +203,29 @@ states that as the tree reads today. The turn-down hands its caller what
 a keep needs (decision 5), and the change that calls the keep turns the
 case round.
 
-NOT KEPT: no alarm row reads the restart's request. A restart's own
-request publishes no report entry: its incarnation hands the request to
-the caller of the driver (RETIRE-HANDED in `host/incarnation.rs`), and
-the read of a kept handover is not built. While the turn-down was a hold,
+KEPT by the row `restart-relaid`, which reads the restart's request
+(decisions 7 and 8). While the turn-down was a hold,
 its final status was handed over and the row `hold-store` paged on its
-store class `successor`; as a request it is read by no row. Both
-runbooks say so. This branch lands behind the row that reads such a
-request: the host gives the request its parked status, one row of
-`failover/report/alarms.json` reads it, and the two NOT KEPT sentences of
-the runbooks go out with that change.
+store class `successor`; as a request it parks on a status of its own,
+and `restart-relaid` pages on the first report that carries its entry
+and again at the first report of each later park of the same kind. The
+cases
+`a_restart_turned_down_over_another_layout_parks_on_the_entry_of_its_request_and_pages_once`
+and `two_starts_in_a_row_each_page_at_the_first_report_of_their_park`
+play it through `incarnate`, and
+`a_restart_s_park_on_a_request_over_another_layout_pages_restart_relaid_alone`
+holds the three forms and the nine ends of a restart that build no such
+status. Both runbooks say so.
+
+What the page does not hold. The entry is told while its park lives: a
+park ends with its process, a parked status is no latch, and the entry
+leaves the reports once its last receipt is older than three status
+periods. The next start then decides, as the paragraph above states: it
+pages again only where its own reread meets another layout. A report
+holds 128 entries at the most, so a host with more volumes than that
+can leave the entry out. The supervisor that hands a park's status to a
+host agent ships on no tree, so a pass of the cases shows no page in a
+deployment.
 
 The takeover's hold over the layout reaches its incarnation alone, as
 before: the restart that a later incarnation starts admits the replaced
