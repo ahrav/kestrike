@@ -5,7 +5,8 @@
 //! - FUNCTION-ALONE: below a drive's record, `owner.<k>` names one network function alone.
 //! - ONE-DIRECTORY: two `owner.<k>` of one root record two different ENIs.
 //! - INSIDE-NO-OTHER: an ancestor may have a mappings entry only when the state directory is `owner.<k>` and
-//!   that ancestor is its parent with a controller record.
+//!   that ancestor is its parent with a controller record. An entry at the removal's own name of the record,
+//!   where an ended removal leaves it, counts as that ancestor's mappings entry.
 //! - ROOT-MARK: the process of a root's owners lays one mark of the boot, in the root. A bind and a release in
 //!   `owner.<k>` judge the marks of the directory above it as they judge their own, under the lock of
 //!   `owner.<k>` and whatever that directory records. A start that lays the root's mark and takes the lock of
@@ -24,14 +25,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::AUTHORITY_NAME;
-use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
+use super::binder::{BindError, BindRequest, OtherRecord};
 use super::boot_mark::{BootMarkRefusal, judged_marks};
 use super::held_directory::HeldDirectory;
 use super::host::Host;
 use super::lock::OwnerLock;
-#[cfg(any(test, kestrike_lab))]
-use super::mappings::MAPPINGS_NAME;
-use super::mappings::{Mappings, MappingsError};
+use super::mappings::{MAPPINGS_NAME, Mappings, MappingsError};
 use crate::failover::record::{LocalRecord, RECORD_BYTES};
 use crate::storage::AttachShape;
 
@@ -121,8 +120,9 @@ pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Resul
     })
 }
 
-/// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has an entry at the
-/// record's name. The caller reads the entry.
+/// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has a record
+/// ([`Mappings::stands`]): an entry at the record's name, or at the removal's own name, where an ended removal
+/// leaves the record. The caller reads the entry.
 ///
 /// # Errors
 ///
@@ -132,10 +132,12 @@ pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Resul
 pub(crate) fn recorded_owners(root: &OwnerLock) -> io::Result<Vec<u32>> {
     let mut recorded = Vec::new();
     for (owner, state) in (0..).zip(owners(root.state_dir())) {
+        let name = OsStr::new(MAPPINGS_NAME);
         let entry = own_directory(root.directory(), &state)
-            .and_then(|directory| directory.link_metadata(OsStr::new(MAPPINGS_NAME)));
+            .and_then(|directory| Mappings::stands(name, |at| directory.link_metadata(at)));
         match entry {
-            Ok(_) => recorded.push(owner),
+            Ok(true) => recorded.push(owner),
+            Ok(false) => {}
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let named = format!("{}: {error}", state.display());
@@ -191,10 +193,12 @@ pub(super) fn check(
     let drive = drive_above(own).map_err(BindError::Mappings)?;
     let root = drive.as_ref().map(|place| place.root);
     for above in own.ancestors().skip(1).filter(|above| Some(*above) != root) {
-        match fs::symlink_metadata(mappings_path(above)) {
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
+        // A record that an ended removal set aside is still the record of the directory above.
+        let name = OsStr::new(MAPPINGS_NAME);
+        match Mappings::stands(name, |at| fs::symlink_metadata(above.join(at))) {
+            Ok(false) => {}
             Err(error) => return Err(BindError::Mappings(MappingsError::Io(error))),
-            Ok(_) => return broken(above, RootRule::Inside),
+            Ok(true) => return broken(above, RootRule::Inside),
         }
     }
     let Some(OwnerPlace { root, drive, .. }) = drive else {

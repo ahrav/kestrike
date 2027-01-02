@@ -48,8 +48,10 @@
 //!   record's own read; an entry that fails it stays, and the acquisition refuses. Beside a record at the
 //!   record's name the entry is read for no decision and stays, and a release refuses ahead of its first act on
 //!   a device ([`Mappings::removal_free`]). A read that moves nothing takes the entry at the removal's name where
-//!   the record's name links nothing ([`Mappings::pinned_or_set_aside`]), so it answers for no directory that
-//!   holds a record as for one that holds none. A record's displaced name has no part in a removal.
+//!   the record's name links nothing ([`Mappings::pinned_or_set_aside`]), by the pin of the recovery, and a look
+//!   that asks only whether a directory holds a record counts an entry at either name ([`Mappings::stands`]), so
+//!   neither answers for a directory that holds a record as for one that holds none. A record's displaced name
+//!   has no part in a removal.
 //!
 //! Each read of [`Mappings`] that opens the record's file decodes the file's bytes in one call that also takes
 //! their SHA-256 (`Mappings::decoded`), so the digest such a read returns is that of the bytes its record came
@@ -2759,6 +2761,10 @@ impl Mappings {
     /// the two looks is pinned by a third look, at `name`. The answer holds the name that was pinned, which is
     /// the name that the caller's refusal names. An entry at the record's displaced name is pinned by no look.
     ///
+    /// The entry at the removal's own name is pinned by [`HeldDirectory::placed`] for every caller, which is the
+    /// pin of the recovery: a reader that moves nothing takes from that name no entry on another mount than the
+    /// directory's, which the owner lock would refuse to take back.
+    ///
     /// # Errors
     ///
     /// `NotFound` where neither name links an entry, and every other error of `pin`, for the name that gave it.
@@ -2767,16 +2773,48 @@ impl Mappings {
         name: &OsStr,
         pin: fn(&HeldDirectory, &OsStr) -> io::Result<File>,
     ) -> io::Result<(OsString, File)> {
-        let at_name = |pinned| (name.to_owned(), pinned);
+        let set_aside = |aside: &OsStr| directory.placed(aside);
+        Self::at_either(name, |name| pin(directory, name), set_aside)
+    }
+
+    /// Whether a directory holds a record: an entry at the record's name `name`, or an entry at the removal's own
+    /// name ([`removing`]), where a removal that ended between its move and its unlink leaves the record until an
+    /// acquisition of the owner lock moves it back. `look` reads the entry at a name of the directory and
+    /// follows no link. Nothing is moved, and nothing of an entry is read. An entry at the record's displaced
+    /// name is no record.
+    ///
+    /// # Errors
+    ///
+    /// Every error of `look` other than `NotFound`.
+    pub(crate) fn stands<T>(
+        name: &OsStr,
+        look: impl Fn(&OsStr) -> io::Result<T>,
+    ) -> io::Result<bool> {
+        match Self::at_either(name, &look, &look) {
+            Ok(_) => Ok(true),
+            Err(none) if none.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(unread) => Err(unread),
+        }
+    }
+
+    /// The three looks of [`pinned_or_set_aside`](Self::pinned_or_set_aside) and of [`stands`](Self::stands):
+    /// `at_name` at `name`, `set_aside` at the removal's own name where `name` links nothing, and `at_name` once
+    /// more where that name links nothing either, for a record that went back between the first two.
+    pub(crate) fn at_either<T>(
+        name: &OsStr,
+        at_name: impl Fn(&OsStr) -> io::Result<T>,
+        set_aside: impl Fn(&OsStr) -> io::Result<T>,
+    ) -> io::Result<(OsString, T)> {
+        let named = |found| (name.to_owned(), found);
         let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
-        match pin(directory, name) {
+        match at_name(name) {
             Err(none) if absent(&none) => {}
-            stands => return stands.map(at_name),
+            stands => return stands.map(named),
         }
         let aside = removing(name);
-        match pin(directory, &aside) {
-            Err(none) if absent(&none) => pin(directory, name).map(at_name),
-            set_aside => set_aside.map(|pinned| (aside, pinned)),
+        match set_aside(&aside) {
+            Err(none) if absent(&none) => at_name(name).map(named),
+            found => found.map(|found| (aside, found)),
         }
     }
 

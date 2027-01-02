@@ -2527,8 +2527,8 @@ impl<K: Kernel> Binder<K> {
     /// the read takes the entry at the removal's own name as that owner's record
     /// ([`Mappings::pinned_or_set_aside`]): a removal that ended between its move and its unlink left it there,
     /// and the look moves nothing in a directory that is not its caller's. A refusal of trust names the entry by
-    /// the name at which it was read. The two looks that confirm an absent record go by the record's name alone:
-    /// they stand behind a read that found an entry at neither name.
+    /// the name at which it was read. The two looks that confirm an absent record ask whether the directory holds
+    /// a record ([`Mappings::stands`]), at both names.
     ///
     /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
     /// reads the file system type on the opened descriptor before any other read of the entry, and returns
@@ -2551,7 +2551,6 @@ impl<K: Kernel> Binder<K> {
         let changed = |state_dir: &PathBuf| BindError::RecordChanged {
             state_dir: state_dir.clone(),
         };
-        let absent = |lookup: &io::Result<fs::Metadata>| matches!(lookup, Err(error) if error.kind() == io::ErrorKind::NotFound);
         let own = lock.directory().metadata().map_err(io)?;
         let name = OsStr::new(MAPPINGS_NAME);
         for state_dir in others {
@@ -2580,7 +2579,7 @@ impl<K: Kernel> Binder<K> {
                     return Err(io(refusal.held_by(user.uid(), user.mode()).into()));
                 }
             };
-            let ahead = held.link_metadata(name);
+            let ahead = Mappings::stands(name, |at| held.link_metadata(at));
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
             // A record that an ended removal set aside is still that owner's record. It is read where it stands, and
@@ -2595,14 +2594,14 @@ impl<K: Kernel> Binder<K> {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                     match ahead {
-                        lookup if absent(&lookup) => {}
+                        Ok(false) => {}
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed(state_dir)),
+                        Ok(true) => return Err(changed(state_dir)),
                     }
                     #[cfg(test)]
                     super::replay_control::act_ahead_of("confirmAbsent");
-                    match held.link_metadata(name) {
-                        lookup if absent(&lookup) => {
+                    match Mappings::stands(name, |at| held.link_metadata(at)) {
+                        Ok(false) => {
                             // The sync makes an earlier unlink in that directory durable.
                             Mappings::sync_in(&held).map_err(|error| {
                                 let text = format!(
@@ -2614,7 +2613,7 @@ impl<K: Kernel> Binder<K> {
                             None
                         }
                         Err(lookup) => return Err(io(lookup)),
-                        Ok(_) => return Err(changed(state_dir)),
+                        Ok(true) => return Err(changed(state_dir)),
                     }
                 }
                 Err(error) => return Err(BindError::Mappings(error)),
@@ -3508,12 +3507,13 @@ impl<K: Kernel> Binder<K> {
                     return (Err(marked), kept);
                 }
                 let read = checkpoint::step("readRecord", "", || self.own_record(&lock));
-                let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
+                let name = OsStr::new(MAPPINGS_NAME);
+                let stands = || Mappings::stands(name, |at| lock.directory().link_metadata(at));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
                     Ok(read) => self.released(others, expected, named, lock, read).map(Ok),
                     Err(MappingsError::Io(absent))
-                        if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
+                        if unrecorded(&absent) && stands().is_ok_and(|stands| !stands) =>
                     {
                         self.absent_synced(&lock).map(|()| Err(absent))
                     }

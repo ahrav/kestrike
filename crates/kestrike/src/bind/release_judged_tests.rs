@@ -882,3 +882,30 @@ fn a_release_of_an_empty_state_path_takes_the_working_directory() {
         assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
     });
 }
+
+/// An entry at the removal's own name is judged by one rule by every reader: a read that moves nothing takes
+/// from that name no entry on another mount than its directory's, which the owner lock would not take back as
+/// the directory's record. The two mount IDs of the entry's pin are scripted apart, and the read refuses by them.
+///
+/// A read that pins the entry with no comparison of its mount returns a record that the lock refuses.
+#[test]
+fn a_record_set_aside_on_another_mount_than_its_directory_is_refused_by_a_read_that_moves_nothing()
+{
+    let (fixture, _binder, _, text) = interface();
+    let beside = fixture.root.join("beside");
+    owner_dir(&beside).unwrap();
+    record_at(beside.join(REMOVING), &text).unwrap();
+    MOUNTED.set(Some((7, 3)));
+    let read = Mappings::ruled_at(&beside).map(|read| read.first_bdf().to_owned());
+    MOUNTED.set(None);
+    let told = match &read {
+        Err(MappingsError::Io(error)) => format!("{:?}: {error}", error.kind()),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(
+        told,
+        "InvalidData: the file mappings.removing stands on another mount (mount ID 7) than its directory \
+         (mount ID 3)",
+        "a read with no lock of a record set aside on another mount"
+    );
+}

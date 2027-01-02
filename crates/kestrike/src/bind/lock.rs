@@ -243,8 +243,7 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf,
-    removing, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -671,19 +670,19 @@ impl OwnerLock {
         Self::acquire_for(state_dir, None, false)
     }
 
-    /// Whether `directory` is on a file system the lock admits and holds neither a lock file nor a record, at the
-    /// record's name or at the removal's own name, where an ended removal leaves one. An entry at the record's
-    /// displaced name is no record and is not looked at.
+    /// Whether `directory` is on a file system the lock admits and holds neither a lock file nor a record
+    /// ([`Mappings::stands`]): an entry at the record's name or at the removal's own name, where an ended removal
+    /// leaves one. A look that fails answers for no vacancy. An entry at the record's displaced name is no record
+    /// and is not looked at.
     pub(crate) fn vacant(directory: &HeldDirectory) -> bool {
-        let absent = |name: &OsStr| {
-            let looked = directory.link_metadata(name);
+        let look = |name: &OsStr| directory.link_metadata(name);
+        let absent = |looked: io::Result<fs::Metadata>| {
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
-        let record = OsStr::new(MAPPINGS_NAME);
+        let record = || Mappings::stands(OsStr::new(MAPPINGS_NAME), look);
         directory.is_local()
-            && absent(OsStr::new(LOCK_NAME))
-            && absent(record)
-            && absent(&removing(record))
+            && absent(look(OsStr::new(LOCK_NAME)))
+            && record().is_ok_and(|stands| !stands)
     }
 
     /// The spelling under which a state path is opened and looked up: `.` for the empty spelling, which

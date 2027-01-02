@@ -18,6 +18,7 @@ use super::fixture::{
     record_at,
 };
 use super::kind::DeviceRequest;
+use super::lock::OwnerLock;
 use super::mappings::Mappings;
 
 struct Function {
@@ -436,4 +437,73 @@ fn a_mark_in_the_drive_s_directory_bars_each_bind_and_release_below_it_and_leave
     root.release(root.owner(0), &[root.drive(), root.owner(1)])
         .expect("a mark of another boot bars no release");
     assert!(mark.exists(), "neither removes the drive's mark");
+}
+
+/// INSIDE-NO-OTHER holds each directory above a state directory to both names of a record. The check of a bind
+/// refuses a state directory below an entry at the record's name, and below an entry at the removal's own name,
+/// where a removal that ended between its move and its unlink leaves the record. An entry at the record's
+/// displaced name is no record and refuses nothing.
+///
+/// A check that looks at the record's name alone admits a state directory inside one whose record an ended
+/// removal set aside.
+#[test]
+fn a_state_directory_below_a_record_that_an_ended_removal_set_aside_is_refused() {
+    let root = Root::new();
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for (entry, inside) in [
+        ("mappings", true),
+        ("mappings.removing", true),
+        ("mappings.displaced", false),
+    ] {
+        let above = root.drive().join(format!("above-{entry}"));
+        let state = above.join("state");
+        owner_dir(&state).unwrap();
+        record_at(above.join(entry), "a record").unwrap();
+        let lock = OwnerLock::acquire(&state).unwrap();
+        let checked = root.requested((Some(VOLUME), None), &[], |request| {
+            super::owners_root::check(&root.fixture.host, &lock, request)
+        });
+        seen.push((entry, checked.map_err(|refusal| refusal.to_string())));
+        expected.push((
+            entry,
+            match inside {
+                true => Err(broken("Inside", &above)),
+                false => Ok(()),
+            },
+        ));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the entry of the directory above, the check of a state directory below it)"
+    );
+}
+
+/// The listing of a root's recorded owners takes each `owner.<k>` that holds a record: an entry at the record's
+/// name, or at the removal's own name alone, where a removal that ended between its move and its unlink leaves
+/// the record. An `owner.<k>` that holds no entry, and one that holds an entry at the record's displaced name
+/// alone, is not listed.
+///
+/// A listing that looks at the record's name alone passes over the owner whose record an ended removal set aside.
+#[test]
+fn an_owner_whose_record_an_ended_removal_set_aside_is_listed_among_the_recorded_owners() {
+    let root = Root::new();
+    let entries = [
+        Some("mappings"),
+        Some("mappings.removing"),
+        None,
+        Some("mappings.displaced"),
+    ];
+    for (owner, entry) in entries.into_iter().enumerate() {
+        owner_dir(root.owner(owner)).unwrap();
+        if let Some(entry) = entry {
+            record_at(root.owner(owner).join(entry), "a record").unwrap();
+        }
+    }
+    let lock = OwnerLock::acquire(&root.drive()).unwrap();
+    let listed = super::owners_root::recorded_owners(&lock).map_err(|error| error.to_string());
+    assert_eq!(
+        listed,
+        Ok(vec![0, 1]),
+        "the owners whose directory holds a record"
+    );
 }
