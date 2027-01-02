@@ -732,15 +732,34 @@ impl Tables<'_> {
 
     #[inline(always)]
     pub(crate) fn tail(&self, slot: usize) -> u16 {
-        let len = self.tails[slot] & TAIL_BITS;
-        if !self.may_end_apart(slot) {
-            return len;
-        }
         // SAFETY: as for `Self::blocks`; the place table holds only atomics.
-        let places = unsafe { self.image.tail_places(self.control) };
-        match places.ends_apart(slot) {
-            true => IO_UNIT as u16 + len,
-            false => len,
+        let places = || unsafe { self.image.tail_places(self.control) };
+        tail_field(self.tails[slot], || places().ends_apart(slot))
+    }
+
+    /// The columns of `slots` that a checkpoint copies of a member; `places` is the pool's table of tail units. Each
+    /// of these tables has one entry a slot and this hold of the pool gate lends them all, so one range below the
+    /// slot count lies inside each and names the same slots in each.
+    ///
+    /// # Panics
+    ///
+    /// If `slots` ends past the slot count.
+    #[inline(always)]
+    pub(crate) fn members<'s>(
+        &'s self,
+        slots: std::ops::Range<usize>,
+        places: TailPlaces<'s>,
+    ) -> MemberColumns<'s> {
+        MemberColumns {
+            steps: &self.steps[slots.clone()],
+            records: &self.records[slots.clone()],
+            tails: &self.tails[slots.clone()],
+            keys: &self.keys[slots.clone()],
+            deadlines: &self.deadlines[slots.clone()],
+            lifetimes: &self.lifetimes[slots.clone()],
+            generations: &self.generations[slots.clone()],
+            versions: &self.versions[slots.clone()],
+            places: TailPlaces(places.0.get(slots).unwrap_or_default()),
         }
     }
 
@@ -1689,6 +1708,40 @@ impl TableImage {
             hint(self.tails.element_address(control, start));
             hint(self.policy_next.element_address(control, start));
         }
+    }
+}
+
+/// The tail field of a slot whose tail table holds `stored`. `ends_apart` tells whether the slot's record ends on a
+/// shared tail page; it is asked only where the stored length can be a row's.
+#[inline(always)]
+fn tail_field(stored: u16, ends_apart: impl FnOnce() -> bool) -> u16 {
+    let len = stored & TAIL_BITS;
+    let apart = IO_UNIT as u16 + len;
+    match tail_len(apart).is_some() && ends_apart() {
+        true => apart,
+        false => len,
+    }
+}
+
+/// The columns of one range of slots that a checkpoint copies of a member, one entry a slot of the range in each.
+/// `places` is empty where the pool shares no tail pages.
+pub(crate) struct MemberColumns<'a> {
+    pub(crate) steps: &'a [AtomicU64],
+    pub(crate) records: &'a [Record],
+    tails: &'a [u16],
+    pub(crate) keys: &'a [[u8; 32]],
+    pub(crate) deadlines: &'a [u64],
+    pub(crate) lifetimes: &'a [u32],
+    pub(crate) generations: &'a [AtomicU64],
+    pub(crate) versions: &'a [AtomicU64],
+    pub(crate) places: TailPlaces<'a>,
+}
+
+impl MemberColumns<'_> {
+    /// [`Tables::tail`] of the range's slot `at`.
+    #[inline(always)]
+    pub(crate) fn tail(&self, at: usize) -> u16 {
+        tail_field(self.tails[at], || self.places.ends_apart(at))
     }
 }
 

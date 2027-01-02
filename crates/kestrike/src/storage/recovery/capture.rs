@@ -143,7 +143,8 @@ pub enum CaptureError {
     Poisoned,
     /// The policy's worst-case capture memory exceeds the engine budget.
     Memory(super::super::ledger::EngineBudgetExceeded),
-    /// The allocator refused a side-list or entry copy reservation; the pass is abandoned.
+    /// The allocator refused a side-list or entry copy reservation, or the walk's copy got no further chunk under its
+    /// budget; the pass is abandoned.
     Allocation,
     /// A nonblocking try at the `capture` mutex or the pool gate found it held, or a start found an attached volume's gate
     /// running or its load unfinished, while a bootstrap may still install restored slots; a retry may succeed.
@@ -200,6 +201,8 @@ pub struct CaptureStarted {
     pub counter: u32,
     pub t0: u64,
     pub cut: u64,
+    /// The members of the pass's snapshot.
+    pub members: usize,
 }
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]
@@ -443,6 +446,11 @@ impl Capture {
     #[cfg(test)]
     pub fn cursor(&self) -> Result<usize, CaptureError> {
         Ok(self.active()?.cursor)
+    }
+    /// The slots that the running pass's walk has visited and the slots that it visits in all; zeros with no pass.
+    #[cfg(test)]
+    pub(crate) fn walked(&self) -> (usize, usize) {
+        (self.pass.running()).map_or((0, 0), |pass| (pass.cursor, pass.slots))
     }
     fn active(&self) -> Result<&Pass, CaptureError> {
         let pass = self.pass.running().ok_or(CaptureError::Idle)?;

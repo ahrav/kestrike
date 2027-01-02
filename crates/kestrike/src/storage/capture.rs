@@ -19,8 +19,10 @@
 use super::allocation::AllocationId;
 use super::gate::{Backoff, GateError};
 use super::held::Held;
+use super::ledger::EngineBudget;
 use super::os::Platform;
 use super::owner::{Pool, Storage};
+use super::recovery::checkpoint::{Cut, Lead, Singles};
 use super::recovery::delta::{Cause, Change, Frame, Identity};
 use super::recovery::suffix::{SuffixRefusal, SuffixShort};
 use super::recovery::{
@@ -28,9 +30,12 @@ use super::recovery::{
 };
 use super::reserve::ReserveError;
 use super::tables::{SlotIndex, Tables};
+use super::tail_page::{TailPlace, tail_len};
 use super::word;
 use super::writable::FillReserveError;
-use std::sync::atomic::Ordering;
+use std::cell::Cell;
+use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{MutexGuard, TryLockError};
 
 impl From<GateError> for CaptureError {
@@ -139,6 +144,24 @@ impl std::ops::Deref for Unsettled<'_> {
 
     fn deref(&self) -> &Capture {
         &self.capture
+    }
+}
+
+/// Whether the member whose step word is `step` belongs to the snapshot at `t0`. The wrapping comparison accepts step
+/// values in `1..=t0`.
+#[inline(always)]
+fn in_snapshot(step: &AtomicU64, t0: u64) -> bool {
+    step.load(Ordering::Relaxed).wrapping_sub(1) < t0
+}
+
+/// What the walk copies of a member beside its entry: the read mark in its record word `ident`, and its tail unit.
+/// `place` reads that unit, and only for a `tail` that says that the record has a row: the slot's line of the places'
+/// table stays untouched for every other.
+#[inline(always)]
+fn beside(ident: u64, tail: u16, place: impl FnOnce() -> Option<TailPlace>) -> Captured {
+    Captured {
+        visited: ident & word::VISITED != 0,
+        place: tail_len(tail).and_then(|_| place()),
     }
 }
 
@@ -317,12 +340,53 @@ impl Pool {
         entry.deadline_ns = expiry.deadline_ns;
         entry.lifetime_ms = expiry.lifetime_ms;
         entry.tail = tables.tail(slot);
-        Ok(Captured {
-            visited: ident & word::VISITED != 0,
-            // A record without a row has no place: its slot's line of the table stays untouched.
-            place: super::tail_page::tail_len(entry.tail)
-                .and_then(|_| self.tail_places().get(slot)),
-        })
+        Ok(beside(ident, entry.tail, || self.tail_places().get(slot)))
+    }
+    /// Appends the members of `slots` in the snapshot at `t0` to `singles`, each straight from the tables' columns,
+    /// and returns the slot of the first one that it leaves: a member that holds a sequence, or one that the chunk
+    /// has no room for. Each member appended has the words of its [`capture_entry_into`](Self::capture_entry_into).
+    ///
+    /// # Panics
+    ///
+    /// As `capture_entry_into`, ahead of the member's first word.
+    #[inline(always)]
+    fn capture_singles(
+        &self,
+        tables: &Tables<'_>,
+        (t0, slots): (u64, Range<usize>),
+        singles: &mut Singles<'_>,
+    ) -> Option<usize> {
+        let first = slots.start;
+        // Each column is cut to the range once, so no slot's read is checked against a whole table.
+        let columns = tables.members(slots, self.tail_places());
+        for (at, step) in columns.steps.iter().enumerate() {
+            if !in_snapshot(step, t0) {
+                continue;
+            }
+            let slot = first + at;
+            let record = &columns.records[at];
+            let ident = record.ident.load(Ordering::Relaxed);
+            word::state(ident);
+            let Some(Held::Direct(extent)) = Held::decode(record.locator()) else {
+                return Some(slot);
+            };
+            let id = AllocationId::new(SlotIndex(slot), word::incarnation(ident));
+            let tail = columns.tail(at);
+            let lead = Lead {
+                key: &columns.keys[at],
+                allocation: id.record_tag(),
+                session: columns.generations[at].load(Ordering::Relaxed),
+                version: columns.versions[at].load(Ordering::Relaxed),
+                deadline_ns: columns.deadlines[at],
+                lifetime_ms: columns.lifetimes[at],
+                tail,
+            };
+            let captured = beside(ident, tail, || columns.places.get(at));
+            if !singles.push(lead, captured, extent.bits()) {
+                return Some(slot);
+            }
+        }
+        None
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
     #[inline(always)]
@@ -641,10 +705,11 @@ impl<P: Platform> Storage<P> {
         // `begin_capture` reads `t0` and seals the suffix's cut while holding the `capture` mutex, so an INSERT at or
         // above the cut has a step above `t0`.
         let t0 = pool.insert_step.load(Ordering::Relaxed);
+        let members = pool.eligible.load(Ordering::Relaxed);
         let counter = capture.start(
             (t0, epoch),
             pool.records().len(),
-            pool.eligible.load(Ordering::Relaxed),
+            members,
             n_max,
             checkpoint_slot_free,
             cap,
@@ -652,7 +717,12 @@ impl<P: Platform> Storage<P> {
         // The start sealed the open block, which now waits for its write.
         pool.suffix_wake(&capture.suffix);
         let cut = capture.cut().ok_or(CaptureError::Idle)?;
-        Ok(super::recovery::CaptureStarted { counter, t0, cut })
+        Ok(super::recovery::CaptureStarted {
+            counter,
+            t0,
+            cut,
+            members,
+        })
     }
     #[cfg(test)]
     pub(crate) fn step_read_again(&self) {
@@ -705,6 +775,72 @@ impl<P: Platform> Storage<P> {
         max: usize,
         mut sink: impl FnMut(&CaptureEntry, Captured),
     ) -> Result<usize, Unvisited> {
+        self.capture_batch(
+            counter,
+            max,
+            |pool, tables, (t0, slots), (entry, in_sink)| {
+                for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
+                    if in_snapshot(step, t0) {
+                        let captured = pool.capture_entry_into(tables, slot, entry)?;
+                        in_sink.set(true);
+                        sink(entry, captured);
+                        in_sink.set(false);
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+    /// [`capture_walk`](Self::capture_walk) with `cut` as its receiver: `cut` takes what
+    /// [`Cut::push_captured`] would copy of each entry, and a member of one extent goes from the tables into the
+    /// chunk in use with no entry between them.
+    ///
+    /// # Errors
+    ///
+    /// As [`capture_walk`](Self::capture_walk), and `Allocation` where `budget` or the allocator refuses a chunk. The
+    /// copy ends at the member that needed it: the pass is abandoned with its cursor where the batch began, and `cut`
+    /// keeps the members it held.
+    pub(crate) fn capture_pack(
+        &self,
+        counter: u32,
+        max: usize,
+        cut: &mut Cut,
+        budget: &EngineBudget,
+    ) -> Result<usize, Unvisited> {
+        self.capture_batch(
+            counter,
+            max,
+            |pool, tables, (t0, slots), (entry, in_sink)| {
+                let mut rest = slots;
+                while let Some(slot) =
+                    cut.singles(|singles| pool.capture_singles(tables, (t0, rest.clone()), singles))
+                {
+                    let captured = pool.capture_entry_into(tables, slot, entry)?;
+                    in_sink.set(true);
+                    let pushed = cut.push_captured(entry, captured, budget);
+                    in_sink.set(false);
+                    pushed.map_err(|_| CaptureError::Allocation)?;
+                    rest.start = slot + 1;
+                }
+                Ok(())
+            },
+        )
+    }
+    /// The locks, the cursor and the ends of one batch of a walk, whose copying is `copy`'s. `copy` gets the
+    /// snapshot's step with the batch's slots, and the scratch entry with the mark that it sets while a receiver
+    /// runs: a panic under the mark is the receiver's, and every other one the tables'.
+    #[inline(always)]
+    fn capture_batch(
+        &self,
+        counter: u32,
+        max: usize,
+        copy: impl FnOnce(
+            &Pool,
+            &mut Tables<'_>,
+            (u64, Range<usize>),
+            (&mut CaptureEntry, &Cell<bool>),
+        ) -> Result<(), CaptureError>,
+    ) -> Result<usize, Unvisited> {
         let unread = |error| Unvisited {
             error,
             side_list: SideMark::Unread,
@@ -725,18 +861,9 @@ impl<P: Platform> Storage<P> {
         let (end, visited) = (slots.end, slots.len());
         let mut tables = access.tables();
         let mut entry = std::mem::take(&mut capture.scratch);
-        let in_sink = std::cell::Cell::new(false);
+        let in_sink = Cell::new(false);
         let walked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            for (slot, step) in slots.clone().zip(&pool.steps()[slots]) {
-                // The wrapping comparison accepts step values in `1..=t0`.
-                if step.load(Ordering::Relaxed).wrapping_sub(1) < t0 {
-                    let captured = pool.capture_entry_into(&mut tables, slot, &mut entry)?;
-                    in_sink.set(true);
-                    sink(&entry, captured);
-                    in_sink.set(false);
-                }
-            }
-            Ok(())
+            copy(pool, &mut tables, (t0, slots), (&mut entry, &in_sink))
         }));
         match walked {
             Ok(Ok(())) => {
@@ -745,6 +872,8 @@ impl<P: Platform> Storage<P> {
                 Ok(visited)
             }
             Ok(Err(error)) => {
+                // The entry keeps its room for an extent, which the next journalled fill copies into under these locks.
+                capture.scratch = entry;
                 capture.abandon();
                 Err(refused(error))
             }

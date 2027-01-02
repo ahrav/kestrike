@@ -2,7 +2,8 @@
 
 use super::gate::GateError;
 use super::publish_tests::{TRIES, budget, completed, index_config, key, storage};
-use super::{CaptureError, SideMark, Unvisited};
+use super::recovery::checkpoint::{Counted, Cut};
+use super::{CaptureError, EngineBudget, SideMark, Unvisited};
 
 /// These tests expect pass 1 refusals to carry `SideMark::Clear`.
 fn refused(error: CaptureError) -> Result<usize, Unvisited> {
@@ -1085,4 +1086,396 @@ fn a_pass_emits_each_entry_s_tail_without_the_four_bits_above_it() {
          emitted before. The wrong form copies the entry whole, so a checkpoint would carry a clearing's \
          stamp into the next tenure as a tail of 61,440 bytes or more"
     );
+}
+
+/// The members of one extent that a chunk of a cut holds.
+const CHUNK_MEMBERS: usize = 744;
+
+/// What `cut` holds: each chunk's words with the words that it has room for in all, the members, their count of rows,
+/// and whether one of them has a tail unit.
+type Holds = (Vec<(Vec<u64>, usize)>, usize, Counted, bool);
+
+fn holds(cut: &Cut) -> Holds {
+    let chunks = (cut.packed().into_iter())
+        .map(|(words, room)| (words.to_vec(), room))
+        .collect();
+    (chunks, cut.len(), cut.counted(), cut.placed())
+}
+
+/// A cut that holds `members` members of one extent.
+fn cut_of(members: usize) -> Cut {
+    let mut cut = Cut::new();
+    let member = super::CaptureEntry {
+        extents: vec![9],
+        ..Default::default()
+    };
+    for _ in 0..members {
+        (cut.push(&member, &EngineBudget::unlimited())).expect("an unlimited budget");
+    }
+    cut
+}
+
+/// The step of the member inserted last.
+fn last_step(s: &super::owner::Storage<super::test_platform::TestPlatform>) -> u64 {
+    (s.pool().insert_step).load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Walks the snapshot at `t0` in batches of `batch` slots behind `before` members: by `capture_pack`, or by
+/// `capture_walk` with each entry pushed. Returns what the cut holds and the slots of each call.
+fn walked(
+    s: &super::owner::Storage<super::test_platform::TestPlatform>,
+    (t0, before, batch): (u64, usize, usize),
+    packs: bool,
+) -> (Holds, Vec<usize>) {
+    let slots = s.pool().records().len();
+    let counter = s.start_capture(slots, true, slots).unwrap();
+    s.pool().capture_lock().unwrap().step_at(t0);
+    let free = EngineBudget::unlimited();
+    let (mut cut, mut visits) = (cut_of(before), Vec::new());
+    while visits.last() != Some(&0) {
+        let visited = match packs {
+            true => s.capture_pack(counter, batch, &mut cut, &free),
+            false => s.capture_walk(counter, batch, |entry, captured| {
+                cut.push_captured(entry, captured, &free).unwrap();
+            }),
+        };
+        visits.push(visited.unwrap());
+    }
+    finish(s);
+    (holds(&cut), visits)
+}
+
+/// Both walks of one snapshot hold the same words in the same chunks and take the same slots a call. Returns what
+/// they hold and those slots.
+#[track_caller]
+fn walked_alike(
+    s: &super::owner::Storage<super::test_platform::TestPlatform>,
+    asked: (u64, usize, usize),
+) -> (Holds, Vec<usize>) {
+    let (packed, pushed) = (walked(s, asked, true), walked(s, asked, false));
+    assert!(
+        packed == pushed,
+        "{asked:?}: packed {packed:?}, pushed {pushed:?}"
+    );
+    packed
+}
+
+/// Members on both sides of the snapshot's step and at it, empty slots between them, a member in the tables' last
+/// slot, read marks, and tails of each form: a whole unit, one longer than a row, a short one without a row, one with
+/// a row that has no unit yet, and one with a row and its unit. Every other field differs from member to member and
+/// from field to field. Each member of the snapshot packs into the eleven words that the case lays down from those
+/// fields, in slot order.
+#[test]
+fn a_packed_member_has_the_words_of_its_entry() {
+    use super::publish_tests::{PAGE, storage_config, storage_from};
+    use super::tail_page::TailPlace;
+    use super::word::VISITED;
+    use std::sync::atomic::Ordering::Relaxed;
+    const ROW: u16 = 50;
+    const T0: u64 = 100;
+    let mut config = storage_config(24);
+    config.volume.shared_tails = true;
+    let platform = super::test_platform::TestPlatform::heap(PAGE);
+    let s = storage_from(&config, &index_config(&[24], (1, 1), 2), platform);
+    let pool = s.pool();
+    let ids: Vec<_> = (0..24)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let (gone, younger) = ([2, 9, 10, 20], [4, 13, 16]);
+    for n in gone {
+        let id = ids[usize::from(n)];
+        s.remove(&key(n), id, TRIES, &mut budget()).unwrap();
+        assert_eq!(pool.steps()[id.slot_index()].load(Relaxed), 0);
+    }
+    let mut expected = Vec::new();
+    for (n, id) in (0..24_u8).zip(&ids).filter(|(n, _)| !gone.contains(n)) {
+        let (slot, wide) = (id.slot_index(), u64::from(n));
+        let full: [u8; 32] = std::array::from_fn(|at| n ^ (at as u8).wrapping_mul(37));
+        let (deadline_ns, lifetime_ms) = ((300 + wide) << 32 | 400, 500 + u32::from(n));
+        let (session, version) = ((600 + wide) << 32 | 700, (800 + wide) << 32 | 900);
+        pool.steps()[slot].store(0, Relaxed);
+        let mut access = pool.lock().unwrap();
+        let mut tables = access.tables();
+        let expiry = super::portable::PortableExpiry {
+            deadline_ns,
+            lifetime_ms,
+        };
+        let naming = super::tables::Naming { session, version };
+        tables.bind_naming(slot, full, expiry, naming);
+        let (stored, tail, unit) = match n % 5 {
+            0 => (0, 0, 0),
+            1 => (3_000, 3_000, 0),
+            2 => (ROW, ROW, 0),
+            3 => (ROW, super::IO_UNIT as u16 + ROW, 0),
+            _ => (ROW, super::IO_UNIT as u16 + ROW, 1_000 + wide),
+        };
+        tables.tails[slot] = stored;
+        access.release();
+        if n % 5 >= 3 {
+            pool.tail_places().begin(slot);
+        }
+        if let Some(place) = TailPlace::new(unit) {
+            pool.tail_places().join(*id, place);
+        }
+        let read = n % 3 == 0;
+        pool.edit_word(slot, |word| {
+            word & !VISITED | if read { VISITED } else { 0 }
+        });
+        let taken = !younger.contains(&n);
+        let step = match taken {
+            true => T0 - wide,
+            false => T0 + wide.div_ceil(5),
+        };
+        pool.steps()[slot].store(step, Relaxed);
+        if taken {
+            let mut words: Vec<u64> = (full.as_chunks().0.iter())
+                .map(|word| u64::from_le_bytes(*word))
+                .collect();
+            words.extend([id.record_tag(), session, version, deadline_ns]);
+            words.push(u64::from(lifetime_ms) | u64::from(tail) << 32);
+            words.push(1 | unit << 24 | u64::from(read) << 63);
+            words.push(pool.records()[slot].locator().bits());
+            expected.push((slot, words));
+        }
+    }
+    expected.sort();
+    assert_eq!(expected.last().map(|(slot, _)| *slot), Some(23), "premise");
+    let expected: Vec<u64> = (expected.into_iter().flat_map(|(_, words)| words)).collect();
+    assert_eq!(expected.len(), 17 * 11, "premise: 24 members less seven");
+    for batch in [24, 7, 1] {
+        let ((chunks, members, counted, placed), _) = walked_alike(&s, (T0, 0, batch));
+        assert_eq!((members, counted.rows, placed), (17, 17, true), "{batch}");
+        let [(words, _)] = &chunks[..] else {
+            panic!("17 members take one chunk");
+        };
+        assert_eq!(words, &expected, "{batch}");
+    }
+}
+
+/// Twelve members behind a chunk with room for them, for some of them, and for none. The batch ends on the chunk's
+/// last member or goes on in the next chunk. No chunk grows, no member is lost or split or comes twice, and a call
+/// returns 0 behind the last slot alone.
+#[test]
+fn a_packed_batch_goes_on_in_the_next_chunk_where_the_chunk_in_use_ends() {
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    for n in 0..12 {
+        completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+    }
+    let t0 = last_step(&s);
+    for over in [0, 1, 5, 11, 12] {
+        let before = CHUNK_MEMBERS - 12 + over;
+        for (batch, calls) in [(16, vec![16, 0]), (5, vec![5, 5, 5, 1, 0])] {
+            let ((chunks, members, ..), visits) = walked_alike(&s, (t0, before, batch));
+            let sizes: Vec<_> = (chunks.iter().map(|(words, _)| words.len() / 11)).collect();
+            let rest = [over].into_iter().filter(|over| *over > 0);
+            let whole: Vec<_> = [CHUNK_MEMBERS].into_iter().chain(rest).collect();
+            assert_eq!((sizes, members), (whole, before + 12), "{over} over");
+            assert!(chunks.iter().all(|(_, room)| *room == 8_192), "{over} over");
+            assert_eq!(visits, calls, "{over} over");
+        }
+    }
+}
+
+/// A budget that holds one chunk, and a walk whose one batch is the pass's last. The member that needs another chunk
+/// ends the copy: the cut keeps the members in front of it, as a push leaves it, and the pass is abandoned with its
+/// cursor where the batch began, so neither its side list nor its proof can be taken for a whole walk's. A batch that
+/// ends with the chunk and one of empty slots behind a full chunk need no other.
+#[test]
+fn a_packed_batch_ends_its_pass_at_the_chunk_that_its_budget_refuses() {
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    for n in 0..12 {
+        completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+    }
+    let t0 = last_step(&s);
+    let budget = EngineBudget::new(cut_of(1).bytes());
+    let (full, _) = walked(&s, (t0, CHUNK_MEMBERS - 12, 16), true);
+    let tenure = (crate::net::ownership::Shard::new(1).unwrap(), 1);
+    for before in [CHUNK_MEMBERS - 11, CHUNK_MEMBERS - 1, CHUNK_MEMBERS] {
+        let mut cut = cut_of(before);
+        let counter = s.start_capture(16, true, 16).unwrap();
+        let packed = s.capture_pack(counter, 16, &mut cut, &budget);
+        let case = format!("{before} members before");
+        assert_eq!(packed, refused(CaptureError::Allocation), "{case}");
+        let (chunks, members, counted, _) = holds(&cut);
+        assert_eq!((chunks.len(), members), (1, CHUNK_MEMBERS), "{case}");
+        assert_eq!(counted.rows, CHUNK_MEMBERS as u64, "{case}");
+        let came = (CHUNK_MEMBERS - before) * 11;
+        let (words, first) = (&chunks[0].0, 11 * (CHUNK_MEMBERS - 12));
+        assert_eq!(words[11 * before..], full.0[0].0[first..first + came]);
+        let abandoned = Some(CaptureError::Abandoned);
+        assert_eq!(s.capture_saved(counter).err(), abandoned, "{case}");
+        assert_eq!(s.cut_intact(tenure, counter).err(), abandoned, "{case}");
+        let again = s.capture_pack(counter, 16, &mut cut, &EngineBudget::unlimited());
+        assert_eq!(again, refused(CaptureError::Abandoned), "{case}");
+        let walked = s.pool().capture_lock().unwrap().walked();
+        assert_eq!(walked, (0, 16), "{case}");
+        finish(&s);
+    }
+    let mut cut = cut_of(CHUNK_MEMBERS - 12);
+    let counter = s.start_capture(16, true, 16).unwrap();
+    assert_eq!(s.capture_pack(counter, 16, &mut cut, &budget), Ok(16));
+    assert_eq!(s.capture_pack(counter, 16, &mut cut, &budget), Ok(0));
+    finish(&s);
+    let empty = storage(16, &index_config(&[16], (1, 1), 2));
+    let counter = empty.start_capture(16, true, 16).unwrap();
+    let packed = empty.capture_pack(counter, 16, &mut cut, &budget);
+    assert_eq!((packed, cut.len()), (Ok(16), CHUNK_MEMBERS));
+}
+
+/// Under a required suffix log a fill copies its member into the capture's entry, which has room for an extent from
+/// the fill ahead of it. A pass that a refused chunk ends leaves the entry that room: an allocator that refuses the
+/// next allocation refuses neither the fill ahead of the pass nor the one behind it. The pass's start seals the log's
+/// open block, so a record behind the start opens the block that the second fill's record joins.
+#[cfg(debug_assertions)]
+#[test]
+fn a_fill_behind_a_refused_chunk_needs_no_allocation() {
+    use super::publication_tests::{DEADLINE, filled, publish, ready_with};
+    use super::volume_fixture::{Device, arena_with};
+    use crate::instrument::{refusals, refuse_next};
+    let s = ready_with(4, 16, 8);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&s, &buffers);
+    open_suffix(&s, 4);
+    drop(publish(&s, &mut dev, &key(1), &[1; 20]).unwrap());
+    for (n, behind) in [(2, false), (3, true)] {
+        let fill = filled(&s, &mut dev, &key(n), &[2; 20]);
+        if behind {
+            let mut cut = cut_of(CHUNK_MEMBERS);
+            let full = EngineBudget::new(cut.bytes());
+            let counter = s.start_capture(8, true, 8).unwrap();
+            let opens = s.with_suffix(|log| log.append(1, &another_insert()).is_ok());
+            assert_eq!(opens, Ok(true), "premise: a record opens a block");
+            let packed = s.capture_pack(counter, 8, &mut cut, &full);
+            assert_eq!(packed, refused(CaptureError::Allocation), "premise");
+        }
+        let mut paid = budget();
+        let before = refusals();
+        refuse_next();
+        let published = fill.publish(&mut dev.volume, DEADLINE, TRIES, &mut paid);
+        let met = refusals() - before;
+        assert_eq!((published.err(), met), (None, 0), "behind: {behind}");
+    }
+}
+
+/// A reserved bit in the word of a batch's fourth member, and a locator of a sequence that the member does not own,
+/// ahead of a cut with no chunk in use, whose first member comes by an entry, and of one whose chunk has room for
+/// them all. Each panics `capture_pack`, which poisons the pool gate and the capture mutex, and no later pass starts.
+#[test]
+fn a_corrupt_member_of_a_packed_batch_poisons_the_gate_and_capture_serialization() {
+    use super::word::RESERVED;
+    let handle = super::held::Held::Sequence {
+        block: super::blocks::Block(0),
+        count: 2,
+    };
+    for (reserved, before) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        let s = storage(8, &index_config(&[8], (1, 1), 2));
+        let ids: Vec<_> = (0..6)
+            .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+            .collect();
+        let slot = ids[3].slot_index();
+        match reserved {
+            true => (s.pool()).edit_word(slot, |word| word | RESERVED & RESERVED.wrapping_neg()),
+            false => s.pool().records()[slot].set_locator(handle.locator()),
+        }
+        let counter = s.start_capture(8, true, 8).unwrap();
+        let (mut cut, free) = (cut_of(before), EngineBudget::unlimited());
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.capture_pack(counter, 8, &mut cut, &free)
+        }));
+        let case = format!("reserved {reserved}, {before} before");
+        assert!(caught.is_err(), "{case}");
+        let poisoned = Some(GateError::Poisoned);
+        assert_eq!(s.pool().capture_lock().err(), poisoned, "{case}");
+        assert_eq!(s.pool().try_lock_quiet().err(), poisoned, "{case}");
+        let again = s.capture_pack(counter, 8, &mut cut, &free);
+        assert_eq!(again, refused(CaptureError::Poisoned), "{case}");
+        let later = s.start_capture(8, true, 8);
+        assert_eq!(later, Err(CaptureError::Poisoned), "{case}");
+    }
+}
+
+/// Members of one extent on both sides of one that holds three, in a chunk with room for the whole batch, for the
+/// first member alone, and for none.
+#[test]
+fn a_packed_batch_copies_a_member_of_a_sequence_with_each_of_its_extents() {
+    use super::publish_tests::{PAGE, storage_config, storage_from};
+    let mut cfg = storage_config(4);
+    cfg.volume = crate::storage::test_volume(512 * super::IO_UNIT, 4);
+    cfg.volume.block_roots = 1;
+    cfg.body_cap = 200_000;
+    let mut s = storage_from(
+        &cfg,
+        &index_config(&[4], (1, 1), 2),
+        super::test_platform::TestPlatform::heap(PAGE),
+    );
+    let ids: Vec<_> = (0..3)
+        .map(|n| completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap())
+        .collect();
+    let object = super::sequence_tests::published_sequence(&s, ids[1], 3);
+    let extents: Vec<_> = object.extents.iter().map(|l| l.bits()).collect();
+    let t0 = last_step(&s);
+    for before in [0, CHUNK_MEMBERS - 1, CHUNK_MEMBERS] {
+        for batch in [4, 1] {
+            let ((chunks, members, counted, _), _) = walked_alike(&s, (t0, before, batch));
+            assert_eq!((members, counted.rows), (before + 3, before as u64 + 5));
+            let words: Vec<u64> = (chunks.iter().flat_map(|(words, _)| words.iter().copied()))
+                .skip(11 * before)
+                .collect();
+            assert_eq!(words.len(), 11 + 13 + 11, "{before} members before");
+            let at = (words.windows(3)).position(|three| three == &extents[..]);
+            assert!(at.is_some(), "{before} members before: {words:?}");
+        }
+    }
+    s.close();
+    for _ in 0..8 {
+        s.close_service(&mut super::WorkBudget::new(4096)).unwrap();
+    }
+    let _ = s.certify(&mut budget()).unwrap();
+    for _ in 0..8 {
+        s.service(&mut budget()).unwrap();
+    }
+    super::test_platform::finalize(&mut s).unwrap();
+}
+
+/// A chunk that a batch of twelve members fills in part, to its end, or past it into the next. Each line of the chunk
+/// from eight lines behind the batch's first member on, as far as its last member asks, is asked for ahead of its
+/// stores; the line that the chunk ends in may be left out. No hint leaves the chunk, whose memory behind the end is
+/// another's. Where a locked instruction waits for hints the walk asks for none.
+#[test]
+fn a_packed_batch_asks_for_its_chunk_s_lines_ahead_and_for_none_past_the_chunk() {
+    use super::prefetch::{HINT_LOG, LINE, RMW_WAITS_FOR_HINTS};
+    let s = storage(16, &index_config(&[16], (1, 1), 2));
+    for n in 0..12 {
+        completed(&s, key(n)).publish(TRIES, &mut budget()).unwrap();
+    }
+    for before in [1, CHUNK_MEMBERS - 12, CHUNK_MEMBERS - 5] {
+        let counter = s.start_capture(16, true, 16).unwrap();
+        let (mut cut, free) = (cut_of(before), EngineBudget::unlimited());
+        HINT_LOG.with(|log| *log.borrow_mut() = Some(Vec::new()));
+        let packed = s.capture_pack(counter, 16, &mut cut, &free);
+        let log = HINT_LOG.with(|log| log.borrow_mut().take()).unwrap();
+        finish(&s);
+        assert_eq!(packed, Ok(16));
+        let chunks: Vec<_> = (cut.packed().into_iter())
+            .map(|(words, room)| (words.as_ptr().addr(), words.len() * 8, room * 8))
+            .collect();
+        let inside =
+            |at: usize| (chunks.iter()).any(|(from, _, room)| (*from..from + room).contains(&at));
+        assert!(
+            log.iter().all(|(at, for_store)| *for_store && inside(*at)),
+            "{before} before: {log:?} in {chunks:?}"
+        );
+        if RMW_WAITS_FOR_HINTS {
+            assert_eq!(log, [], "{before} before");
+            continue;
+        }
+        let asked: std::collections::BTreeSet<_> = log.iter().map(|(at, _)| at / LINE).collect();
+        let (from, _, room) = chunks[0];
+        let first = from + 8 * (11 * before + 64);
+        let last = from + 8 * (11 * (before + 11) + 64);
+        let whole = (from + room) / LINE - 1;
+        for line in first / LINE..=(last / LINE).min(whole) {
+            assert!(asked.contains(&line), "{before} before: line {line}");
+        }
+    }
 }

@@ -81,7 +81,7 @@ use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
 use super::super::ledger::EngineBudget;
 use super::super::portable::PortableExpiry;
 use super::super::portable::recovery::absent;
-use super::super::prefetch::hint;
+use super::super::prefetch::{LINE, RMW_WAITS_FOR_HINTS, hint};
 use super::super::record::{
     Crc32c, ExpectedHeader, ExtentPosition, HeaderMismatch, RecordConfig, RecordIdentity,
     RecordLayout, RecordPricer, ValidRecordConfig, admits, encode_header, header_bytes,
@@ -479,6 +479,13 @@ impl Counted {
         counted
     }
 
+    /// Counts `members` more entries of one extent each.
+    fn add_singles(&mut self, members: usize) {
+        #[cfg(test)]
+        COUNTED.with(|entries| entries.set(entries.get() + members as u64));
+        self.rows += members as u64;
+    }
+
     /// Counts one more entry of `extents` extents.
     pub(super) fn add(&mut self, allocation: u64, extents: usize) {
         #[cfg(test)]
@@ -525,24 +532,56 @@ struct Hand {
     session: u64,
 }
 
+/// The values that lead each row of a member, as [`CaptureEntry`] names them.
+#[derive(Clone, Copy)]
+pub(crate) struct Lead<'a> {
+    pub(crate) key: &'a [u8; 32],
+    pub(crate) allocation: u64,
+    pub(crate) session: u64,
+    pub(crate) version: u64,
+    pub(crate) deadline_ns: u64,
+    pub(crate) lifetime_ms: u32,
+    pub(crate) tail: u16,
+}
+
+impl<'a> Lead<'a> {
+    #[inline(always)]
+    fn of(entry: &'a CaptureEntry) -> Self {
+        Self {
+            key: &entry.key,
+            allocation: entry.allocation,
+            session: entry.session,
+            version: entry.version,
+            deadline_ns: entry.deadline_ns,
+            lifetime_ms: entry.lifetime_ms,
+            tail: entry.tail,
+        }
+    }
+
+    #[inline(always)]
+    fn words(self) -> [u64; FIELDS] {
+        let key = |at: usize| {
+            let mut word = [0; 8];
+            word.copy_from_slice(&self.key[8 * at..8 * at + 8]);
+            u64::from_le_bytes(word)
+        };
+        [
+            key(0),
+            key(1),
+            key(2),
+            key(3),
+            self.allocation,
+            self.session,
+            self.version,
+            self.deadline_ns,
+            u64::from(self.lifetime_ms) | (u64::from(self.tail) << 32),
+        ]
+    }
+}
+
 /// The leading words of `entry`'s rows.
 fn fields(entry: &CaptureEntry) -> [u64; FIELDS] {
-    let key = |at: usize| {
-        let mut word = [0; 8];
-        word.copy_from_slice(&entry.key[8 * at..8 * at + 8]);
-        u64::from_le_bytes(word)
-    };
-    [
-        key(0),
-        key(1),
-        key(2),
-        key(3),
-        entry.allocation,
-        entry.session,
-        entry.version,
-        entry.deadline_ns,
-        u64::from(entry.lifetime_ms) | (u64::from(entry.tail) << 32),
-    ]
+    Lead::of(entry).words()
 }
 
 impl Member<'_> {
@@ -635,24 +674,80 @@ const CHUNK: usize = 8192;
 /// The words a member of one extent packs into.
 const MEMBER: usize = HEAD + 1;
 
-/// `pack` appends `entry`'s fields, extent count, and extents to `words`. The count carries `CUT_MARK` when `visited`
-/// is true.
-#[inline]
-fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, Captured { visited, place }: Captured) {
-    let extents = &entry.extents[..];
-    let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = fields(entry);
+/// The words of a member ahead of its extents: `lead`'s words and the count of its `extents`. The count carries
+/// `CUT_MARK` when `visited` is true, and the unit of `place`.
+#[inline(always)]
+fn head(lead: Lead<'_>, extents: usize, Captured { visited, place }: Captured) -> [u64; HEAD] {
+    let [f0, f1, f2, f3, f4, f5, f6, f7, f8] = lead.words();
     let mark = if visited { CUT_MARK } else { 0 };
     let beside = mark | place.map_or(0, |place| place.unit() << PLACE_SHIFT);
+    [f0, f1, f2, f3, f4, f5, f6, f7, f8, extents as u64 | beside]
+}
+
+/// The words of a member of the one extent `extent`.
+#[inline(always)]
+fn single(lead: Lead<'_>, captured: Captured, extent: u64) -> [u64; MEMBER] {
+    let [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9] = head(lead, 1, captured);
+    [h0, h1, h2, h3, h4, h5, h6, h7, h8, h9, extent]
+}
+
+/// The words between a member's first word and the nearer of the two lines that its push into a [`Singles`] asks for:
+/// eight lines. The walk stores whole lines that no cache holds, faster than they come, and then waits for them at its
+/// stores and at the release of its locks. It asks ahead, so that they are on their way before their stores; a call of
+/// few slots still asks for most of its lines. No two asks in a row stand farther apart than a line, so between a
+/// batch's first ask and its last each line of the chunk is asked for, except the last line of a chunk that ends
+/// inside it.
+const CHUNK_AHEAD: usize = 64;
+
+const _: () = assert!(MEMBER * size_of::<u64>() <= 2 * LINE);
+
+/// `pack` appends `entry`'s fields, extent count, and extents to `words`.
+#[inline]
+fn pack(words: &mut Vec<u64>, entry: &CaptureEntry, captured: Captured) {
+    let lead = Lead::of(entry);
     // The single-extent branch appends the entire member in one fixed-size copy.
-    match extents {
-        [extent] => {
-            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, 1 | beside, *extent]);
-        }
-        _ => {
-            let count = extents.len() as u64 | beside;
-            words.extend_from_slice(&[f0, f1, f2, f3, f4, f5, f6, f7, f8, count]);
+    match &entry.extents[..] {
+        [extent] => words.extend_from_slice(&single(lead, captured, *extent)),
+        extents => {
+            words.extend_from_slice(&head(lead, extents.len(), captured));
             words.extend_from_slice(extents);
         }
+    }
+}
+
+/// The chunk in use of a [`Cut`], which takes members of one extent while it has room for them.
+pub(crate) struct Singles<'a> {
+    words: &'a mut Vec<u64>,
+    placed: bool,
+}
+
+impl Singles<'_> {
+    /// Asks for two lines [`CHUNK_AHEAD`] words on, each where it lies inside the chunk. Where a locked instruction
+    /// waits for the hints before it, the next call's locks would wait for these lines, so none is asked for there.
+    #[inline(always)]
+    fn ask_ahead(&mut self) {
+        if RMW_WAITS_FOR_HINTS {
+            return;
+        }
+        let spare = &*self.words.spare_capacity_mut();
+        for at in [CHUNK_AHEAD, CHUNK_AHEAD + LINE / size_of::<u64>()] {
+            if let Some(word) = spare.get(at) {
+                hint(word.as_ptr().cast());
+            }
+        }
+    }
+
+    /// Appends the member of the one extent `extent`, or returns false where the chunk has no room for it.
+    #[inline(always)]
+    pub(crate) fn push(&mut self, lead: Lead<'_>, captured: Captured, extent: u64) -> bool {
+        if self.words.capacity() - self.words.len() < MEMBER {
+            return false;
+        }
+        self.placed |= captured.place.is_some();
+        self.ask_ahead();
+        let words = single(lead, captured, extent);
+        self.words.extend_from_slice(&words);
+        true
     }
 }
 
@@ -867,6 +962,26 @@ impl Cut {
         Ok(())
     }
 
+    /// Runs `fill` on the chunk in use and counts the members that it appended. A cut with no chunk in use hands
+    /// `fill` one without room, so its first member comes by [`push_captured`](Self::push_captured). Where `fill`
+    /// unwinds, the cut holds members that it does not count.
+    #[inline(always)]
+    pub(crate) fn singles<T>(&mut self, fill: impl FnOnce(&mut Singles<'_>) -> T) -> T {
+        let mut none = Vec::new();
+        let words = (self.chunks[..self.used].last_mut()).unwrap_or(&mut none);
+        let held = words.len();
+        let mut singles = Singles {
+            words,
+            placed: false,
+        };
+        let filled = fill(&mut singles);
+        let members = (singles.words.len() - held) / MEMBER;
+        self.placed |= singles.placed;
+        self.members += members;
+        self.counted.add_singles(members);
+        filled
+    }
+
     /// Moves the fill to the next chunk for a member of `words` words: the kept chunk behind those in use when it
     /// holds the member, and otherwise a chunk reserved for it. Kept out of line so the push of a member that fits
     /// the chunk in use stays a few stores inside its caller's loop.
@@ -961,6 +1076,19 @@ impl Cut {
 
     pub(crate) fn counted(&self) -> Counted {
         self.counted
+    }
+
+    /// Each chunk in use: its words and the words that it has room for in all.
+    #[cfg(test)]
+    pub(crate) fn packed(&self) -> Vec<(&[u64], usize)> {
+        (self.chunks[..self.used].iter())
+            .map(|chunk| (&chunk[..], chunk.capacity()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn placed(&self) -> bool {
+        self.placed
     }
 }
 

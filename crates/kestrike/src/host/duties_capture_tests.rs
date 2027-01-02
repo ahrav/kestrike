@@ -6317,6 +6317,35 @@ fn a_walk_counts_the_kept_units_against_the_capture_budget() {
     });
 }
 
+/// A budget that holds the copy and no chunk more ends the walk abandoned at the first member behind a full chunk.
+/// The turn hands back the copy with each member that it held, and the pass's side list has no part in it.
+#[test]
+fn a_walk_turn_that_needs_a_chunk_past_its_budget_hands_back_its_copy_abandoned() {
+    use super::capture::{Walked, walk_turn};
+    staged_over(warm_volume_certified(0), |stage| {
+        let storage = stage.storage;
+        let mut policy = policy();
+        let started = storage.try_start_capture(&mut policy, 1_000_000_000, false, false, true);
+        let counter = started.unwrap().unwrap().counter;
+        let mut cut = Cut::new();
+        let member = crate::storage::CaptureEntry {
+            extents: vec![9],
+            ..Default::default()
+        };
+        for _ in 0..744 {
+            cut.push(&member, &EngineBudget::unlimited()).unwrap();
+        }
+        let budget = EngineBudget::new(cut.bytes());
+        let slots = storage.most_members(usize::MAX);
+        let walked = walk_turn(storage, budget, (counter, slots), cut);
+        let Walked::Abandoned { cut, side_list } = walked else {
+            panic!("the budget refuses the chunk of the first member");
+        };
+        assert_eq!((cut.len(), side_list), (744, false));
+        storage.finish_capture(&mut policy, counter).unwrap();
+    });
+}
+
 /// A fixed capture number and a fresh set let the test compare encoded units byte for byte.
 fn cut_units(cut: &Cut, tenure: (crate::net::ownership::Shard, u64)) -> Vec<Box<[u8; UNIT_LEN]>> {
     use crate::storage::device::BlockWrite;

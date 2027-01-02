@@ -2260,16 +2260,7 @@ pub(super) fn walk_turn<P: Platform>(
     (counter, slots): (u32, usize),
     mut cut: Cut,
 ) -> Walked {
-    let mut copied = true;
-    let visited = storage.capture_walk(counter, slots, |entry, captured| {
-        copied = copied && cut.push_captured(entry, captured, &budget).is_ok();
-    });
-    match visited {
-        // `copied` turns false only inside the sink, which `capture_walk` runs for an unabandoned pass.
-        _ if !copied => Walked::Abandoned {
-            cut,
-            side_list: false,
-        },
+    match storage.capture_pack(counter, slots, &mut cut, &budget) {
         Ok(0) => match storage.capture_saved(counter) {
             Ok(saved) => {
                 cut.save(saved);
