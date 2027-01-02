@@ -234,7 +234,10 @@ also writes one line on the error stream that states what it read, here
 the error stream takes no byte inside two seconds: `check` then ends by its
 `RESULT` line and its exit status with that line unwritten, as the case
 `a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line` of
-`crates/kestrike/tests/client_cli.rs` shows.
+`crates/kestrike/tests/client_cli.rs` shows. The line is dropped as well,
+and the status stands, where the error stream cannot be duplicated, where
+the helper that writes the line cannot start, and where it cannot block the
+signals SIGXFSZ, SIGPIPE and SIGTTOU on itself; no case shows it.
 
 Where a directory above `DIR` breaks that rule, `check` prints `check:state`
 in the place of `check:record`, exits 0 as well and leaves no lock file in

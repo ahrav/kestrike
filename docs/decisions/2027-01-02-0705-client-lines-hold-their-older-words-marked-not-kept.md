@@ -31,7 +31,10 @@ sentence fails, what happens there, and the case that shows it:
   seconds. Where the error stream takes no byte in that time, the step
   ends at its status with the line unwritten. The case
   `a_check_whose_error_stream_takes_no_byte_still_ends_by_its_line` of
-  `crates/kestrike/tests/client_cli.rs` shows it on a `check`.
+  `crates/kestrike/tests/client_cli.rs` shows it on a `check`. The line
+  is dropped as well, and the status stands, where the error stream
+  cannot be duplicated, where the helper cannot start, and where it
+  cannot block its three signals; no case shows it.
 
 No older entry is rewritten: the mark stands where the amendment
 stood, in the entry of 2026-12-26 and in the entry of 2026-12-27, and
