@@ -1,10 +1,11 @@
 //! Bounded Quint case execution. The leader's PID identifies the group until the caller reaps it.
+//! A case that starts a server holds its port's number from the draw to the case's end.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
-use std::os::fd::AsRawFd;
+use std::net::TcpListener;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -151,37 +152,102 @@ fn shim(quint: &OsStr, session: bool) -> OsString {
     script.to_os().expect("shell quoting preserves OS text")
 }
 
-pub(super) fn free_port() -> io::Result<u16> {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
-        .local_addr()
-        .map(|addr| addr.port())
+fn set_option(
+    socket: &OwnedFd,
+    level: libc::c_int,
+    name: libc::c_int,
+    value: libc::c_int,
+) -> io::Result<()> {
+    let length = size_of_val(&value) as libc::socklen_t;
+    // SAFETY: `&raw const value` points to `length` readable bytes that outlive the call.
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            level,
+            name,
+            (&raw const value).cast(),
+            length,
+        )
+    };
+    if set != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Opens the socket of a port claim, as the server's runtime opens the server's: a TCP socket of both
+/// families with `SO_REUSEADDR` set. No started process inherits it.
+///
+/// # Errors
+///
+/// A kernel that gives no IPv6 socket refuses the first call, and the claim ends with its words.
+fn claim_socket() -> io::Result<OwnedFd> {
+    // SAFETY: `socket` takes three integers and touches no memory of the caller.
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `socket` returned `fd` open, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    set_option(&socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, 0)?;
+    set_option(&socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    Ok(socket)
+}
+
+/// Binds `socket` to the wildcard address at port 0 and returns the number the kernel gave, with the
+/// socket. The socket never listens.
+fn hold_port(socket: OwnedFd) -> io::Result<(u16, OwnedFd)> {
+    // SAFETY: an all-zero `sockaddr_in6` is a valid value of it, and with its family set it is the
+    // wildcard address at port 0.
+    let mut address: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+    address.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+    let length = size_of_val(&address) as libc::socklen_t;
+    // SAFETY: `address` is a readable `sockaddr_in6` of `length` bytes that outlives the call.
+    if unsafe { libc::bind(socket.as_raw_fd(), (&raw const address).cast(), length) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // The standard library reads a bound socket's name through its listener type.
+    let socket = TcpListener::from(socket);
+    let port = socket.local_addr()?.port();
+    Ok((port, socket.into()))
+}
+
+/// Draws a port for a case's server and returns its number with the socket that holds it.
+///
+/// The socket is the one the server will open, bound to port 0: both families, the wildcard address,
+/// `SO_REUSEADDR`. While it stands the kernel gives its number to no outgoing connection and to no
+/// other bind that asks for any port, on any address, and refuses it to a bind that names it without
+/// the option. The server sets the option, so it binds and listens beside the socket. So does another
+/// program that names the number and sets the option: a claim that lets the server in keeps no such
+/// program out.
+pub(super) fn free_port() -> io::Result<(u16, OwnedFd)> {
+    hold_port(claim_socket()?)
 }
 
 #[derive(Debug)]
 pub(super) enum PortClaim {
-    Claimed(u16, UdpSocket),
+    Claimed(u16, OwnedFd),
     Stopped(i32),
 }
 
+/// Claims a port for one case: `draw` gives a number with the socket that holds it, and the claim
+/// keeps that socket until its holder drops it. A recorded signal stops the claim ahead of a draw
+/// and behind one, whose socket closes there. A draw that ends `AddrInUse` is drawn again, at most
+/// `PORT_DRAWS` times.
 pub(super) fn claim_port(
-    draw: impl Fn() -> io::Result<u16>,
+    draw: impl Fn() -> io::Result<(u16, OwnedFd)>,
     interrupt: &Interrupt,
 ) -> io::Result<PortClaim> {
     for _ in 0..PORT_DRAWS {
         if let Some(signal) = interrupt.recorded() {
             return Ok(PortClaim::Stopped(signal));
         }
-        let port = draw();
+        let drawn = draw();
         if let Some(signal) = interrupt.recorded() {
             return Ok(PortClaim::Stopped(signal));
         }
-        let port = port?;
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, port));
-        if let Some(signal) = interrupt.recorded() {
-            return Ok(PortClaim::Stopped(signal));
-        }
-        match socket {
-            Ok(socket) => return Ok(PortClaim::Claimed(port, socket)),
+        match drawn {
+            Ok((port, socket)) => return Ok(PortClaim::Claimed(port, socket)),
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
             Err(error) => return Err(error),
         }

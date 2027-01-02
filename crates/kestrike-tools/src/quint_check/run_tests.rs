@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fs;
-use std::net::TcpListener;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::os::unix::ffi::OsStrExt;
 use std::sync::LazyLock;
 use std::thread;
@@ -660,12 +660,261 @@ fn a_missing_program_is_a_start_failure() {
     );
 }
 
+/// The option that narrows one socket's range of local ports, which `libc` does not name:
+/// `IP_LOCAL_PORT_RANGE` of the kernel's `linux/in.h`, from Linux 6.3.
+const IP_LOCAL_PORT_RANGE: libc::c_int = 51;
+
+/// Narrows `socket`'s range of local ports to `only`. A socket that then asks the kernel for any port
+/// is given `only` or none, so the kernel's answer for that one number is the same at every start.
+fn narrow(socket: &OwnedFd, only: u16) {
+    let range = u32::from(only) << 16 | u32::from(only);
+    set_option(
+        socket,
+        libc::IPPROTO_IP,
+        IP_LOCAL_PORT_RANGE,
+        range.cast_signed(),
+    )
+    .unwrap();
+}
+
+/// A TCP socket as another program of the host opens one for `address`: of that address's family, and
+/// an IPv6 one kept to IPv6 alone where `only6`.
+fn other(address: IpAddr, only6: bool) -> OwnedFd {
+    let family = if address.is_ipv4() {
+        libc::AF_INET
+    } else {
+        libc::AF_INET6
+    };
+    // SAFETY: `socket` takes three integers and touches no memory of the caller.
+    let fd = unsafe { libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) };
+    assert!(fd >= 0, "{}", io::Error::last_os_error());
+    // SAFETY: `socket` returned `fd` open, and nothing else owns it.
+    let socket = unsafe { OwnedFd::from_raw_fd(fd) };
+    if family == libc::AF_INET6 {
+        set_option(&socket, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, only6.into()).unwrap();
+    }
+    socket
+}
+
+type Act = unsafe extern "C" fn(libc::c_int, *const libc::sockaddr, libc::socklen_t) -> libc::c_int;
+
+/// The local port of `socket` behind `act`, which is `libc::bind` or `libc::connect`, with `address`
+/// at `port`.
+fn named(socket: &OwnedFd, act: Act, address: IpAddr, port: u16) -> io::Result<u16> {
+    let fd = socket.as_raw_fd();
+    let status = match address {
+        IpAddr::V4(ip) => {
+            // SAFETY: an all-zero `sockaddr_in` is a valid value of it.
+            let mut raw: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+            raw.sin_family = libc::AF_INET as libc::sa_family_t;
+            raw.sin_port = port.to_be();
+            raw.sin_addr.s_addr = u32::from(ip).to_be();
+            let length = size_of_val(&raw) as libc::socklen_t;
+            // SAFETY: `raw` is a readable address of `length` bytes that outlives the call.
+            unsafe { act(fd, (&raw const raw).cast(), length) }
+        }
+        IpAddr::V6(ip) => {
+            // SAFETY: an all-zero `sockaddr_in6` is a valid value of it.
+            let mut raw: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
+            raw.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            raw.sin6_port = port.to_be();
+            raw.sin6_addr.s6_addr = ip.octets();
+            let length = size_of_val(&raw) as libc::socklen_t;
+            // SAFETY: `raw` is a readable address of `length` bytes that outlives the call.
+            unsafe { act(fd, (&raw const raw).cast(), length) }
+        }
+    };
+    if status != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let named = TcpStream::from(socket.try_clone()?).local_addr()?;
+    Ok(named.port())
+}
+
+/// Each address another program binds, and whether its IPv6 socket keeps to IPv6 alone.
+const OTHERS: [(IpAddr, bool); 6] = [
+    (IpAddr::V4(Ipv4Addr::LOCALHOST), false),
+    (IpAddr::V4(Ipv4Addr::UNSPECIFIED), false),
+    (IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), false),
+    (IpAddr::V6(Ipv6Addr::LOCALHOST), false),
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), false),
+    (IpAddr::V6(Ipv6Addr::UNSPECIFIED), true),
+];
+
+fn claimed() -> (u16, OwnedFd) {
+    match claim_port(free_port, &Interrupt::new()).unwrap() {
+        PortClaim::Claimed(port, held) => (port, held),
+        PortClaim::Stopped(signal) => panic!("signal {signal} stopped the test's claim"),
+    }
+}
+
+/// A draw of a claim that asks the kernel for `only` and for no other number.
+fn narrowed(only: u16) -> io::Result<(u16, OwnedFd)> {
+    let socket = claim_socket()?;
+    narrow(&socket, only);
+    hold_port(socket)
+}
+
+/// The case's own client connects from any port, and so does every other program of the host. The
+/// kernel gives such a connection a number that no bound socket holds, and a claim that holds the
+/// number for UDP alone leaves it free for each of them.
+#[test]
+fn no_outgoing_connection_that_asks_for_any_port_gets_a_claimed_number() {
+    let (port, _held) = claimed();
+    let refused = |peer: IpAddr, to: u16| {
+        let asking = other(peer, false);
+        narrow(&asking, port);
+        let given = named(&asking, libc::connect, peer, to);
+        assert_eq!(
+            given.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::EADDRNOTAVAIL)),
+            "{peer} at {to}"
+        );
+    };
+    let mut played = 0;
+    for peer in [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        Ipv6Addr::LOCALHOST.into(),
+    ] {
+        // A host without the IPv6 loopback address has no such peer to connect to.
+        let Ok(listener) = TcpListener::bind((peer, 0)) else {
+            continue;
+        };
+        let to = listener.local_addr().unwrap().port();
+        for _ in 0..16 {
+            refused(peer, to);
+        }
+        played += 1;
+    }
+    assert!(played >= 1, "the IPv6 loopback address alone can be absent");
+    // The case's own client: with no listener on the number yet, a connection to the number that
+    // was given the number as its local port would meet itself and hold the number.
+    refused(Ipv4Addr::LOCALHOST.into(), port);
+}
+
+/// Another program's listener asks for any port as well. The kernel holds such a bind against the
+/// sockets whose address meets its own, so a claim on the IPv4 loopback address leaves the number to
+/// a bind on the IPv6 one, on an IPv6 socket without IPv4, and on another address of the host.
+#[test]
+fn no_bind_that_asks_for_any_port_gets_a_claimed_number_on_any_address() {
+    let (port, _held) = claimed();
+    let mut played = 0;
+    for (address, only6) in OTHERS {
+        // An address the host does not hold is no road: no program binds it.
+        if named(&other(address, only6), libc::bind, address, 0).is_err() {
+            continue;
+        }
+        for reuse in [false, true] {
+            let asking = other(address, only6);
+            set_option(&asking, libc::SOL_SOCKET, libc::SO_REUSEADDR, reuse.into()).unwrap();
+            narrow(&asking, port);
+            let given = named(&asking, libc::bind, address, 0);
+            assert_eq!(
+                given.map_err(|error| error.kind()),
+                Err(io::ErrorKind::AddrInUse),
+                "{address}, IPv6 alone: {only6}, SO_REUSEADDR: {reuse}"
+            );
+        }
+        played += 1;
+    }
+    assert!(played >= 5, "the IPv6 loopback address alone can be absent");
+}
+
+/// A program that names the number itself is refused it without `SO_REUSEADDR` and gets it with the
+/// option, as the case's server does: a claim that lets the server in keeps no such program out.
+#[test]
+fn a_bind_that_names_a_claimed_number_gets_it_with_the_option_alone() {
+    let (port, _held) = claimed();
+    let mut played = 0;
+    for (address, only6) in OTHERS {
+        if named(&other(address, only6), libc::bind, address, 0).is_err() {
+            continue;
+        }
+        let naming = other(address, only6);
+        let given = named(&naming, libc::bind, address, port);
+        assert_eq!(
+            given.map_err(|error| error.kind()),
+            Err(io::ErrorKind::AddrInUse),
+            "{address}, IPv6 alone: {only6}"
+        );
+        set_option(&naming, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1).unwrap();
+        let given = named(&naming, libc::bind, address, port);
+        assert_eq!(given.ok(), Some(port), "{address}, IPv6 alone: {only6}");
+        played += 1;
+    }
+    assert!(played >= 5, "the IPv6 loopback address alone can be absent");
+}
+
+/// The server binds the wildcard address of both families, so a number that a socket of any address
+/// holds is no number for it. A draw on the IPv4 loopback address takes such a number.
+#[test]
+fn a_number_that_another_socket_holds_on_any_address_is_no_draw_of_a_claim() {
+    let refused = |number: u16| {
+        let drawn = narrowed(number).map(|(port, _)| port);
+        drawn.map_err(|error| error.kind())
+    };
+    let peer = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let to = peer.local_addr().unwrap().port();
+    let beside = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    let connected = other(beside, false);
+    let number = named(&connected, libc::bind, beside, 0).unwrap();
+    named(&connected, libc::connect, Ipv4Addr::LOCALHOST.into(), to).unwrap();
+    assert_eq!(refused(number), Err(io::ErrorKind::AddrInUse));
+    // The host's IPv6 loopback address, where it holds one.
+    if let Ok(listener) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+        let number = listener.local_addr().unwrap().port();
+        assert_eq!(refused(number), Err(io::ErrorKind::AddrInUse));
+    }
+    // A server of an earlier case that still listens.
+    let earlier = server(Ipv6Addr::UNSPECIFIED.into(), 0).unwrap();
+    let number = earlier.local_addr().unwrap().port();
+    assert_eq!(refused(number), Err(io::ErrorKind::AddrInUse));
+}
+
+/// The server's socket as its runtime opens it on `wildcard`: `SO_REUSEADDR` set, and IPv4 beside an
+/// IPv6 one. It is bound to `port` and listens.
+fn server(wildcard: IpAddr, port: u16) -> io::Result<TcpListener> {
+    let socket = other(wildcard, false);
+    set_option(&socket, libc::SOL_SOCKET, libc::SO_REUSEADDR, 1)?;
+    named(&socket, libc::bind, wildcard, port)?;
+    // SAFETY: `listen` takes two integers and touches no memory of the caller.
+    if unsafe { libc::listen(socket.as_raw_fd(), 16) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(socket.into())
+}
+
+/// A claim that listened, or one without `SO_REUSEADDR`, would keep other programs off the number
+/// and the case's own server with them.
+#[test]
+fn a_server_with_the_option_listens_on_a_claimed_number_and_no_second_one_does() {
+    let (port, _held) = claimed();
+    for wildcard in [
+        IpAddr::from(Ipv6Addr::UNSPECIFIED),
+        Ipv4Addr::UNSPECIFIED.into(),
+    ] {
+        let listener = server(wildcard, port).unwrap();
+        let client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let (served, _) = listener.accept().unwrap();
+        assert_eq!(
+            served.peer_addr().unwrap().port(),
+            client.local_addr().unwrap().port()
+        );
+        let second = server(wildcard, port).map(|_| ());
+        assert_eq!(
+            second.map_err(|error| error.kind()),
+            Err(io::ErrorKind::AddrInUse),
+            "{wildcard}"
+        );
+    }
+}
+
 #[test]
 fn a_free_port_is_one_no_socket_holds() {
     let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = held.local_addr().unwrap().port();
     for _ in 0..20 {
-        let drawn = free_port().unwrap();
+        let (drawn, _socket) = free_port().unwrap();
         assert_ne!(drawn, 0);
         assert_ne!(drawn, port);
     }
@@ -675,7 +924,7 @@ fn a_free_port_is_one_no_socket_holds() {
 #[test]
 fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() {
     let interrupt = Interrupt::new();
-    let claimed = |draw: &dyn Fn() -> io::Result<u16>| {
+    let claimed = |draw: &dyn Fn() -> io::Result<(u16, OwnedFd)>| {
         let PortClaim::Claimed(port, socket) = claim_port(draw, &interrupt).unwrap() else {
             panic!("the test claims a port");
         };
@@ -683,14 +932,24 @@ fn a_claimed_port_makes_the_next_claim_draw_again_and_a_closed_claim_frees_it() 
     };
     for _ in 0..8 {
         let (port, claim) = claimed(&free_port);
-        let first = Cell::new(Some(port));
-        let (other, second) = claimed(&|| first.take().map_or_else(free_port, Ok));
+        // The second claim's first draw asks for the first claim's number alone, and the kernel
+        // refuses it that number.
+        let draws = Cell::new(0);
+        let (other, second) = claimed(&|| {
+            draws.set(draws.get() + 1);
+            if draws.get() == 1 {
+                narrowed(port)
+            } else {
+                free_port()
+            }
+        });
+        assert_eq!(draws.get(), 2);
         assert_ne!(other, port);
         drop(second);
         drop(claim);
-        match UdpSocket::bind((Ipv4Addr::LOCALHOST, port)) {
-            Ok(third) => {
-                assert_eq!(third.local_addr().unwrap().port(), port);
+        match narrowed(port) {
+            Ok((third, _socket)) => {
+                assert_eq!(third, port);
                 return;
             }
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => (),
@@ -708,31 +967,34 @@ fn a_recorded_signal_stops_port_claims_before_a_draw_or_after_a_successful_draw(
     assert!(matches!(first, PortClaim::Stopped(libc::SIGTERM)));
 
     let during = Interrupt::new();
-    let port = free_port().unwrap();
+    let drawn = Cell::new(0);
     let first = claim_port(
         || {
             during.record(libc::SIGINT);
-            Ok(port)
+            let (port, socket) = free_port()?;
+            drawn.set(port);
+            Ok((port, socket))
         },
         &during,
     )
     .unwrap();
     assert!(matches!(first, PortClaim::Stopped(libc::SIGINT)));
-    let fresh = claim_port(|| Ok(port), &Interrupt::new()).unwrap();
+    // The stopped claim keeps no socket on the number it drew.
+    let port = drawn.get();
+    let fresh = claim_port(|| narrowed(port), &Interrupt::new()).unwrap();
     assert!(matches!(fresh, PortClaim::Claimed(n, _) if n == port));
 }
 
 #[test]
 fn repeated_port_collisions_stop_at_the_draw_limit() {
-    let held = std::net::UdpSocket::bind(("127.0.0.1", 0)).unwrap();
-    let port = held.local_addr().unwrap().port();
+    let (port, _held) = free_port().unwrap();
     let draws = Cell::new(0);
     let error = claim_port(
         || {
             let draw = draws.get() + 1;
             assert!(draw <= PORT_DRAWS);
             draws.set(draw);
-            Ok(port)
+            narrowed(port)
         },
         &Interrupt::new(),
     )

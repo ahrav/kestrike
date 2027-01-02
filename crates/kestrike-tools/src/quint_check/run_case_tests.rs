@@ -933,6 +933,58 @@ fn an_interrupt_of_a_running_case_ends_it_with_130() {
     assert_eq!(ran.end, End::Stopped(130));
 }
 
+/// The stand-in for Quint writes its words and waits, as Quint waits for its server's start. The
+/// hook runs behind the stand-in's start and plays another program of the host: an outgoing
+/// connection and a bind that each ask for any port of a range that holds the case's number alone,
+/// and then the case's own server.
+#[test]
+fn a_tlc_case_keeps_its_number_from_other_programs_until_its_server_listens() {
+    let case = listed("safety");
+    let quint = "#!/bin/sh\necho \"$*\" > args\nwhile [ ! -e go ]; do sleep 0.05; done\n";
+    let met = std::cell::Cell::new(None);
+    let ran = own_behind(&case, quint, 600, &Interrupt::new(), &|directory| {
+        let args = directory.join("args");
+        let written = super::lines_within(&args, 1, super::LONG).unwrap_or(false);
+        let words = fs::read_to_string(&args).unwrap_or_default();
+        let port = words
+            .split(' ')
+            .find_map(|word| word.strip_prefix("127.0.0.1:"))
+            .and_then(|port| port.trim().parse::<u16>().ok())
+            .filter(|_| written);
+        met.set(port.map(|port| {
+            let loopback = std::net::IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+            let peer = std::net::TcpListener::bind((loopback, 0)).unwrap();
+            let to = peer.local_addr().unwrap().port();
+            let asked = |act: super::Act, at: u16| {
+                let asking = super::other(loopback, false);
+                super::narrow(&asking, port);
+                let given = super::named(&asking, act, loopback, at);
+                given.map_err(|error| error.raw_os_error())
+            };
+            let connected = asked(libc::connect, to);
+            let bound = asked(libc::bind, 0);
+            let wildcard = std::net::Ipv6Addr::UNSPECIFIED.into();
+            let server = super::server(wildcard, port).map(|_| ());
+            (
+                connected,
+                bound,
+                server.map_err(|error| error.raw_os_error()),
+            )
+        }));
+        fs::write(directory.join("go"), "").unwrap();
+    });
+    assert_eq!(
+        met.take(),
+        Some((
+            Err(Some(libc::EADDRNOTAVAIL)),
+            Err(Some(libc::EADDRINUSE)),
+            Ok(())
+        ))
+    );
+    assert_eq!(ran.lines, "RUN  safety\n");
+    assert!(matches!(ran.end, End::Failed(_)), "{:?}", ran.end);
+}
+
 #[test]
 fn a_case_name_other_than_one_plain_file_name_is_a_failure_with_nothing_made() {
     let ran = own(
