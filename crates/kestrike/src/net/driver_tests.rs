@@ -217,6 +217,7 @@ fn plant(plant: Plant) -> Planted {
 }
 
 /// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.
+/// The scene of this file takes the word and reads the rows itself, inside its count, and calls [`rows_held`] with them.
 fn rows_kept<'m, D: Datagrams<'m>>(driver: &mut Driver<'m, D>, kept: &mut Vec<PeerRow>) -> bool {
     rows_held(driver.peers_changed(), driver.peers().collect(), kept)
 }
@@ -290,11 +291,13 @@ struct Scene<'s, 'm> {
     /// The time of each round whose driver turn left in the link's queue toward the owner a HELLO whose bootstrap sequence stands above that of the last one listed, and that last sequence, by which a HELLO that waits at a silent owner's address counts once. Two HELLOs are not listed: one that a link rule or a link fault dropped at its send, which the link took and never queued, and one sent again under a sequence already listed. The list is no count of sends, which a tap on the link's chain alone sees.
     hellos: Vec<u64>,
     last_hello: u64,
-    /// Heap allocations on this thread inside each call of the driver that a method of the scene makes, its reads of the driver among them; the link keeps its own out of the count.
+    /// Heap allocations on this thread inside the driver's calls; the link keeps its own out of the count.
+    /// The count stands around each call of the driver that a method of the scene makes, its reads of the driver among them.
     allocated: usize,
     /// The most source slots a device reference held behind a turn of the driver, read while the datagrams that turn sent stand on the link, ahead of the owner's receive.
     in_flight: usize,
     /// The driver's rows behind its last turn, which [`rows_kept`] holds the next turn's rows against.
+    /// This scene holds them through [`rows_held`], behind its own counted read of the word and the rows.
     rows: Vec<PeerRow>,
 }
 
@@ -891,11 +894,18 @@ impl<'m> Scene<'_, 'm> {
                 net.borrow_mut().clear(0);
             }
             next = counting(allocated, || driver.turn(now));
-            // The room for the rows is made here, outside the count: one place for each endpoint of the scene's one slot. The word is taken and the rows are read once, inside the count, and that one answer is held against the rows kept.
-            let mut read = Vec::with_capacity(ONE_SLOT[0].endpoints.len());
+            // The room for the rows is made here, outside the count: one place for each endpoint of the scene's one slot. Inside the count the word is taken and one iterator of the rows is bound: its length is held against that number of endpoints, and the rows are taken from that same iterator, so the room takes them all and the one answer is held against the rows kept.
+            let endpoints = ONE_SLOT[0].endpoints.len();
+            let mut read = Vec::with_capacity(endpoints);
             let changed = counting(allocated, || {
                 let changed = driver.peers_changed();
-                read.extend(driver.peers());
+                let peers = driver.peers();
+                assert_eq!(
+                    peers.len(),
+                    endpoints,
+                    "the driver's rows, one for each endpoint of the scene's slot"
+                );
+                read.extend(peers);
                 changed
             });
             rows_held(changed, read, rows);
@@ -1045,7 +1055,8 @@ impl<'m> Scene<'_, 'm> {
         self.counted(|driver| driver.cancel(id))
     }
 
-    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene, and the drain's own reads of the driver are counted with them.
+    /// A successful drain requires an empty operation table within 2,000 rounds, zero active or draining requests, zero filed gets, and the return of all receive reservations and leases. Counted driver calls must total zero allocations across the scene.
+    /// The drain's own reads of the driver are counted with them.
     fn drain(&mut self) {
         for _ in 0..2_000 {
             if self.counted(|driver| driver.counters()).entries_in_use == 0 {

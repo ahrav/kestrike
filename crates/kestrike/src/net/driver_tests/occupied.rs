@@ -448,6 +448,7 @@ fn a_put_at_rest_ends_expired_in_the_first_turn_at_or_after_its_deadline() {
                     "undrained: {undrained}"
                 );
             }
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         });
     }
 }
@@ -472,6 +473,7 @@ fn a_put_cancelled_at_rest_sends_its_cancel_in_the_next_two_turns() {
             1,
             "the put's PUT CANCEL stands on the link"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -500,6 +502,7 @@ fn a_replaced_session_ends_each_put_at_rest_unknown_in_the_turn_of_its_ready() {
                 (Outcome::Unknown, decided)
             );
         }
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -550,5 +553,6 @@ fn a_put_that_waits_for_the_one_source_slot_is_supplied_while_later_puts_ask_for
             ended.is_some_and(|(_, before)| published >= before + 100),
             "premise: puts of one fragment asked for the slot throughout, and {published} published, {ended:?} at the large put's end"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }

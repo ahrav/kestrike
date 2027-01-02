@@ -175,6 +175,7 @@ fn a_late_fragment_of_a_cancelled_get_draws_its_cancel_and_the_next_get_of_the_w
                 1,
                 "the owner completed the later get"
             );
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         },
     );
 }
@@ -292,6 +293,7 @@ fn a_get_that_outlasts_the_outage_draws_the_ended_upload_s_put_cancel_and_the_ow
                 1,
                 "the get's frames drew one PUT CANCEL"
             );
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         },
     );
 }
@@ -341,6 +343,7 @@ fn a_put_cancel_for_an_upload_the_owner_published_leaves_the_object_published() 
             "the first get's frames drew one PUT CANCEL"
         );
         assert_eq!(published(&scene), (1, 0), "the PUT CANCEL ended no upload");
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -469,6 +472,7 @@ fn gets_over_a_lossy_link(seed: u64, loss: u64, hedge_rounds: Option<u64>, round
                 gets.push(get);
             }
         }
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     tally
 }
@@ -544,6 +548,7 @@ fn a_get_the_caller_cancels_during_the_outage_leaves_the_ended_upload_its_put_ca
             "the put is published {published_us} us behind the link's return"
         );
         assert_eq!(put_cancels(&scene), 1, "one PUT CANCEL reached the owner");
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -608,6 +613,7 @@ fn a_second_upload_the_owner_never_answered_leaves_the_first_ended_upload_its_pu
                 1,
                 "the session of the two ended uploads stands"
             );
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         },
     );
 }
@@ -694,6 +700,7 @@ fn puts_behind_an_upload_whose_replies_one_dead_flow_lost_take_another_wire_slot
                 1,
                 "the session stands throughout"
             );
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         },
     );
 }

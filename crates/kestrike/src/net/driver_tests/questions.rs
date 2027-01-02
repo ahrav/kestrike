@@ -154,6 +154,7 @@ fn crossing(history: History) -> Crossed {
                     - asked_ahead
                     - to_the_answer,
             });
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
             return;
         }
     });
@@ -307,6 +308,7 @@ fn the_questions_end_with_the_request_that_waits() {
         assert_eq!(scene.driver.questions(), 2, "one at 9 ms and one at 33 ms");
         rounds(&mut scene, 600);
         assert_eq!(scene.driver.questions(), 2, "an ended request asks nothing");
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -344,6 +346,7 @@ fn a_client_with_answered_requests_and_an_idle_client_across_a_roll_ask_nothing(
             (0, 1),
             "an idle client sends no question and no HELLO"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -363,6 +366,7 @@ fn a_session_dropped_by_its_live_owner() -> (u64, u64) {
             scene.driver.session_generation(0) == 2
         });
         serve(&mut scene, 2, false);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     asked.expect("the scene ran")
 }
@@ -422,6 +426,7 @@ fn a_holder_of_an_earlier_tenure_and_a_copy_of_the_standing_one_move_no_route_an
             (2, hellos, asked),
             "the session of the later tenure serves on"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -448,6 +453,7 @@ fn a_put_the_owner_answered_asks_nothing_and_the_get_behind_it_asks() {
         let _unheard = get(&mut scene);
         rounds(&mut scene, ask_after() + 2);
         assert_eq!(scene.driver.questions(), 1);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -502,6 +508,7 @@ fn a_client_whose_owner_stays_away_asks_once_an_interval_through_one_ladder_and_
             "behind the silence a turn returns its own time only where it opens or admits the next get: {own_time_at:?} beside the HELLOs at {:?} and the endings at {ends:?}",
             scene.hellos
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -597,6 +604,7 @@ fn a_get_at_an_owner_that_read_its_volume_retired() {
             (1, 1, Some(dark)),
             "the deposed owner's READY binds no session under the dark route, and no request waits to ask"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -627,6 +635,7 @@ fn gets_given_up_at_5_ms_one_behind_the_other_behind_a_power_cut_ask_nothing() {
             (0, 0),
             "28 gets of 5 ms each, 140 ms inside the silence floor, send no question and no HELLO"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -661,6 +670,7 @@ fn gets_cancelled_at_12_ms_one_behind_the_other_behind_a_power_cut() -> (Option<
         }
         let hellos = scene.hellos.len() - hellos;
         read = Some((second, scene.driver.questions(), hellos));
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     read.expect("the scene ran")
 }
@@ -722,6 +732,7 @@ fn a_put_alone_at_the_holder_opens_one_silence_floor_behind_its_admission() {
             2,
             "the HOLDER ended the questions"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -746,6 +757,7 @@ fn a_get_cancelled_past_the_floor_at_a_session_dropped_by_its_live_owner() {
             "the get asked once an interval up to the floor"
         );
         serve(&mut scene, 2, false);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 

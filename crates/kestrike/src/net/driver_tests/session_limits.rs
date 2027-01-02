@@ -259,6 +259,7 @@ fn an_abandoned_opening_whose_last_challenge_is_read(read: Read) {
             ((replaced, replaced), 2),
             "both ends hold the replacing session, under generation 2, when the get returns"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -450,6 +451,7 @@ fn a_put_its_session_ended_behind_an_accepted_datagram_shows_nothing_and_the_nex
                     [1, 0, 0],
                     "from the refused put's submit to the round behind the opening the link carries one HELLO, sent once, and no BEGIN and no CANCEL of a put toward the owner under {ending:?}"
                 );
+                assert_eq!(scene.allocated, 0, "no driver call allocated");
             },
         );
     }
@@ -485,6 +487,7 @@ fn a_get_its_session_ended_behind_an_accepted_datagram_opens_in_the_turn_of_its_
                     [ended.decided_us + ROUND_US],
                     "the opening's HELLO under {ending:?}"
                 );
+                assert_eq!(scene.allocated, 0, "no driver call allocated");
             },
         );
     }
@@ -547,6 +550,7 @@ fn a_request_its_session_ends_across_generations(
             );
         }
         left = Some((ended, shown));
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     left.expect("the scene ran")
 }

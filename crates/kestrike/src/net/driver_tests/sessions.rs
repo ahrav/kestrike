@@ -1154,6 +1154,7 @@ fn a_control_kept_past_a_relaunch_scene_holds_no_pending_command() {
                 relaunch(&mut scene, false, 4_000, 0);
             }
             kept = Some(pending_at_the_owners_device(&mut scene));
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         });
         dropped_unrun(&kept.expect("the body kept the control"));
     }
@@ -2326,6 +2327,7 @@ fn the_turn_that_opens_returns_its_own_time_behind_a_send_its_poll_refused() {
             Some(&(deadline_us + ROUND_US)),
             "the HELLO leaves in the next turn's poll"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2343,6 +2345,7 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
         assert_eq!(scene.driver.record().standing, down);
         scene.open(2);
         assert_eq!(scene.hellos, [ROUND_US, next_open_us + ROUND_US]);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     scene_built(0x0A7, slot_zero, &[(key(1), 0, &stored)], 0, |mut scene| {
         scene.open(1);
@@ -2358,6 +2361,7 @@ fn an_unrouted_refusal_backs_off_one_opening_time_and_a_get_the_route_ends_opens
         assert_eq!(scene.driver.record().standing, opening);
         scene.round();
         assert_eq!(scene.hellos, [ROUND_US, ended.decided_us + ROUND_US]);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2391,6 +2395,7 @@ fn a_session_a_spent_send_sequence_ended_opens_at_the_next_admissions_refusal() 
         scene.open(2);
         let again = scene.submit(key(1), asked, &[], 40_000);
         assert_eq!(scene.end(again, 100).outcome, Outcome::Acknowledged);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2452,6 +2457,7 @@ fn an_opening_the_session_table_refuses_fails_in_the_next_turn_and_backs_off() {
             (1, 1),
             "no HELLO left beside the first session's"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2492,6 +2498,7 @@ fn a_get_its_session_ends_inside_a_turns_offers_opens_in_that_turn() {
         );
         scene.round();
         assert_eq!(scene.hellos, [ROUND_US, now + ROUND_US]);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2547,6 +2554,7 @@ fn a_put_its_session_ends_inside_a_turns_offers_sets_the_silence_deadline_in_tha
             opening,
             "the refusal opens ahead of the silence deadline"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -2660,6 +2668,7 @@ fn an_invalidate_held_unoffered_shows_the_policy_no_refusal_until_the_turn_that_
                 Outcome::Failed
             };
             assert_eq!(ended, expected, "the sent one's ending: {same}");
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         });
     }
 }
@@ -2693,6 +2702,7 @@ fn a_request_admitted_at_the_generations_last_value_shows_the_policy_nothing() {
                     (Standing::Up { silence_us: None }, u64::MAX),
                     "a get of the session before opened a session from generation {generation}"
                 );
+                assert_eq!(scene.allocated, 0, "no driver call allocated");
             },
         );
     }
@@ -2724,6 +2734,7 @@ fn an_owner_drops_every_frame_of_a_session_it_does_not_hold() {
             (report.received, 0, 0),
             "the session table refused every frame, and the owner answered none"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -3190,6 +3201,7 @@ fn an_opening_over_a_late_link(rounds: u64, sizes: Sizes) -> (Late, Opened) {
             hellos,
         };
         left = Some((late(&scene, first_epoch), opened));
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     left.expect("the scene ran")
 }
@@ -3301,6 +3313,7 @@ fn a_handshake_whose_four_flights_fit_the_opening_time_opens_one_session_at_both
             OPEN_US < opened_us && opened_us < 2 * OPEN_US,
             "premise: the session opens behind the opening time and inside twice the opening time"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -3434,6 +3447,7 @@ fn readys_held(sizes: Sizes, lost: u32, rounds: u64) -> Held {
             read_us: scene.now() - ROUND_US,
             state: scene.driver.client().state(),
         });
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     left.expect("the scene ran")
 }
@@ -3642,6 +3656,7 @@ fn one_short_wait_over_a_late_link_opens_a_session_that_serves() {
                 ended.bytes() == stored.as_slice(),
                 "the second session serves the stored bytes"
             );
+            assert_eq!(scene.allocated, 0, "no driver call allocated");
         },
     );
 }

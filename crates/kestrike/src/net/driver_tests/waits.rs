@@ -432,6 +432,7 @@ fn with_twenty_fragments_under(
         scene.open(1);
         let id = scene.submit(key(2), asked, &bytes, 1_000_000);
         body(&mut scene, id, &bytes);
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 

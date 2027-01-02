@@ -207,6 +207,7 @@ fn run(service: Service, end: Option<History>, window: u64) -> Read {
         read.generation = scene.driver.session_generation(0);
         read.hellos = scene.hellos.len();
         read.frames = scene.invalidates.len();
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     read
 }
@@ -389,6 +390,7 @@ fn an_invalidated_and_a_later_tenure_s_holder_in_one_poll() {
             (Outcome::Acknowledged, Some(0), 0),
             "the INVALIDATED that the poll admitted ahead of the HOLDER acknowledges"
         );
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -505,6 +507,7 @@ fn a_purge_admitted_ahead_of_an_accepted_datagram_asks_nothing_and_the_purge_beh
         let _behind = scene.submit(key(3), ASKED, &[], 2_000_000);
         rounds(&mut scene, ask_after() + 2);
         assert_eq!(scene.driver.questions(), 1, "the purge behind it asks");
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
 }
 
@@ -595,6 +598,7 @@ fn questions_of(purges: u32) -> ([u64; 2], usize, usize, u64) {
         let pending = ids.iter().filter(pending).count();
         let generation = scene.driver.session_generation(0);
         read = Some((asked, held, pending, generation));
+        assert_eq!(scene.allocated, 0, "no driver call allocated");
     });
     read.expect("the scene ran")
 }
