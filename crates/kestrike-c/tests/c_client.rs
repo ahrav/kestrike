@@ -34,9 +34,14 @@
 //! other user can write, with the directories above it, under a mask that
 //! makes a directory so, and with no link in its path: the programs hold a
 //! key file and a state directory to that rule.
-//! They have no skip. The start's answer also needs a CPU below the native
-//! environment's limit on a core's number for the polling thread, as the
-//! `header` target's first program does, and the `stop` case a host whose
+//! They have no skip. The start's answer also needs a host where the start
+//! reaches the mappings' read, as the `header` target's first program does:
+//! a start answers the thread's stage ahead of it where the operating
+//! system refuses its polling thread, or refuses that thread the block of
+//! its three write signals, or the thread's CPU mask is read and needs a
+//! move, since it allows a CPU at or above the native environment's limit
+//! on a core's number, and the choice of a CPU below the limit or the move
+//! to it fails. The `stop` case needs a host whose
 //! free hugepages of its least pool by name stand still through the case.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 

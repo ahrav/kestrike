@@ -35,11 +35,14 @@
 //!
 //! The cases need `cc` and `c++` beside the native install, and have no
 //! skip: a host without one of them fails the case that starts it, with
-//! that compiler's name in the failure. The probe case also needs a CPU
-//! below the native environment's limit on a core's number for the start's
-//! polling thread: on a host that allows that thread none, the first
-//! program's start answers the thread's stage ahead of the mappings' read,
-//! and the case fails and says so.
+//! that compiler's name in the failure. The probe case also needs a host
+//! where the first program's start reaches the mappings' read: the start
+//! answers the thread's stage ahead of it where the operating system
+//! refuses its polling thread, or refuses that thread the block of its
+//! three write signals, or the thread's CPU mask is read and needs a move,
+//! since it allows a CPU at or above the native environment's limit on a
+//! core's number, and the choice of a CPU below the limit or the move to it
+//! fails. The case then fails and says so.
 #![cfg(all(target_os = "linux", target_pointer_width = "64"))]
 
 mod languages;
@@ -556,7 +559,7 @@ mod interface {
     /// client's boxes hold that window and are one more than the receive
     /// buffers the reserve leaves. A caller's
     /// first program, built the same two ways, starts from a whole record
-    /// that names a mappings' file that does not stand, and its start
+    /// that names a mappings' file that cannot stand on a host, and its start
     /// answers the header's number of a refused `mappings`. That number is
     /// also the answer to a path of another form, ahead of the record's
     /// later checks, so the program runs a second time from a copy whose
@@ -580,9 +583,10 @@ mod interface {
                 Ok(()),
                 "{compiler}: the first program printed {first:?}; its start answers the thread's stage, \
                  and not the mappings' number, where the operating system refuses its polling thread, \
-                 or refuses that thread the block of its three write signals, or that thread cannot be \
-                 held to a CPU below the native environment's limit on a core's number, and this case \
-                 needs a host where none of the three holds"
+                 or refuses that thread the block of its three write signals, or the thread's CPU mask \
+                 is read and needs a move, since it allows a CPU at or above the native environment's \
+                 limit on a core's number, and the choice of a CPU below the limit or the move to it \
+                 fails, and this case needs a host where none of the three holds"
             );
             let unbudgeted = copied(library, compiler, &language, &unbudgeted(&self::first()));
             assert_eq!(
@@ -601,7 +605,7 @@ mod interface {
     /// refused `mappings`, the first program's own answer: the record of two
     /// endpoints passed every check a start makes ahead of a native step,
     /// those of its lists and of each client among them, and the start went
-    /// on to read the mappings' file, which does not stand. The copy keeps
+    /// on to read the mappings' file, which cannot stand on a host. The copy keeps
     /// the first program's path, whose form the first program's own run with
     /// no budget shows to pass. A library that takes one endpoint alone
     /// answers the copy the header's number of the `clients`. The rows of a

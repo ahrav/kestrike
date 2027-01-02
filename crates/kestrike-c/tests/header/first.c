@@ -6,16 +6,23 @@
  * start and behind the stop.
  *
  * The record passes every check a start makes ahead of a native step and
- * names a mappings' file that does not stand. So the start is refused
+ * names a mappings' file that cannot stand on a host: its path lies below
+ * the null device, which is no directory. So the start is refused
  * KESTRIKE_START_CONFIG_MAPPINGS ahead of any native step: the answer of
  * a host whose network device `kestrike-bind` has not bound. A start
  * answers KESTRIKE_START_STAGE_THREAD ahead of it where the operating
  * system refuses its polling thread, or refuses that thread the block of
- * its three write signals, or that thread cannot be held to a CPU below
- * the native environment's limit on a core's number.
+ * its three write signals, or the thread's CPU mask is read and needs a
+ * move, since it allows a CPU at or above the native environment's limit
+ * on a core's number, and the choice of a CPU below the limit or the move
+ * to it fails. A start whose places the library cannot reserve, for want
+ * of memory, ends ahead of the thread's stage as well, and answers
+ * KESTRIKE_START_CONFIG_ENTRIES.
  *
  * The program prints one line for the start: `start`, the number the start
- * returned and the number the header states for that refusal. A record
+ * returned and, at every run, KESTRIKE_START_CONFIG_MAPPINGS, the number
+ * the header states for a refused `mappings`: the expected answer beside
+ * the one that came. A record
  * that names the mappings' file of a bound device goes on to the start's
  * native stages, each of which can still refuse with its
  * KESTRIKE_START_STAGE_* number. Behind each of those numbers the program
@@ -55,7 +62,7 @@ static const uint32_t endpoints[1] = { 0 };
 static const kestrike_slot slots[1] = { { endpoints, 1, 1 } };
 /* A path is its bytes with no terminator: the length leaves the NUL out. */
 static const char hugepage_dir[] = "/dev/hugepages";
-static const char mappings[] = "/nonexistent/kestrike/mappings";
+static const char mappings[] = "/dev/null/kestrike/mappings";
 static const uint8_t credential[KESTRIKE_KEY_LEN] = { 0x5a };
 static const uint8_t object[KESTRIKE_OBJECT_KEY_LEN] = { 0x11 };
 
