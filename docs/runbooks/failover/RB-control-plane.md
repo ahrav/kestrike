@@ -1026,8 +1026,8 @@
   nothing more; where he cannot be reached, the zone stays as it is and `{escalation_owner}` writes no other name:
   silence, a time that passed and a say-so end nothing. Read the deployment's record of the zone's reconciler units,
   which names each unit by its host, its service manager and its unit name, and for each unit it names other than this
-  one, a second unit of this host among them, read that unit on its host by the name the record gives:
-  `systemctl show -p LoadState -p ActiveState -p Job -p UnitFileState <unit>` prints `LoadState=loaded`,
+  one, a second unit of this host among them, read that unit on its host by the name and under the manager that the
+  record gives: `systemctl show -p LoadState -p ActiveState -p Job -p UnitFileState <unit>` prints `LoadState=loaded`,
   `ActiveState=inactive` or `ActiveState=failed` and `Job=` with nothing behind it for a unit that does not run; an
   enable takes this read as a start does. Where another reconciler of the zone runs, by an `ActiveState` of `active`,
   `activating`, `reloading` or `deactivating` or by a `Job` that is not empty, start nothing and enable nothing: this
@@ -1036,20 +1036,20 @@
   evidence of [step R1 of RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
   shows the removal of its link written out by the `sync` and `disabled` read back, and that step's reads of the other
   start paths and of the host's processes, made again at this read, find no other start path and no run of the
-  program; a unit that the record places under a user's manager is clear by the checks that
-  [the reconciler guide](../../agents/reconciler.md#deployment) states for such a unit, made at this read under that
-  manager. Every other peer is not clear: start nothing, enable nothing and escalate to `{escalation_owner}`, and
-  change no other unit's boot setting and unmask nothing. Where the read shows no answer, because the deployment's
-  record cannot be read, is a copy that lacks an entry or contradicts another, or does not name this unit among the
-  zone's, because it names no manager for a unit, because a host it names cannot be reached, because a reply does not
-  print all four names, because a unit reads another `LoadState` than `loaded`, as a masked unit and a unit its host
-  does not know do, or because a unit reads an `ActiveState` outside those six, start nothing, enable nothing and
-  escalate to `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler.
-  This read is no lock, and a clear peer is no fence against a later start of it: step R1's reads cover no cron job,
-  no script, no person who runs `systemctl start` and no unit installed behind them, and two people who each take
-  themselves for the named one can still start twice, which nothing that is built turns down until the program itself
-  holds a claim on its zone. A restart that the service manager makes by itself, and its start of an enabled unit at a
-  boot, take no such read, and this step issues neither. Two
+  program; for a unit that the record places under a user's manager, the evidence and the reads are those that
+  [the reconciler guide](../../agents/reconciler.md#deployment) states for such a unit, under that manager. Every
+  other peer is not clear: start nothing, enable nothing and escalate to `{escalation_owner}`, and change no other
+  unit's boot setting and unmask nothing. Where the read shows no answer, because the deployment's record cannot be
+  read, is a copy that lacks an entry or contradicts another, or does not name this unit among the zone's, because it
+  names no manager for a unit, because a host it names cannot be reached, because a reply does not print all four
+  names, because a unit reads another `LoadState` than `loaded`, as a masked unit and a unit its host does not know
+  do, or because a unit reads an `ActiveState` outside those six, start nothing, enable nothing and escalate to
+  `{escalation_owner}` with what was read: a read with no answer shows no absence of a second reconciler. This read is
+  no lock, and a clear peer is no fence against a later start of it: step R1's reads cover no cron job, no script, no
+  person who runs `systemctl start` and no unit installed behind them. Two people who each take themselves for the
+  named one can still start twice, and nothing that is built turns the second one down until the program itself holds
+  a claim on its zone. A restart that the service manager makes by itself, and its start of an enabled unit at a boot,
+  take no such read, and this step issues neither. Two
   reconcilers that run in one zone show today in what they seal and in no alarm: each seals one status a tick
   under the `writer` of its configuration and the boot nonce of its start, so under two writer numbers they
   show as two writer hosts that each seal the zone's part at every tick, and under one writer number as two
