@@ -15,10 +15,12 @@ the reader are `end_record`, `pending_end_record`, `caused_end_record` and
   that the accepted open record names, or where neither names one: there it
   knows the number alone. Another end is no end of the start while a unit of
   the run's cycle runs on that host, and the command waits behind it. Once
-  they are gone the command refuses, and says whose the end is. So it does
-  at its limit, which can come first. Reason: an owner that still runs can
-  yet end by the transfer that was asked, and a failed end of another launch
-  with the same cause would otherwise stand in for it.
+  they are gone the command refuses, and says whose the end is. It can meet
+  its limit first, and says it there as well where the last listing of the
+  units and the last read of the end come through ahead of the limit.
+  Reason: an owner that still runs can yet end by the transfer that was
+  asked, and a failed end of another launch with the same cause would
+  otherwise stand in for it.
 - `handoff` asks the start whose record it read with the open record that it
   accepted. It looks up no start behind that. Reason: a second lookup could
   name another start at the same number than the one whose end is then
@@ -33,7 +35,9 @@ over one cycle. A failed end with a cause has the form that it had, and an
 older command takes it from a later owner. An older command refuses a
 later owner's clean, pending and plain failed end as no record of the run.
 An older `probe` takes such an end for none behind a listing and states
-`former_end` as null, and behind a preempt it ends with an error.
+`former_end` as null. A preempt boundary without an end yet checks the
+standing entry, and ends with an error where it cannot tell whose it is. A
+preempt boundary with an end keeps it.
 
 Not shown: no run is known that met one of these states, and no start was
 run on a device for this decision.

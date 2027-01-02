@@ -12008,6 +12008,9 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
 /// directory sync failed, beside a ready record that stands. The attempt's one look at the open record's name fails in
 /// that last row, and once more where the publisher confirmed the ready record ahead of its own write. The open record
 /// that each installed goes, and the refusal takes its name beside the confirmed ready record. A reader finds both.
+///
+/// The publisher that writes the other record by itself breaks the rule that `state::Attempt` gives a command's
+/// publisher. Its look tells the two files apart, so it holds the comparison and not a look that fails.
 #[test]
 fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() {
     use super::binding::{RecordStep, Scripted};

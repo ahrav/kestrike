@@ -332,9 +332,9 @@ thread_local! {
 ///
 /// A publisher that has installed no file of its own yet can leave this attempt the file of another write inside itself:
 /// one of the same record, by a call whose attempt has ended, and one of another record with no attempt of its own open,
-/// where the look at this record's name fails or a further link of that file stands there. No publisher makes such a link
-/// or such a write. An attempt that is dropped ahead of a later one closes that one's slot with its own, and the later
-/// guard is then good for nothing.
+/// where the look at this record's name fails or a further link of that file stands there. A command's publisher has to
+/// make no such link and no such write. An attempt that is dropped ahead of a later one closes that one's slot with its
+/// own, and the later guard is then good for nothing.
 #[must_use = "the attempt ends where this value drops"]
 pub(crate) struct Attempt {
     /// The place of this attempt's slot among the thread's.

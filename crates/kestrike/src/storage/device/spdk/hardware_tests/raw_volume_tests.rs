@@ -3270,11 +3270,13 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// synced. So it does for the longest name that leaves room for the second one's suffix. Where an entry holds the
 /// removal's own name, which the file's inode and this process give, the final name stands and the sentence says that it
 /// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
-/// settled. Another file that takes the final name while the second name's removal is refused stays there with its
+/// settled. It says the same where the unlink itself fails: the final name is free by then, and the file stands at the
+/// removal's own name and at its second one.
+/// Another file that takes the final name while the second name's removal is refused stays there with its
 /// bytes, and a final name that is gone by then is not said to be removed, and its directory is synced as well. Where the
 /// second name no longer holds the
 /// file, the final name is its last one and is not withdrawn. The second name's removal is the case's own, which refuses; the
-/// link, the final name's removal and its syncs are the run's, but for one sync that fails.
+/// link, the final name's removal and its syncs are the run's, but for one unlink and one sync that fail.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_became_of_it() {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
@@ -3320,6 +3322,33 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         let unsettled = "the name may still stand, since its removal is not settled either: ";
         assert_eq!(unsynced, format!("{unsettled}{eio}"));
 
+        let way = format!(
+            ".raw-samples.{}.{}.pending.pending",
+            own.unwrap(),
+            std::process::id()
+        );
+        let way = dir.join(way);
+        let unlink = (RecordStep::Unlink, Scripted::Errno(libc::EIO));
+        SCRIPT.set(Some(Script {
+            outcomes: vec![unlink],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let kept = refused(&|| {});
+        let reached = SCRIPT.take().unwrap().reached;
+        let failed = reached.contains(&(unlink.0, Some(unlink.1)));
+        assert!(failed, "premise: the unlink failed: {reached:?}");
+        assert_eq!(kept, format!("{unsettled}{eio}"));
+        assert_eq!(
+            (inode(&samples), inode(&way), inode(&second)),
+            (None, own, own),
+            "{kept}"
+        );
+        for stands in [&way, &second] {
+            assert_eq!(std::fs::read(stands).unwrap(), LINES, "{stands:?}");
+        }
+        std::fs::remove_file(&way).unwrap();
+
         let planted = std::cell::Cell::new(None);
         let take = |at: &Path| {
             let side = dir.join("side");
@@ -3342,12 +3371,6 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         let failed = "that name had gone already, and the sync of the directory failed: no sync";
         assert_eq!(unsynced, failed);
 
-        let way = format!(
-            ".raw-samples.{}.{}.pending.pending",
-            own.unwrap(),
-            std::process::id()
-        );
-        let way = dir.join(way);
         assert!(placed_below(&way, |_| Ok(())).is_err(), "no output's name");
         std::fs::create_dir(&way).unwrap();
         let blocked = refused(&|| {});

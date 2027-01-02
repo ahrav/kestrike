@@ -4137,8 +4137,9 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused
   the ask, for a second ask of one start, and where a `fill` holds the ledger. An end record that names another launch than
   A's open record, or none beside an open record that names one, is no end of A: `handoff` waits behind it while any unit
-  of the run's cycle runs on A. Once none does it exits 1 and says whose it is. So it does at the limit, which can come
-  first. Where neither record names a launch, `handoff` knows the end by its number alone.
+  of the run's cycle runs on A. Once none does it exits 1 and says whose it is. The limit can come first. `handoff` then
+  says it where its last listing of the units and its last read of the end come through ahead of the limit. Where neither
+  record names a launch, `handoff` knows the end by its number alone.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that
