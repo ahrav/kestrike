@@ -713,6 +713,8 @@ pub mod store;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_crash_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod store_lost_name_tests;
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) mod store_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod store_transfer_tests;

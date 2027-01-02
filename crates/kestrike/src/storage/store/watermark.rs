@@ -276,7 +276,11 @@ pub trait WatermarkLog {
     ///
     /// The I/O error of the first failed step. A failure before the record is replaced leaves the previous record;
     /// a failure after it leaves the new record in place, its durability unconfirmed. The client withdraws on
-    /// either.
+    /// either. A [`FileLog`] also refuses a record whose file its name does not link at its look behind the
+    /// replacement's directory sync, with the errors [`FileLog::record`] states: `NotFound` where the name links
+    /// another file or nothing, as after another writer renamed a file over the name or removed it, where the
+    /// path holds that other file or names nothing and a load of the path reads none of this record. The client
+    /// withdraws on that refusal too.
     fn record(&mut self, mark: &Watermark) -> io::Result<()>;
 
     /// Makes `mark` durable with one log write; the client adopts nothing until this returns. The caller guarantees
@@ -310,7 +314,9 @@ pub trait WatermarkLog {
     /// a later successful reload for the log's repair.
     ///
     /// The default loads the watermark and records it whole. A log that wraps a [`FileLog`] forwards this call to
-    /// it: a load and a record make none of [`FileLog::reload`]'s link and path checks, and they lay the marks of
+    /// it: a load and a record do not require that the file the load decoded is still the one file the name
+    /// links when the record publishes, and they do not make that publication depend on that file. The record
+    /// holds its own output to the name. A load and a record also lay the marks of
     /// a file of the other format the build reads out in a table of twice their number, which the marks of a table
     /// filled past half do not fit.
     ///
@@ -1334,13 +1340,19 @@ impl FileLog {
     /// # Errors
     ///
     /// `seed` propagates errors from [`owner`] and [`written`], including `AlreadyExists` if publication finds an
-    /// entry at the log's name.
+    /// entry at the log's name. Behind the publication's directory sync `seed` holds the published file against
+    /// the log's name at one look, with the errors `kept` states: `NotFound` where the name links another file,
+    /// and that look's own error, which is `NotFound` where the name links nothing and the placement's refusal
+    /// where a mount covers the entry. Three of its refusals follow another writer that renamed a file over the
+    /// name, removed it or renamed the published file aside: the path then holds that other file or names
+    /// nothing, and the published file has no name or stands under another. Behind each refusal of that look
+    /// the log holds no open file.
     pub fn seed(&mut self) -> io::Result<()> {
         self.table = None;
         let (owner, mark) = (owner()?, Watermark::default());
         let (slots, create) = (mark.doubled(), Published::Create);
-        self.table = Some(written(&self.dir, &self.name, &mark, slots, create, owner)?);
-        Ok(())
+        let table = written(&self.dir, &self.name, &mark, slots, create, owner)?;
+        self.kept(table)
     }
 
     pub(crate) fn pinned(&self) -> io::Result<File> {
@@ -1481,20 +1493,21 @@ impl WatermarkLog for FileLog {
     /// Refuses with `InvalidInput` an encoding of more than `MAX_SLOTS` slots, which [`load`](Self::load) would
     /// refuse, before it replaces the file. It looks up the user the log runs as ahead of the write, since the
     /// look behind the whole replacement holds the new file's owner to that user: a lookup that fails returns
-    /// its error with nothing staged and the log's file as it stood. Its other errors are those of the whole
-    /// replacement (`written`), and behind each the log holds no open file.
+    /// its error with nothing staged and the log's file as it stood. Behind the replacement's directory sync it
+    /// holds the new file against the log's name at one look, with the errors `kept` states: `NotFound` where
+    /// the name links another file, and that look's own error, which is `NotFound` where the name links
+    /// nothing and the placement's refusal where a mount covers the entry. Three of its refusals follow another
+    /// writer that renamed a file over the name, removed it or renamed the new file aside: the path then holds
+    /// that other file or names nothing, the new file has no name or stands under another, and a later load of
+    /// the path reads none of this record. Behind each refusal of that look the log holds no open file. Its
+    /// other errors are those of the whole replacement (`written`), and behind each the log holds no open
+    /// file.
     fn record(&mut self, mark: &Watermark) -> io::Result<()> {
         self.table = None;
         let owner = owner()?;
-        self.table = Some(written(
-            &self.dir,
-            &self.name,
-            mark,
-            mark.doubled(),
-            Published::Replace,
-            owner,
-        )?);
-        Ok(())
+        let (slots, replace) = (mark.doubled(), Published::Replace);
+        let table = written(&self.dir, &self.name, mark, slots, replace, owner)?;
+        self.kept(table)
     }
 
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
@@ -1639,11 +1652,45 @@ impl FileLog {
                 written(&self.dir, &self.name, &mark, capacity, over, owner).map_err(unconverted)?
             }
         };
+        self.kept(table)?;
+        Ok(mark)
+    }
+
+    /// Keeps `table`, the file of a whole write of the log, as the log's open file only where the log's name
+    /// links that file at one look behind the write's directory sync, which `links_placed` reads on the entry
+    /// at the name and on the file's link count. A file the name does not link holds marks that no load of the
+    /// name reads, and a write that returned success over it would let the client admit a watermark the log
+    /// does not hold (WATERMARK). The look answers for the name at its read alone. Where the name changes
+    /// behind the look and ahead of this function's return, the write returns success over a name that links
+    /// another file or nothing. Where another party takes the name from the file ahead of the directory's sync
+    /// and gives it back behind that sync and ahead of the look, the look passes over a link that no sync of
+    /// this write made durable, and a crash can leave the name without the file. The store's rule on an
+    /// admitted watermark holds through the look where no other party changes what the name links behind the
+    /// write's directory sync, which is within the premise [`WatermarkLog`] states: one client process writes
+    /// a log.
+    ///
+    /// Each caller clears the open file ahead of its write, so the log holds none behind a refusal. The next
+    /// raise that brings a durable mark, one of a shard record or of a page, then attempts a whole record; a
+    /// raise that brings none returns with no write, and a client that withdrew on the refusal calls the log
+    /// no more. Where the name changes behind a write that returned success, a raise in place refuses at its
+    /// own look ahead of its write and writes nothing, and a raise that falls back to a whole record replaces
+    /// whatever entry the name links, a file of another writer included, and is then held to the name by this
+    /// look.
+    ///
+    /// # Errors
+    ///
+    /// Behind a write that succeeded, `NotFound` where the name links another file than `table`'s. The look's
+    /// own error returns as it is: `NotFound` where the name links nothing, and the placement's refusal,
+    /// `InvalidData` that carries `Misplaced`, where a mount covers the entry at the name. A refusal of the
+    /// writer's own earlier look at the name returns from the write, ahead of this look. A file renamed over
+    /// the name, a removed name and a written file renamed aside are three cases of the first two, among
+    /// others.
+    fn kept(&mut self, table: Table) -> io::Result<()> {
         if !self.dir.links_placed(&self.name, &table.file)? {
             return Err(io::ErrorKind::NotFound.into());
         }
         self.table = Some(table);
-        Ok(mark)
+        Ok(())
     }
 }
 
@@ -1661,8 +1708,9 @@ impl FileLog {
 /// is not above one. The count is read apart from that rule, and is the new file's own: the file it replaced
 /// may have
 /// other names. A count of 0 passes this look: the file then has no name and the entry `name` links another
-/// file or none, which the callers' looks at the name answer. Each is read at that look and held against no
-/// change behind it.
+/// file or none, which each caller's look at the name answers: a record, a seed and a reload hold the returned
+/// file against the name behind the directory's sync ([`FileLog::kept`]) and refuse a file the name does not
+/// link. Each is read at that look and held against no change behind it.
 ///
 /// # Errors
 ///
