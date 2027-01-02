@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use super::super::cell::ops::{Op, Request};
+use super::super::cell::ops::{Class, Op, Request};
 use super::super::cell::owner::{CHUNK_LEN, Cut, Shape};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::timed;
@@ -91,25 +91,35 @@ impl Batch {
 
     /// Whether the run reads back what its counted fills stored: row `fill` with the word `each`.
     pub(super) fn reads_back(&self) -> bool {
-        self.row == Row::Fill && self.reopens()
-    }
-
-    pub(super) fn reopens(&self) -> bool {
-        self.row.reopens(self.hits)
+        self.row == Row::Fill && self.hits == Hits::Each
     }
 
     /// The bytes that the records of the batch's fills take on the volume: the units that the record format gives the record of each key's class. `None` where the format lays out no record of a class.
     pub(super) fn taken(&self) -> Option<u64> {
-        let format = RecordConfig {
-            chunk_len: CHUNK_LEN,
-        };
-        let format = format.validate().ok()?;
         let units = (0..self.pattern.keys).map(|key| {
             let class = &self.shape.classes[self.pattern.class(key)];
-            Some(ObjectGeometry::new(class.staged() as u64, &format)?.total_units())
+            Some(record(class)?.total_units())
         });
         Some(units.sum::<Option<u64>>()? * IO_UNIT as u64)
     }
+}
+
+/// The geometry that the record format gives the record of `class`.
+fn record(class: &Class) -> Option<ObjectGeometry> {
+    let chunk_len = CHUNK_LEN;
+    let format = RecordConfig { chunk_len }.validate().ok()?;
+    ObjectGeometry::new(class.staged() as u64, &format)
+}
+
+/// The least bytes of a body by which a unit shows that it was written. A record's bytes are words of 8 bytes that the seed draws, no two of them equal, so at most one word is zero, and any 23 bytes in a row hold two whole words.
+pub(super) const TELLING: u64 = 23;
+
+/// The bytes of its body that the last unit of the record of `class` holds.
+pub(super) fn last_unit(class: &Class) -> Option<u64> {
+    let record = record(class)?;
+    let last = record.extent(record.extents() - 1);
+    let bytes = last.header + last.coverage.end - last.coverage.start;
+    Some((bytes - (last.units - 1) * IO_UNIT as u64).min(class.body as u64))
 }
 
 fn row(pattern: &Pattern, op: Op, key: u64) -> timed::Row {

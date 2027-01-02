@@ -93,12 +93,19 @@ pub(super) fn written(row: Row, open: Opened) -> Value {
     serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
 }
 
-/// The record `measure` writes for a whole run of `row` with the word `each` over the batch of [`given`], behind an open of `open`: its `BATCH` line states the 24 fills as the count of either row.
+/// The record `measure` writes for a whole run of `row` with the word `each` over the batch of [`given`], behind an open of `open`: its `BATCH` line states the 24 fills as the count of either row. A run of row `fill` read its fills back, behind a warm open.
 fn written_each(row: Row, open: Opened) -> Value {
     let mut given = given(row, Path::new("/var/lib/kestrike/batch"));
     given.batch.hits = Hits::Each;
-    let batch = stating(row, "24");
-    let line = record::line(&given, &opened(open), (&batch, "WORK 0a1b2c3d"), false);
+    let (batch, work) = (stating(row, "24"), "WORK 0a1b2c3d");
+    let (open, warm) = (opened(open), opened(Opened::Warm));
+    let line = match row {
+        Row::Hit => record::line(&given, &open, (&batch, work), false),
+        Row::Fill => {
+            let lines = ["BLANK 24", &batch, work, "READ 89abcdef 278528 0 0"];
+            record::line_read_back(&given, (&open, &warm), lines, false)
+        }
+    };
     serde_json::from_str(line.strip_suffix('\n').unwrap()).unwrap()
 }
 
@@ -840,6 +847,34 @@ fn a_record_that_names_the_word_each_reads_with_the_member_hit_keys_in_its_resul
         let result = printed(&out);
         assert_eq!((status, &result["ok"]), (0, &true.into()), "{row:?}: null");
         assert_eq!(result.as_object().unwrap().len(), 6, "{row:?}: {result}");
+    }
+}
+
+/// A record of row `fill` with the word `each` is held to what read its fills back. It reads ok behind a cold open of its fills, a warm open of its gets and a `READ` line of a digest, a count of bytes above 0 and two zeroes. With no such line it reads `judged:lines`, as the record of a run whose `WORK` stood alone, and with another open at either place `judged:open`. The case above holds such a record with a null in the word's place, which reads as one of a run with a count, to neither member.
+#[test]
+fn a_record_of_fills_with_the_word_each_is_held_to_its_warm_open_and_its_read_line() {
+    let whole = written_each(Row::Fill, Opened::Cold);
+    let (lines, open) = ("judged:lines", "judged:open");
+    let reading = |line: &str| Value::from(format!("READ {line}"));
+    for (member, value, reason) in [
+        ("read", reading("00000000 4096 0 0"), "Open"),
+        ("read", Value::Null, lines),
+        ("read", "WORK 89abcdef 278528 0 0".into(), lines),
+        ("read", reading("89abcdef"), lines),
+        ("read", reading("89ABCDEF 278528 0 0"), lines),
+        ("read", reading("89abcdef 0 0 0"), lines),
+        ("read", reading("89abcdef +278528 0 0"), lines),
+        ("read", reading("89abcdef 278528 4096 0"), lines),
+        ("read", reading("89abcdef 278528 0 1"), lines),
+        ("read", reading("89abcdef 278528 0 0\n"), lines),
+        ("read_open", Value::Null, open),
+        ("read_open", "cold".into(), open),
+        ("open", "warm".into(), open),
+    ] {
+        let (mut other, worded) = (whole.clone(), format!("{member}: {value}"));
+        other[member] = value;
+        let read = (0, Value::from(reason == "Open"), reason.into());
+        assert_eq!(judged_of(&other), read, "{worded}");
     }
 }
 

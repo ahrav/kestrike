@@ -278,6 +278,7 @@ fn the_record_of_a_whole_run_holds_the_stated_members() {
         let closing = Closing {
             cut: None,
             open: Some(&open),
+            first: None,
             lines: &lines,
             teardown: None,
             unreleased: None,
@@ -357,6 +358,40 @@ fn the_record_of_a_run_with_the_word_each_states_its_fills_as_its_hits_and_names
     }
 }
 
+/// The record of a whole run that read its fills back holds both opens and its four lines: it is the stored line [`EACH`] of row `fill` with the members `blank`, `read` and `read_open` in the places of their names, and no other change. A run with the word whose `READ` is unprinted has no record.
+#[test]
+fn the_record_of_a_run_that_read_its_fills_back_names_both_opens_and_its_read_line() {
+    let mut given = judged_tests::given(Row::Fill, Path::new("/var/lib/kestrike/batch"));
+    given.batch.hits = Hits::Each;
+    let printed = LINES[0].replace("hit", "fill").replace("64", "24");
+    let read = "READ 89abcdef 278528 0 0";
+    let lines = ["BLANK 24", &printed, LINES[1], read].map(str::to_owned);
+    let (cold, warm) = (opened(Opened::Cold), opened(Opened::Warm));
+    let whole = Closing {
+        cut: None,
+        open: Some(&warm),
+        first: Some(&cold),
+        lines: &lines,
+        teardown: None,
+        unreleased: None,
+        late: false,
+    };
+    let version = crate::storage::recovery::BLOCK_VERSION.to_string();
+    let members = format!(r#""read":"{read}","read_open":"warm","reason_code""#);
+    let stored = (EACH.replace("ROW", "fill"))
+        .replace("OPEN", "cold")
+        .replace("VERSION", &version)
+        .replace(r#""reason_code""#, &members)
+        .replace(r#"8}","#, r#"8}","blank":"BLANK 24","#);
+    assert_eq!(sealed(&given, &whole, false), Ok(stored));
+    let unread = Closing {
+        lines: &lines[..3],
+        ..whole
+    };
+    let unprinted = "cut: a line is unprinted".to_owned();
+    assert_eq!(sealed(&given, &unread, false), Err(vec![unprinted]));
+}
+
 /// A run that did not run whole has no record: a refusal ahead of the frame or a cut, an unprinted line, an open that gave no record, a failed teardown step, a refused release and a passed limit each leave the run's flaws in place of the record's line.
 #[test]
 fn a_run_that_did_not_run_whole_has_no_record() {
@@ -366,6 +401,7 @@ fn a_run_that_did_not_run_whole_has_no_record() {
     let sound = Closing {
         cut: None,
         open: Some(&warm),
+        first: None,
         lines: &both,
         teardown: None,
         unreleased: None,

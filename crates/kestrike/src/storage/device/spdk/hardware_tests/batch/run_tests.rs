@@ -149,7 +149,7 @@ impl<'a> Bench<'a> for Sim<'a> {
     }
 }
 
-/// A bench over a watched simulated rig that shows the runner's acts on its bench. `admits` answers with the cut `unadmitted` where the bench holds one, and else with `admitted` where it holds one. `held` answers with the bench's `held`. Each draw is noted with the count of opens it was asked for and the rig's place, and is refused with `undrawn` where the bench holds one. `between` is called ahead of the hit stretch, which stands behind the clean stop of a row `hit` and ahead of its warm open.
+/// A bench over a watched simulated rig that shows the runner's acts on its bench. `admits` answers with the cut `unadmitted` where the bench holds one, and else with `admitted` where it holds one. `held` answers with the bench's `held`. Each draw is noted with the count of opens it was asked for and the rig's place, and is refused with `undrawn` where the bench holds one. Each stretch is noted with the queue its driver is asked for, where the run asked for one. The zeroing's driver states reservation limits, as a volume's does, and the simulated tenures serve with none. `between` is called ahead of the hit stretch, which stands behind the clean stop of a row `hit` and ahead of its warm open.
 struct Meddled<'a, 'h> {
     sim: Sim<'a>,
     watch: Watch,
@@ -158,6 +158,7 @@ struct Meddled<'a, 'h> {
     held: Option<PathBuf>,
     undrawn: Option<Cut>,
     draws: Vec<(usize, (usize, usize))>,
+    queues: Vec<Option<u32>>,
     between: &'h mut dyn FnMut(&mut Sim<'a>),
 }
 
@@ -179,7 +180,14 @@ impl<'a> Bench<'a> for Meddled<'a, '_> {
         if stretch == Stretch::Hit {
             (self.between)(&mut self.sim);
         }
+        self.sim.stated = (stretch == Stretch::Zero).then(crate::storage::gate_fixture::limits);
+        self.queues.push(self.sim.grant);
         run.stretch(&mut self.sim, stretch)
+    }
+
+    fn queue(&mut self, commands: u16) -> u16 {
+        let asked = self.sim.grant.replace(commands.into());
+        asked.map_or(self.sim.depth, |asked| asked as u16)
     }
 
     fn draw(&mut self, opens: usize) -> Result<(), Cut> {
@@ -494,7 +502,7 @@ impl Write for Marked<'_> {
     }
 }
 
-/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with each one's captured events, and each draw's count of opens with the rig's place at the draw.
+/// What a watched run leaves: the run, the text it printed, the rig's place at each printed line and at each flush, the commands undelivered at each line, the sessions of its drivers with each one's captured events, each draw's count of opens with the rig's place at the draw, and each stretch's queue.
 struct Watched {
     ran: Ran,
     text: String,
@@ -504,9 +512,10 @@ struct Watched {
     sessions: Vec<Session>,
     captures: Vec<Vec<Captured>>,
     draws: Vec<(usize, (usize, usize))>,
+    queues: Vec<Option<u32>>,
 }
 
-/// What a watched run's bench and rig do beside carrying the stretches: the cut or the directory the bench admits in place of the run's, the path it holds, the cut of its draw, the count of the driver stop that the rig refuses, and the hook ahead of the hit stretch.
+/// What a watched run's bench and rig do beside carrying the stretches: the cut or the directory the bench admits in place of the run's, the path it holds, the cut of its draw, the count of the driver stop that the rig refuses, the hook ahead of the hit stretch, the medium in place of a bare one, and the hook at each reading of the run's clock while a driver stands. That last hook is called with the count of the drivers that ended and the standing driver's control. The run reads its clock ahead of each turn of the device, so the hook finds a command between its acceptance and its execution.
 #[derive(Default)]
 struct Acts<'h> {
     unadmitted: Option<Cut>,
@@ -515,7 +524,11 @@ struct Acts<'h> {
     undrawn: Option<Cut>,
     unstopped: Option<u32>,
     between: Option<&'h mut dyn FnMut(&mut Sim<'_>)>,
+    medium: Option<Media>,
+    turned: Option<Turned<'h>>,
 }
+
+type Turned<'h> = &'h mut dyn FnMut(usize, &SimControl);
 
 fn watched(batch: &Batch, dir: &Path, between: &mut dyn FnMut(&mut Sim<'_>)) -> Watched {
     let acts = Acts {
@@ -525,9 +538,10 @@ fn watched(batch: &Batch, dir: &Path, between: &mut dyn FnMut(&mut Sim<'_>)) -> 
     acted(batch, dir, acts)
 }
 
-fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
+fn acted(batch: &Batch, dir: &Path, mut acts: Acts<'_>) -> Watched {
     let arena = batch.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &batch.shape);
+    sim.media = acts.medium.unwrap_or(sim.media);
     sim.stop_refused_at = acts.unstopped;
     let watch = Watch::over(&mut sim);
     let mut out = Marked {
@@ -546,9 +560,17 @@ fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
         held: acts.held,
         undrawn: acts.undrawn,
         draws: Vec::new(),
+        queues: Vec::new(),
         between: acts.between.unwrap_or(&mut none),
     };
-    let ran = sent(&mut rig, dir, batch, ticking(), &mut out);
+    let mut tick = ticking();
+    let clock = || {
+        if let (Some(turned), Some(control)) = (&mut acts.turned, &*watch.live.borrow()) {
+            turned(watch.ended.borrow().len(), control);
+        }
+        tick()
+    };
+    let ran = sent(&mut rig, dir, batch, clock, &mut out);
     assert!(!rig.sim.attached(), "the run left a driver standing");
     Watched {
         ran,
@@ -559,6 +581,7 @@ fn acted(batch: &Batch, dir: &Path, acts: Acts<'_>) -> Watched {
         sessions: watch.ended.take(),
         captures: watch.captures.take(),
         draws: rig.draws,
+        queues: rig.queues,
     }
 }
 

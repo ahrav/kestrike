@@ -17,6 +17,8 @@ pub(crate) struct Capped<D> {
     out: Out,
     #[cfg(test)]
     pub(crate) unlisted: bool,
+    #[cfg(test)]
+    pub(crate) stated: Option<ReservationLimits>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,8 @@ impl<D: Disk> Capped<D> {
             out: Out::default(),
             #[cfg(test)]
             unlisted: false,
+            #[cfg(test)]
+            stated: None,
         })
     }
 
@@ -117,6 +121,10 @@ unsafe impl<D: Disk> Disk for Capped<D> {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
+        #[cfg(test)]
+        if self.stated.is_some() {
+            return self.stated;
+        }
         self.disk.reservation_limits()
     }
 

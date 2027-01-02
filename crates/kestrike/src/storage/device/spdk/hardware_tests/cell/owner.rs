@@ -2099,7 +2099,7 @@ pub(crate) fn zero<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, dir, shape, 0..0, state_owner, &mount_root, admit)
+    zero_by(rig, dir, shape, 0..0, state_owner, &mount_root, admit).map(drop)
 }
 
 /// `held` must point through a descriptor the caller keeps open on the state directory. [`state_private`] follows that link. Store admission, owner-file retirement, and store removal use the held directory even if its original path names another directory.
@@ -2109,17 +2109,17 @@ pub(crate) fn zero_held<'a, R: CellRig<'a>>(
     shape: &Shape,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, held, shape, 0..0, state_private, &mount_root, admit)
+    zero_by(rig, held, shape, 0..0, state_private, &mount_root, admit).map(drop)
 }
 
-/// `zero_blanked` is [`zero_held`] of `dir` where `held` is set and else [`zero`]. Behind the metadata prefix and through the same driver it blanks the device bytes `blank`, by [`blanked`]; an empty range adds no command.
+/// `zero_blanked` is [`zero_held`] of `dir` where `held` is set and else [`zero`]. Behind the metadata prefix and through the same driver it blanks the device bytes `blank`, by [`blanked`]; an empty range adds no command. It returns the most commands that the blanking has in flight at once: the fewer of the receive buffers that the arena has free and the commands that the driver grants, less those that its reservation limits keep.
 pub(crate) fn zero_blanked<'a, R: CellRig<'a>>(
     rig: &mut R,
     (dir, held): (&Path, bool),
     shape: &Shape,
     blank: std::ops::Range<u64>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
-) -> Result<(), Cut> {
+) -> Result<u16, Cut> {
     let owner = if held { state_private } else { state_owner };
     zero_by(rig, dir, shape, blank, owner, &mount_root, admit)
 }
@@ -2133,20 +2133,20 @@ pub(super) fn zero_with<'a, R: CellRig<'a>>(
     mounted: Mounted<'_>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
-    zero_by(rig, dir, shape, 0..0, state_owner, mounted, admit)
+    zero_by(rig, dir, shape, 0..0, state_owner, mounted, admit).map(drop)
 }
 
-/// Writes zeroes over the device bytes `blank` through `table` and then reads them back, each pass in commands of at most `span` bytes, with as many in flight as the table holds. A byte that reads back other than zero is a cut, and so is a command that does not end whole. Ahead of its read a buffer holds no zero, so a read that moved no byte shows no blank. A cut leaves the commands in flight to the caller's teardown.
+/// Writes zeroes over the device bytes `blank` through `table` and then reads them back, each pass in commands of at most `span` bytes, with `flights` commands in flight, which the table and the arena's receive buffers hold. A byte that reads back other than zero is a cut, and so is a command that does not end whole. Ahead of its read a buffer holds no zero, so a read that moved no byte shows no blank. It returns with no command in flight, but for a cut, which leaves those to the caller's teardown.
 fn blanked<'a, R: CellRig<'a>>(
     rig: &mut R,
-    table: &mut crate::storage::CommandTable<'a, R::Disk>,
+    (table, flights): (&mut crate::storage::CommandTable<'a, R::Disk>, u16),
     span: u64,
     blank: std::ops::Range<u64>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
 ) -> Result<(), Cut> {
     use crate::storage::{DeviceRange, Operation, PoolKind, Terminal};
     let failed = |cause: String| Cut::new(format!("blank: {cause}"));
-    let (arena, depth) = (rig.arena(), usize::from(table.report().depth));
+    let (arena, depth) = (rig.arena(), usize::from(flights));
     let buffers = (0..depth).map(|_| arena.acquire(PoolKind::ReceiveWrite));
     let buffers = buffers.collect::<Result<Vec<_>, _>>();
     let mut free = buffers.map_err(|error| failed(format!("buffer {error:?}")))?;
@@ -2180,9 +2180,7 @@ fn blanked<'a, R: CellRig<'a>>(
                 free.push(match done {
                     Terminal::Written { buffer, .. } => buffer,
                     Terminal::Read { done, .. } if zero(done.bytes()) => done.into_buffer(),
-                    Terminal::Read { .. } => {
-                        return Err(failed("a byte reads back other than zero".to_owned()));
-                    }
+                    Terminal::Read { .. } => return Err(failed("a byte is not zero".to_owned())),
                     other => return Err(failed(format!("{operation:?} {}", variant(&other)))),
                 });
             }
@@ -2191,7 +2189,7 @@ fn blanked<'a, R: CellRig<'a>>(
     Ok(())
 }
 
-/// `zero_by` is the one helper of [`zero`], [`zero_held`], [`zero_with`] and [`zero_blanked`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands, under the mount reader `mounted`. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again under the same reader, since the directory can change meanwhile.
+/// `zero_by` is the one helper of [`zero`], [`zero_held`], [`zero_with`] and [`zero_blanked`]. Ahead of its first gate reading, and so ahead of the owner file's retirement, the driver's start and the first write, it runs [`removal_admitted`] on the state directory as it stands, under the mount reader `mounted`. A refusal there is the one the cleanup behind the writes would return, in that cleanup's words, and it returns with no gate reading and no driver: the owner file, both stores' entries, the markers and the device's bytes stand unchanged. The cleanup behind the writes and the driver's stop, [`remove_store_owned`], runs the same admissions again under the same reader, since the directory can change meanwhile. It returns the most data commands that its table holds: the slots, less those that the driver's reservation limits keep.
 fn zero_by<'a, R: CellRig<'a>>(
     rig: &mut R,
     dir: &Path,
@@ -2200,7 +2198,7 @@ fn zero_by<'a, R: CellRig<'a>>(
     owner: fn(&Path) -> Result<u32, Cut>,
     mounted: Mounted<'_>,
     admit: &mut dyn FnMut() -> Result<(), Cut>,
-) -> Result<(), Cut> {
+) -> Result<u16, Cut> {
     use crate::storage::{CommandTable, DeviceRange, Disk, PersistenceProfile, PoolKind, Terminal};
     if !dir.is_absolute() {
         return Err(Cut::new("state-directory"));
@@ -2244,10 +2242,9 @@ fn zero_by<'a, R: CellRig<'a>>(
     }
     let arena = rig.arena();
     let pool = arena.report(PoolKind::ReceiveWrite);
-    let depth = match blank.is_empty() {
-        true => 4,
-        false => pool.free.min(disk.geometry().queue_depth) as u16,
-    };
+    let reserve = (disk.reservation_limits()).map_or(0, |limits| limits.commands());
+    let queue = disk.geometry().queue_depth.min(pool.free + reserve) as u16;
+    let depth = if blank.is_empty() { 4 } else { queue };
     let mut budget = EngineBudget::new(usize::MAX);
     let mut table = match CommandTable::new(disk, arena, depth, &mut budget) {
         Ok(table) => table,
@@ -2302,8 +2299,9 @@ fn zero_by<'a, R: CellRig<'a>>(
             Err(cause) => fault = Some(Cut::new(format!("zero {at} {cause}"))),
         }
     }
+    let flights = u32::from(depth).saturating_sub(reserve) as u16;
     if fault.is_none() && !blank.is_empty() {
-        fault = blanked(rig, &mut table, span, blank, admit).err();
+        fault = blanked(rig, (&mut table, flights), span, blank, admit).err();
     }
     let stopped = match table.release_idle() {
         Ok(disk) => rig.stop_driver(disk),
@@ -2332,7 +2330,9 @@ fn zero_by<'a, R: CellRig<'a>>(
     };
     match fault {
         Some(fault) => Err(fault.behind(stopped)),
-        None => stopped.and_then(|()| remove_store_owned(dir, mounted, owner(dir)?)),
+        None => stopped
+            .and_then(|()| remove_store_owned(dir, mounted, owner(dir)?))
+            .map(|()| flights),
     }
 }
 

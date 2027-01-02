@@ -33,7 +33,26 @@ open and fills, a clean stop and an open that must read warm on the draw's next 
 gets of filled keys that the seed draws, in the same closed loop, then the owner's stop. The draws repeat keys
 and can leave a filled key read by no get. With KESTRIKE_CELL_HITS=each row hit sends, in the place of the
 draws, one get of each filled key, in key order from 0 up, in the same closed loop: its count of hits is then
-its count of fills, in BATCH, in the digest of WORK and in the record. A fill that the owner does
+its count of fills, in BATCH, in the digest of WORK and in the record. With KESTRIKE_CELL_HITS=each row fill reads
+back what its counted fills stored. Ahead of any act it refuses a class whose record's last unit holds fewer than 23
+bytes of the body: 23 bytes in a row hold two whole words of 8 bytes, no two words of a record are equal, and so
+a written unit has a byte that is not zero. Behind the zeroing of the metadata units and through its driver it
+writes zeroes over the places that its keys' records take, from the first payload byte on, and reads them back: a
+byte other than zero cuts the run. It then prints and flushes
+  BLANK <commands>
+the depth of both, the most commands that it has in flight at once, by the driver's queue, the slots that its
+reservation limits keep and the arena's free receive buffers. That driver has stopped by then. The fills and the two
+lines around them are those of a run with a count. Behind WORK the run stops cleanly, opens warm as row hit does and
+sends one get of each key, in key order from 0 up, and where each is a hit with its key's bytes it prints and flushes
+  READ <eight hexadecimal digits> <bytes> <bytes> <reads>
+the digest that a row hit with the word prints for the same keys, and what the fills sent the device between BATCH
+and WORK: the bytes written into the payload, the bytes written below it, and the reads. The run is cut with no
+READ unless the first is the sum of the units that the keys' records take and the two others are 0, and where a
+read behind the fills ends past the blanked places. A WORK with no READ is no result of such a run. READ shows, for
+the run's own tree and its own seed, that each write which the fills owed the device reached it. A tree whose fills
+send a byte twice, or any other command than payload writes, gets no verdict here, and the count leaves reservation
+commands out. The zeroing and the two opens each have a driver of their own: a tree that places one block
+differently from open to open, and that leaves a write out besides, is two faults and is not shown. A fill that the owner does
 not acknowledge, as where the batch's records pass the volume's payload, and a get that is no hit cut the run.
 The warm open gives its load the command's limit: each turn of the load's wait starts with a reading of the
 monotonic clock, and the load is polled in that turn while the reading stands under the limit. At a reading at
@@ -58,15 +77,16 @@ Required variables:
   KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE, KESTRIKE_CELL_DEVICE, KESTRIKE_CELL_BYTES, KESTRIKE_CELL_STATE,
   KESTRIKE_CELL_LIMIT_S and KESTRIKE_CELL_WC_MANIFEST, each as the cell's measure command reads it, but that
   KESTRIKE_CELL_BYTES is held to no member of the workload file, and to at most 2^37 units of 4096 bytes, the
-  most a volume of the format holds; with row hit it gives a shape that has a warm
-  guard, as the cell's measure command's text states one. KESTRIKE_CELL_STATE is spelled by its components alone:
+  most a volume of the format holds; with row hit, and with row fill and the word each, it gives a shape that has
+  a warm guard, as the cell's measure command's text states one. KESTRIKE_CELL_STATE is spelled by its components alone:
   a doubled or a last slash and a component . are refused
   KESTRIKE_CELL_ROW          fill or hit
   KESTRIKE_CELL_SEED         a whole number below 2^64
   KESTRIKE_CELL_FILLS        the count of fills: 1 to 16777216, the most keys the cell's pattern holds, and at
                              most the workload's sizes.population_objects
-  KESTRIKE_CELL_HITS         the count of hits, 1 to 16777216, or the word each, for one get of each filled key;
-                             row fill sends none and records the count
+  KESTRIKE_CELL_HITS         the count of hits, 1 to 16777216, or the word each, for one get of each filled key:
+                             the counted gets of row hit, and with row fill the gets that read its fills back
+                             behind WORK; row fill with a count sends none and records the count
   KESTRIKE_CELL_ADMITTED_SERIAL
                              the serial the caller admitted for the volume, not empty. The device probe
                              refuses, under KESTRIKE_CELL_DEVICE and ahead of the identity record and the bind,
@@ -94,7 +114,9 @@ shape: the six values, with write_join where a named record states one that is n
 each where it states true, and for a named record
 the SHA-256 of the file's bytes as sha256; the default's shape has no sha256. The record of a run with
 KESTRIKE_CELL_HITS=each states its count of fills as its hits and holds the member hit_keys with the word
-each; the record of a run with a count of hits holds no such member. A named record gives the run its
+each; the record of a run with a count of hits holds no such member. For row fill with the word the record's open,
+reason_code and format_version are those of the cold open ahead of the fills, the members blank and read hold the
+BLANK and the READ line, and read_open holds the word of the warm open ahead of the gets. A named record gives the run its
 values alone: the storage poll stays the harness's own, and the buffer pools hold the counts that the harness's
 rule gives over the record's values, as the cell's measure command's text states that rule. The run takes
 neither the host plan's poll, nor its buffer counts, nor its bound on open writes, so a record of the product's
@@ -152,7 +174,7 @@ writer moves into the held directory between a walk and the removal behind it is
 Optional: KESTRIKE_ALLOW_NO_IOMMU=1 on a host with no guest IOMMU, as the cell's measure command reads it. A
 host with no IOMMU needs cma=0 with no numa_cma= on its kernel's command line and vm.enable_soft_offline=0:
 the run refuses another ahead of its environment, with a reason that starts with registration: Frames:.
-Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
+Exit 0: the batch ran whole, its lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
@@ -297,7 +319,7 @@ fn recorded(file: &File, path: &Path) -> Result<Record, String> {
     Err(Reader::refused("SHAPE", &path.display().to_string(), &rule))
 }
 
-/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest, the workload file and the shape file of a run that names one are each opened by [`Kept::opened`], against the state directory as it stands, and the bytes of the workload file and of the shape file are read by the descriptors that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and row `hit` takes a shape with a warm guard alone, since its second open must read warm.
+/// `given` reads the variables through the cell's [`Reader`] and the workload file through [`Workload::parse`]. Of the file it takes the classes, the weights, the population and the concurrency. The state directory is spelled by its components alone, so the cell's checks of its last entry read that entry and not, behind a last slash, the directory a link there names. The manifest, the workload file and the shape file of a run that names one are each opened by [`Kept::opened`], against the state directory as it stands, and the bytes of the workload file and of the shape file are read by the descriptors that walk hands out. The shape holds `cpus` from its plan on: the pair that the command read on its own thread, which runs the owner, ahead of this check. On that pair the shape passes the build's attach checks as the cell's measure command applies them, and a run that opens warm behind its fills, row `hit` and row `fill` with the word `each`, takes a shape with a warm guard alone, since that open must read warm.
 ///
 /// The shape's variable is optional. Unset, the shape holds no record and the run attaches at the harness's default. Set, it names a shape record by an absolute path. The record enters the shape directly ahead of the attach checks, which plan the named shape and refuse it in their own words, and behind the three checks ahead of them: the check of the metadata prefix plans from the shape's values and words its refusal under the workload's or the bytes' variable, so it runs on the default's values, and the checks of the population and of the warm guard read no value of a record. A named record is used or refused: no refusal leaves the default in its place.
 pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
@@ -371,8 +393,12 @@ pub(super) fn given(var: Var<'_>, cpus: Cpus) -> Result<Given, String> {
     let rule = format!("at most {}, the workload's population", shape.keys);
     Reader::held("FILLS", fills, &rule, fills <= shape.keys)?;
     let guarded = shape.guard().is_ok_and(|guard| guard.is_some());
-    let rule = "with row hit, a count of bytes whose shape has a warm guard";
-    Reader::held("BYTES", base.bytes, rule, row == Row::Fill || guarded)?;
+    let asks = match row {
+        Row::Hit => "row hit",
+        Row::Fill => "row fill and the word each",
+    };
+    let rule = format!("with {asks}, a count of bytes whose shape has a warm guard");
+    Reader::held("BYTES", base.bytes, &rule, !row.reopens(hits) || guarded)?;
     // A named record enters the shape here: behind the prefix check, which ran on the default's values, and directly ahead of the attach checks.
     let record = asked.as_ref().map(|(at, (file, _))| recorded(file, at));
     shape.record = record.transpose()?;

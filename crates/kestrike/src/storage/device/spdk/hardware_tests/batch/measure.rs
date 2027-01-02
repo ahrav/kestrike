@@ -105,18 +105,19 @@ fn usage(why: &str) -> i32 {
     2
 }
 
-/// What a run leaves for the verdict on its record, read behind the release: the step that cut it or the refusal ahead of it, the open ahead of its counted work, the lines it printed, the teardown step that failed, the release's refusal, and whether the limit has passed.
+/// What a run leaves for the verdict on its record, read behind the release: the step that cut it or the refusal ahead of it, the open ahead of its counted work or, for a run that reads its fills back, ahead of its gets, the run's first open, the lines it printed, the teardown step that failed, the release's refusal, and whether the limit has passed.
 #[derive(Clone, Copy)]
 pub(super) struct Closing<'c> {
     pub(super) cut: Option<&'c str>,
     pub(super) open: Option<&'c OpenRecord>,
+    pub(super) first: Option<&'c OpenRecord>,
     pub(super) lines: &'c [String],
     pub(super) teardown: Option<&'c str>,
     pub(super) unreleased: Option<&'c str>,
     pub(super) late: bool,
 }
 
-/// `sealed` returns the record's line for a run that ran whole, and else the run's flaws, each a line for its reader. A run ran whole where no step cut it, an open stands ahead of its counted work, both lines were printed, every teardown step ended, the volume was released and the limit has not passed.
+/// `sealed` returns the record's line for a run that ran whole, and else the run's flaws, each a line for its reader. A run ran whole where no step cut it, an open stands ahead of its counted work, both lines were printed, with `BLANK` ahead of them and `READ` behind them for a run that reads its fills back, every teardown step ended, the volume was released and the limit has not passed.
 pub(super) fn sealed(
     given: &Given,
     closing: &Closing<'_>,
@@ -131,11 +132,16 @@ pub(super) fn sealed(
         .into_iter()
         .flatten()
         .collect();
-    match (flaws.is_empty(), closing.open, closing.lines) {
-        (true, Some(open), [batch, work]) => {
+    let back = closing.first.filter(|_| given.batch.reads_back());
+    match (flaws.is_empty(), closing.open, back, closing.lines) {
+        (true, Some(open), None, [batch, work]) => {
             Ok(record::line(given, open, (batch, work), shipped_tick))
         }
-        (true, None, _) => Err(vec!["cut: no open ahead of the counted work".to_owned()]),
+        (true, Some(open), Some(first), [blank, batch, work, read]) => {
+            let (lines, tick) = ([blank, batch, work, read].map(String::as_str), shipped_tick);
+            Ok(record::line_read_back(given, (first, open), lines, tick))
+        }
+        (true, None, ..) => Err(vec!["cut: no open ahead of the counted work".to_owned()]),
         (true, ..) => Err(vec!["cut: a line is unprinted".to_owned()]),
         (false, ..) => Err(flaws),
     }
@@ -297,13 +303,14 @@ pub(super) fn bound(var: Var<'_>, host: Host, given: &Given, kind: Kind<'_>) -> 
     drop(cycle);
     let sealing = resealed(&base.state, &claim, &mut custody);
     let held = sealing.as_ref().map(binding::held_state);
-    // The record's open is the run's last one, the open ahead of the counted work.
+    // The record's open is the run's last one, the open ahead of the counted work. A run that reads its fills back counted them behind its first.
     let closing = Closing {
         cut: match &ran {
             Ok(ran) => ran.cut.as_ref().map(|cut| cut.what.as_str()),
             Err(refused) => Some(refused),
         },
         open: ran.as_ref().ok().and_then(|ran| ran.opens.last()),
+        first: ran.as_ref().ok().and_then(|ran| ran.opens.first()),
         lines: &lines,
         teardown: teardown.as_deref(),
         unreleased: released.as_ref().err().map(String::as_str),

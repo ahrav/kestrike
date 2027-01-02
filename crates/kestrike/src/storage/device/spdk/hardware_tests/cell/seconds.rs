@@ -449,13 +449,11 @@ impl Out {
         depth: impl FnOnce() -> u32,
     ) {
         // The timed stretch of a measure passes here and in `asked`: each count is a sum or a maximum, with no branch.
-        let (len, [payload, sunk, reads, furthest]) = (u64::from(device.byte_len()), moved());
+        let (len, [mut payload, mut sunk, reads, furthest]) = (device.byte_len().into(), moved());
         let from = PAYLOAD_FROM.get().unwrap_or(0);
         let below = from.saturating_sub(device.start()).min(len);
-        let (payload, sunk) = (
-            payload.wrapping_add(len.wrapping_sub(below)),
-            sunk.wrapping_add(below),
-        );
+        payload = payload.wrapping_add(len.wrapping_sub(below));
+        sunk = sunk.wrapping_add(below);
         MOVED.set([payload, sunk, reads, furthest]);
         if self.took(token, device, WRITES, depth) {
             self.writes += 1;
@@ -469,7 +467,7 @@ impl Out {
         depth: impl FnOnce() -> u32,
     ) {
         let [payload, sunk, reads, furthest] = moved();
-        let furthest = furthest.max(device.end());
+        let furthest = furthest.max(device.start().wrapping_add(device.byte_len().into()));
         MOVED.set([payload, sunk, reads.wrapping_add(1), furthest]);
         if TIMES_READS.get() {
             self.took(token, device, READS, depth);

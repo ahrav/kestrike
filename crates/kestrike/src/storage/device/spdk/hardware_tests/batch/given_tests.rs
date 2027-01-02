@@ -1712,7 +1712,7 @@ fn a_named_shape_record_is_used_or_refused_ahead_of_any_act() {
     assert!(!inputs.state().exists(), "the state directory is not made");
 }
 
-/// Row `hit` takes a shape with a warm guard alone, since its second open must read warm: a volume whose payload gives no guard is refused by `KESTRIKE_CELL_BYTES` ahead of any act, and row `fill`, which opens cold alone, takes it.
+/// Row `hit` takes a shape with a warm guard alone, since its second open must read warm: a volume whose payload gives no guard is refused by `KESTRIKE_CELL_BYTES` ahead of any act, and row `fill`, which opens cold alone with a count, takes it. With the word `each` row `fill` opens warm behind its fills and is refused as row `hit` is.
 #[test]
 fn row_hit_refuses_a_volume_whose_shape_has_no_warm_guard() {
     let unguarded = (3u64 << 40).to_string();
@@ -1724,7 +1724,11 @@ fn row_hit_refuses_a_volume_whose_shape_has_no_warm_guard() {
     let hit = given_of(Inputs::new("ebs").with("BYTES", &unguarded));
     let rule = "with row hit, a count of bytes whose shape has a warm guard";
     let refused = format!("KESTRIKE_CELL_BYTES: 3298534883328: {rule}");
-    assert_eq!(hit.err(), Some(refused));
+    assert_eq!(hit.err(), Some(refused.clone()));
+    let each = Inputs::new("ebs").with("ROW", "fill").with("HITS", "each");
+    let each = given_of(each.with("BYTES", &unguarded));
+    let refused = refused.replace("row hit", "row fill and the word each");
+    assert_eq!(each.err(), Some(refused));
     let guarded = given_of(Inputs::new("ebs")).unwrap();
     assert!(matches!(guarded.shape.guard(), Ok(Some(_))));
 }

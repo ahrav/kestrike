@@ -52,6 +52,7 @@ pub(crate) struct Sim<'a> {
     pub(crate) drawn: Option<VecDeque<Result<ServingAuthority, Refused>>>,
     pub(crate) halted: bool,
     pub(crate) unlisted: bool,
+    pub(crate) stated: Option<crate::storage::ReservationLimits>,
     pub(crate) quiesce: Option<QuiesceMode>,
     pub(crate) contained: u32,
     pub(crate) driver_refused: Option<Refused>,
@@ -132,6 +133,7 @@ impl<'a> Sim<'a> {
             drawn: None,
             halted: false,
             unlisted: false,
+            stated: None,
             quiesce: None,
             contained: 0,
             driver_refused: None,
@@ -197,6 +199,7 @@ impl<'a> Sim<'a> {
         let mut capped =
             Capped::new(disk, self.bytes).map_err(|(error, _)| Refused::new(variant(&error)))?;
         capped.unlisted = self.unlisted;
+        capped.stated = self.stated;
         self.watched(Some(&control));
         self.control = Some(control);
         Ok(capped)
