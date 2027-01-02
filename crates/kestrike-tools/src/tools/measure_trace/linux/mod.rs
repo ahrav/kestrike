@@ -133,8 +133,13 @@ impl Run {
         ran: Result<trace::Stops, Fault>,
     ) -> Result<(), Fault> {
         let stops = both(ran, self.unchanged(before))?;
-        evidence::record(&evidence::text(&self.out.join("stdout"))?, identity)?;
-        trace::judge(&self.out, &stops)
+        let recorded = evidence::text(&self.out.join("stdout"))
+            .and_then(|output| evidence::record(&output, identity));
+        let judged = match trace::judge(&self.out, &stops) {
+            Ok(()) if recorded.is_err() => Err("the trace itself passed its judgment".into()),
+            judged => judged,
+        };
+        both(recorded, judged)
     }
 
     fn unchanged(&self, before: &[String; 2]) -> Result<(), Fault> {

@@ -25,19 +25,31 @@ fn judge_from(
     socket: bool,
 ) -> Result<(), String> {
     let scratch = Scratch::new("measure-trace");
-    fs::write(scratch.0.join("trace.100"), format!("{root}{extra}{END}")).unwrap();
+    let stops = traces_in(&scratch.0, root, tape, extra, [inherited, socket]);
+    trace::judge(&scratch.0, &stops).map_err(|e| e.to_string())
+}
+
+/// `traces_in` writes the three traces of a run into `out` and returns the censuses of its two tools.
+fn traces_in(
+    out: &Path,
+    root: &str,
+    tape: &str,
+    extra: &str,
+    [inherited, socket]: [bool; 2],
+) -> trace::Stops {
+    fs::write(out.join("trace.100"), format!("{root}{extra}{END}")).unwrap();
     let tool = |verb: &str, action: &str| {
         format!(
             "execve(\"/proc/self/fd/3\", [\"/proc/self/fd/3\", \"/top\", \"{verb}\", \"{action}\", \"--flag\"], 0x1) = 0 (DELAYED)\n"
         )
     };
     fs::write(
-        scratch.0.join("trace.200"),
+        out.join("trace.200"),
         format!("{}{tape}", tool("measure-tape", "tape")),
     )
     .unwrap();
     fs::write(
-        scratch.0.join("trace.300"),
+        out.join("trace.300"),
         format!("{}{END}", tool("measure-judge", "samples")),
     )
     .unwrap();
@@ -53,11 +65,10 @@ fn judge_from(
         };
         trace::Census { child, parent }
     };
-    let stops = BTreeMap::from([
+    BTreeMap::from([
         (200, census(inherited, false)),
         (300, census(false, socket)),
-    ]);
-    trace::judge(&scratch.0, &stops).map_err(|e| e.to_string())
+    ])
 }
 
 #[test]
@@ -267,11 +278,7 @@ fn a_socket_attempt_or_extra_exec_or_incomplete_trace_is_refused() {
 
 #[test]
 fn only_a_whole_record_of_the_expected_executables_credits_attach() {
-    let id = evidence::Identity {
-        commit: "commit".into(),
-        exe: "exe".into(),
-        tools: "tools".into(),
-    };
+    let id = identity();
     let whole = r#"RECORD {"commit":"commit","executable_sha256":"exe","tools_sha256":"tools","kernel_read":"ok","cut":null,"judge":null,"teardown":null,"release":null,"limit":null,"unstopped":null,"opens":[{"open":"cold","session":1}]}"#;
     evidence::record(whole, &id).unwrap();
     for bad in [
@@ -282,6 +289,32 @@ fn only_a_whole_record_of_the_expected_executables_credits_attach() {
         format!("{whole}\n{whole}"),
     ] {
         assert!(evidence::record(&bad, &id).is_err(), "{bad}");
+    }
+    for (member, held, other, expected) in [
+        ("commit", "\"commit\"", "\"x\"", "\"commit\""),
+        ("executable_sha256", "\"exe\"", "\"x\"", "\"exe\""),
+        ("tools_sha256", "\"tools\"", "\"x\"", "\"tools\""),
+        ("kernel_read", "\"ok\"", "\"x\"", "\"ok\""),
+        ("cut", "null", "7", "null"),
+        ("judge", "null", "7", "null"),
+        ("teardown", "null", "7", "null"),
+        ("release", "null", "7", "null"),
+        ("limit", "null", "7", "null"),
+        ("unstopped", "null", "7", "null"),
+        (
+            "opens",
+            "[{\"open\":\"cold\",\"session\":1}]",
+            "[]",
+            "a list with a cold or warm open",
+        ),
+    ] {
+        let bad = whole.replace(
+            &format!("\"{member}\":{held}"),
+            &format!("\"{member}\":{other}"),
+        );
+        let error = evidence::record(&bad, &id).unwrap_err().to_string();
+        let named = format!("the RECORD's {member} reads {other}, not {expected}");
+        assert!(error.starts_with(&named), "{bad}: {error}");
     }
 }
 
@@ -470,6 +503,38 @@ fn a_changed_tree_is_named_with_both_digests_and_a_failed_second_read_keeps_the_
     let error = close(Err("the run's own error".into()));
     assert!(error.starts_with("the run's own error\n"), "{error}");
     assert!(error.contains("tar of "), "{error}");
+}
+
+#[test]
+fn a_commit_word_that_is_not_the_head_is_refused_ahead_of_the_run() {
+    let scratch = Scratch::new("measure-trace-word");
+    let checkout = repository("measure-trace-head", &[("file", b"text")]);
+    let head = commit(&checkout.0, "head");
+    let error = called(&scratch.0, &checkout.0, Some("90"), ["390", "other"]);
+    for word in ["KESTRIKE_CELL_COMMIT", "\"other\"", &head] {
+        assert!(error.contains(word), "{word}: {error}");
+    }
+    let evidence = scratch.0.join("evidence");
+    assert!(evidence.is_dir() && !evidence.join("exit").exists());
+}
+
+#[test]
+fn a_refused_record_leaves_the_trace_judged() {
+    let opened = "socket(AF_UNIX, SOCK_STREAM, 0) = 7\n";
+    for (extra, judged) in [
+        ("", "the trace itself passed its judgment"),
+        (opened, "observed socket creation attempt; see socket-calls"),
+    ] {
+        let scratch = Scratch::new("measure-trace-both");
+        let run = run_in(&scratch.0);
+        let read = evidence::trees(&run).unwrap();
+        fs::write(run.out.join("stdout"), "RECORD {\"commit\":\"x\"}\n").unwrap();
+        let stops = traces_in(&run.out, ROOT, END, extra, [false, false]);
+        let error = run.close(&identity(), &read, Ok(stops)).unwrap_err();
+        let both =
+            format!("the RECORD's commit reads \"x\", not \"commit\"\nmeasure-trace: {judged}");
+        assert_eq!(error.to_string(), both);
+    }
 }
 
 fn handed(other: &Path, sudo_uid: &str) -> Vec<(OsString, OsString)> {

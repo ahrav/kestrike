@@ -10,13 +10,15 @@ use std::process::{Command, Stdio};
 use sha2::{Digest, Sha256};
 
 use super::{Fault, Run};
-use crate::json::{Integer, Value, parse_strict};
+use crate::json::{self, Integer, Value, parse_strict};
 
 pub(super) struct Identity {
     pub(super) commit: String,
     pub(super) exe: String,
     pub(super) tools: String,
 }
+
+const COMMIT: &str = "KESTRIKE_CELL_COMMIT";
 
 /// `REASON` limits how many leading bytes of Git's standard error `head` decodes for an error.
 const REASON: usize = 1024;
@@ -60,12 +62,20 @@ fn bounded(path: &Path) -> Result<String, Fault> {
 }
 
 impl Identity {
-    /// `Identity::read` records the host class and boot ID in `identity.txt` alongside the commit and digests it returns.
+    /// `Identity::read` refuses a commit word that is not the checkout's `HEAD`, since a run under it gives a record that [`record`] refuses. It records the host class and boot ID in `identity.txt` alongside the commit and digests it returns.
     pub(super) fn read(
         run: &Run,
         environ: impl IntoIterator<Item = (OsString, OsString)>,
     ) -> Result<Self, Fault> {
+        let environ: Vec<(OsString, OsString)> = environ.into_iter().collect();
+        let word = environ.iter().find(|(name, _)| name == COMMIT);
+        let word = word.map(|(_, word)| word.clone()).unwrap_or_default();
         let commit = head(Path::new("/usr/bin/git"), &run.checkout, environ)?;
+        if word != *commit {
+            return Err(
+                format!("{COMMIT} reads {word:?}, not the checkout's HEAD {commit}").into(),
+            );
+        }
         let (exe, tools) = (digest_file(&run.exe)?, digest_file(&run.tools)?);
         let class = host_class(Path::new("/sys/devices/virtual/dmi/id/product_name"))?;
         let boot = boot_id(Path::new("/proc/sys/kernel/random/boot_id"))?;
@@ -223,16 +233,28 @@ pub(super) fn record(output: &str, id: &Identity) -> Result<(), Fault> {
         ("tools_sha256", &id.tools),
         ("kernel_read", "ok"),
     ];
-    let string =
-        |key, expected: &str| matches!(record.get(key), Some(Value::String(s)) if *s == expected);
-    let clean = ["cut", "judge", "teardown", "release", "limit", "unstopped"]
-        .into_iter()
-        .all(|key| record.get(key) == Some(&Value::Null));
+    let other = |key: &str, expected: &str| {
+        let reads = record.get(key).map_or("nothing".to_owned(), json::text);
+        Err(format!("the RECORD's {key} reads {reads}, not {expected}").into())
+    };
+    for (key, expected) in names {
+        if !matches!(record.get(key), Some(Value::String(s)) if *s == expected) {
+            return other(key, &format!("{expected:?}"));
+        }
+    }
+    for key in ["cut", "judge", "teardown", "release", "limit", "unstopped"] {
+        if record.get(key) != Some(&Value::Null) {
+            return other(key, "null");
+        }
+    }
     let attached = matches!(record.get("opens"), Some(Value::Array(rows)) if rows.iter().any(|row| {
         matches!(row, Value::Object(open) if matches!(open.get("open"), Some(Value::String(s)) if *s == "cold" || *s == "warm") && matches!(open.get("session"), Some(Value::Integer(n)) if *n > Integer::from(0u64) && *n <= Integer::from(u64::MAX)))
     }));
-    if !clean || !attached || !names.into_iter().all(|(key, value)| string(key, value)) {
-        return Err("the RECORD does not show a complete attached run of these executables".into());
+    if !attached {
+        return other(
+            "opens",
+            "a list with a cold or warm open of a session above 0",
+        );
     }
     Ok(())
 }
