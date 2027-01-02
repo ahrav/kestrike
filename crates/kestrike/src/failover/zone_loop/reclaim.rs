@@ -81,10 +81,12 @@
 //! - RECORD-AFTER-LISTING: `detach` asks its listing first and its witness behind it, and the witness's one read
 //!   of the volume's record (`Reconciler::deposition_read`, `detachable_read`, `relisted_read`) judges the step.
 //!   Where that record holds the host's own entries or pairs otherwise than the survey did, compared whole, the
-//!   plan of that host is old: the step waits `Moved`, and the next survey reads it. The entries of other hosts
-//!   are judged by that record alone: the witness of DETACH-LISTED stands on it, and `unrecorded` for a fenced
-//!   owner with no mark and the write-back of `confirm_ends` ask it, so one read, no earlier than the listing,
-//!   judges the listing. Between that read and the detach request the step asks no further listing, reads the
+//!   plan of that host is old: the step sends nothing and waits `Moved`, or alarms `Fence` where the fence's wait
+//!   is overdue, and the next survey reads it. The entries of other hosts are judged by that record alone: the
+//!   witness of DETACH-LISTED stands on it, and `unrecorded` for a fenced owner with no mark and the write-back
+//!   of `confirm_ends` ask it, so one read, no earlier than the listing, judges the listing. A listing that
+//!   shows an instance that no entry of that record binds, and not the owner's, sends nothing and raises no
+//!   alarm at this step. Between that read and the detach request the step asks no further listing, reads the
 //!   record no second time and waits for nothing: it writes the shard record back where the entry's end is
 //!   unconfirmed (`confirm_ends`) and spends its call. The request carries no condition on the record, so it
 //!   does not see a write that lands in that span. It names the volume and the witness's instance and takes no
