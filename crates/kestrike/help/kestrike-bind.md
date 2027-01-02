@@ -76,7 +76,7 @@ checkout's root:
 ```sh
 revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
 if [ -n "$revision" ]; then
-    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false diff-index -p "$revision" --)" || exit
     [ -z "$changed" ] || revision="$revision-dirty"
 fi
 KESTRIKE_SOURCE_REVISION="$revision" cargo build --locked --release -p kestrike --bin kestrike-bind
@@ -89,13 +89,15 @@ its revision.
 
 The build checks the value's form alone, and the tool prints it as given:
 the revision is the builder's statement of the source. The command reads
-the checkout once, ahead of the build, through the index, and compares it
-with the commit as the repository stores it, whatever a replacement ref
-names in that commit's place. Its status read
+the checkout once, ahead of the build, through the index, and compares its
+tracked files with the commit that its first line read, as the repository
+stores that commit, whatever a replacement ref names in its place. Where
+another commit lands behind that first read and changes a tracked file, the
+build records the commit it read with `-dirty` behind it. The comparison
 passes over a file that changes while Cargo runs, an entry marked
 assume-unchanged or skip-worktree, and an edit that a clean filter maps
 back to the committed bytes. Where the builder's environment holds
-`GIT_WORK_TREE` or `GIT_INDEX_FILE`, the status read compares the work tree
+`GIT_WORK_TREE` or `GIT_INDEX_FILE`, the comparison reads the work tree
 or the index that variable names, so `-dirty` speaks for that tree or index
 while Cargo builds the checkout's files. The command's first line gives
 the empty value where the read of `HEAD` fails, also in a shell that exits

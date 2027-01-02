@@ -1149,7 +1149,7 @@ build target, stop: correct the configuration and build again.
 (
   revision="$(GIT_DIR=.git git rev-parse --verify HEAD 2>/dev/null)" || revision=
   if [ -n "$revision" ]; then
-    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false --no-optional-locks status --porcelain --untracked-files=no)" || exit
+    changed="$(GIT_DIR=.git git --no-replace-objects -c core.useReplaceRefs=false diff-index -p "$revision" --)" || exit
     [ -z "$changed" ] || revision="$revision-dirty"
   fi
   rm -f -- target/release/kestrike-record &&

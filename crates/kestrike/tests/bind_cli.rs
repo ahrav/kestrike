@@ -362,55 +362,85 @@ fn version_answers_with_the_build_s_revision_and_the_mappings_format_ahead_of_ev
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
-    let dir = scratch("build-command");
-    let help = fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/help/kestrike-bind.md"
-    ))
-    .unwrap();
-    let command = help.split_once("```sh\n").unwrap().1;
-    let command = command.split_once("```").unwrap().0;
-    assert!(
-        command.ends_with(
-            "\nKESTRIKE_SOURCE_REVISION=\"$revision\" cargo build --locked --release -p kestrike --bin kestrike-bind\n"
-        ),
-        "{command}"
-    );
-    let (bin, given) = (dir.join("bin"), dir.join("given"));
-    fs::create_dir(&bin).unwrap();
-    let stand_in = "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n";
-    child_writer::written_by_a_child(&bin.join("cargo"), stand_in, Command::output);
-    let inherited = std::env::var_os("PATH").unwrap();
-    let path =
-        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&inherited)))
-            .unwrap();
-    let tool = |program: &str, args: &[&str], at: &std::path::Path| {
+/// The build command that `help/kestrike-bind.md` states, and a scratch directory in which a stand-in for
+/// Cargo writes down the revision that the command gives it.
+struct BuildCommand {
+    dir: PathBuf,
+    text: String,
+    given: PathBuf,
+    path: OsString,
+}
+
+/// The search path `path` with `dir` ahead of its entries.
+fn led_by(dir: &Path, path: &OsStr) -> OsString {
+    let entries = std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(path));
+    std::env::join_paths(entries).unwrap()
+}
+
+impl BuildCommand {
+    fn new(name: &str) -> Self {
+        let dir = scratch(name);
+        let help = fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/help/kestrike-bind.md"
+        ))
+        .unwrap();
+        let command = help.split_once("```sh\n").unwrap().1;
+        let command = command.split_once("```").unwrap().0;
+        assert!(
+            command.ends_with(
+                "\nKESTRIKE_SOURCE_REVISION=\"$revision\" cargo build --locked --release -p kestrike --bin kestrike-bind\n"
+            ),
+            "{command}"
+        );
+        let bin = dir.join("bin");
+        fs::create_dir(&bin).unwrap();
+        let stand_in = "#!/bin/sh\nprintf '%s' \"$KESTRIKE_SOURCE_REVISION\" > \"$GIVEN\"\n";
+        child_writer::written_by_a_child(&bin.join("cargo"), stand_in, Command::output);
+        Self {
+            text: command.to_owned(),
+            given: dir.join("given"),
+            path: led_by(&bin, &std::env::var_os("PATH").unwrap()),
+            dir,
+        }
+    }
+
+    fn tool(&self, path: &OsStr, program: &str, args: &[&str], at: &Path) -> Output {
         Command::new(program)
             .env_clear()
-            .env("PATH", &path)
-            .env("HOME", &dir)
+            .env("PATH", path)
+            .env("HOME", &self.dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIVEN", &given)
+            .env("GIVEN", &self.given)
             .args(args)
             .current_dir(at)
             .output()
             .unwrap()
-    };
-    let git = |args: &[&str], at: &std::path::Path| {
-        let output = tool("git", args, at);
+    }
+
+    fn git(&self, args: &[&str], at: &Path) -> String {
+        let output = self.tool(&self.path, "git", args, at);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(output.status.success(), "git {args:?}: {stderr}");
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
-    };
-    let built = |at: &std::path::Path| {
-        let [plain, errexit] = ["-c", "-ec"].map(|mode| {
-            let _ = fs::remove_file(&given);
-            let output = tool("sh", &[mode, command], at);
-            (output.status.code(), fs::read_to_string(&given).ok())
-        });
+    }
+
+    /// The exit status of `sh <mode>` over the command in `at`, and what the stand-in wrote down.
+    fn ended(&self, path: &OsStr, mode: &str, at: &Path) -> (Option<i32>, Option<String>) {
+        let _ = fs::remove_file(&self.given);
+        let output = self.tool(path, "sh", &[mode, &self.text], at);
+        (output.status.code(), fs::read_to_string(&self.given).ok())
+    }
+}
+
+#[test]
+fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_repository_alone() {
+    let command = BuildCommand::new("build-command");
+    let dir = &command.dir;
+    let git = |args: &[&str], at: &Path| command.git(args, at);
+    let built = |at: &Path| {
+        let [plain, errexit] = ["-c", "-ec"].map(|mode| command.ended(&command.path, mode, at));
         assert_eq!(
             plain,
             errexit,
@@ -436,6 +466,18 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     let head = git(&["rev-parse", "HEAD"], &repo);
     assert!(kestrike::version::is_revision(&head), "{head}");
     assert_eq!(built(&repo), with(&head), "a clean checkout");
+    let index = fs::read(repo.join(".git/index")).unwrap();
+    let tracked = fs::File::options().write(true).open(repo.join("tracked"));
+    (tracked.unwrap().set_modified(std::time::UNIX_EPOCH)).unwrap();
+    assert_eq!(
+        built(&repo),
+        with(&head),
+        "a tracked file of another time with the commit's bytes"
+    );
+    assert!(
+        fs::read(repo.join(".git/index")).unwrap() == index,
+        "the command leaves the index as it stands"
+    );
     fs::write(repo.join("untracked"), "").unwrap();
     assert_eq!(built(&repo), with(&head), "an untracked file");
     git(&["worktree", "add", "-q", "--detach", "../linked"], &repo);
@@ -486,7 +528,50 @@ fn the_help_s_build_command_gives_the_build_the_revision_of_the_checkout_s_own_r
     let (status, given) = built(&repo);
     assert_ne!(status, Some(0), "a status read that fails ends the command");
     assert_eq!(given, None, "and starts no build");
-    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The stand-in for Git commits what is staged behind each call, so a staged edit lands between the command's
+/// read of `HEAD` and its comparison. Rejects a comparison with the `HEAD` of its own instant, which finds no
+/// change and gives the build the earlier commit's bare name for the later one's files.
+#[test]
+fn the_help_s_build_command_gives_no_bare_revision_where_a_commit_lands_behind_its_read_of_head() {
+    let command = BuildCommand::new("build-command-commit");
+    let (repo, committing) = (command.dir.join("repo"), command.dir.join("committing"));
+    let git = |args: &[&str]| command.git(args, &repo);
+    let stage = |text: &str| {
+        fs::write(repo.join("tracked"), text).unwrap();
+        git(&["add", "tracked"]);
+    };
+    fs::create_dir(&repo).unwrap();
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "case"]);
+    git(&["config", "user.email", "case@example.invalid"]);
+    stage("a\n");
+    git(&["commit", "-q", "-m", "The case's one tracked file."]);
+    fs::create_dir(&committing).unwrap();
+    let stand_in = "#!/bin/sh\nPATH=\"${PATH#*:}\"\ngit \"$@\"\nstatus=$?\n\
+                    git diff --cached --quiet || git commit -q -m 'The staged edit.'\nexit \"$status\"\n";
+    child_writer::written_by_a_child(&committing.join("git"), stand_in, Command::output);
+    let path = led_by(&committing, &command.path);
+    for (mode, text) in [("-c", "b\n"), ("-ec", "c\n")] {
+        let read = git(&["rev-parse", "HEAD"]);
+        stage(text);
+        let ended = command.ended(&path, mode, &repo);
+        let [landed, behind] = ["HEAD", "HEAD^"].map(|name| git(&["rev-parse", name]));
+        assert_eq!(behind, read, "premise: one commit landed");
+        assert_ne!(
+            ended.1.as_ref(),
+            Some(&read),
+            "`sh {mode}`: {landed} landed"
+        );
+        assert_eq!(
+            ended,
+            (Some(0), Some(format!("{read}-dirty"))),
+            "`sh {mode}`"
+        );
+    }
+    let _ = fs::remove_dir_all(&command.dir);
 }
 
 #[track_caller]
