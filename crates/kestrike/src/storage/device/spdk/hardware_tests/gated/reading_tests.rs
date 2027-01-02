@@ -11727,7 +11727,10 @@ fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_w
 /// write's bytes ahead of the hold, the reading states that write's piece as failed and the check reads
 /// `check:completed-write`, though the unit reads whole as the held write's; where the medium held them,
 /// the check passes. A record's replay keeps the image under a rewrite with no terminal as well, and
-/// keeps none under a rewrite that states other bytes.
+/// keeps none under a rewrite that states other bytes. A write with no terminal lies under a landed
+/// hold only where a second driver made the hold, behind a stop of the first that let go of the
+/// write: the records of those rows state a second attach behind that write, whose driver passes the
+/// later writes on.
 #[test]
 fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_hold_held_to_it() {
     let (suffix, fill) = (21 * UNIT, 32 * UNIT);
@@ -11779,9 +11782,11 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
         assert_eq!(landed.fact, lost.then_some(UNSTORED), "lost: {lost}");
     }
     // The replay alone, over a landed hold of the delta region's unit at `FILL` behind a completed write
-    // of it and a payload write: what the writes ahead of the held write leave there as one image.
+    // of it and a payload write: what the writes ahead of the held write leave there as one image. The
+    // lines of `between` stand ahead of the payload write, and the driver of the attach numbered `by`
+    // passes that write and the held one on.
     let (at, far, old) = (FILL, FILL + 64 * UNIT, piece(5));
-    let stood = |between: &[Value]| {
+    let stood = |between: &[Value], by: u64| {
         let ahead = [write(0, at, &old), completed(0, true)];
         let stated = |line: &&Value| line.get("write").is_some();
         let next = 1 + between.iter().filter(stated).count() as u64;
@@ -11789,10 +11794,15 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
             "instant": HELD.name(), "kept": false, "start": at, "len": PIECE,
             "status": { "kernel": PIECE },
         } });
+        let passed = |number: u64, start: u64, bytes: &[u8]| {
+            let mut line = write(number, start, bytes);
+            line["attach"] = json!(by);
+            line
+        };
         let behind = [
-            write(next, far, &piece(9)),
+            passed(next, far, &piece(9)),
             completed(next, true),
-            write(next + 1, at, &piece(7)),
+            passed(next + 1, at, &piece(7)),
             held,
         ];
         let stated = record_under((at, far), &[&ahead[..], between, &behind].concat());
@@ -11806,20 +11816,21 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
         stood.into_iter().map(digest).collect::<Vec<_>>()
     };
     let kept = vec![Some(sha256_of(&old))];
-    assert_eq!(stood(&[]), kept, "no later write");
+    assert_eq!(stood(&[], 0), kept, "no later write");
     let again = write(1, at, &old);
     assert_eq!(again["qualified"], json!(true), "premise: {again}");
     let failed = [again.clone(), completed(1, false)];
-    assert_eq!(stood(&failed), kept, "a failed rewrite");
-    let unanswered = std::slice::from_ref(&again);
-    assert_eq!(stood(unanswered), kept, "a rewrite with no terminal");
+    assert_eq!(stood(&failed, 0), kept, "a failed rewrite");
+    let unanswered = [again.clone(), attach_at(1)];
+    assert_eq!(stood(&unanswered, 1), kept, "a rewrite with no terminal");
     let another = [write(1, at, &piece(6)), completed(1, false)];
-    assert_eq!(stood(&another), [None], "a failed write of other bytes");
+    assert_eq!(stood(&another, 0), [None], "a failed write of other bytes");
     // A write of three pieces is none the attach's profile qualifies: with no terminal it may have left
     // any bytes, also where its piece there states the settled image.
     let wide = write(1, at, &[old.clone(), piece(1), piece(2)].concat());
     assert_eq!(wide["qualified"], json!(false), "premise: {wide}");
-    assert_eq!(stood(&[wide]), [None], "a write that is not qualified");
+    let let_go = [wide, attach_at(1)];
+    assert_eq!(stood(&let_go, 1), [None], "a write that is not qualified");
 }
 
 /// The read at a landed hold is held to what the writes ahead of the held write left at the held
@@ -12019,7 +12030,9 @@ fn a_token_reused_over_a_write_whose_submit_unwound_latches_the_record_and_passe
 /// and stated at its own length; and fresh space, of which the record states no image. A completed
 /// write of 512 bytes under a write with no recorded terminal that states other bytes is no piece of
 /// the second kind: the record states no one image of a piece under such a write, whatever stands
-/// under that. The hold is a header's: in each record a payload write one unit above the held write's
+/// under that. That record is of two attaches: a write with no terminal lies under a hold only where
+/// a second driver made the hold, behind a stop of the first that let go of the write. The hold is a
+/// header's: in each record a payload write one unit above the held write's
 /// start completed ahead of it, so the held write is the first payload write that starts below the
 /// one before it, and the record states the regions its hold was armed by.
 #[test]
@@ -12052,13 +12065,18 @@ fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hol
             Beneath::Unstated
         ]
     );
+    let by_second = |mut line: Value| {
+        line["attach"] = json!(1);
+        line
+    };
     let unresolved = [
         write(0, at, &short),
         completed(0, true),
         write(1, at, &piece(9)),
-        write(2, at + UNIT, &piece(8)),
+        attach_at(1),
+        by_second(write(2, at + UNIT, &piece(8))),
         completed(2, true),
-        write(3, at, &piece(7)),
+        by_second(write(3, at, &piece(7))),
     ];
     assert_eq!(stood(&unresolved, PIECE), [Beneath::Unstated]);
 }
@@ -12473,7 +12491,9 @@ fn a_kept_read_that_no_read_of_its_piece_leaves_is_none_of_a_report_s() {
 /// that was lost under the unit ahead of the hold: the piece reads as the hold recorded it, which is not
 /// what the write settled, while another piece of the unit is torn. And a qualified write with no
 /// terminal that lies across the unit's end and reads as a mix of its two images, beside a piece of the
-/// unit that reads as neither. Each hold is a header's, kept: the held write starts below a payload
+/// unit that reads as neither; that record states a second attach behind the write, since a hold
+/// stands over a write with no terminal only where a second driver made it behind a stop of the first.
+/// Each hold is a header's, kept: the held write starts below a payload
 /// write that completed ahead of it, which a completed write under the unit does not contradict.
 #[test]
 fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_required_passes() {
@@ -12548,7 +12568,7 @@ fn a_completed_write_s_failure_is_the_held_unit_s_only_where_the_unit_as_require
         json!(true),
         "one unit of the profile"
     );
-    let lines = [&first[..], &across].concat();
+    let lines = [&first[..], &across, &[attach_at(1)]].concat();
     let unit = [&piece(4)[..], &stood[..PIECE]].concat();
     held_under(dir, header, &lines, (one, &unit, &pieces_of(0x70, 2)));
     let mixed = laid(&[&piece(0x11), &stood[..PIECE], &flying[PIECE..]]);

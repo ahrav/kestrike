@@ -75,9 +75,6 @@ Choices that the rule leaves open, and what was chosen:
 
 What the rule does not show:
 
-- The replay does not ask whether a write with no terminal overlaps a held
-  write's range; the wrapper's hold ends its arming where an overlapping
-  write is still with a driver.
 - The cases lay their records by hand, and one case takes its records from
   the wrapper over the simulated driver. No exercise on a device stands
   behind the rule.
@@ -187,3 +184,39 @@ What the rule does not show:
   does not state what a block carried.
 - Most cases lay their records by hand, and some take theirs from the wrapper
   over the simulated driver. No exercise on a device stands behind the rule.
+
+## 2027-01-02. A record of one attach states no hold over a write with no terminal
+
+The replay refuses a record of one attach whose last line states a hold, kept
+or landed, where a write stated ahead of the held write has no terminal and
+shares a byte with the held range. The rule stands beside the selection in
+`replay_within` of `gated/reading.rs`, for a record with no point and for a
+point's.
+
+Reason: the wrapper ends its arming, behind an `unheld` line, where an earlier
+write over the range of the write its hold takes is still with a driver
+(`HoldAt::held`), and a driver lets go of a write only by its refusal, its
+completion or its proven stop. A record of one attach is one driver's. That
+driver read the range at the hold, so it had not stopped, and a write of its
+with no terminal was still with it. The first form asked what each write ahead
+was and not where it lay: a write of the units 7 and 8 with no terminal ahead
+of a kept hold at unit 8 replayed, where the wrapper's own answer to that
+submit is an `unheld` line, and a trip record beside that record would have
+been read as the cycle's held unit.
+
+With more than one attach the rule is not asked. A proven stop lets go of a
+driver's writes with no completion's line, and the record has no line for a
+stop, so a write with no terminal of an earlier driver may lie under a hold
+that a later driver made.
+
+What the rule does not show:
+
+- In a record of more than one attach, a hold over a write with no terminal
+  that its own driver still held is not refused: the record does not state
+  which driver stopped.
+- A write ahead whose `completed` line stands behind a landed hold's write's
+  line was with its driver at that write's submit too. The rule asks for a
+  write with no terminal in the whole record and does not refuse that one.
+- The cases take the records' lines ahead of the hold from the wrapper over
+  the simulated driver, and lay the lines of the two holds that the wrapper
+  does not make by hand. No exercise on a device stands behind the rule.

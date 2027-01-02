@@ -1177,7 +1177,9 @@ impl Retained {
 /// under those regions, whatever came of that write, or the hold of a write that its state does not
 /// name behind the writes ahead that a driver took ([`preempted`], and [`publications`] for a record
 /// that a point armed): the wrapper asks its hold at each write's submit, and the hold takes the
-/// first write its state names.
+/// first write its state names. The reason as well, for a record of one attach whose last line states
+/// a hold over a write, stated ahead of the hold's write with no terminal, that shares a byte with the
+/// held range: the wrapper ends its arming where such a write is still with a driver.
 pub(crate) fn replay_within(
     record: &[u8],
     (pieces, attaches, writes): (usize, usize, usize),
@@ -1299,7 +1301,7 @@ pub(crate) fn replay_within(
         landed,
         ..
     } = retained;
-    let profiles = attaches.into_iter().map(|attach| attach.stated).collect();
+    let profiles: Vec<Value> = attaches.into_iter().map(|attach| attach.stated).collect();
     let pieces =
         settled(&writes).map_err(|unsettled| format!("{WRITES} states {}", unsettled.stated()))?;
     let unjudged = (pieces.plan.len() - pieces.compared) as u64 - pieces.overlapped;
@@ -1335,6 +1337,24 @@ pub(crate) fn replay_within(
         } else if let Some(why) = preempted(&header, regions, hold, ahead) {
             return Err(format!(
                 "{WRITES} states the hold of a write that is not the first its state names: {why}"
+            ));
+        }
+        // The wrapper ends its arming where an earlier write over the range of the write its hold takes
+        // is still with a driver, and a driver lets go of a write only by its refusal, its completion or
+        // its proven stop. A record of one attach is one driver's, which read the range at the hold and
+        // so had not stopped: a write ahead with no terminal that shares a byte with the held range was
+        // still with it, and the wrapper made no hold there. Behind a second attach a stop may have let
+        // go of that write with no line, and the rule is not asked.
+        let (start, end) = (hold.start, hold.start + u64::from(hold.len));
+        let over = |write: &Stated| {
+            let meets = write.start < end && start < write.start + write.len;
+            meets && matches!(write.fate, Fate::Flying)
+        };
+        if profiles.len() == 1 && ahead.iter().any(over) {
+            return Err(format!(
+                "{WRITES} states a hold over a write with no terminal that shares a byte with its \
+                 range, in a record of one attach: the wrapper ends its arming where an earlier \
+                 write over the range is still with a driver"
             ));
         }
     }

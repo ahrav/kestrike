@@ -1335,6 +1335,14 @@ A reader takes the record by these rules.
   payload write refuses a held suffix block, at whatever start. An earlier
   write that the regions place
   in the checkpoint slots or the delta region refuses no held segment and no held header.
+- A record of one attach states no hold over a write with no terminal: a record with one `attach`
+  line whose last line is a `held` line, kept or landed, does not replay where a `write` line ahead
+  of the held write has no terminal and shares a byte with the held range. The wrapper ends its
+  arming behind an `unheld` line where an earlier write over the range is still with a driver, and
+  a driver lets go of a write only by its refusal, its completion or its proven stop. The one
+  driver of such a record read the range at the hold, so it had not stopped. With more than one
+  `attach` line the rule is not asked: a proven stop lets go of a driver's writes with no line, and
+  the record states no stop.
 - A tenure has one arming. An `unheld` line states that it ended and that the tenure ran on with no hold,
   or, where its `why` is the reuse of the held write's token, that the record latched behind it;
   a reader judges nothing by it. Every other line behind it replays as it does elsewhere, and a torn last
