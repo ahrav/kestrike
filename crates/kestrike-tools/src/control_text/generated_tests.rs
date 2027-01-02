@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::{
-    GENERATED, KEYWORDS, LIMIT, Module, includes_item, list_within, spliced, spliced_with,
+    GENERATED, KEYWORDS, LIMIT, Module, PROBED, includes_item, list_within, spliced, spliced_with,
 };
 use crate::control_text::declarations::nested;
 use crate::control_text::roots::read_source;
@@ -1081,6 +1081,22 @@ fn an_including_file_whose_code_holds_a_bare_name_of_its_call_elsewhere_is_refus
             3,
         ),
         (format!("{TOOLS_INCLUDE}{spaced}"), "include", 3),
+        (
+            format!("define! {{\n    {TOOLS_INCLUDE}}}\n{TOOLS_INCLUDE}"),
+            "include",
+            2,
+        ),
+        (
+            format!("const SECOND: () = {{\n    {TOOLS_INCLUDE}}};\n{TOOLS_INCLUDE}"),
+            "include",
+            2,
+        ),
+        (format!("other_{TOOLS_INCLUDE}{TOOLS_INCLUDE}"), "concat", 1),
+        (
+            format!("{TOOLS_INCLUDE}const LATER: () = {TOOLS_INCLUDE}"),
+            "include",
+            2,
+        ),
     ] {
         let refused = spliced(text.clone(), &path).unwrap_err();
         assert_eq!(refused.path(), path, "{text}");
@@ -1170,14 +1186,115 @@ fn an_including_file_that_another_package_s_root_reaches_is_refused() {
     let mut reader = Reader::new(&top.0);
     let tool = reader.declares_test_from("named::alpha::tests::holds", name, Start::Library);
     assert!(tool.unwrap());
+    // The package is the directory, whatever the path spells: a path of another package's
+    // root that climbs to the tools package with no `crates` of its own is refused.
+    let climbed = "#[path = \"../../kestrike-tools/src/tools/mod.rs\"]\npub mod tools;\n";
+    written(&top.0, &[("crates/reach/src/lib.rs", climbed)]);
+    let mut reader = Reader::new(&top.0);
+    let id = "tools::alpha::tests::holds";
+    let read = reader.declares_test_from(id, OsStr::new("reach"), Start::Library);
+    let Err(refused) = read else {
+        panic!("{id} is read from another package's root: {read:?}");
+    };
+    let spelled = "src/../../kestrike-tools/src/tools/mod.rs";
+    assert_eq!(refused.path(), package.join(spelled));
+    assert_eq!(refused.error().kind(), ErrorKind::InvalidData);
+    let told = refused.error().to_string();
+    assert!(told.contains("for the build of another package"), "{told}");
+}
+
+/// The package that compiles an including file is a directory, and a path can spell one
+/// directory in many ways. A `path` attribute of the tools package's own root that climbs
+/// out of the package and back by its name reaches the package's own including file: the
+/// build includes the package's own list, and the reader reads the file with it. A reader
+/// that compares the spelling of the two directories takes the file for another package's
+/// and refuses a lookup that builds. The file's own path in a spelling that ends in neither
+/// the package's name nor the including file's is left as written, as before the packages
+/// were compared: the include stays an include, and the build reads as one that can hold
+/// the test.
+#[test]
+fn an_including_file_that_its_own_package_s_root_reaches_by_a_climbing_path_is_read() {
+    use crate::control_text::walk::constant_gate;
+
+    let top = planted("generated-own-package-climb");
+    let name = OsStr::new(TOOLS);
+    let id = "named::alpha::tests::holds";
+    for (own, listed) in [
+        ("../../../crates/kestrike-tools/src/tools/mod.rs", true),
+        ("../../kestrike-tools/src/tools/mod.rs", false),
+        ("tools/../tools/mod.rs", false),
+    ] {
+        let pathed = format!("#[path = \"{own}\"]\npub mod named;\n");
+        written(&top.0, &[("crates/kestrike-tools/src/lib.rs", &pathed)]);
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from(id, name, Start::Library);
+        assert_eq!(declares.unwrap(), listed, "{own}");
+        let unread = reader.unread_in(id, name, Start::Library, "", &mut constant_gate);
+        assert_eq!(unread.unwrap(), !listed, "{own}");
+    }
+}
+
+/// The names of many calls of the list are held against the calls' spans in one pass a
+/// name. The places of a name ascend as the spans do, so one cursor steps through the spans
+/// for all the places of a name, where a search of every span for each place costs the
+/// square of the calls ahead of the first listing. The bound is of steps and of no clock.
+#[test]
+fn the_names_of_many_calls_are_held_against_their_spans_in_one_pass() {
+    let top = planted("generated-many-calls");
+    let path = top.0.join("crates").join(TOOLS).join("src/tools/mod.rs");
+    let many = 512;
+    let before = PROBED.get();
+    let read = spliced(TOOLS_INCLUDE.repeat(many), &path).unwrap();
+    let probed = PROBED.get() - before;
+    assert_eq!(read.matches("pub mod alpha;").count(), many);
+    assert!(probed >= many, "{probed} probes of {many} calls");
+    assert!(probed <= 6 * many, "{probed} probes of {many} calls");
+}
+
+/// Two builds of one module, the first with the test where the reader sees it and the
+/// second with the module's items behind a raw call of `include`, have no one text of the
+/// test. The second build can hold the test in the included file, so it is no build that
+/// lacks it: the reader gives it no text and says that it can hold the test unread, and a
+/// caller that folds the builds finds two answers. A reader that takes the raw call for no
+/// include reads the second build as one without the test, and the first build's text
+/// answers for both.
+#[test]
+fn a_build_whose_module_stands_behind_a_raw_include_stands_against_another_build_s_text() {
+    let k = OsStr::new("k");
+    let top = Scratch::new("generated-include-raw-builds");
+    let seen = "#[cfg(left)]\nmod m {\n    #[test]\n    fn t() {\n        one()\n    }\n}\n";
+    let behind = "#[cfg(right)]\nmod m {\n    ::core::r#include\u{200e}!(\"part.rs\");\n}\n";
+    let root = format!("{seen}{behind}");
+    let files = [
+        ("crates/k/src/lib.rs", &*root),
+        ("crates/k/src/part.rs", "#[test]\nfn t() {\n    two()\n}\n"),
+    ];
+    written(&top.0, &files);
+    let mut reader = Reader::new(&top.0);
+    let side =
+        |build: &'static str| move |run: &str| Some(!run.contains("cfg(") || run.contains(build));
+    let (id, start) = ("m::t", Start::Library);
+    let left = &mut side("left");
+    assert!(reader.declares_test_in(id, k, start, "left", left).unwrap());
+    let text = reader.control_text_in(id, k, start, "left", left).unwrap();
+    assert!(text.contains("one()"), "{text}");
+    let right = &mut side("right");
+    let declares = reader.declares_test_in(id, k, start, "right", right);
+    let unread = reader.unread_in(id, k, start, "right", right);
+    assert_eq!((declares.unwrap(), unread.unwrap()), (false, true));
+    let text = reader.control_text_in(id, k, start, "right", right);
+    assert_eq!(text.unwrap(), "");
 }
 
 /// An include is a call to the lexer across any of its white space: U+200E or U+200F between
 /// the name and its `!`, or inside the path ahead of the name, parts nothing, and the
-/// compiler includes the file. Such a call where an item may start can give its scope an
+/// compiler includes the file. A raw identifier is the identifier of its word, on the name
+/// and on the crate of its path: `::core::r#include!` and `r#std::include!` include the
+/// file too. Such a call where an item may start can give its scope an
 /// item that no reader sees, so a build that holds one in the scope where a test is missing
 /// can hold the test, as with a space in those places. A pattern that reads the blanks of
-/// `\s` takes the name and its sign for no call: the build reads as one that lacks the test,
+/// `\s` takes the name and its sign for no call, and one that starts at the word `include`
+/// finds `r#` ahead of it, where no item starts: the build reads as one that lacks the test,
 /// and another build's text answers for the lane. A longer name is no include.
 #[test]
 fn an_include_whose_tokens_a_direction_mark_parts_is_an_include() {
@@ -1192,22 +1309,25 @@ fn an_include_whose_tokens_a_direction_mark_parts_is_an_include() {
         ("::core::\u{200f}include!(\"part.rs\");\n", false),
         ("::core\u{200e}::include\u{200f} !(\"part.rs\");\n", false),
         ("std\u{200e}::\u{200f}include!(\"part.rs\");\n", false),
+        ("::core::r#include\u{200e}!(\"part.rs\");\n", false),
+        ("r#include!(\"part.rs\");\n", false),
+        ("::r#core::include!(\"part.rs\");\n", false),
+        ("r#std\u{200f}::r#include !(\"part.rs\");\n", false),
     ] {
-        assert!(includes_item(call), "{call}");
         // The splice's own pattern takes the first call alone, and refuses its root.
-        if taken {
-            continue;
+        if !taken {
+            let top = Scratch::new("generated-include-mark");
+            let files = [
+                ("crates/k/src/lib.rs", call),
+                ("crates/k/src/part.rs", "#[test]\nfn t() {}\n"),
+            ];
+            written(&top.0, &files);
+            let mut reader = Reader::new(&top.0);
+            let declares = reader.declares_test_from("t", k, Start::Library).unwrap();
+            let unread = reader.unread_in("t", k, Start::Library, "", &mut constant_gate);
+            assert_eq!((declares, unread.unwrap()), (false, true), "{call}");
         }
-        let top = Scratch::new("generated-include-mark");
-        let files = [
-            ("crates/k/src/lib.rs", call),
-            ("crates/k/src/part.rs", "#[test]\nfn t() {}\n"),
-        ];
-        written(&top.0, &files);
-        let mut reader = Reader::new(&top.0);
-        assert!(!reader.declares_test_from("t", k, Start::Library).unwrap());
-        let unread = reader.unread_in("t", k, Start::Library, "", &mut constant_gate);
-        assert!(unread.unwrap(), "{call}");
+        assert!(includes_item(call), "{call}");
     }
     for other in [
         "included!(\"part.rs\");\n",
@@ -1216,4 +1336,157 @@ fn an_include_whose_tokens_a_direction_mark_parts_is_an_include() {
     ] {
         assert!(!includes_item(other), "{other}");
     }
+}
+
+/// A glob at the including file's own scope can bring a macro of any name into that scope,
+/// `include`, `concat` or `env` among them, with no spelling of the name in the file. The
+/// compiler refuses the bare call beside such a glob as ambiguous between the glob's name
+/// and the standard library's, so that text builds nowhere, and a reader that lists the
+/// directory for it answers for a test of no build. The reader refuses the including file
+/// whose code holds a glob in a `use` at its outer depth, with the glob's line. A glob
+/// inside an inline module or a function's body binds nothing at the file's scope, a
+/// `use<..>` of a return type is no import, and a `*` outside a `use` is no glob. The
+/// rooted call of `tests/tools.rs` names no macro that a glob can take.
+#[test]
+fn an_including_file_whose_own_scope_holds_a_glob_import_is_refused() {
+    let top = planted("generated-glob");
+    let package = top.0.join("crates").join(TOOLS);
+    let path = package.join("src/tools/mod.rs");
+    let provider =
+        "macro_rules! quiet {\n    ($($t:tt)*) => {};\n}\npub(crate) use quiet as include;\n";
+    written(
+        &top.0,
+        &[
+            ("crates/kestrike-tools/src/providers.rs", provider),
+            (
+                "crates/kestrike-tools/src/lib.rs",
+                "mod providers;\npub mod tools;\n",
+            ),
+        ],
+    );
+    for (text, line) in [
+        (format!("use crate::providers::*;\n{TOOLS_INCLUDE}"), 1),
+        (format!("{TOOLS_INCLUDE}use super::*;\n"), 2),
+        (
+            format!("pub(crate) use crate::{{providers,\n    providers::*}};\n{TOOLS_INCLUDE}"),
+            2,
+        ),
+        (
+            format!("// a note\nuse\u{200e}crate::providers::{{*}};\n{TOOLS_INCLUDE}"),
+            2,
+        ),
+    ] {
+        let refused = spliced(text.clone(), &path).unwrap_err();
+        assert_eq!(refused.path(), path, "{text}");
+        assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{text}");
+        let told = refused.error().to_string();
+        let named = format!("line {line}: a glob import ");
+        assert!(told.starts_with(&named), "{text}: {told}");
+        fs::write(&path, &text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        let tool = "tools::alpha::tests::holds";
+        let read = reader.declares_test_from(tool, OsStr::new(TOOLS), Start::Library);
+        assert_eq!(read.unwrap_err().path(), path, "{text}");
+    }
+    for head in [
+        "use std::fmt::Write;\nconst SIX: usize = 2 * 3;\n",
+        "mod inner {\n    use super::*;\n}\n",
+        "fn scoped() {\n    use std::fmt::*;\n}\n",
+        "fn kept<'a>(_: &'a u8) -> impl Sized + use<'a> {}\nconst NONE: *const u8 = std::ptr::null();\n",
+        "// use std::fmt::*;\nconst NOTE: &str = \"use std::fmt::*;\";\n",
+    ] {
+        let read = spliced(format!("{head}{TOOLS_INCLUDE}"), &path).unwrap();
+        assert!(read.contains("pub mod alpha;"), "{head}: {read}");
+    }
+    let rooted = format!("use crate::single::*;\n{CASES_INCLUDE}");
+    let read = spliced(rooted, &package.join("tests/tools.rs")).unwrap();
+    assert!(read.contains("mod single;"), "{read}");
+}
+
+/// The call of `tests/tools.rs` names the standard library's macros by the rooted path
+/// `::core`, which the crate's root alone can give to another crate. The reader holds that
+/// to the file's own text, so it takes the list where the file is the root it reads. A root
+/// of the same package that declares the file as a module is another crate root: it can
+/// write `extern crate self as core;` and export a macro named `include`, and the call then
+/// supplies no module of the list. The reader refuses the including file there with its
+/// path, ahead of the listing. A reader that asks the including file's own text for the
+/// alias lists the directory, and a test of a listed module answers for a target that does
+/// not build it. The file's own target reads it with the list.
+#[test]
+fn a_root_s_list_that_another_root_of_its_package_declares_as_a_module_is_refused() {
+    let top = planted("generated-not-the-root");
+    let quiet = "#[macro_export]\nmacro_rules! include {\n    ($($t:tt)*) => {};\n}\n";
+    let aliased =
+        format!("extern crate self as core;\n{quiet}#[path = \"tools.rs\"]\nmod suite;\n");
+    let plain = "#[path = \"tools.rs\"]\nmod suite;\n";
+    let package = top.0.join("crates").join(TOOLS);
+    let name = OsStr::new(TOOLS);
+    for probe in [&*aliased, plain] {
+        written(&top.0, &[("crates/kestrike-tools/tests/probe.rs", probe)]);
+        let mut reader = Reader::new(&top.0);
+        for id in ["suite::single::holds", "suite::rooted"] {
+            let read = reader.declares_test_from(id, name, Start::Target("probe"));
+            let Err(refused) = read else {
+                panic!("{id} is read below another root: {read:?}");
+            };
+            assert_eq!(refused.path(), package.join("tests/tools.rs"), "{id}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{id}");
+            let told = refused.error().to_string();
+            assert!(told.contains("as a module of another root"), "{id}: {told}");
+        }
+        let direct = reader.declares_test_from("single::holds", name, Start::Target("tools"));
+        assert!(direct.unwrap());
+        let rooted = reader.declares_test_from("rooted", name, Start::Target("tools"));
+        assert!(rooted.unwrap());
+    }
+}
+
+/// A module file that its own inner gate takes out of the lookup's build gives that build
+/// no module of its list. The checks that hold the including file's own text to the build,
+/// the bare name, the glob, the other package's root and the root's list read as a module,
+/// are asked for a file that the build compiles: behind `#![cfg(any())]` a `use std::env;`
+/// beside the call refuses nothing, and the live inline module of the name answers. A walk
+/// that asks those checks ahead of the file's gate faults on a file of no build. What a
+/// splice refused before those checks stands for a file that is left out as well: an outer
+/// attribute on the include, and a package with no regular build script.
+#[test]
+fn an_including_file_that_its_own_gate_leaves_out_meets_none_of_the_build_s_checks() {
+    let top = planted("generated-gated-out");
+    let package = top.0.join("crates").join(TOOLS);
+    let path = package.join("src/tools/mod.rs");
+    let live = "#[path = \"tools/mod.rs\"]\nmod a;\nmod a {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n";
+    written(&top.0, &[("crates/kestrike-tools/src/lib.rs", live)]);
+    let name = OsStr::new(TOOLS);
+    let read = |text: &str| {
+        fs::write(&path, text).unwrap();
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from("a::t", name, Start::Library)?;
+        let text = reader.control_text_from("a::t", name, Start::Library)?;
+        Ok::<_, crate::ownership::PathError>((declares, text))
+    };
+    let taken = "macro_rules! include {\n    ($($t:tt)*) => {};\n}\n";
+    for out in [
+        format!("#![cfg(any())]\nuse std::env;\n{TOOLS_INCLUDE}"),
+        format!("#![cfg(false)]\nuse crate::held::*;\n{TOOLS_INCLUDE}"),
+        format!("// a note\n#! [cfg(any())]\n{taken}{TOOLS_INCLUDE}"),
+    ] {
+        let (declares, text) = read(&out).unwrap();
+        assert!(declares, "{out}");
+        assert!(text.contains("live()"), "{out}: {text}");
+    }
+    // The same file in the build: its own check comes ahead of the count of the pair.
+    let refused = read(&format!("use std::env;\n{TOOLS_INCLUDE}")).unwrap_err();
+    assert_eq!(refused.path(), path);
+    let told = refused.error().to_string();
+    assert!(told.contains("the identifier `env`"), "{told}");
+    let attributed = format!("#![cfg(any())]\n#[allow(unused)]\n{TOOLS_INCLUDE}");
+    let refused = read(&attributed).unwrap_err();
+    assert_eq!(refused.path(), path);
+    let told = refused.error().to_string();
+    assert!(told.contains("an outer attribute on the include"), "{told}");
+    fs::remove_file(package.join("build.rs")).unwrap();
+    let refused = read(&format!("#![cfg(any())]\n{TOOLS_INCLUDE}")).unwrap_err();
+    assert_eq!(refused.path(), path);
+    let told = refused.error().to_string();
+    assert!(told.contains("no regular build script"), "{told}");
 }

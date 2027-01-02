@@ -1505,3 +1505,140 @@ fn a_twice_declared_module_s_fault_names_the_file_that_holds_the_second_header()
         );
     }
 }
+
+/// Holds each pair of a module that holds the test and a second header of its name: a
+/// lookup of the test in the module, and of a test one module below it, is refused with
+/// the root's path for the module declared twice. A row names the module, whether it
+/// stands ahead of the second header, and that header.
+fn refused_beside(rows: &[(&str, bool, &str)]) {
+    let k = OsStr::new("k");
+    for &(name, first, second) in rows {
+        let last =
+            format!("mod {name} {{\n    #[test]\n    fn t() {{\n        live()\n    }}\n}}\n");
+        let way = format!(
+            "mod {name} {{\n    mod b {{\n        #[test]\n        fn t() {{\n            live()\n        }}\n    }}\n}}\n"
+        );
+        for (module, id, place) in [
+            (last, format!("{name}::t"), "that holds the test"),
+            (way, format!("{name}::b::t"), "on the way to the test"),
+        ] {
+            let root = match first {
+                true => format!("{module}{second}"),
+                false => format!("{second}{module}"),
+            };
+            let top = planted("walk-header-unfollowed", &[("crates/k/src/lib.rs", &root)]);
+            let mut reader = Reader::new(&top.0);
+            let read = reader.declares_test_from(&id, k, Start::Library);
+            let Err(refused) = read else {
+                panic!("{root} is read: {read:?}");
+            };
+            assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"), "{root}");
+            assert_eq!(refused.error().kind(), ErrorKind::InvalidData, "{root}");
+            let told = refused.error().to_string();
+            let words = format!("the module {name} {place} is declared more than once");
+            assert!(told.contains(&words), "{root}: {told}");
+            assert!(reader.control_text_from(&id, k, Start::Library).is_err());
+        }
+    }
+}
+
+/// Holds that `id` names no test of the one root `alone` and that the build can hold it
+/// unread: the root's one header of the module gives the walk no scope.
+fn unread_alone(id: &str, alone: &str) {
+    let k = OsStr::new("k");
+    let top = planted("walk-header-alone", &[("crates/k/src/lib.rs", alone)]);
+    let mut reader = Reader::new(&top.0);
+    let declares = reader.declares_test_from(id, k, Start::Library);
+    assert!(!declares.unwrap(), "{alone}");
+    assert_eq!(reader.control_text_from(id, k, Start::Library).unwrap(), "");
+    let unread = reader.unread_in(id, k, Start::Library, "", &mut constant_gate);
+    assert!(unread.unwrap(), "{alone}");
+}
+
+/// One build holds one module of a name. An inline header whose brace never closes is a
+/// declaration of its module from which the walk reads no scope: the compiler refuses the
+/// text, and beside such a header the declaration with a scope would answer alone. A
+/// lookup refuses the module as declared twice, the last module of an id and a module on
+/// the way alike. A reader that drops a header with no closing brace passes the pair.
+/// Alone, the open header reaches no scope, and the build reads as one that can hold the
+/// test.
+#[test]
+fn a_header_whose_brace_never_closes_counts_beside_its_twin() {
+    // The open header stands last: the text behind it is its own.
+    refused_beside(&[
+        ("a", true, "mod a {\n"),
+        ("a", true, "pub(crate) mod a {\n    fn held() {}\n"),
+    ]);
+    unread_alone("a::t", "mod a {\n    #[test]\n    fn t() {}\n");
+}
+
+/// A header whose name is the module's word in a spelling that no listing certifies is a
+/// declaration of the module from which the walk reads no scope. `mod r#gen` is the module
+/// `gen` of a crate whose edition does not reserve the word: the compiler refuses it beside
+/// `mod gen` for the name defined twice, and a reader that takes a header for the module
+/// where libtest's spelling of it is certified alone passes over the raw twin and answers
+/// from the bare one. Beside it a lookup refuses the module as declared twice. Alone, the
+/// raw header reaches no scope under either spelling of the id, and the build reads as one
+/// that can hold the test. A header of another word, one that no build holds and one
+/// inside a function's body is no twin.
+#[test]
+fn a_raw_header_of_a_word_that_one_edition_reserves_counts_beside_its_twin() {
+    refused_beside(&[
+        ("gen", true, "fn end() {} mod r#gen {}\n"),
+        ("gen", false, "fn end() {} mod r#gen {}\n"),
+        ("gen", true, "mod r#gen {}\n"),
+        ("gen", false, "mod r#gen;\n"),
+        ("try", false, "mod r#try {}\n"),
+    ]);
+    let raw = "mod r#gen {\n    #[test]\n    fn t() {}\n}\n";
+    unread_alone("gen::t", raw);
+    unread_alone("r#gen::t", raw);
+    let k = OsStr::new("k");
+    let bare = "mod gen {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n";
+    for apart in [
+        "mod r#genus {}\n",
+        "#[cfg(any())]\nmod r#gen {}\n",
+        "fn f() {\n    mod r#gen {}\n}\n",
+    ] {
+        let root = format!("{bare}{apart}");
+        let top = planted("walk-header-apart", &[("crates/k/src/lib.rs", &root)]);
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from("gen::t", k, Start::Library);
+        assert!(declares.unwrap(), "{root}");
+    }
+}
+
+/// A limit of the walk, kept. A module's file is opened for a header that the walk follows,
+/// and for no other. Behind a header that it counts and does not follow, as `mod a;` behind
+/// another item on its line, the file's own inner gate is not weighed: the pair of that
+/// header and an inline module of the name is refused as declared twice, also where the file
+/// opens with `#![cfg(any())]` and the build holds the inline module alone. The same gate as
+/// an outer attribute ahead of the header is weighed, and the inline module answers.
+#[test]
+fn a_file_s_own_gate_behind_a_header_that_the_walk_does_not_follow_is_not_weighed() {
+    let holds = "mod a {\n    #[test]\n    fn t() {\n        live()\n    }\n}\n";
+    let k = OsStr::new("k");
+    let rooted = |header: &str| {
+        let root = format!("{header}{holds}");
+        let files = [
+            ("crates/k/src/lib.rs", &*root),
+            ("crates/k/src/a.rs", "#![cfg(any())]\n"),
+        ];
+        planted("walk-unfollowed-file-gate", &files)
+    };
+    let top = rooted("fn end() {} mod a;\n");
+    let mut reader = Reader::new(&top.0);
+    let refused = reader
+        .declares_test_from("a::t", k, Start::Library)
+        .unwrap_err();
+    assert_eq!(refused.path(), top.0.join("crates/k/src/lib.rs"));
+    let told = refused.error().to_string();
+    let twice = "the module a that holds the test is declared more than once";
+    assert!(told.contains(twice), "{told}");
+    for weighed in ["mod a;\n", "fn end() {} #[cfg(any())] mod a;\n"] {
+        let top = rooted(weighed);
+        let mut reader = Reader::new(&top.0);
+        let declares = reader.declares_test_from("a::t", k, Start::Library);
+        assert!(declares.unwrap(), "{weighed}");
+    }
+}

@@ -633,7 +633,34 @@ pub(super) fn declarations<'a>(source: &'a str, scan: &Scan, name: &str) -> Vec<
 mod tests {
     use crate::rust_text::code;
 
-    use super::{COMMENT_READ, Depths, Scan, declarations, opens_inner};
+    use super::super::items::COMPARED;
+    use super::{COMMENT_READ, Declaration, Depths, Scan, declarations, opens_inner};
+
+    /// One header's name is parsed and compared with the listed name once, whatever the
+    /// walk then takes the header for. The comparison is of normal forms, so a name the
+    /// source writes decomposed costs a normalization each time: a read that asks first
+    /// whether the header is the module's and then, of the same token, where its name ends
+    /// compares twice, and gives the same declaration.
+    #[test]
+    fn a_header_s_name_is_compared_with_the_listed_name_once() {
+        let source = "mod cafe\u{301} {\n    fn held() {}\n}\n";
+        let scan = Scan::new(source);
+        let before = COMPARED.get();
+        let found = declarations(source, &scan, "caf\u{e9}");
+        let compared = COMPARED.get() - before;
+        assert!(matches!(
+            &found[..],
+            [("", 0, Declaration::Inline("\n    fn held() {}\n", None))]
+        ));
+        assert_eq!(compared, 1, "the comparisons of one header's name");
+        let before = COMPARED.get();
+        assert_eq!(declarations(source, &scan, "cafe").len(), 0);
+        assert_eq!(
+            COMPARED.get() - before,
+            1,
+            "the comparisons of another name"
+        );
+    }
 
     /// The read of a scope's head steps from each comment mark to the next of either kind,
     /// so the bytes it looks at for a head of nested block comments stay within twice the

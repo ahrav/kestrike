@@ -137,6 +137,8 @@ fn literal(written: &str) -> Option<&str> {
 
 #[cfg(test)]
 thread_local! {
+    /// The bytes of masked code that [`declared`] has been handed on this thread: each
+    /// call is one scan of a text for its declarations.
     static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -158,6 +160,8 @@ enum Declared<'a> {
 /// in NFC, the offset its item starts at, at its visibility, and its keyword. So
 /// `static r#NAME` and a name that U+212A spells for `K` are declarations of the plain name.
 fn declared(masked: &str) -> impl Iterator<Item = (Cow<'_, str>, usize, regex::Match<'_>)> {
+    #[cfg(test)]
+    SCANNED.with(|read| read.set(read.get() + masked.len()));
     DECLARED.captures_iter(masked).filter_map(|declared| {
         let head = declared.get_match();
         let (_, word) = identifier(&masked[head.end()..])?;
@@ -239,8 +243,6 @@ fn constant<'a>(text: &'a str, masked: &str, at: usize, name: &str) -> Option<&'
 
 impl<'a> Constants<'a> {
     fn read(text: &'a str, masked: &'a str, table: usize) -> Self {
-        #[cfg(test)]
-        SCANNED.with(|read| read.set(read.get() + masked.len()));
         let mut found = Vec::new();
         for (name, item, keyword) in declared(masked) {
             found.push((name, item, keyword.start()));
@@ -898,6 +900,11 @@ mod tests {
         }
     }
 
+    /// The declarations of a scope are scanned once for its table and for every entry that
+    /// names a constant: the read of the table's place and the index of the constants share
+    /// one scan of the text. A reader that scans for the table and again for the first
+    /// named entry reads the text twice, and one that scans at each entry reads it once an
+    /// entry. A table of literals costs the one scan that finds the table.
     #[test]
     fn the_declarations_of_a_scope_are_scanned_once_for_every_reference_of_its_table() {
         let declared: String = (0..8)
@@ -916,13 +923,14 @@ mod tests {
         assert!(cases[..64].iter().all(|case| case == "plain::case"));
         let expected: Vec<String> = (0..8).map(|n| format!("case::{n}")).collect();
         assert_eq!(cases[64..], expected);
+        let literals = "const CASES: [Case; 1] = [(\"a::b\", f)];\n";
         let before = SCANNED.get();
-        let literal = table_cases("const CASES: [Case; 1] = [(\"a::b\", f)];\n");
+        let literal = table_cases(literals);
         assert_eq!(literal.unwrap(), ["a::b"]);
         assert_eq!(
             SCANNED.get() - before,
-            0,
-            "a table of literals names no constant"
+            literals.len(),
+            "a table of literals is scanned for its table alone"
         );
     }
 
@@ -1192,9 +1200,13 @@ mod tests {
     /// The table is the one `const` of the name `CASES` as the compiler reads names. A second
     /// one written `const r#CASES`, or with U+200E between the keyword and the name, is a
     /// second table, for which the compiler refuses the name defined twice: the text has no
-    /// one table and gives no case. A reader that finds the table by the letters
+    /// one table and gives no case. A `static` of the name is a second definition of it in
+    /// the same namespace, plain or raw, and leaves the text with no one table as well: a
+    /// reader that counts the `const` declarations alone gives the cases of the table beside
+    /// it. A reader that finds the table by the letters
     /// `const CASES` reads the first and passes over the second. A table under the raw name
-    /// alone stays unread, since the reader takes the table in its plain spelling.
+    /// alone stays unread, since the reader takes the table in its plain spelling, and a
+    /// `static` of the name alone is no table.
     #[test]
     fn a_second_table_counts_under_the_name_the_compiler_reads_behind_its_keyword() {
         let table = "const CASES: [Case; 1] = [(\"the::first\", run)];\n";
@@ -1203,6 +1215,9 @@ mod tests {
             "const r#CASES: [Case; 1] = [(\"the::second\", run)];\n",
             "const\u{200e}CASES: [Case; 1] = [(\"the::second\", run)];\n",
             "pub(crate) const /* a note */ r#CASES: [Case; 0] = [];\n",
+            "static r#CASES: u8 = 0;\n",
+            "static CASES: u8 = 0;\n",
+            "pub(crate) static mut\u{200e}CASES: u8 = 0;\n",
         ] {
             for text in [format!("{table}{second}"), format!("{second}{table}")] {
                 assert_eq!(table_cases(&text), none, "{text}");
@@ -1213,5 +1228,44 @@ mod tests {
         }
         assert_eq!(table_cases(table).unwrap(), ["the::first"]);
         assert_eq!(modules(table), Ok(Vec::new()));
+    }
+
+    /// A `const` or a `static` heads a declaration where the declaration's colon follows its
+    /// name. The `const` of a pointer type has a type behind it and no colon: a type `NAME`
+    /// stands in another namespace than the constant `NAME`, and `*const r#NAME` declares
+    /// nothing. Read as a declaration of the name behind it, the pointee counts as a second
+    /// constant and the table's entry loses its case. So does a pointee behind a mark of the
+    /// lexer's white space and one in another spelling of its normal form. An actual second
+    /// declaration under the raw name, with its colon, is one. A plain name behind the
+    /// keyword and spaces counts without the colon as well, as it did before a name was read
+    /// as a token: the refusal of a constant beside a plain pointee of its name stands.
+    #[test]
+    fn a_pointer_s_const_ahead_of_a_raw_name_declares_no_constant() {
+        let table = "const CASES: [Case; 1] = [(NAME, run)];\n";
+        let plain = "const NAME: &str = \"plain::case\";\ntype NAME = u8;\n";
+        for pointee in [
+            "type Ptr = *const r#NAME;\n",
+            "fn held(_: *const\u{200e}NAME) {}\n",
+            "type Ptr = *const /* a note */ r#NAME;\n",
+        ] {
+            for text in [
+                format!("{plain}{pointee}{table}"),
+                format!("{pointee}{plain}{table}"),
+            ] {
+                assert_eq!(table_cases(&text).unwrap(), ["plain::case"], "{text}");
+            }
+        }
+        let keyed = "const KEY: &str = \"plain::case\";\ntype KEY = u8;\n";
+        let spelled = "type Ptr = *const \u{212a}EY;\n";
+        let read = table_cases(&format!(
+            "{keyed}{spelled}const CASES: [Case; 1] = [(KEY, run)];\n"
+        ));
+        assert_eq!(read.unwrap(), ["plain::case"]);
+        let second = "type Ptr = *const r#NAME;\nstatic r#NAME: u8 = 0;\n";
+        let read = table_cases(&format!("{plain}{second}{table}"));
+        let unbound = |words: &String| words.contains("by `NAME`");
+        assert!(read.as_ref().is_err_and(unbound), "{read:?}");
+        let read = table_cases(&format!("{plain}type Ptr = *const NAME;\n{table}"));
+        assert!(read.as_ref().is_err_and(unbound), "{read:?}");
     }
 }

@@ -243,6 +243,12 @@ const GENERATED: [Generated; 2] = [
 /// The attributes that bring the macros of another file into a file's textual scope.
 const IMPORTS: [&str; 2] = ["macro_use", "macro_escape"];
 
+#[cfg(test)]
+thread_local! {
+    /// How often [`rebound`] has held a place of a name against a call's span on this thread.
+    pub(super) static PROBED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The first identifier of `code`, a file's masked code, by which the file's own text can
 /// give a macro of `bare`, the names its list's call writes with no path, to another macro
 /// than the standard library's: one of those names at another place than `calls`, the spans
@@ -265,7 +271,13 @@ fn rebound(
             && !head.ends_with('\'')
             && !code[at + word.len()..].starts_with(is_xid_continue)
     };
-    let called = |at: usize| calls.iter().any(|call| call.contains(&at));
+    let called = |at: usize| {
+        calls.iter().any(|call| {
+            #[cfg(test)]
+            PROBED.with(|probed| probed.set(probed.get() + 1));
+            call.contains(&at)
+        })
+    };
     let names = bare.iter().map(|word| (*word, true));
     let words = names.chain(IMPORTS.iter().map(|word| (*word, false)));
     let first = words.filter_map(|(word, name)| {

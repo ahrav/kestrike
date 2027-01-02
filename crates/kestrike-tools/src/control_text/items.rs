@@ -122,12 +122,20 @@ pub(super) fn identifier(text: &str) -> Option<(bool, &str)> {
 /// without it in the others.
 const EDITION_WORDS: &[&str] = &["async", "await", "dyn", "gen", "try"];
 
+#[cfg(test)]
+thread_local! {
+    /// How often [`lists`] has compared a written name with a listed one on this thread.
+    pub(super) static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// `lists` compares `name` with libtest's spelling of `word`: its NFC form, with `r#` kept
 /// where `raw` is set and the word is one of [`KEYWORDS`]. A raw identifier of one of
 /// [`EDITION_WORDS`] lists as no name: its spelling depends on the crate's edition, which the
 /// reader does not hold, so neither spelling is certified. [`listed_name`] gives the spelling
 /// itself by the same rule.
 pub(super) fn lists(raw: bool, word: &str, name: &str) -> bool {
+    #[cfg(test)]
+    COMPARED.with(|compared| compared.set(compared.get() + 1));
     if raw && EDITION_WORDS.contains(&word) {
         return false;
     }
