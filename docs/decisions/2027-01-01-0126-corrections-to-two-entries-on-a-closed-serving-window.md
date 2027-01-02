@@ -13,29 +13,23 @@ reservation command, and a report the host's sealed one.
   write while its window is still open ends by itself, the metadata failed
   past the block's retries and the owner's state naming a rerun, so the
   page reads the tenure that had none". The tenure ends by itself ahead of
-  any page in two cases alone. In the first the block's failed writes pass
-  the volume's retries before the serving window closes. The second is a
-  short closing: a failed Report closes the window while the failed write
-  that passes the retries waits, and the window opens again before the
-  Report's age passes the page's number, so that the tenure ends with a
-  rerun ahead of any page, as this bullet states below. A Report that ends
-  failed closes the window at once, and the metadata's steps return at the
-  window's check ahead of the block's retry (`metadata_staging_admitted` in
+  any page only where the block's failed writes pass the volume's retries
+  before the serving window closes. A Report that ends failed closes the
+  window at once, and the metadata's steps return at the window's check
+  ahead of the block's retry (`metadata_staging_admitted` in
   `crates/kestrike/src/storage/volume/authority.rs`, ahead of `stage_delta`
   in `crates/kestrike/src/storage/volume/checkpoint.rs`). The failed write
   is counted when it is applied, and its charge to the block's retries
   waits: no further write of the block is sent, and the tenure keeps its
   state and names no rerun. So the page reads a tenure that had no block,
-  one whose block held a record and had no write yet when a failed Report
-  closed the window, and one whose window a failed Report closed while a
-  failed write of its block waited. Once a Report opens the window again,
-  the waiting failure is charged to the retries as they stand: where it is
-  the one that passes them, which under two retries is the block's third
-  failed write, the metadata ends failed and the owner's state names a
-  rerun, so that tenure ends behind the window's opening; otherwise the
-  block is sent again, and by no rule at once: it goes once the volume has
-  room for the write, its recovery I/O share has budget and the window
-  admits it (`stage_delta`, and `submit` in
+  and one whose window a failed Report closed while a failed write of its
+  block waited. Once a Report opens the window again, the waiting failure
+  is charged to the retries as they stand: where it was the last that they
+  hold, the metadata ends failed and the owner's state names a rerun, so
+  that tenure ends behind the window's opening; otherwise the block is
+  sent again, and by no rule at once: it goes once the volume has room for
+  the write, its recovery I/O share has budget and the window admits it
+  (`stage_delta`, and `submit` in
   `crates/kestrike/src/storage/volume/metadata.rs`).
 - 2026-12-27: "the page can also fire behind a stop of the owner's process
   that outlasted the number over a device that answers, on a report sealed
@@ -50,18 +44,13 @@ reservation command, and a report the host's sealed one.
   reads the cause that the tenure recorded earlier, or `admission` where
   it recorded none. Sending a Report renews nothing: the window renews,
   from that Report's submission, on an answer that comes inside the
-  Report's deadline and shows the owner's own pair holding beside no
-  registrant that the owner refuses, where the Report was submitted behind
-  the last close that the owner recorded (`renew_after_close` in
-  `crates/kestrike/src/failover/serving.rs`). An answer in time with an
-  error status closes the window at once or leaves it closed, a Report
-  with no answer closes nothing and leaves the window to run to its end,
-  evidence of another holder withdraws the tenure, so does an answer in
-  time that shows the owner's own pair holding beside a registrant that
-  the owner refuses, as a second record of its own host ID is
-  (`authority_terminal` in
-  `crates/kestrike/src/storage/volume/authority.rs`), and a late answer
-  renews nothing and need not close the window. A window
+  Report's deadline and shows the owner's own pair holding, where the
+  Report was submitted behind the last close that the owner recorded
+  (`renew_after_close` in `crates/kestrike/src/failover/serving.rs`). An
+  answer in time with an error status closes the window at once or leaves
+  it closed, a Report with no answer closes nothing and leaves the window
+  to run to its end, evidence of another holder withdraws the tenure, and
+  a late answer renews nothing and need not close the window. A window
   that renews from the shard record opens on no Report and renews on the
   owner's reads of that record (`authority_renewal` in
   `crates/kestrike/src/storage/volume/authority.rs`). The firing report
@@ -75,15 +64,14 @@ reservation command, and a report the host's sealed one.
   `admission` for each refusal of a tenure that has recorded no cause. A
   Report that a live owner could not send leaves that reading where the
   gate refuses and the tenure has recorded no cause: a submission turned
-  away as busy records none, one turned away because the device is lost
-  records none and loses the volume, and one turned away for any other
-  reason records `report-malformed`, as the bullet above states. An age of
-  null beside the label shows neither what the window renews from nor how
-  long anything was silent: the age reads null where the window renews
-  from the shard record, where no window has started and where the status
-  was built with no reading of the serving clock. The guide sends its
-  reader to the store's guide only where that owner's window is known to
-  renew from the shard record and the store's own counts in the entry rose.
+  away as busy records none, and one turned away for another reason
+  records `report-malformed`, as the bullet above states. An age of null
+  beside the label shows neither what the window renews from nor how long
+  anything was silent: the age reads null where the window renews from
+  the shard record, where no window has started and where the status was
+  built with no reading of the serving clock. The guide sends its reader
+  to the store's guide only where that owner's window is known to renew
+  from the shard record and the store's own counts in the entry rose.
 
 `docs/runbooks/failover/RB-route-device.md` states the three at its
 revision 91: in its rows of `owner-report-stale`, `serving-window-closed`
@@ -109,6 +97,52 @@ volume's code, and each said more than the code holds. Four histories of
 `crates/kestrike/src/net/takeover_history_tests/alarm_histories/device.rs`
 show the cases the entries left out: a block whose write fails on the turn
 in which a failed Report closes the window, once as the first write of
-the block and once as the write whose failure passes its retries; a device
-whose queue turns each submission of a Report away for longer than the
-number; and a tenure that resumed an exit request ahead of a stall.
+the block and once as the last that its retries hold; a device whose queue
+turns each submission of a Report away for longer than the number; and a
+tenure that resumed an exit request ahead of a stall.
+
+2027-01-02. Four sentences above were read again against the code. Each
+stays as it stands, and this part says what it does not keep or what
+stands beside it. `docs/runbooks/failover/RB-route-device.md` states each
+behind the sentence it belongs to.
+
+- "The tenure ends by itself ahead of any page only where the block's
+  failed writes pass the volume's retries before the serving window
+  closes." NOT KEPT for a short closing, read from the code: where a
+  failed Report closes the window while the failed write that passes the
+  retries waits, and the window opens again before the Report's age
+  passes the page's number, the waiting failure is charged at that
+  opening and the tenure ends with a rerun ahead of any page
+  (`stage_delta` in
+  `crates/kestrike/src/storage/volume/checkpoint.rs`, behind the window's
+  check of `metadata_staging_admitted` in
+  `crates/kestrike/src/storage/volume/authority.rs`). No case runs a short
+  closing with such a write waiting: the history of the last retry in
+  `crates/kestrike/src/net/takeover_history_tests/alarm_histories/device.rs`
+  shows that charge behind a closing longer than the number, and no more.
+- "So the page reads a tenure that had no block, and one whose window a
+  failed Report closed while a failed write of its block waited." Read
+  from the code, it reads a third tenure as well: one whose block held a
+  record and had no write yet when a failed Report closed the window,
+  since the metadata's steps return at the window's check ahead of the
+  block's write. No case runs that tenure under a failing Report.
+- "the window renews, from that Report's submission, on an answer that
+  comes inside the Report's deadline and shows the owner's own pair
+  holding, where the Report was submitted behind the last close that the
+  owner recorded". NOT KEPT for one input, a registrant beside the owner's
+  own pair that the owner refuses, as a second record of its own host ID
+  is: such an answer in time renews nothing and withdraws the tenure
+  (`authority_terminal` in
+  `crates/kestrike/src/storage/volume/authority.rs`; the case
+  `a_lapsed_deferral_keeps_the_immediate_flip_of_a_foreign_holder_and_a_duplicate_own_record`
+  of `crates/kestrike/src/storage/volume/authority_tests.rs`).
+- "a submission turned away as busy records none, and one turned away for
+  another reason records `report-malformed`". A submission that is turned
+  away because the device is lost stands beside the two: it records no
+  cause and loses the volume (`authority_reports` in
+  `crates/kestrike/src/storage/volume/authority.rs`).
+
+Reason: each of the four holds for the inputs its entry had in view, and
+for one input more it says more than the code does or leaves a case out.
+A sentence of this record stays as it was written, so what it does not
+keep stands behind it under its own day.
