@@ -3151,7 +3151,10 @@ fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
 /// apart credits that log. With the readiness alone gone from the log the owner is refused by
 /// its own files, and with the acknowledgement alone gone each receipt is refused by the log,
 /// which does not hold it: a judge that holds no readiness to the log credits the first, and
-/// one that asks a log only for no other acknowledgement credits the second.
+/// one that asks a log only for no other acknowledgement credits the second. And with the
+/// client's exit event under the ordinal of the owner's, in the receipt and in the log
+/// alike, each receipt is refused by the event that stands behind another of its ordinal: a
+/// judge that takes two events of two roles under one ordinal credits the pair.
 #[test]
 fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordinals() {
     let (_written, head, [owner, client]) = laid_once(&pair());
@@ -3272,6 +3275,30 @@ fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordi
             "{what} is gone from the log, the client's receipt first"
         );
     }
+    // The client's exit event under the ordinal of the owner's, 10, in the receipt and in the
+    // log alike: two events of two receipts under one ordinal.
+    let [owner, mut client] = pair();
+    end_mut(&mut cases_mut(&mut client)[0]).insert("ordinal", Value::Integer(10_u64.into()));
+    let (_written, head, [owner, client]) = laid_once(&[owner, client]);
+    let tied = |role: &str, receipt: &Path| {
+        format!(
+            "role {role} uncredited by its run's files: the observer's log {} holds the events \
+             the receipts record in another order than their ordinals: the exit event of role \
+             client for {CLIENT_CASE} stands behind another event of its ordinal",
+            shown(&log_beside(receipt))
+        )
+    };
+    let refused = refused_by(&[tied("client", &client), tied("owner", &owner)]);
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused,
+        "the two roles' exit events under one ordinal"
+    );
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
+        "the two roles' exit events under one ordinal, the client's receipt first"
+    );
 }
 
 /// The lane writes an observation under `observed`, a kill under `killed` and a readiness under
@@ -3284,7 +3311,12 @@ fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordi
 /// receipt and in the log alike: the event is no observation of the client's case. A judge
 /// that holds each such event to the log by equality alone credits all three, one that reads
 /// a kill in any role credits the first, and one that holds the kind and not the case, or the
-/// case and not the kind, credits one of the other two.
+/// case and not the kind, credits one of the other two. The place `ready` is held so as well,
+/// in a role that no role follows, where the pass reads no readiness: the stopped owner's
+/// first case credits with a readiness of its own between its start event and its exit event,
+/// in the receipt and in the log, and is refused with an event of the kind `observed` there,
+/// and with a readiness of another case. A judge that holds the places `observed` and
+/// `killed` alone credits both.
 #[test]
 fn an_event_fills_a_place_of_an_entry_only_with_the_place_s_kind_and_the_case_s_name() {
     let (_written, head, [owner, client]) = laid_once(&pair());
@@ -3346,6 +3378,59 @@ fn an_event_fills_a_place_of_an_entry_only_with_the_place_s_kind_and_the_case_s_
         judged(&|case| given(case, "kind", "ready")),
         refused(misplaced),
         "the observation is of the kind ready, in the receipt and in the log"
+    );
+    // The place `ready`, in a role that no role follows: the stopped owner's first case with
+    // every ordinal doubled, and a readiness at 3, between its start event and its exit event.
+    let doubled = retold(&ended(receipt("stopped-owner")), "ordinal", &|ordinal| {
+        let ordinal: u64 = json::text(ordinal).parse().expect("an ordinal is a count");
+        Value::Integer((2 * ordinal).into())
+    });
+    let section = object(member(object(&doubled), "hardware"));
+    let first = object(&array(member(section, "cases"))[0]);
+    let id = string(member(first, "id")).to_owned();
+    let stopped = |kind: &str, case: &str| {
+        let mut told = doubled.clone();
+        let Value::Object(entry) = &mut cases_mut(&mut told)[0] else {
+            panic!("a recorded case is an object")
+        };
+        let Some(Value::Object(mut ready)) = entry.get("start").cloned() else {
+            panic!("the case records its start event")
+        };
+        ready.insert("kind", Value::String(Text::from(kind)));
+        ready.insert("case", Value::String(Text::from(case)));
+        ready.insert("ordinal", Value::Integer(3_u64.into()));
+        // An event of the kind `observed` names its frontier, an empty one in a profile of one
+        // role, so the pass's order judge takes it.
+        if kind == "observed" {
+            ready.insert("after", Value::Object(Object::new()));
+        }
+        entry.insert("ready", Value::Object(ready));
+        let mut written = Written::new();
+        let args = stopped_args(&mut written, &told);
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    assert_eq!(
+        stopped("ready", &id),
+        (0, STOPPED_CREDITED.to_owned(), String::new()),
+        "a readiness of the case, in the receipt and in the log"
+    );
+    let other = format!(
+        "{id} records under ready the event 'observed', which is no event of that kind for the \
+         case"
+    );
+    assert_eq!(
+        stopped("observed", &id),
+        stopped_refused(&other),
+        "an event of the kind observed under ready"
+    );
+    let other = format!(
+        "{id} records under ready the event 'ready', which is no event of that kind for the case"
+    );
+    assert_eq!(
+        stopped("ready", OWNER_CASE),
+        stopped_refused(&other),
+        "a readiness of another case under ready"
     );
 }
 
@@ -4323,8 +4408,11 @@ fn ended_otherwise(role: &str, receipt: &Path, other: &str) -> String {
 /// alone credits the pair, since each log holds one. With the owner's `end` event gone from the
 /// client's log alone, and then with that event ahead of the owner's exit event there, every
 /// other line as the run left it, the pair is refused in both orders by the client's one
-/// reason: its log does not hold the owner's `end` event behind the owner's last exit event. A
-/// judge that asks a peer's log only for no other `end` event of the role credits both logs.
+/// reason: its log does not hold the owner's `end` event behind the owner's last exit event. So
+/// it is with that event as the log's last line and no line feed behind it, as an append that
+/// failed within its line leaves it. A
+/// judge that asks a peer's log only for no other `end` event of the role credits all three,
+/// and one that counts a line with no line feed in a peer's log credits the last.
 #[test]
 fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
     let (_written, head, [[owner, _], [_, client]]) = laid_twice([pair(), pair()]);
@@ -4370,11 +4458,15 @@ fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
     for (what, told) in [
         (
             "the owner's end event is gone from the client's log",
-            without,
+            without.clone(),
         ),
         (
             "the owner's end event stands ahead of its exit event there",
             ahead,
+        ),
+        (
+            "the owner's end event is that log's last line, with no line feed",
+            format!("{without}{ended}"),
         ),
     ] {
         fs::write(&log, told).expect("the log is written");
@@ -6381,7 +6473,13 @@ fn a_recorded_kill_names_its_case_and_stands_in_the_log_within_the_case_s_run() 
 /// directory where the kill holds a word and the directory holds no file. A judge that holds
 /// no kill to a word credits all three, one that reads the kill's word only where the kill
 /// holds one credits the second, and one that takes a directory with no file for a lane that
-/// wrote no word credits the third.
+/// wrote no word credits the third. Four forms more are refused: the start event alone, and
+/// then the exit event alone, with another word than the kill and the directory, by that
+/// event; a word in the directory and none in the three events, by the start event; and the
+/// one word in all four places with a carriage return ahead of the line feed of the
+/// directory's file, by the file's form. A judge that holds the kill's own word alone credits
+/// the first two, and one that takes three events with no word for a lane that wrote none,
+/// whatever the directory holds, credits the third.
 #[test]
 fn a_recorded_kill_is_held_to_the_word_of_its_run_where_the_run_left_one() {
     const WORD: &str = "0123456789abcdef0123456789abcdef";
@@ -6476,6 +6574,43 @@ fn a_recorded_kill_is_held_to_the_word_of_its_run_where_the_run_left_one() {
         bare,
         refused(&absent),
         "a worded kill in a directory with no word"
+    );
+    // The kill holds the directory's word, and one of the events that bound its case another.
+    let of_another = |event: &str, log: &Path| {
+        refused(&format!(
+            "the {event} that the observer's log {} holds for the case carries another word of \
+             its run than the receipt's directory, or none",
+            shown(log)
+        ))
+    };
+    let (started, _, log) = judged([Some(OTHER), Some(WORD), Some(WORD)], Some(WORD));
+    assert_eq!(
+        started,
+        of_another("start event", &log),
+        "the start event alone holds another word"
+    );
+    let (ended, _, log) = judged([Some(WORD), Some(WORD), Some(OTHER)], Some(WORD));
+    assert_eq!(
+        ended,
+        of_another("exit event", &log),
+        "the exit event alone holds another word"
+    );
+    let (unworded, _, log) = judged([None; 3], Some(WORD));
+    assert_eq!(
+        unworded,
+        of_another("start event", &log),
+        "a word in the directory and none in the three events"
+    );
+    let (formed, run, _) = judged([Some(WORD); 3], Some(&format!("{WORD}\r")));
+    let form = format!(
+        "the receipt's directory holds no word of its run at {}: the file is no one line of text \
+         within 128 bytes",
+        shown(&run.join("invocation"))
+    );
+    assert_eq!(
+        formed,
+        refused(&form),
+        "a carriage return ahead of the line feed of the word's file"
     );
 }
 
