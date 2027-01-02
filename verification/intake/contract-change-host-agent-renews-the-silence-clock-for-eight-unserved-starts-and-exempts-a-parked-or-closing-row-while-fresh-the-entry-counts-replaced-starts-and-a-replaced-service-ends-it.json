@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh-the-entry-counts-replaced-starts-and-a-replaced-service-ends-it",
+  "kind": "contract-change",
+  "changed": "The record host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh. Two places of the invariant. A status of a served tenure that a later status replaced in the cell ended nothing at the agent, so the next start counted as the second one and the agent sealed an entry for it. It ends the entry's count now, since the role did serve between the two starts. The record asks for one entry fewer there: a first start behind such a service seals none. The silence clock and the count of taken starts are as before.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh",
+    "reason": "The decision on the host's report says that the agent makes an entry by itself for a role that has begun more than once since it last served. Behind a service that a later status replaced ahead of the agent's take, one start gave an entry that this sentence does not promise, and a reader of the report took a role that had served for one that starts again and again with no service between."
+  }
+}

@@ -323,6 +323,34 @@ pub struct Status {
     pub sampled_us: Option<u64>,
     /// `ended` labels the exit that ended the process's last incarnation.
     pub ended: Option<Ended>,
+    /// `replaced` tells of the starts and the service whose statuses this one replaced in a [`StatusCell`]. The cell
+    /// alone sets it. No message carries it, so a decoded status has none.
+    pub replaced: Option<Replaced>,
+}
+
+/// What a status tells of the untaken statuses of its role that it, and each status it replaced, replaced in a
+/// [`StatusCell`]. No take gives one of those. A cell's publications come in the order of their incarnations, and
+/// each start has a greater incarnation than the last, by any step (STARTING-ORDER in [`super`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Replaced {
+    /// The incarnation of the last of them that served ([`Status::served`]), else of the first of them.
+    pub from: Incarnation,
+    /// Whether the status of `from` served.
+    pub served: bool,
+    /// How often the incarnation rose from one publication to the next behind `from`, up to the status that carries
+    /// this: the starts that the cell saw behind that of `from`.
+    pub starts: u32,
+}
+
+impl Replaced {
+    /// What a status of `incarnation` tells where it replaced none.
+    pub(super) fn alone(incarnation: Incarnation) -> Self {
+        Self {
+            from: incarnation,
+            served: false,
+            starts: 0,
+        }
+    }
 }
 
 /// A run's process id and incarnation, as its starter gives them.
@@ -347,6 +375,34 @@ impl Status {
         }
     }
 
+    /// What the status tells of its role's starts: `replaced`, or its own incarnation alone.
+    pub(super) fn told(&self) -> Replaced {
+        (self.replaced).unwrap_or(Replaced::alone(self.incarnation))
+    }
+
+    /// What this status tells once it replaced the untaken `old`. It tells nothing of `old` where it served itself,
+    /// since its own service is then the last, or where `old` tells of its incarnation alone and of no service.
+    fn over(&self, old: &Self) -> Option<Replaced> {
+        let (own, before) = (self.told(), old.told());
+        let role = (self.shard, self.volume) == (old.shard, old.volume);
+        if self.served() || own.served || !role {
+            return self.replaced;
+        }
+        let starts = (own.starts).saturating_add(u32::from(own.from > old.incarnation));
+        let told = match old.served() {
+            true => Replaced {
+                from: old.incarnation,
+                served: true,
+                starts,
+            },
+            false => Replaced {
+                starts: before.starts.saturating_add(starts),
+                ..before
+            },
+        };
+        Some(told).filter(|told| *told != Replaced::alone(self.incarnation))
+    }
+
     pub fn idle(shard: Shard, volume: VolumeId, (pid, incarnation): Run, phase: Phase) -> Self {
         Self {
             shard,
@@ -365,6 +421,7 @@ impl Status {
             entry: None,
             sampled_us: None,
             ended: None,
+            replaced: None,
         }
     }
 
@@ -730,6 +787,7 @@ fn status(body: &mut In<'_>, version: u16) -> Result<Status, LinkError> {
         entry,
         sampled_us,
         ended,
+        replaced: None,
     })
 }
 
@@ -772,7 +830,10 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 /// ([`Agent::follows`]) waits in the second: that of a restart refused at a named check or in its lineage arm, and
 /// that of a bring-up held on a warm load that ended `collided` or `metadata-failed`. Publishing to the second slot
 /// preserves any untaken status in the first slot. Every other status waits in the first slot, where a publication
-/// replaces an untaken one.
+/// replaces an untaken one and carries what that one told of its role's starts and service ([`Status::replaced`]), so
+/// the first status taken of a start, or of a later one, tells of it. No taken status tells of a start of which no
+/// status was accepted, of a status that a process's end left in the cell, or of what a relay's taken status told,
+/// since no frame carries it.
 ///
 /// Two rules read both slots. A take gives the first slot's status ahead of the second's, so two takes give a status
 /// of an incarnation and then its final status; [`StatusCell::take`] says when both come in one turn. A status
@@ -838,7 +899,8 @@ impl StatusCell {
         let Some(mut first) = try_hold(&slots.first) else {
             return false;
         };
-        *first = Some(status);
+        let replaced = (first.as_ref()).map_or(status.replaced, |old| status.over(old));
+        *first = Some(Status { replaced, ..status });
         slots.full.store(true, Ordering::Relaxed);
         #[cfg(test)]
         tests::between(tests::Between::FirstStored);

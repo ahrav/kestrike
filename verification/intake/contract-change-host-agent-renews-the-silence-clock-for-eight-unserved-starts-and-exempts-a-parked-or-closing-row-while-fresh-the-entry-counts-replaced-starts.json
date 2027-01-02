@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh-the-entry-counts-replaced-starts",
+  "kind": "contract-change",
+  "changed": "The record host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh. Three places of the invariant. The agent sealed an entry for a role in phase Starting or Recovering where the start was the second or a later one of the starts that it took a status of. A start whose every status a later one had replaced in the status cell was in no count, so a role that began twice between two takes read as one that began once. The entry has a count of its own now, which takes in such a start. The count that the silence clock reads is the same as before, and the clause on one count for a role says so. The limits name what neither count takes in.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-agent-renews-the-silence-clock-for-eight-unserved-starts-and-exempts-a-parked-or-closing-row-while-fresh",
+    "reason": "The decision on the host's report says that the agent makes an entry by itself for a role that has begun more than once since it last served. A count of the taken statuses alone asked less than that where two starts met in the cell ahead of a take. This change leaves each start of that count in the entry's count, so it takes no entry away."
+  }
+}

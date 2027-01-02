@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use super::{
     INBOX, Inbound, Incarnation, Link, LinkError, Message, NOMINATE_LEN, PEER_LEN, REQUEST_MAX,
-    Request, Run, STATUS_LEN, Status, StatusCell, VERSION, decode, encode, encode_status,
+    Replaced, Request, Run, STATUS_LEN, Status, StatusCell, VERSION, decode, encode, encode_status,
 };
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Host, VolumeId};
@@ -625,11 +625,14 @@ fn overlapped(
 
 /// The rule of the status cell under one lock, where calls take effect one behind another: a final status waits
 /// behind the other statuses, and each other status drops one of an earlier incarnation. Its runs publish no held
-/// status that the cell keeps in the first slot, so the phase alone names a final status here.
+/// status that the cell keeps in the first slot, so the phase alone names a final status here. It lists each status
+/// that a later one replaced, and reads off the whole list what the taken one tells of them ([`Status::replaced`]).
 #[derive(Clone, Copy, Default)]
 pub(super) struct OneLock {
     status: Option<Status>,
     last: Option<Status>,
+    /// The incarnation of each status replaced since the last take, and whether it served, in their order.
+    replaced: [Option<(Incarnation, bool)>; 8],
 }
 
 impl OneLock {
@@ -641,11 +644,37 @@ impl OneLock {
         if (self.last).is_some_and(|last| last.incarnation < status.incarnation) {
             self.last = None;
         }
-        self.status = Some(status);
+        if let Some(old) = self.status.replace(status) {
+            let free = self.replaced.iter_mut().find(|place| place.is_none());
+            *free.expect("no run replaces more than eight") = Some((old.incarnation, old.served()));
+        }
+    }
+
+    /// What `taken` tells of the statuses replaced ahead of it: how often the incarnation rises along them and it,
+    /// behind the last that served, or behind the first where none did.
+    fn told(&self, taken: &Status) -> Option<Replaced> {
+        let run: Vec<_> = (self.replaced.iter().flatten().copied())
+            .chain([(taken.incarnation, taken.served())])
+            .collect();
+        let served = run.iter().rposition(|&(_, served)| served);
+        let behind = &run[served.unwrap_or(0)..];
+        let starts = behind.windows(2).filter(|pair| pair[1].0 > pair[0].0);
+        let told = Replaced {
+            from: behind[0].0,
+            served: served.is_some(),
+            starts: starts.count() as u32,
+        };
+        let nothing = !told.served && (told.from, told.starts) == (taken.incarnation, 0);
+        (!taken.served() && !nothing).then_some(told)
     }
 
     fn take(&mut self) -> Option<Status> {
-        self.status.take().or_else(|| self.last.take())
+        let Some(status) = self.status.take() else {
+            return self.last.take();
+        };
+        let replaced = self.told(&status);
+        self.replaced = Default::default();
+        Some(Status { replaced, ..status })
     }
 
     /// Whether this cell gives what a call gave. A refused call has no effect, and a take that gave nothing can have
@@ -864,7 +893,45 @@ fn a_final_status_published_behind_a_later_incarnation_s_status_waits_behind_it(
     assert!(cell.publish(late) && cell.publish(starting) && cell.publish(late));
     assert_eq!([cell.take(), cell.take()], [Some(starting), Some(late)]);
     assert!(cell.publish(starting) && cell.publish(late) && cell.publish(successor));
+    let replaced = Some(Replaced {
+        from: starting.incarnation,
+        served: false,
+        starts: 1,
+    });
+    let successor = Status {
+        replaced,
+        ..successor
+    };
     assert_eq!((cell.take(), cell.waiting()), (Some(successor), false));
+}
+
+/// A range's loop takes each status from its owner's cell and publishes it to the range's. What the status tells goes
+/// on with it: as it is into an empty slot, and joined to what an untaken status tells in its place. A cell that
+/// writes the field anew at each publication loses the start, or the service, that the first cell replaced.
+#[test]
+fn a_status_taken_from_one_cell_tells_as_much_in_the_next() {
+    let [earlier, first, second] = [6, 7, 8].map(|pid| starting_and_final(pid)[0]);
+    let serving = Status {
+        phase: Phase::Serving,
+        tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(4)),
+        ..first
+    };
+    for (replaced, from, served, starts) in [(first, earlier, false, 2), (serving, first, true, 1)]
+    {
+        let (owner, range) = (StatusCell::default(), StatusCell::default());
+        assert!(owner.publish(replaced) && owner.publish(second));
+        let taken = owner.take().unwrap();
+        assert!(range.publish(taken));
+        assert_eq!(range.take(), Some(taken));
+        assert!(range.publish(earlier) && range.publish(taken));
+        let from = from.incarnation;
+        let told = Some(Replaced {
+            from,
+            served,
+            starts,
+        });
+        assert_eq!(range.take().unwrap().replaced, told);
+    }
 }
 
 #[test]
@@ -937,6 +1004,22 @@ fn a_status_carries_its_incarnation_at_its_offset_and_a_version_1_reader_s_bytes
         Err(LinkError::Version),
         "a header of kind 0"
     );
+}
+
+/// What a status replaced stays in its process: no byte of its encoding tells it, and the decoded status tells of
+/// none.
+#[test]
+fn no_byte_of_a_status_carries_what_it_replaced() {
+    let plain = full(Phase::Withdrawn, None);
+    let replaced = Some(Replaced {
+        from: incarnation(7),
+        served: true,
+        starts: 2,
+    });
+    let bytes = encoded(&Message::Status(Box::new(Status { replaced, ..plain })));
+    let message = Message::Status(Box::new(plain));
+    assert_eq!(bytes, encoded(&message));
+    assert_eq!(decode(&bytes), Ok(message));
 }
 
 /// The fixed bytes test `encoded` and `decode` independently against the stored layout of a nomination, a peer read

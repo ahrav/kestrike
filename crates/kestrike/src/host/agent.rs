@@ -158,7 +158,7 @@ use subtle::ConstantTimeEq;
 
 use super::duties::STATUS_US;
 use super::gate::HostGate;
-use super::link::{Inbound, Incarnation, Status};
+use super::link::{Inbound, Incarnation, Replaced, Status};
 use super::time_namespace;
 use crate::failover::arbiter::{Clock, ObserverClass, Partition};
 use crate::failover::attachments::InstanceId;
@@ -387,9 +387,13 @@ struct Newest {
 #[derive(Debug, Clone, Copy)]
 struct Unserved {
     role: (Shard, VolumeId),
-    starts: u32,
+    /// The starts of which the agent took a status since it last took one that served. HOST-HEALTH alone reads it.
+    taken_starts: u32,
     since: u64,
     turned: bool,
+    /// The starts of the role since it last served, with the starts and the service whose statuses later ones
+    /// replaced in the cell ([`Status::replaced`]). [`Agent::began_short`] alone reads it.
+    begun_since_served: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -681,6 +685,8 @@ pub struct Agent {
     newest: Vec<Newest>,
     left: Vec<Left>,
     unserved: Vec<Unserved>,
+    /// The roles that the turn's own sync gave this host.
+    gained: Vec<(Shard, VolumeId)>,
     /// Each record of the last sync as HELD-RESTART-LATCH reads it: the shard, the generation, the attempt count and
     /// the active volume where the record names this host owner. `None` before the first accepted sync.
     synced: Option<Vec<Listed>>,
@@ -796,6 +802,7 @@ impl Agent {
             newest: Vec::new(),
             left: Vec::new(),
             unserved: Vec::new(),
+            gained: Vec::new(),
             synced: None,
             gaps: Gaps {
                 gap_us,
@@ -817,6 +824,7 @@ impl Agent {
     /// state, and the statuses are then judged against the sync the agent kept.
     pub fn turn(&mut self, now: u64, inputs: Inputs<'_>) -> Outputs {
         let mut out = Outputs::default();
+        self.gained.clear();
         // SYNC-BEFORE-STATUS: the latch rule judges each of the turn's statuses against the turn's own sync.
         let accepted = match inputs.sync.map(|sync| self.sync(sync, now)) {
             Some(Err(refusal)) => {
@@ -1384,7 +1392,8 @@ impl Agent {
         let role = (status.shard, status.volume);
         let owned = (self.owned.as_ref()).is_some_and(|owned| owned.contains(&role));
         let early = matches!(status.phase, Phase::Starting | Phase::Recovering);
-        let again = (self.unserved.iter()).any(|kept| kept.role == role && kept.starts > 1);
+        let again =
+            (self.unserved.iter()).any(|kept| kept.role == role && kept.begun_since_served > 1);
         let unentered = status.tenure.is_none() && status.entry.is_none();
         owned && early && unentered && (status.ended == Some(Ended::Held) || again)
     }
@@ -1673,6 +1682,16 @@ impl Agent {
             else {
                 continue;
             };
+            let role = (status.shard, status.volume);
+            // A start replaced ahead of the sync that gives this host the role is none of this ownership's.
+            let told = match self.gained.contains(&role) {
+                true => Replaced::alone(status.incarnation),
+                false => status.told(),
+            };
+            let counted = newest.is_some_and(|at| {
+                let kept = &self.newest[at];
+                kept.accounted && told.from <= kept.incarnation
+            });
             let latched = (self.latched.iter()).find(|held| held.volume == status.volume);
             let first = newest.is_none_or(|at| status.incarnation > self.newest[at].incarnation);
             let ended = Self::final_held(status);
@@ -1769,8 +1788,9 @@ impl Agent {
                     age_us,
                     published_after: self.turned_at,
                 });
-            let role = (status.shard, status.volume);
             let renews = self.renews(status, first, run, now);
+            let starts = (told.starts).saturating_add(u32::from(!told.served && !counted));
+            self.begin(role, told.served, starts);
             #[cfg(test)]
             let renews = renews || tests::unbounded(!renews);
             let since = match renews {
@@ -1976,8 +1996,8 @@ impl Agent {
         match (self.unserved.iter_mut()).find(|kept| kept.role == role) {
             Some(kept) => {
                 if start {
-                    kept.starts = kept.starts.saturating_add(1);
-                    let looped = kept.starts > 2 && now.saturating_sub(kept.since) > grace;
+                    kept.taken_starts = kept.taken_starts.saturating_add(1);
+                    let looped = kept.taken_starts > 2 && now.saturating_sub(kept.since) > grace;
                     kept.turned |= judged && looped;
                 }
                 kept.turned
@@ -1986,13 +2006,22 @@ impl Agent {
                 if start {
                     self.unserved.push(Unserved {
                         role,
-                        starts: 1,
+                        taken_starts: 1,
                         since: now,
                         turned: false,
+                        begun_since_served: 0,
                     });
                 }
                 false
             }
+        }
+    }
+
+    /// Adds `starts` to the starts of `role` since it last served, from none where it `served` ahead of them.
+    fn begin(&mut self, role: (Shard, VolumeId), served: bool, starts: u32) {
+        if let Some(kept) = (self.unserved.iter_mut()).find(|kept| kept.role == role) {
+            let before = if served { 0 } else { kept.begun_since_served };
+            kept.begun_since_served = before.saturating_add(starts);
         }
     }
 
@@ -2150,12 +2179,14 @@ impl Agent {
             kept.accounted &= owned.contains(&(kept.shard, kept.volume));
         }
         self.owned = Some(owned);
-        for role in gained {
+        for &role in &gained {
             let standing = (self.newest.iter()).position(|kept| (kept.shard, kept.volume) == role);
             if let Some(run) = standing {
                 self.count(run, now, false);
+                self.begin(role, false, 1);
             }
         }
+        self.gained = gained;
         // A status of a role the records no longer list stays for the restart grace, so the fresh-status readers keep
         // the entry of a process that still runs, and a row that is a latch's own final status stays for as long as
         // that latch stands, so HOST-HEALTH reads the held process when a later sync lists the role again. A latch
