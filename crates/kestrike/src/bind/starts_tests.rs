@@ -352,6 +352,26 @@ fn a_fifo_at_stat_gives_no_count_and_no_wait_for_a_writer() {
     assert!(unread, "the series took a count from a FIFO");
 }
 
+/// A command of 31 s has a window of 103,333,333 and a third nanoseconds, and twice that is 206,666,666 and two
+/// thirds.
+#[test]
+fn a_span_a_part_of_a_nanosecond_short_of_a_bound_stands_below_it() {
+    for (longest, span) in [
+        (103_333_333, Span::Below),
+        (103_333_334, Span::Between),
+        (206_666_666, Span::Between),
+        (206_666_667, Span::Twice),
+    ] {
+        let series = Series {
+            readings: 1,
+            elapsed: Duration::from_secs(20),
+            starts: 1,
+            longest: Duration::from_nanos(longest),
+        };
+        assert_eq!(series.span(Duration::from_secs(31)), span, "{longest} ns");
+    }
+}
+
 #[test]
 fn the_longest_span_is_held_against_one_window_and_two() {
     let ran = Duration::from_millis(44_100);

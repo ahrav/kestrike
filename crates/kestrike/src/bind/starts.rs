@@ -40,12 +40,14 @@ pub enum Lost {
 }
 
 impl Series {
+    /// `span` holds the longest span against `ran` over [`WINDOWS`] and against twice that by products of whole
+    /// nanoseconds, so a span short of a bound by any part of one stands below it.
     #[must_use]
     pub fn span(&self, ran: Duration) -> Span {
-        let window = ran / WINDOWS;
-        if self.longest >= window.saturating_mul(2) {
+        let windows = self.longest.as_nanos() * u128::from(WINDOWS);
+        if windows >= ran.as_nanos() * 2 {
             Span::Twice
-        } else if self.longest < window {
+        } else if windows < ran.as_nanos() {
             Span::Below
         } else {
             Span::Between
