@@ -11,9 +11,10 @@
 //! guard from its first statement to its end: its call of `reached` can be
 //! the test process's first, which reads that guard's map of the
 //! workspace's sources, and the lock bounds how many copies of those
-//! sources stand at once in the test process, whose peak resident memory
+//! sources its holders keep at once in the test process, whose peak resident memory
 //! the workspace lane holds to `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`,
-//! to the copies of one case.
+//! to the copies of one case. The lock's doc names the two cases that hold
+//! a copy with no lock.
 
 use std::sync::PoisonError;
 

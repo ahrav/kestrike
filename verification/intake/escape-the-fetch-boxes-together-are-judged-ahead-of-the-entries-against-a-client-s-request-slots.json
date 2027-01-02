@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-fetch-boxes-together-are-judged-ahead-of-the-entries-against-a-client-s-request-slots",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/native/hosted/config.rs",
+    "function": "Config::checked"
+  },
+  "defect": "Over a receive pool of 38 buffers and a reserve of 2, an owner's 4 fetch boxes beside a standby's 33, over 2 entries under the standby's 3 request slots, are refused `ConfigError::Boxes` under no index, since the load judges the boxes together ahead of its check of the entries against each client's request slots, which is a client's own check, where the clause puts the boxes behind each client's own checks and so asks `ConfigError::Entries` under the standby's index.",
+  "property": {
+    "text": "and of the clients' fetch boxes together, a count above the receive pool's count less the reserve is refused, under no client's index, behind each client's own checks and ahead of the check of a put's sources, and a count at it passes, for one client and for a slot of two whose clients' boxes each lie within it",
+    "place": "obligation",
+    "pointer": "b-configuration-refuses-invalid-sizes"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The clause stands in the record's invariant as it read, and the code does not keep its words \"behind each client's own checks\" for one check of a client, the entries against its request slots. The case native::hosted::config_tests::the_clients_fetch_boxes_together_are_refused_ahead_of_the_entries_against_a_client_s_request_slots holds what the code does, for the input above and for the same boxes over 1 entry under the owner's 2 request slots, with the entries' refusal read under 36 boxes as each row's premise. That case stands in no record's tests. The other checks of a client, from its principal through the session policy's two values, do stand ahead of the boxes together, which native::hosted::config_tests::the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s_count_less_the_reserve holds and the record lists. The hosted client's guide states the order the load keeps (docs/agents/hosted-client.md, the table of fields). Either the clause is brought to that order by a contract change, or the load judges the entries ahead of the boxes; neither is made here."
+}

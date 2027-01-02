@@ -3152,10 +3152,29 @@ fn a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes() {
         "leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a",
         "to 45 slots with `--pool packet-receive:2040x16384`. The reserve also holds",
         "largest power of two that is at most half the pool's count: 512 below 2,048",
-        "takes a `--reserve` of 1032 under `--batch 8`. A smaller reserve of one\nbuffer or more is",
+        "takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is",
     ] {
         assert!(page.contains(stated), "the page states: {stated}");
     }
+    // The page's sentences on a smaller reserve, each whole and with white space folded to one space, so that the page's line breaks decide nothing and a sentence with another refusal, or with the reserve of zero left out, fails.
+    let folded = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    for stated in [
+        "and a smaller reserve is refused at the driver's stage, behind every stage of the bring-up, where it lies below the ring in use plus the batch.",
+        "A smaller reserve of one buffer or more is refused at the driver's stage, behind every stage of the bring-up, where it lies below the ring in use plus the batch: the program caps each client's batch at `--reserve`, so such a reserve holds that batch and passes the load.",
+        "A `--reserve 0` caps that batch at zero and is refused at load as `Config(Batch)`, ahead of every stage.",
+    ] {
+        assert!(folded.contains(stated), "the page states: {stated}");
+    }
+    // The load's own answer to the two reserves those sentences part: none caps each client's batch at zero, which the load refuses for the batch, and one buffer holds a batch of one and passes the load, so its refusal is the driver's stage's.
+    let reserved = |reserve: u32| {
+        let words = Start {
+            reserve,
+            ..start.clone()
+        };
+        loaded(words.hosted(&credential()))
+    };
+    assert_eq!(reserved(0), Err("Batch".to_owned()), "a reserve of zero");
+    assert_eq!(reserved(1), Ok(()), "a reserve of one buffer");
     // The unit with a standby: a second `--peer` and `--endpoint`, and 64 response buffers, 32 for each owner's client. Each owner's client holds 32 receive buffers for each slot, so the 424 take the 384 boxes of 6 slots at both, and not the 448 of 7.
     let pair = unit.replace("read-response:32x16384", "read-response:64x16384");
     // By hand: 253,952 bytes are 31 fragments of 8,192, and behind a first one of 1 to 8,191 bytes 31 more.

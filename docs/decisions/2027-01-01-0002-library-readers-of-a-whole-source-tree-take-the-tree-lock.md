@@ -1,4 +1,4 @@
-# 2027-01-01. Each library case that holds a crate's whole source tree takes `ONE_TREE`, and so does each of its callers of `reached`; the decision of 2026-12-31 on the two locks means one holder of each lock at a time
+# 2027-01-01. Three library cases that hold a crate's whole source tree take `ONE_TREE`, and so do the library's two callers of `reached`; two further such cases stand under a frozen path and take no lock here; the decision of 2026-12-31 on the two locks means one holder of each lock at a time
 
 This amends the decision of 2026-12-31 in
 [the file on the library test process's locks](2026-12-31-2121-library-test-process-one-holder-at-a-time.md)
@@ -40,15 +40,17 @@ holder that took none:
   `one_place_registers_memory_with_the_native_libraries_and_none_sends_a_raw_command`
   of `native/dma.rs`. Read alone, each of the five holds about one
   tree more than a case that reads nothing, the last two as the first
-  three. Each now takes `ONE_TREE` as its first statement.
-  Of 2027-01-02: the two of `sim/chaos_guard_tests.rs` take no lock in
+  three. Three of the five now take `ONE_TREE` as their first
+  statement: the case of `bind/tool_tests.rs`, the case of
+  `soak/release_tests.rs` and the case of `native/dma.rs`.
+  The two of `sim/chaos_guard_tests.rs` take no lock in
   the change that lands. Their file stands under a path that the ledger
   of recovery and handoff froze behind this decision (`frozen_paths` of
   `verification/recovery-and-handoff/project.yaml`), so their lock is a
   change of that file's own. Until it lands each of the two can hold its
-  copy of this crate's `src` tree beside one holder of the lock, as on
-  the main branch ahead of this decision, and the first row under the
-  limits below was read with all five under the lock.
+  copy of this crate's `src` tree beside one holder of the lock and
+  beside the other of the two, as on
+  the main branch ahead of this decision.
 - The first call of `clients_closed_tests::reached` in a process holds
   the adapter rule's whole map of the workspace while `reached_outside`
   computes its result, and keeps that result alone: the few files a
@@ -64,7 +66,9 @@ below.
 The rule the lock's doc now states: a case of the library's test
 target holds `ONE_TREE` from its first statement to its end where it
 holds a copy of the workspace's sources of its own, a crate's whole
-`src` tree among them, or calls `reached`. No helper takes the lock.
+`src` tree among them, or calls `reached`, but for the two cases of
+`sim/chaos_guard_tests.rs` above, which that doc names. No helper takes
+the lock.
 
 Reason: a reader with no lock stands beside a holder with its own copy
 of a tree, and the earlier file records one such reader at the peak of
@@ -85,7 +89,8 @@ shared read of the workspace whose texts a plant does not copy.
   text.
 - What it would end: the lock's holders, whose copies go; the second
   kept read, since the closed-gates rule's tree would borrow the `src`
-  texts; and the need for the six holders this decision adds.
+  texts; and the need for the four holders that this change adds and
+  for the two that the change of the frozen file adds.
 - What it costs: the type of the map under each reader of the
   dependency rule, of the adapter rule and of the closed gates, and
   under the readers of the owner sequences' rule and of the attempt
@@ -101,8 +106,8 @@ shared read of the workspace whose texts a plant does not copy.
   the same kept text share one slice across maps, so the slice's
   pointer names no one map, and what the address shows would be stated
   anew.
-- It is not taken in this change: the bound is met with the lock, and
-  a change of the type under those guards is reviewed for what each
+- It is not taken in this change: the lock is one statement a case,
+  and a change of the type under those guards is reviewed for what each
   case still rejects, as a change of its own.
 - It is taken up where the lane's reading of the library's test
   process stands above two thirds of `LIBRARY_PEAK_MIB`, or at the
@@ -202,7 +207,12 @@ Limits.
 - The first row of the earlier file, the whole library target on four,
   eight and sixteen test threads through the lane's `peak-rss run` on a
   host that cannot run a part of the binder's and the soak store's
-  cases, was made again on this change's code; the pull request that
-  brings this file states each count as met or not met, and the
-  readings are kept outside the tree. Its second row, on a host of the
+  cases, was made again once, ahead of the commit `c32e37b953` of this
+  change's branch, which first states it. The tree it was made on held
+  all five cases above and both callers of `reached` under the lock.
+  No count was read at a later revision, and none for the set of
+  holders that lands, in which the two cases of
+  `sim/chaos_guard_tests.rs` hold no lock: what the lane reads for that
+  set is the lane's own row on the landing checks. The readings are kept
+  outside the tree. The earlier file's second row, on a host of the
   landing checks' kind, was not made for this file.

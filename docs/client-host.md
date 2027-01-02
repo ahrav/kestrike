@@ -204,13 +204,17 @@ largest power of two that is at most half the pool's count: 512 below 2,048
 buffers, 1,024 from there to 4,095 and 2,048 from 4,096 to 8,191, within the
 device's maximum. A pool of 4,096 to 8,191 buffers therefore takes a
 `--reserve` of 2056 under `--batch 8` and one of 2,048 to 4,095
-takes a `--reserve` of 1032 under `--batch 8`. A smaller reserve of one
+takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
+refused at the driver's stage, behind every stage of the bring-up, where it
+lies below the ring in use plus the batch. NOT KEPT on the input that
+`native::hosted_tests::a_client_unit_s_size_words_back_the_arena_with_ten_pages_of_two_mebibytes`
+plays, which asks the load alone and runs no stage. A smaller reserve of one
 buffer or more is refused at the driver's stage, behind every stage of the
 bring-up, where it lies below the ring in use plus the batch: the program
 caps each client's batch at `--reserve`, so such a reserve holds that batch
 and passes the load. A `--reserve 0` caps that batch at zero and is refused
-at load as `Config(Batch)`, ahead of every stage. A device whose maximum
-holds the ring smaller admits a reserve as much smaller.
+at load as `Config(Batch)`, ahead of every stage. A device whose maximum holds the
+ring smaller admits a reserve as much smaller.
 
 A short hit whose frames arrive behind the train of a large one waits in the
 client's receive ring: its wait is the bytes ahead of it, up to a whole object

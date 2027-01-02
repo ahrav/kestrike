@@ -44,6 +44,8 @@ fn duplicated(caller: i32) -> Option<File> {
 
 /// The controller supervisor's channel that `record` gives: the endpoint's id and a duplicate of each of the two descriptors. `None` for an id whose pointer and length are refused as a path's are or whose bytes are no UTF-8, for a descriptor [`duplicated`] refuses, and for an acknowledgements' number that the requests' duplicate took. A duplicate takes a number that names no open descriptor, so that number was closed when the duplicate was made, and a duplicate of it would be one of the build's own descriptor, which the kernel does not refuse.
 ///
+/// A NUMBER DOES NOT SHOW WHOSE DESCRIPTOR IT IS: the comparison holds for one build over a table of descriptors that nothing else changes meanwhile. Two starts at one time, each with a record whose acknowledgements' number is closed, can lend each other a number: while the first build holds its requests' duplicate under that number, the second build's requests' duplicate takes another, so its comparison passes, and its second duplicate is one of the first build's descriptor. That start goes on to its reservation with a channel that is not its caller's. Nothing here can tell that number from a caller's open descriptor, so the refusal of a closed number is stated for a caller whose other threads open, close and name no descriptor of the two numbers while the call runs.
+///
 /// # Safety
 ///
 /// As [`list`], for the `controller_endpoint_len` bytes at `controller_endpoint`.

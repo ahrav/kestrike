@@ -81,7 +81,15 @@
  * SIGHUP and SIGQUIT to ignore for the whole process, over an action the
  * program set. From then on none of the three ends the process and no
  * handler of the program runs for them; SIGTERM keeps the action the program
- * gave it. The polling thread writes
+ * gave it. This does not hold on the input that the case
+ * net::serving_terminal_tests::a_park_whose_ignore_of_sigint_is_refused_still_parks_and_ignores_sighup_and_sigquit
+ * plays, which refuses the change of SIGINT alone. A containment does not
+ * always park a thread of the library, and a call that returns on one can
+ * return ahead of the parking thread's setting: kestrike_stop states what
+ * the library does with the three on each road. So a service sets the
+ * actions it needs for SIGINT, SIGHUP and SIGQUIT ahead of kestrike_start,
+ * and behind a contained return it reads none of this off the result or
+ * the report. The polling thread writes
  * none of the native libraries' lines: the queue takes a line without a
  * wait or drops and counts it, and a stop waits for that thread and, for at
  * most two seconds, for the queue's; a start that returns
@@ -296,7 +304,10 @@ extern "C" {
  * 4096, or the clients' `fetch_boxes` together above the receive pool's
  * count less `reserve`. No number of this list answers a client's
  * `upload_retry_us` of zero: the load passes it, and a start that
- * reaches its driver's stage is refused there. That start returns
+ * reaches its driver's stage is refused there, with
+ * KESTRIKE_START_STAGE_DRIVER. This does not hold on one input, which no
+ * case plays: where the release behind that refusal is contained, the
+ * call returns KESTRIKE_START_CONTAINED. That start returns
  * KESTRIKE_START_CONTAINED where its release is contained, behind which
  * the process stays alive, and KESTRIKE_START_STAGE_DRIVER otherwise,
  * as the table "When the process may end" states
@@ -1114,6 +1125,10 @@ uint32_t kestrike_version(void);
  * attempt, and where the attempt is skipped, the thread sets the action of
  * SIGINT, SIGHUP and SIGQUIT to ignore for the whole process, over an
  * action the program set, so none of the three ends the parked process.
+ * This does not hold on one input, which no case plays: a call can
+ * return on the polling thread's telling of the containment ahead of that
+ * thread's setting, since the thread tells first and sets the three in
+ * its park behind that.
  * The device may still
  * reach memory
  * the process hands back at its exit, so the process is to stay alive until
@@ -1125,7 +1140,11 @@ uint32_t kestrike_version(void);
  * the port's stop itself stays unproven, or where a step of the release
  * passed the teardown watchdog's deadline. That binds the process the same
  * way, also where the controller supervisor read its acknowledgement and
- * the release then ran on.
+ * the release then ran on. Where the supervisor is asked, the library
+ * does with SIGINT, SIGHUP and SIGQUIT what kestrike_stop states for
+ * that supervisor, and a start that a turn's unwind contained returns
+ * KESTRIKE_START_CONTAINED with none of the three set. So a service sets
+ * the actions it needs for the three ahead of this call.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -1179,16 +1198,37 @@ int32_t kestrike_start(const kestrike_config *config,
  * own pending, behind a release with no proven stop of the port, or where
  * the polling thread unwound outside a turn and shows no release. In these
  * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
- * to ignore for the whole process, as the head of this file states. The
+ * to ignore for the whole process, as the head of this file states. This
+ * does not hold on one input, which no case plays: under
+ * KESTRIKE_SUPERVISOR_CONTROLLER, while the supervisor's exchange with
+ * the controller waits, which has no bound, and behind the controller's
+ * acknowledgement, no thread parks and the three keep the actions the
+ * program gave them. It does not hold on a second input, which no case
+ * plays: a call can return on the containment's telling ahead of the
+ * parking thread's setting, since the hosted client tells first and the
+ * asking thread parks behind that. It does not hold on the input that
+ * the case
+ * net::serving_terminal_tests::a_park_whose_ignore_of_sigint_is_refused_still_parks_and_ignores_sighup_and_sigquit
+ * plays, which refuses the change of SIGINT alone. Under
+ * KESTRIKE_SUPERVISOR_CONTROLLER a thread parks, and sets the three with
+ * no notice written, behind a channel that gave no acknowledgement.
+ * The
  * third is a turn's unwind: a turn of the polling thread's request driver
  * panicked, and the polling thread caught the unwind and contained the
  * runtime, with no supervisor asked and no thread parked. Its release
  * then runs, each stage behind the port's proven stop, and the call
  * returns on the notice all the same, whether that release has run to
- * its end or not. The
+ * its end or not. That road sets none of the three. The
  * call returns so as well on a runtime that was contained before it.
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.
+ *
+ * The report reads the same on each of these roads. So a service sets
+ * the actions it needs for SIGINT, SIGHUP and SIGQUIT ahead of
+ * kestrike_start, a handler or an ignore for each of the three that must
+ * not end the process, and behind a contained return it reads none of
+ * this off the report. SIGTERM keeps the action the program gave it on
+ * every road.
  *
  * A program ends through this call: the library stops no runtime at the
  * process's exit.

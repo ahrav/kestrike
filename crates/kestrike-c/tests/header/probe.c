@@ -237,13 +237,17 @@ int main(void)
 	line("few-result-slot", result.runtime.slot, 7);
 	line("few-result-generation", result.runtime.generation, 7);
 	/*
-	 * The record that passes every check of its one client, its session
-	 * policy's two values among them: a ceiling of the client's opening
+	 * The record that passes each check of its one client that the load
+	 * makes ahead of the boxes together, its session policy's two values
+	 * among them: a ceiling of the client's opening
 	 * time, its 4 bootstrap resends and one more, each 2000000 microseconds
 	 * apart, and a floor of its retry interval. Its client's boxes are one
 	 * more than the receive buffers the reserve leaves, so the start is
 	 * refused at load with the boxes' number, ahead of the checks behind
-	 * the clients'.
+	 * it. One of those is a client's own and would refuse this record:
+	 * its `entries` of zero are fewer than the client's two request
+	 * slots. The boxes' number is the answer all the same, since the load
+	 * holds the entries to a client's slots behind the boxes together.
 	 */
 	config.clients = crowded;
 	config.backoff_ceiling_us = 10000000;

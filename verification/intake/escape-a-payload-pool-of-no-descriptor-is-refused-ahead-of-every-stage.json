@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-payload-pool-of-no-descriptor-is-refused-ahead-of-every-stage",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/native/bringup.rs",
+    "function": "DataplaneConfig::check_values"
+  },
+  "defect": "A configuration whose `dataplane.descriptors` is zero passes the load, and the bring-up's own check of its values then refuses it on the polling thread, ahead of its first stage, as `ValueError::Descriptors` with no stage acquired and the start unspent, where the clause leaves that value to its stage to refuse.",
+  "property": {
+    "text": "a part whose own function gives no size, a payload pool of no descriptor, is counted at no byte, so that value passes the checks and stays its stage's to refuse;",
+    "place": "obligation",
+    "pointer": "b-configuration-refuses-invalid-sizes"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The clause stands in the record's invariant as it read, and the code does not keep its last words. The case native::hosted::runtime_tests::a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage holds what the code does: a start over a descriptor count of zero ends at the hosted start's thread stage with the bring-up's refusal of the value, and the same process then starts. That case stands in no record's tests. The first half of the clause is kept: native::hosted::config_tests::a_payload_pool_of_no_descriptor_is_counted_at_no_byte_and_passes_the_checks, which the record lists, holds that the value is counted at no byte and passes the load. Either the clause is brought to the bring-up's check by a contract change, or the check moves to the payload pool's stage; neither is made here."
+}

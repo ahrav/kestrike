@@ -2631,7 +2631,7 @@ const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
 fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone()
 {
     // `scanned` holds this crate's whole `src` tree, a copy of sources that `ONE_TREE` of the
-    // closed-clients guard holds to one case's at a time.
+    // closed-clients guard holds to one holder's at a time; the lock's doc names the two cases that hold such a copy with no lock.
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut scanned = Vec::new();
