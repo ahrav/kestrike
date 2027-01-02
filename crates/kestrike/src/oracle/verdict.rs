@@ -159,13 +159,12 @@ pub(crate) enum Inconclusive {
     CrossClientOrder {
         op: OpId,
     },
-    /// The verdict depends on a landing the history does not record: a
-    /// key's search fails with each expiry end judged against the samples
-    /// known to precede it, and passes once an effect with an unrecorded
-    /// target may land in that end's clock domain and bound its sample; or a
-    /// retained set stands without a sample that an end can have read, and a
-    /// landing that the sample admits loses an entry. `op` names the row that
-    /// fails in the one reading. Some order bears the key out in one of them.
+    /// The verdict depends on a sample that an expiry end need not have read: that
+    /// of an effect with an unrecorded target, which may have landed in another
+    /// clock domain, or one still open at the end's answer. A key's search fails
+    /// without the sample, and passes with it; or a retained set stands in one of
+    /// the two readings and loses an entry in the other. `op` names the row that
+    /// fails in the one reading. Some order bears the key out in the other.
     UnplacedSample {
         op: OpId,
     },

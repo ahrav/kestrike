@@ -385,9 +385,11 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
 }
 
 /// B is lost wherever the end read its second, and with five places to read one as with four.
-/// So it is where A was never published, and the end fails. In the last history the end can
-/// have read second 10 in the later tenure, and five places are asked for. An order bears it
-/// out with each sample read wherever the end asks for it, and that proves no pass.
+/// So it is where A was never published, and the end fails. In the last three histories five
+/// places are asked for, and an order bears each out with each sample read wherever the end
+/// asks for it. That proves no pass, and it proves no failure. In the second of them the
+/// restored attempt can only have landed where second 10 was read in the other tenure. In the
+/// third the attempt that the cut can lose can only have landed there.
 #[test]
 fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
     let never_held = "a removal of a label the key never held";
@@ -402,6 +404,14 @@ fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
         (&format!("B1 0<B T<0{many} nxA"), Some(never_held)),
         (
             "B1w 0<B (1C3?~@10 T<0 A4?<9 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA )1",
+            None,
+        ),
+        (
+            "T B2<5 C3?~@10 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxB A4?<9 0<A T<0 rA",
+            None,
+        ),
+        (
+            "T A1<5 C3?~@10 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA B4w? B5?<9 0<B T<0",
             None,
         ),
     ] {

@@ -96,7 +96,7 @@
 //! search alone. That search gives an end by expiry no sample of the other key that is still
 //! open at the end's answer, so there such an end can fail wrongly.
 //!
-//! Two limits let a loss or a wrong use pass. A visibility end that is recorded behind a
+//! Three limits stand. Two of them let a loss or a wrong use pass. A visibility end that is recorded behind a
 //! restore is read as an end of its own. Where it tells of a removal ahead of that restore,
 //! as `neA` can in `A1 0<A T<0 rA eA rA neA T<0`, the removal counts twice, and the loss at
 //! the next cut is hidden. No recorder of the tree writes such an end beside a restore. And a
@@ -106,8 +106,16 @@
 //! `m@11 A1<20 0<A T<0 rA (1dA@9 C3?~@10 rA )1 T<0` pass, where the capture and the second
 //! restore stand at second 10 or later and so behind the expiry, and
 //! `m@11 A1 0<A T<0 eA (1hA C3?~@9 rA )1` passes, where the hit at second 1 stands ahead of the
-//! restore and finds an evicted entry. No recorder of the tree writes such a sample either,
-//! since each files an upload as its owner's.
+//! restore and finds an evicted entry.
+//!
+//! The third is that each such sample is asked alone which tenure can have held it. Where no
+//! one clock holds two of them, as second 8 and behind its answer second 6, each tenure read
+//! one, and the check does not see it. So `B1w 0<B (1C3?~@10 T<0 )1 C2?~@6 A2<5` passes
+//! wrongly, and `B1w 0<B A5w?<9 T<0 C2?~@8 C3?~@6 A4?<5 1<A T<1` fails wrongly, where either
+//! sample keeps the second attempt from landing. And
+//! `B1w 0<B (1C3?~@10 T<0 A2<5 nxA C5?~@8 )1 C2?~@6` has no verdict, where no run has its rows.
+//! No recorder of the tree writes a sample that no row places, since each files an upload as
+//! its owner's.
 //!
 //! A third limit goes both ways. Each such sample is asked alone whether another tenure can
 //! have held it. Where no one clock holds two of them, as second 8 and behind its answer
