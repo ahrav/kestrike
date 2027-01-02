@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-replay-reads-a-followed-suffix-only-below-its-certified-end-one-journal-block-a-command",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of a-replay-reads-a-followed-suffix-only-below-its-certified-end states how a tenure's log sends its blocks and what the replay makes of a hole. Its text of a log that sent one block at a time comes back: \"a tenure's log holds one write outstanding at a time (UNIQUE-BLOCK of storage::recovery::suffix), so its blocks land in LSN order, and the replay classes a hole ahead of a block that passed its checks as damage, which the warm install refuses\". Commands of up to 256 blocks had narrowed it: a hole with whole blocks of its own command alone behind it ended as the tail, and those blocks named no removal. An owner sends one journal block a command on ebs, on nvme and on hdd now, each behind the durable end of the one ahead. So a hole with any whole block behind it is damage, and each removal record that decodes whole counts, whatever is lost ahead of it. The narrower rule stays for a log that an earlier build wrote, and the clause says so at each place. The reference names the two cases that carry the two halves.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "a-replay-reads-a-followed-suffix-only-below-its-certified-end",
+    "reason": "each_crash_of_a_journal_of_four_blocks_and_of_two_behind_its_start_ends_as_the_rule_has_it crashes a small journal at each point, loses none or one written block and finds damage under any whole block behind the lost one; behind_a_block_lost_ahead_of_a_whole_removal_neither_of_two_starts_in_a_row_brings_the_removed_entry_back starts twice behind a lost block and a whole removal on each device kind, and the removed entry comes back at neither."
+  }
+}
