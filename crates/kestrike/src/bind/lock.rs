@@ -244,7 +244,7 @@ use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
     Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf,
-    displaced, sweep,
+    removing, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -668,7 +668,8 @@ impl OwnerLock {
     }
 
     /// Whether `directory` is on a file system the lock admits and holds neither a lock file nor a record, at the
-    /// record's name or at its displaced name, where an ended removal leaves one.
+    /// record's name or at the removal's own name, where an ended removal leaves one. An entry at the record's
+    /// displaced name is no record and is not looked at.
     pub(crate) fn vacant(directory: &HeldDirectory) -> bool {
         let absent = |name: &OsStr| {
             let looked = directory.link_metadata(name);
@@ -678,7 +679,7 @@ impl OwnerLock {
         directory.is_local()
             && absent(OsStr::new(LOCK_NAME))
             && absent(record)
-            && absent(&displaced(record))
+            && absent(&removing(record))
     }
 
     /// [`acquire`](Self::acquire) in the directory that `held` holds, with no open of `state_dir`. The checks
@@ -817,6 +818,14 @@ impl OwnerLock {
         };
         let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
         let [mappings, authority] = OWNER_RECORDS;
+        // REMOVES-READ: a record that an ended removal set aside is the witness of a staged record as it is at its
+        // own name, so it goes back there ahead of the sweep, and every look under this lock finds it at its name.
+        if make
+            && let Err(error) = Mappings::returned_in(&directory, given, OsStr::new(MAPPINGS_NAME))
+        {
+            let _ = file.unlock();
+            return Err(error);
+        }
         let kept = match make {
             true => sweep(
                 &directory,
@@ -1058,7 +1067,9 @@ impl OwnerLock {
 
     /// Reads the `mappings` entry of the directory the lock holds, through the lock's descriptor of that
     /// directory, so the binding a driver attaches is the one this lock serializes. Each call reads the entry as
-    /// it then stands.
+    /// it then stands. Under a lock that swept, a record that an ended removal set aside stands at `mappings`
+    /// again. Under one that did not sweep, the read takes such a record at the removal's own name where
+    /// `mappings` links nothing ([`Mappings::pinned_or_set_aside`]).
     ///
     /// # Errors
     ///

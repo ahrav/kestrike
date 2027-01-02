@@ -1,7 +1,9 @@
 //! A release acts on the record, the directory and the function that it judged.
 //!
-//! Each case puts another entry at a name between the release's judgment of what stood there and its act, and
-//! reads what the other entry holds behind the release. No case binds a volume, so no process walk runs.
+//! Most cases put another entry at a name between the release's judgment of what stood there and its act, and
+//! read what the other entry holds behind the release. The others start from a state that an ended removal or a
+//! mount left: a record at the removal's own name, an entry at a record's displaced name, a record on another
+//! mount. No case binds a volume, so no process walk runs.
 
 use std::cell::Cell;
 use std::fs;
@@ -54,6 +56,9 @@ fn text_at(path: &Path) -> Option<String> {
         Err(unread) => panic!("{}: {unread}", path.display()),
     }
 }
+
+/// The removal's own name of the record of a state directory.
+const REMOVING: &str = "mappings.removing";
 
 /// A bind of the fixture's ENI alone, with the path and the text of its record.
 fn interface() -> (Fixture, Binder<FakeKernel>, PathBuf, String) {
@@ -127,16 +132,72 @@ fn a_record_put_in_place_behind_the_locked_read_stays_and_the_release_refuses() 
     }
 }
 
-/// REMOVES-READ: a removal that ended between its move and its unlink leaves the record at the displaced name. The
-/// next bind of the directory refuses as over a record that stands, and the next release restores the record's
-/// device and removes it, so neither takes the directory for one that holds no record.
+/// REMOVES-READ, what the removal shows: a file takes the removal's own name between the removal's last look at
+/// it and its unlink, and the file that was read leaves that name. The unlink takes the other file, since the
+/// kernel unlinks by a name. The held file's count of links is then what it was, so the release refuses at its
+/// `mappings` step with a text that names the name and says that the count does not show the file that was read
+/// to be the one that lost its name. It does not answer that it released. The file that was read stands where
+/// the case moved it, with its inode and its bytes.
 ///
-/// Where an entry stands at each of the two names, neither moves: the release restores its device, refuses at its
-/// removal and leaves both, since it can show of neither that nothing needs it.
+/// A removal that unlinks behind its look and reads no count answers that it released. The other file has the
+/// bytes of the record in the second row, where a removal that compares bytes would find nothing to tell.
+#[test]
+fn a_removal_that_unlinks_another_file_than_the_one_read_refuses_and_says_so() {
+    for same in [false, true] {
+        let (fixture, binder, record, text) = interface();
+        let aside = record.with_file_name(REMOVING);
+        let [other, kept] = ["other-file", "read-record"].map(|name| fixture.root.join(name));
+        let bytes = match same {
+            true => text.clone(),
+            false => text.replace(BOOT, LATER_BOOT),
+        };
+        record_at(&other, &bytes).unwrap();
+        let read = fs::metadata(&record).unwrap().ino();
+        let (from, at, to) = (other.clone(), aside.clone(), kept.clone());
+        let ahead = ahead_of("recordUnlink", move || {
+            fs::rename(&at, &to).unwrap();
+            fs::rename(&from, &at).unwrap();
+        });
+        let released = binder.release(&[]);
+        drop(ahead);
+        let told = match &released {
+            Err(BindError::Step {
+                step: "mappings",
+                error: Some(error),
+                ..
+            }) => error.to_string(),
+            other => panic!(
+                "the same bytes {same}: a release whose removal unlinked another file than it read: {other:?}"
+            ),
+        };
+        assert!(
+            told.contains("\"mappings.removing\"") && told.contains("does not show"),
+            "the same bytes {same}: {told}"
+        );
+        assert_eq!(
+            (fs::metadata(&kept).unwrap().ino(), text_at(&kept)),
+            (read, Some(text)),
+            "the same bytes {same}: the file that was read, where the case moved it"
+        );
+        assert_eq!(
+            [text_at(&record), text_at(&aside), text_at(&other)],
+            [None, None, None],
+            "the same bytes {same}: the record's name, the removal's name and the other file's first name"
+        );
+        assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    }
+}
+
+/// REMOVES-READ: a removal that ended between its move and its unlink leaves the record at the removal's own name,
+/// `mappings.removing`. The next bind of the directory refuses as over a record that stands, and the next release
+/// restores the record's device and removes it, so neither takes the directory for one that holds no record.
+///
+/// Where an entry stands at each of the two names, neither moves: the release refuses at its `mappings` step ahead
+/// of its first act on a device and leaves both, since it can show of neither that nothing needs it.
 #[test]
 fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_release() {
     let (fixture, binder, record, text) = interface();
-    let aside = record.with_file_name("mappings.displaced");
+    let aside = record.with_file_name(REMOVING);
     let stands = || [&record, &aside].map(|path| text_at(path));
     fs::rename(&record, &aside).unwrap();
     let bound = bind_eni(&binder, None, &FakeMetadata::new());
@@ -152,11 +213,17 @@ fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_r
             &refused,
             Err(BindError::Step { step: "mappings", error: Some(error), .. })
                 if error.kind() == io::ErrorKind::AlreadyExists
+                    && error.to_string().contains("\"mappings.removing\"")
         ),
-        "a release beside an entry at the displaced name: {refused:?}"
+        "a release beside an entry at the removal's name: {refused:?}"
     );
     let both = [Some(text), Some("another entry".to_owned())];
     assert_eq!(stands(), both, "behind the refused release");
+    assert_ne!(
+        observed(&fixture, ENI_BDF).0.as_deref(),
+        Some("ena"),
+        "the refused release restored no device"
+    );
     fs::rename(&record, &aside).unwrap();
     let released = binder.release_found(&[]).0;
     assert!(
@@ -167,11 +234,219 @@ fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_r
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 
-/// REMOVES-READ, for a look that moves nothing: a record that an ended removal left at the displaced name, with no
-/// entry at the record's name, is still its directory's record. Another owner's record of the running boot names
-/// the release's own device, and the release refuses over it with `OtherOwner` ahead of every driver write,
-/// whether that record stands at its name or at its displaced name. Both directories keep their entries, and a
-/// read of the other directory that holds no lock returns the record at either name.
+/// `mappings.displaced` is the name of the entry that a record write displaced, and no name of a removal. A record
+/// of the directory's own device that stands there, beside no entry at `mappings`, is the directory's record to
+/// no release, no bind and no read, and it holds no release up: a release that names no record answers that
+/// there is nothing to release, with a lock file and with none, one that is held to a record refuses over the
+/// absent one, a bind is not refused as over a record that stands, a read with no lock finds no record, and
+/// another owner's release passes the directory over. The entry keeps its name, its inode and its bytes through
+/// all of them.
+///
+/// A recovery that takes an entry from that name releases the record in the first row, and a vacancy that looks
+/// at that name makes a lock file in the second.
+#[test]
+fn an_entry_at_a_record_s_displaced_name_is_no_record_of_its_directory() {
+    for lock_file in [true, false] {
+        let (fixture, binder, record, text) = interface();
+        let displaced = record.with_file_name("mappings.displaced");
+        let inode = fs::metadata(&record).unwrap().ino();
+        fs::rename(&record, &displaced).unwrap();
+        if !lock_file {
+            fs::remove_file(fixture.state_dir().join(LOCK_NAME)).unwrap();
+        }
+        let before = entries(&fixture.state_dir());
+        let found = binder.release_found(&[]).0;
+        assert!(
+            matches!(found, Ok(None)),
+            "a lock file {lock_file}: a release that names no record: {found:?}"
+        );
+        assert_eq!(
+            entries(&fixture.state_dir()),
+            before,
+            "a lock file {lock_file}: behind the release that names no record"
+        );
+        let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        let held = binder.release(&[]);
+        assert!(
+            matches!(&held, Err(BindError::Mappings(MappingsError::Io(error))) if absent(error)),
+            "a lock file {lock_file}: a release that is held to a record: {held:?}"
+        );
+        let read = Mappings::ruled_at(&fixture.state_dir());
+        assert!(
+            matches!(&read, Err(MappingsError::Io(error)) if absent(error)),
+            "a lock file {lock_file}: a read with no lock: {read:?}"
+        );
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        assert!(
+            !matches!(bound, Ok(_) | Err(BindError::AlreadyBound { .. })),
+            "a lock file {lock_file}: premise: the bind ends at its device, which the entry's bind moved: {bound:?}"
+        );
+        let kept: Vec<_> = entries(&fixture.state_dir())
+            .into_iter()
+            .filter(|entry| entry.0.starts_with("mappings"))
+            .collect();
+        assert_eq!(
+            kept,
+            [(
+                "mappings.displaced".to_owned(),
+                inode,
+                Some(text.clone().into_bytes())
+            )],
+            "a lock file {lock_file}: the directory's entries under the record's name and its suffixes"
+        );
+    }
+    let (fixture, binder, record, text) = interface();
+    let beside = fixture.root.join("beside");
+    owner_dir(&beside).unwrap();
+    record_at(beside.join("mappings.displaced"), &text).unwrap();
+    let before = entries(&beside);
+    let released = binder.release(std::slice::from_ref(&beside));
+    assert!(
+        released.is_ok(),
+        "a release beside an entry at another owner's displaced name: {released:?}"
+    );
+    assert_eq!(entries(&beside), before, "the other owner's directory");
+    assert_eq!(text_at(&record), None, "the release removed its record");
+}
+
+/// An entry stands at the removal's own name beside a record at `mappings`, as where a removal ended between its
+/// move and its unlink and an earlier build then bound anew. The record at `mappings` is the directory's record:
+/// a bind answers as over that record alone, a read with no lock returns it, and nothing moves. A release needs
+/// the removal's name free to remove its record, so each of its forms refuses ahead of its first act on a
+/// device, at its `mappings` step and with a text that names `mappings.removing`: no driver file is written, and
+/// both entries keep their inodes and their bytes. The entry holds an older record in the first row and the
+/// bytes of the record itself in another inode in the second.
+///
+/// A recovery that prefers or moves the entry changes the directory's record, and a release that first looks at
+/// the removal's name in its removal restores its device and then cannot remove. The last row puts the entry
+/// there behind the release's first look, ahead of the removal's move: the release has restored its device by
+/// then, and refuses at its `mappings` step with both entries kept.
+#[test]
+fn a_record_beside_an_entry_that_an_ended_removal_left_binds_and_is_not_released() {
+    let refused = |released: &Result<(), BindError>| {
+        matches!(
+            released,
+            Err(BindError::Step { step: "mappings", error: Some(error), .. })
+                if error.kind() == io::ErrorKind::AlreadyExists
+                    && error.to_string().contains("\"mappings.removing\"")
+        )
+    };
+    for same in [false, true] {
+        let (fixture, binder, record, text) = interface();
+        let aside = record.with_file_name(REMOVING);
+        let older = match same {
+            true => text.clone(),
+            false => text.replace(BOOT, EARLIER_BOOT),
+        };
+        record_at(&aside, &older).unwrap();
+        let standing = || {
+            let device = observed(&fixture, ENI_BDF);
+            (entries(&fixture.state_dir()), kernel_logs(&binder), device)
+        };
+        let before = standing();
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        assert!(
+            matches!(bound, Err(BindError::AlreadyBound { .. })),
+            "the same bytes {same}: a bind beside the two entries: {bound:?}"
+        );
+        let read = Mappings::ruled_at(&fixture.state_dir()).map(|read| read.boot.clone());
+        assert_eq!(
+            read.ok().as_deref(),
+            Some(BOOT),
+            "the same bytes {same}: a read with no lock"
+        );
+        for form in ["names no record", "is held to a record"] {
+            let released = match form {
+                "names no record" => binder.release_found(&[]).0.map(drop),
+                _ => binder.release(&[]),
+            };
+            assert!(
+                refused(&released),
+                "the same bytes {same}: a release that {form}: {released:?}"
+            );
+            assert_eq!(
+                standing(),
+                before,
+                "the same bytes {same}: behind a release that {form}: the directory, the driver writes and \
+                 the device"
+            );
+        }
+    }
+    let (fixture, binder, record, text) = interface();
+    let aside = record.with_file_name(REMOVING);
+    let (at, older) = (aside.clone(), text.replace(BOOT, EARLIER_BOOT));
+    let late = older.clone();
+    let ahead = ahead_of("recordMove", move || record_at(&at, &late).unwrap());
+    let released = binder.release(&[]);
+    drop(ahead);
+    assert!(
+        refused(&released),
+        "an entry that comes behind the first look: {released:?}"
+    );
+    assert_eq!(
+        [text_at(&record), text_at(&aside)],
+        [Some(text), Some(older)],
+        "an entry that comes behind the first look: both entries"
+    );
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+/// The recovery judges the entry at the removal's own name ahead of its move: a regular file that the directory's
+/// rule of trust admits and that decodes as a record. An entry that fails the judgment stays at that name with
+/// its inode, its mode and its bytes, no entry comes to stand at `mappings`, and a release and a bind each
+/// refuse at their lock with a text that names `mappings.removing`.
+///
+/// A recovery that moves whatever stands at the name makes a text that is no record, a record that its group can
+/// write, and a link the directory's record.
+#[test]
+fn an_entry_at_the_removal_s_name_that_fails_the_record_s_judgment_stays_and_refuses_by_that_name()
+{
+    use std::os::unix::fs::PermissionsExt;
+    for row in ["no record", "writable by its group", "a link"] {
+        let (fixture, binder, record, _) = interface();
+        let aside = record.with_file_name(REMOVING);
+        fs::rename(&record, &aside).unwrap();
+        match row {
+            "no record" => fs::write(&aside, "another entry").unwrap(),
+            "writable by its group" => {
+                fs::set_permissions(&aside, fs::Permissions::from_mode(0o620)).unwrap();
+            }
+            _ => {
+                let target = fixture.root.join("linked-record");
+                fs::rename(&aside, &target).unwrap();
+                symlink(&target, &aside).unwrap();
+            }
+        }
+        let standing = || {
+            let meta = fs::symlink_metadata(&aside).unwrap();
+            (entries(&fixture.state_dir()), meta.mode() & 0o7777)
+        };
+        let before = standing();
+        let named = |error: &io::Error| error.to_string().contains("\"mappings.removing\"");
+        let released = binder.release(&[]);
+        assert!(
+            matches!(&released, Err(BindError::Lock(error)) if named(error)),
+            "{row}: a release: {released:?}"
+        );
+        let bound = bind_eni(&binder, None, &FakeMetadata::new());
+        assert!(
+            matches!(&bound, Err(BindError::Lock(error)) if named(error)),
+            "{row}: a bind: {bound:?}"
+        );
+        assert_eq!(
+            standing(),
+            before,
+            "{row}: the directory and the entry's mode"
+        );
+        assert_eq!(text_at(&record), None, "{row}: the record's name");
+    }
+}
+
+/// REMOVES-READ, for a look that moves nothing: a record that an ended removal left at the removal's own name,
+/// with no entry at the record's name, is still its directory's record. Another owner's record of the running
+/// boot names the release's own device, and the release refuses over it with `OtherOwner` ahead of every driver
+/// write, whether that record stands at its name or at the removal's name. Both directories keep their entries,
+/// and a read of the other directory that holds no lock returns the record at either name.
 ///
 /// A look that goes by the record's name alone takes the other directory for one that holds no record, and the
 /// release restores the device that the other record names. The last row removes the lock file beside a record
@@ -179,7 +454,7 @@ fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_r
 /// record's name alone answers that the directory holds nothing to release.
 #[test]
 fn a_record_that_an_ended_removal_set_aside_is_its_owner_s_record_to_a_look_that_moves_nothing() {
-    for name in ["mappings", "mappings.displaced"] {
+    for name in ["mappings", REMOVING] {
         let (fixture, binder, record, text) = interface();
         let beside = fixture.root.join("beside");
         owner_dir(&beside).unwrap();
@@ -212,7 +487,7 @@ fn a_record_that_an_ended_removal_set_aside_is_its_owner_s_record_to_a_look_that
         assert_eq!(fs::read_to_string(&record).unwrap(), text, "{name}");
     }
     let (fixture, binder, record, _) = interface();
-    fs::rename(&record, record.with_file_name("mappings.displaced")).unwrap();
+    fs::rename(&record, record.with_file_name(REMOVING)).unwrap();
     fs::remove_file(fixture.state_dir().join(LOCK_NAME)).unwrap();
     let released = binder.release_found(&[]).0;
     assert!(
@@ -356,8 +631,9 @@ fn released_over_a_bound_record(
 /// The refusal of [`a_record_on_another_mount_than_its_directory_refuses_the_release_ahead_of_every_write`] over a
 /// real mount. A valid record, a copy of the one that stands, is bound over the release's own record and then
 /// over another owner's. The release refuses ahead of every driver write, and behind the mount's end the
-/// directory and the device stand as they stood. A release that reads the bound record restores the device and
-/// then fails at the record's removal, since the kernel moves and unlinks no mount point.
+/// directory and the device stand as they stood. In the first row a release that reads the bound record restores
+/// the device and then fails at the record's removal, since the kernel moves and unlinks no mount point. In the
+/// second it restores and removes its own record, which no mount covers.
 #[test]
 fn a_record_bound_over_the_name_refuses_the_release_ahead_of_every_write() {
     run_body(

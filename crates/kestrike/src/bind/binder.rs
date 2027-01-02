@@ -49,9 +49,13 @@
 //!
 //! A release acts on what it judged under its owner lock. The record that it removes is the file whose bytes it
 //! decoded ([`Mappings::discard_read`]): another file that takes the record's name behind that read stays, and
-//! the release refuses at its `mappings` step with its devices restored. A caller that judged the state directory
-//! hands it on held open ([`Binder::release_admitted`]), and the release locks, sweeps and reads that directory.
-//! Its own record and another owner's are each an entry on their directory's own mount.
+//! the release refuses at its `mappings` step. The removal sets the record aside at a name of its own and unlinks
+//! it there, and the kernel unlinks by a name, so what the removal shows of its unlink is the held file's count
+//! of links: a party that puts a file at that name between the removal's last look and its unlink loses that
+//! file, and the release then refuses and says so. A caller that judged the state directory hands it on held open
+//! ([`Binder::release_admitted`]), and the release locks, sweeps and reads that directory. Its own record and
+//! another owner's are each an entry on their directory's own mount, but for a directory that the look at other
+//! owners takes for the release's own by its device and inode, whose record the release reads once, as its own.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -2044,11 +2048,11 @@ impl<K: Kernel> Binder<K> {
         Ok((earlier.boot, mappings))
     }
 
-    /// Reads the state directory's own record. One that an ended removal set aside goes back to the record's name
-    /// first ([`Mappings::returned_in`]), so the read finds the record that the directory held at that end.
+    /// Reads the state directory's own record, under `lock`. The lock's acquisition moved a record that an ended
+    /// removal set aside back to the record's name ([`Mappings::returned_in`]), so the read finds the record that
+    /// the directory held at that end.
     fn own_record(&self, lock: &OwnerLock) -> Result<OwnRecord, MappingsError> {
         let (directory, name) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
-        Mappings::returned_in(directory, name).map_err(MappingsError::Io)?;
         let pin = directory.placed(name).map_err(MappingsError::Io)?;
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
@@ -2094,9 +2098,6 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
-            // A record that an ended removal set aside is one this directory holds, and refuses the bind as one.
-            Mappings::returned_in(lock.directory(), record)
-                .map_err(|error| BindError::Mappings(MappingsError::Io(error)))?;
             match lock.directory().link_metadata(record) {
                 Ok(entry) if entry.file_type().is_symlink() => {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
@@ -2519,9 +2520,10 @@ impl<K: Kernel> Binder<K> {
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
     /// finds an entry at the record's name and the read returns `NotFound`. Where the record's name links nothing,
-    /// the read takes the entry at the record's displaced name as that owner's record
+    /// the read takes the entry at the removal's own name as that owner's record
     /// ([`Mappings::pinned_or_set_aside`]): a removal that ended between its move and its unlink left it there,
-    /// and the look moves nothing in a directory that is not its caller's.
+    /// and the look moves nothing in a directory that is not its caller's. The two looks that confirm an absent
+    /// record go by the record's name alone: they stand behind a read that found an entry at neither name.
     ///
     /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
     /// reads the file system type on the opened descriptor before any other read of the entry, and returns
@@ -3255,9 +3257,16 @@ impl<K: Kernel> Binder<K> {
     /// restore; `Network` when the device of an ENI selected for restoration fails to
     /// return; or the failed step with the device's actual state. The
     /// unlink runs only after the restore or the clear returns `Ok`, and it
-    /// takes the file whose bytes the release decoded and no other: where
+    /// takes the record at a name of the removal's own, behind a look that
+    /// shows the file whose bytes the release decoded there: where
     /// another file stands at the record's name by then, that file stays
-    /// and the release returns the `mappings` step. Every
+    /// and the release returns the `mappings` step. The kernel unlinks by a
+    /// name, so a file that takes the removal's name between that look and
+    /// the unlink is the one unlinked; the count of links of the file that
+    /// was read then does not show it to have lost a name, and the release
+    /// returns the `mappings` step with a text that says so. An entry that
+    /// stands at the removal's name beside the record refuses the release
+    /// with the `mappings` step ahead of its first act on a device. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -3517,6 +3526,36 @@ impl<K: Kernel> Binder<K> {
         Ok(())
     }
 
+    /// The `mappings` step of a release that ends ahead of its removal's own call, with the state of the record's
+    /// first device as it reads.
+    fn unremoved(&self, mappings: &Mappings, error: io::Error) -> BindError {
+        BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            state: self.state(mappings.first_bdf()),
+        }
+    }
+
+    /// The removal's error as the release returns it. Where the removal unlinked an entry that it cannot show to
+    /// be the file that was read ([`Unlinked`](super::mappings::Unlinked)), the text gains what this release did
+    /// to the record's devices ahead of the removal, by the answer that it had ready and by no later read.
+    fn told(error: io::Error, released: &Released) -> io::Error {
+        let Some(unlinked) = super::mappings::Unlinked::of(&error) else {
+            return error;
+        };
+        let devices = match released {
+            Released::Restored => "this release restored each recorded device ahead of the removal",
+            Released::Skipped { .. } => {
+                "this release restored each recorded device that stood at its address ahead of the removal, \
+                 and wrote to none that had left it"
+            }
+            Released::Cleared { .. } => {
+                "this release wrote to no device ahead of the removal: the record is of an earlier boot"
+            }
+        };
+        io::Error::other(format!("{unlinked}; {devices}"))
+    }
+
     fn released(
         &self,
         others: &[PathBuf],
@@ -3612,6 +3651,12 @@ impl<K: Kernel> Binder<K> {
         let stands = |bdf: &str| !left.iter().any(|left| left.bdf == bdf);
         let bdfs = devices.iter().map(|(bdf, ..)| bdf.as_str());
         let bdfs: Vec<&str> = bdfs.filter(|bdf| stands(bdf)).collect();
+        // The removal sets the record aside at a name of its own, so an entry that stands there beside the record
+        // refuses the release here, ahead of its first act on a device.
+        Mappings::removal_free(lock.directory(), OsStr::new(MAPPINGS_NAME)).map_err(|taken| {
+            let told = format!("{taken}; this release wrote to no device ahead of this look");
+            self.unremoved(&mappings, io::Error::new(taken.kind(), told))
+        })?;
         let locks = bdfs
             .iter()
             .map(|bdf| checkpoint::step("deviceLock", bdf, || self.lock_device(bdf)))
@@ -3672,7 +3717,7 @@ impl<K: Kernel> Binder<K> {
         })
         .map_err(|error| BindError::Step {
             step: "mappings",
-            error: Some(error),
+            error: Some(Self::told(error, &released)),
             state: self.state(mappings.first_bdf()),
         });
         // If removal and the record's metadata lookup both fail, the thread retains the device locks because an

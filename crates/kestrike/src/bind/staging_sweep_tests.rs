@@ -771,6 +771,62 @@ fn the_owner_lock_keeps_and_names_a_whole_staged_record_of_another_volume_than_t
     );
 }
 
+/// OWN-VOLUME beside a record that an ended removal set aside. A record at the removal's own name,
+/// `mappings.removing`, beside no entry at `mappings`, is the witness of a staged record as it is at its own
+/// name: the acquisition moves it back ahead of its sweep. So a whole staged record of another volume is kept and
+/// named, and one of the directory's volume is removed, each as beside the same record at `mappings`, and the
+/// record stands at `mappings` behind the acquisition.
+///
+/// A sweep that runs ahead of the move back finds no witness and removes the staged record of the other volume.
+#[test]
+fn the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_set_aside() {
+    let _live = super::fixture::Live::enter();
+    let user = fs::metadata("/proc/thread-self").unwrap().uid();
+    let (own, later, other) = (
+        volume_bytes("0123456789abcdef0", 1),
+        volume_bytes("0123456789abcdef0", 2),
+        volume_bytes("0fedcba9876543210", 1),
+    );
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(ToString::to_string).collect() };
+    let rows = [
+        ("the directory's volume", &later, true),
+        ("another volume", &other, false),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, staged, gone) in rows {
+        let dir = scratch("set-aside-volume");
+        private(&dir.join("mappings.removing"), &own);
+        private(&dir.join("mappings.tmp"), staged);
+        let mut lock = OwnerLock::acquire(&dir).unwrap();
+        let report = reports(&lock.take_kept());
+        let record = match fs::read(dir.join("mappings")) {
+            Ok(bytes) => Some(bytes == own),
+            Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => None,
+            Err(unread) => panic!("{case}: {unread}"),
+        };
+        let stands = listed(&dir);
+        drop(lock);
+        fs::remove_dir_all(&dir).unwrap();
+        seen.push((case, report, record, stands));
+        let (line, left) = match gone {
+            true => (
+                removed("mappings.tmp", user, staged.len()),
+                names(&["bind.lock", "mappings"]),
+            ),
+            false => (
+                format!("{KEPT}a whole record of another volume than the record beside it"),
+                names(&["bind.lock", "mappings", "mappings.tmp"]),
+            ),
+        };
+        expected.push((case, vec![line], Some(true), left));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the case, the sweep's report, whether `mappings` holds the record, the directory's names)"
+    );
+}
+
 fn client_bytes(id: &str, boot: u8) -> Vec<u8> {
     let dir = scratch("encoded-client");
     let mut record = sample(None);
