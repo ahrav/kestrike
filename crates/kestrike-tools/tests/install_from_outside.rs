@@ -36,9 +36,13 @@
 //! panics on a stream that is no UTF-8 and names no script there: here such a start fails by a
 //! hold of its case, which names the call. `install.sh` runs under `timeout`, `setsid` and
 //! `setpriv`: its shell has a session of its own and gets `SIGTERM` ahead of the runner's limit,
-//! where the runner stops `timeout` and where the test process goes, so that the script's own
-//! trap ends its job. No case holds a start to leaving no process: a script that answers rightly
-//! and leaves one passes, and the lane ends the process where it carries the marker.
+//! where the runner stops `timeout` and where the test process goes. What follows the signal
+//! differs by the word the case starts. Under `record` the script has set a trap, which ends its
+//! job. Under `measure` it sets none and runs the word in a subshell: the shell that gets the
+//! signal ends, and the subshell runs on, with what it started, and holds the start's streams.
+//! Where that hangs, the case fails at the runner's limit, by the runner's line. No case holds a
+//! start to leaving no process: a script that answers rightly and leaves one passes, and the
+//! lane ends the process where it carries the marker.
 //!
 //! Each case of `record` plays what an operator does, in directories the case makes fresh, and
 //! holds the script's words, its status and the whole record by their bytes: of an install that
@@ -105,9 +109,12 @@ exit 1
 "#;
 
 /// The time `install.sh` has, ten seconds inside the shared runner's limit. At its end `timeout`
-/// sends the script `SIGTERM`, and the script's trap then ends the process group of its job, which
-/// the runner's `SIGKILL` of the first group does not reach. The trap waits some five seconds for
-/// the job's end ahead of its own `SIGKILL`, so the ten seconds hold it.
+/// sends the script's shell `SIGTERM`. Under `record` the script has set a trap, which then ends
+/// the process group of its job, a group that the runner's `SIGKILL` of the first group does not
+/// reach; the trap waits some five seconds for the job's end ahead of its own `SIGKILL`, so the
+/// ten seconds hold it. Under `measure` the script sets no trap and runs the word in a subshell:
+/// the shell that gets the signal ends, and the subshell, with what it started, stays until it
+/// ends by itself or until the runner's limit and the lane's drop.
 const INSIDE: Duration = LIMIT.saturating_sub(Duration::from_secs(10));
 
 /// A directory of one case under the cases' scratch root, which the helper removes when it drops.
@@ -777,15 +784,20 @@ impl<'a> Tree<'a> {
     }
 
     /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`, under
-    /// `timeout`, which sends the script `SIGTERM` at [`INSIDE`] and then exits with 124. A run that
-    /// `timeout` ended is no answer of the script: it fails the case here, by a line of its own.
+    /// `timeout`, which sends the script's shell `SIGTERM` at [`INSIDE`] and then exits with 124.
+    /// A run that `timeout` ended is no answer of the script. Under `record` the script's trap has
+    /// ended its job by then, the streams close, and the case fails here, by a line of its own.
+    /// Under `measure`, where the script sets no trap and runs the word in a subshell, the shell
+    /// ends at the signal and the subshell runs on with the streams: where it ends inside the
+    /// runner's limit the case fails here as well, and where it hangs the case fails at the
+    /// runner's limit, by the runner's line.
     ///
     /// `setsid` and `setpriv` stand between the two. `setsid` gives the script's shell a session
     /// and a group of its own, so the runner's hard stop, which goes to the group of `timeout`,
-    /// ends no shell ahead of its trap. `setpriv` gives the shell `SIGTERM` as its parent-death
-    /// signal: where the runner stops `timeout`, and where the test process is ended hard and the
-    /// runner's own signal ends `timeout`, the shell gets `SIGTERM` and its trap ends the job's
-    /// group as at the limit.
+    /// ends no shell ahead of a trap it has set. `setpriv` gives the shell `SIGTERM` as its
+    /// parent-death signal: where the runner stops `timeout`, and where the test process is ended
+    /// hard and the runner's own signal ends `timeout`, the shell gets `SIGTERM`, and under
+    /// `record` its trap ends the job's group as at the limit.
     ///
     /// The command is a lane's, so its processes carry the lane's marker. The lane drops at the
     /// call's end, on a return and on an unwind, and ends each process that still carries the
