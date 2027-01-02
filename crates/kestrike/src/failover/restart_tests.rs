@@ -3660,6 +3660,27 @@ fn a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_devi
 }
 
 #[test]
+fn a_restart_over_a_stored_account_refuses_at_its_record_check_with_no_bump_and_no_device_command()
+{
+    use crate::failover::records::CodecError;
+    let store = store(shard_record(2), volume_record());
+    let held = crate::storage::store_tests::accounted(shard_record(2));
+    crate::storage::store_tests::plant_chain(&store, &held);
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .unwrap_err();
+    let unstored = Check::Records(StoreError::Codec(CodecError::Field));
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (unstored, None, None)
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!((writes(&store), shard_now(&store)), (unwritten, held));
+}
+
+#[test]
 fn negative_control_a_restart_without_the_limit_check_sends_device_commands_and_holds_on_its_bump()
 {
     use crate::failover::records::{CodecError, UNLIMITED};

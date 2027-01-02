@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-shard-record-format-8-is-read-and-shown-and-never-written-over",
+  "kind": "contract-change",
+  "changed": "A new record, shard-record-format-8-is-read-and-shown-and-never-written-over, holds shard format 8, the layout of a record that holds the refusal and the cause of a dropped load. It says what the format is and what its decoder refuses, that kestrike-record shows the account, that no create of this build stores the format and no exact-version write of this build follows a stored record of it, that a restart, a takeover and a single-reach restart end at their record check over one, what the plan, the reconciler, a waiting host and the deploy gate do with such a shard, and what the gate answers beside a build that reads and writes 2 to 7 and one that reads and writes 2 to 8.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "shard-record-format-8-is-read-and-shown-and-never-written-over",
+    "reason": "The cases of failover::records::account_tests hold the codec to bytes written by hand. storage::store::client::successor_control_tests::every_writer_over_a_stored_format_8_record_is_refused_before_any_request runs each writer over a stored record of the format and over the same record with no account, and counts the requests that leave."
+  }
+}

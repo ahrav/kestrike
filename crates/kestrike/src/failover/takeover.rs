@@ -161,7 +161,7 @@ use crate::failover::restart::{
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::storage::page_coverage::{FenceRefused, Fencing};
-use crate::storage::store::{Client, Key, Read, Store, StoreError, WatermarkLog};
+use crate::storage::store::{Client, Key, Read, Store, StoreError, Tracked, WatermarkLog};
 use crate::storage::{Fenced, HolderRefusal, LineagePreempt, Session, SessionRefusal};
 
 type StepOne = (
@@ -249,7 +249,8 @@ pub trait Device {
 /// The check that refused. No variant requests a retirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
-    /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check.
+    /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. Step 1: the
+    /// shard record stands in a format this build writes nothing over ([`Tracked::rewritable`]).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.
@@ -694,6 +695,7 @@ impl<'a> Takeover<'a> {
 
 fn completable(record: &ShardRecord, layout: &Layout) -> Result<(), Check> {
     record.within_limit().map_err(Check::PastLimit)?;
+    (record.rewritable()).map_err(|codec| Check::Records(StoreError::Codec(codec)))?;
     if !layout_holds(record, layout) {
         return Err(Check::Named);
     }

@@ -320,17 +320,15 @@ fn each_guarded_entry_over_the_shared_fixture_reaches_past_the_guard() {
     }
 }
 
-#[test]
-fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
-    let _narrow = crate::storage::store_tests::narrow_writer();
-    use crate::storage::store_tests::ending_at;
-    const NARROW_END: u64 = 0xFFFF_FFFF;
-    let stored_format = |store: &Shared| {
-        let held = store.0.borrow();
-        held.current(&Key::Shard(sid())).unwrap().value[5]
-    };
-    for format in [5, 6] {
-        let named = (format == 6).then(|| host(SPARE + 1));
+fn stored_format(store: &Shared) -> u8 {
+    let held = store.0.borrow();
+    held.current(&Key::Shard(sid())).unwrap().value[5]
+}
+
+type Shape = fn(ShardRecord) -> ShardRecord;
+
+fn each_entry_refuses<const N: usize>(rows: [(u8, Shape); N]) {
+    for (format, shape) in rows {
         for name in ENTRIES {
             let stale_targets: &[bool] = match name {
                 "reserve" | "add_spare" => &[false, true],
@@ -338,10 +336,7 @@ fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write()
             };
             for &stale_target in stale_targets {
                 let (store, inputs) = fixture(Reach::Shared, 2);
-                rewrite(&store, |record| ShardRecord {
-                    standby: named,
-                    ..ending_at(record, NARROW_END + 1)
-                });
+                rewrite(&store, shape);
                 assert_eq!(stored_format(&store), format);
                 let seen = run(&store, &inputs, name, stale_target);
                 let case = format!("{name} over format {format}, stale {stale_target}");
@@ -362,13 +357,29 @@ fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write()
             }
         }
         let (store, _) = fixture(Reach::Shared, 2);
-        rewrite(&store, |record| ShardRecord {
-            standby: named,
-            ..ending_at(record, NARROW_END + 1)
-        });
+        rewrite(&store, shape);
         let ready = reconciler(&store).standby_ready(sid(), record().active, host(SPARE));
         assert_eq!(ready, Ok(Readiness::Refused), "format {format}");
     }
+}
+
+#[test]
+fn each_guarded_entry_refuses_a_shared_shard_of_format_8_before_any_write() {
+    each_entry_refuses([(8, crate::storage::store_tests::accounted)]);
+}
+
+#[test]
+fn each_guarded_entry_refuses_a_shared_shard_of_format_5_or_6_before_any_write() {
+    let _narrow = crate::storage::store_tests::narrow_writer();
+    use crate::storage::store_tests::ending_at;
+    const NARROW_END: u64 = 0xFFFF_FFFF;
+    each_entry_refuses([
+        (5, |record| ending_at(record, NARROW_END + 1)),
+        (6, |record| ShardRecord {
+            standby: Some(host(SPARE + 1)),
+            ..ending_at(record, NARROW_END + 1)
+        }),
+    ]);
     for name in ENTRIES {
         let (store, inputs) = fixture(Reach::Shared, 2);
         rewrite(&store, |record| ending_at(record, NARROW_END));

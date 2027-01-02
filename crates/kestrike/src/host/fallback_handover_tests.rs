@@ -365,43 +365,26 @@ fn live_entry(
     status: RecoveryStatus,
 ) -> (crate::failover::report::VolumeEntry, u64) {
     let store = world.0;
-    incarnation(world, |brought, _, _, _| {
+    let entry = incarnation(world, |brought, _, _, _| {
         let Ok(owner) = brought else {
             panic!("the incarnation ended short of Live");
         };
         let opened = (owner.readiness(), owner.volume_metadata_outcome());
         assert_eq!(opened, (Readiness::Live, MetadataOutcome::Open));
         let installed = owner.recovery_report().warm.installed;
-        (observed_entry(store, owner, 2_000, status), installed)
-    })
-}
-
-/// The entry of the live `owner` at `now_us` under the recovery status `status`, behind a view of the records that
-/// `store` holds.
-fn observed_entry<'a>(
-    store: &crate::storage::store::sim::Shared,
-    owner: &mut crate::net::Owner<
-        '_,
-        'a,
-        '_,
-        crate::storage::test_platform::TestPlatform,
-        crate::storage::gate_fixture::Reserving,
-        crate::net::owner_tests::Mux<'a>,
-    >,
-    now_us: u64,
-    status: RecoveryStatus,
-) -> crate::failover::report::VolumeEntry {
-    let mut reads = client(store);
-    let key = crate::storage::store::Key::Shard(shard_now(store).shard);
-    let shard = reads.read::<ShardRecord>(key).expect("the shard record");
-    let active = shard.value().active;
-    let volume = reads.read::<VolumeRecord>(crate::storage::store::Key::Volume(active));
-    owner.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, now_us);
-    let observed = Observed {
-        recovery: Some(status),
-        ..Observed::UNAVAILABLE
-    };
-    (owner.report_entry(now_us, &observed)).expect("the live owner's entry")
+        let mut reads = client(store);
+        let key = crate::storage::store::Key::Shard(shard_now(store).shard);
+        let shard = reads.read::<ShardRecord>(key).expect("the shard record");
+        let active = shard.value().active;
+        let volume = reads.read::<VolumeRecord>(crate::storage::store::Key::Volume(active));
+        owner.observe_shard_view(active, Some(&shard), volume.ok().as_ref(), None, 2_000);
+        let observed = Observed {
+            recovery: Some(status),
+            ..Observed::UNAVAILABLE
+        };
+        (owner.report_entry(2_000, &observed), installed)
+    });
+    (entry.0.expect("the live owner's entry"), entry.1)
 }
 
 /// The cold-fallback record belongs to the attach that opened cold behind the drop. An incarnation of the dropping
@@ -536,88 +519,6 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
     assert_eq!(entry.encode().map(|_| ()), Ok(()));
     let entry = cold_entry(world, status);
     assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
-}
-
-/// A cold open over a record that holds the account of a dropped load reports the pair of the host's own status where
-/// that status recorded a drop behind the attach. Under any other status, one that holds another owner's drop among
-/// them, it reports the account from its first entry, and goes on behind its tenure's first checkpoint, which ends the
-/// account in the store.
-#[test]
-fn a_cold_open_reports_the_host_s_own_pair_and_else_the_account_of_its_record_for_the_whole_attach()
-{
-    use crate::failover::records::{Ancestry, NamedCheckpoint};
-    use crate::failover::report::{Metadata, VolumeEntry};
-    use crate::failover::retire::Target;
-    use crate::failover::takeover::tests::{c_host, rewrite};
-    let reads_the_pair = |entry: VolumeEntry, (refusal, cause), row: &str| {
-        let encoded = entry.encode().expect("the entry encodes");
-        let entry = VolumeEntry::decode(&encoded).expect("the entry decodes");
-        let read = (entry.metadata, entry.load_refusal, entry.load_cause);
-        assert_eq!(
-            read,
-            (Some(Metadata::Open), Some(refusal), Some(cause)),
-            "{row}"
-        );
-        assert_eq!(fired_on_entries("load-refused", &[entry]), 1, "{row}");
-    };
-    let registry = own_holds();
-    let (store, media, _) = warm_volume_with(true);
-    let world = (&store, &registry, &media);
-    let stores = |refusal, cause| {
-        let account = FellBack { refusal, cause };
-        rewrite(&store, |record| ShardRecord {
-            checkpoint: None,
-            cut: 0,
-            ancestry: Ancestry::accounting(account).expect("a dropping cause"),
-            ..record
-        });
-    };
-    let own = (LoadRefusal::Limits, LoadCause::Limit);
-    let drop = Target::of(&shard_now(&store));
-    let elsewhere = Target {
-        owner: c_host(),
-        ..drop
-    };
-    let [limited, foreign] = [drop, elsewhere].map(|dropped| {
-        let mut status = no_attempt();
-        status.fell_back(own.0, own.1, dropped);
-        status
-    });
-    let limit = (LoadRefusal::OtherEncoding, LoadCause::Limit);
-    let saved = (LoadRefusal::StaleWrite, LoadCause::Saved);
-    for (row, account, status, reported) in [
-        ("another stored pair", limit, no_attempt(), limit),
-        ("a status of no attempt", saved, no_attempt(), saved),
-        ("a status of another pair", saved, limited, own),
-        ("a status of another owner's drop", saved, foreign, saved),
-    ] {
-        stores(account.0, account.1);
-        let (entry, installed) = live_entry(world, status);
-        assert_eq!(installed, 0, "premise: {row}: the incarnation opens cold");
-        reads_the_pair(entry, reported, row);
-    }
-    let (first, later) = incarnation(world, |brought, _, _, _| {
-        let Ok(owner) = brought else {
-            panic!("the cold incarnation ended short of Live");
-        };
-        let first = observed_entry(&store, owner, 2_000, no_attempt());
-        let session = owner.tenure().get();
-        rewrite(&store, |record| ShardRecord {
-            checkpoint: Some(NamedCheckpoint {
-                slot: 0,
-                session,
-                capture: 1,
-                units: 1,
-            }),
-            ancestry: Ancestry::default(),
-            ..record
-        });
-        (first, observed_entry(&store, owner, 3_000, no_attempt()))
-    });
-    assert_eq!(first.checkpoint, None);
-    reads_the_pair(first, saved, "ahead of the first checkpoint");
-    assert!(later.checkpoint.is_some(), "premise: the shard names one");
-    reads_the_pair(later, saved, "behind the first checkpoint");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-recovery-records-v2-codec-and-successors-format-8-is-read",
+  "kind": "contract-change",
+  "changed": "Two clauses of recovery-records-v2-codec-and-successors turn, since this build reads shard format 8, and every other byte of its invariant stands. \"this one, which declares reads and writes of 2 to 7\" now reads \"this one, which declares reads of 2 to 8 and writes of 2 to 7\". \"Version for a version byte disagreeing with its length and Length for any other length\" now reads \"Version for a version byte disagreeing with its length, as 8 at 259, 267 and 313 bytes and every other version at 315, and Length for every other length\". The declared writes still end at 7, so the write range holds every format that a create introduces and every format that a successor write gives a stored record. The one layout that the decoder now takes, version 8 at 315 bytes, stands in shard-record-format-8-is-read-and-shown-and-never-written-over.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "recovery-records-v2-codec-and-successors",
+    "reason": "A format has to be readable before any build writes it. failover::rollout::tests::gate::this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_reads_end_below_7 reads the declared ranges, and failover::records::account_tests::format_8_stands_at_315_bytes_alone_and_no_other_version_does reads each refusal by its name: every length from 0 to 400 bytes but 315 under version 8, and every other version at 315 bytes."
+  }
+}

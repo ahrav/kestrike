@@ -134,64 +134,36 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
     }
 }
 
-/// A build that reads format 8 writes the account of a dropped load back as it read it, whatever its declared writes
-/// end at. So over a stored record with an account the gate admits a restart where the listed reads of the target and of
-/// the named standby's build hold format 8, as this build's do. It refuses one toward a build whose reads end at 7 and one
-/// beside a standby on such a build. For a restart toward a digest that the bound release does not list `unwritten` names
-/// the shard; a command with such a target ends one check earlier.
 #[test]
-fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8()
- {
-    use crate::failover::records::Ancestry;
-    use crate::failover::report::FellBack;
-    use crate::storage::{LoadCause, LoadRefusal};
-    let account = FellBack {
-        refusal: LoadRefusal::StaleWrite,
-        cause: LoadCause::Saved,
-    };
-    let (keeps, past) = (with_shard((2, 8), (2, 7)), with_shard((2, 7), (2, 7)));
-    assert_eq!(keeps, FormatSet::current(), "premise: this build's own set");
+fn a_restart_over_a_stored_format_8_record_is_refused_toward_this_build_and_beside_a_standby_on_it()
+{
+    let (this, writer) = (FormatSet::current(), with_shard((2, 8), (2, 8)));
     for (row, target, beside, admits) in [
-        ("both read format 8", keeps, keeps, true),
-        ("the target's reads end at 7", past, keeps, false),
-        ("the standby's reads end at 7", keeps, past, false),
+        ("this build is the target", this, writer, false),
+        ("the standby waits on this build", writer, this, false),
+        ("both write format 8", writer, writer, true),
     ] {
         for at in [1, 5] {
             let mut world = solo();
             let record = world.records.get_mut(&shard(at)).unwrap();
-            (record.checkpoint, record.cut) = (None, 0);
-            record.ancestry = Ancestry::accounting(account).unwrap();
+            *record = crate::storage::store_tests::accounted(*record);
             assert_eq!(record.version(), 8, "premise");
             let standby = record.standby.expect("premise: a named standby");
             world.hosts.get_mut(&standby).unwrap().digest = Some(THIRD);
             let forward = Release {
-                formats: vec![(OLD, keeps), (NEW, target), (THIRD, beside)],
+                formats: vec![(OLD, writer), (NEW, target), (THIRD, beside)],
                 ..release(1, NEW)
             };
-            let mut gate = gate();
-            let first = tick(&mut gate, &mut world, vec![start(A, forward)]);
+            let first = tick(&mut gate(), &mut world, vec![start(A, forward)]);
             assert_eq!(first.decisions, [Decision::Accepted], "{row}, shard {at}");
-            if !admits {
-                let refused = (State::Held, Some(Reason::Incompatible), 0);
-                assert_eq!(held(&first), refused, "{row}, shard {at}");
-                continue;
+            match admits {
+                true => assert_eq!(admitted_pairs(&first), [(1, 1)], "{row}, shard {at}"),
+                false => assert_eq!(
+                    held(&first),
+                    (State::Held, Some(Reason::Incompatible), 0),
+                    "{row}, shard {at}"
+                ),
             }
-            assert_eq!(admitted_pairs(&first), [(1, 1)], "{row}, shard {at}");
-            let action = first.admitted[0];
-            let seen = world.observation();
-            assert_eq!(gate.unwritten(&action, &seen), None, "shard {at}");
-            let unlisted = Action {
-                kind: ActionKind::Restart {
-                    release: 1,
-                    digest: [0x3F; 32],
-                },
-                ..action
-            };
-            assert_eq!(
-                gate.unwritten(&unlisted, &seen),
-                Some(shard(at)),
-                "shard {at}: a digest that the bound release does not list"
-            );
         }
     }
 }

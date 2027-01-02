@@ -95,7 +95,7 @@ use crate::host::Acquired;
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{FenceRefused, Fencing};
 use crate::storage::store::{
-    Client, Enrolled, Key, Read, Refusal, Store, StoreError, WatermarkLog,
+    Client, Enrolled, Key, Read, Refusal, Store, StoreError, Tracked, WatermarkLog,
 };
 use crate::storage::{
     Fenced, ReservationLimits, Session, SessionRefusal, SpdkAttachError, StartRefusal,
@@ -521,6 +521,7 @@ fn records<S: Store, L: WatermarkLog>(
     if let Err(past) = record.within_limit() {
         return Err(refuse(SingleReachCheck::PastLimit(past)));
     }
+    (record.rewritable()).map_err(|codec| unread(StoreError::Codec(codec)))?;
     windowed(bounds).map_err(|window| refuse(SingleReachCheck::Window(window)))?;
     Ok((shard, volume))
 }

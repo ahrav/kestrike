@@ -1013,10 +1013,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     transport_closed: bool,
     /// The tenure's coverage fencing governs FILL admission and INVALIDATE writes. Invalidation returns `InvalidateError::Withdrawn` when `coverage` is `None`.
     coverage: Option<Fencing>,
-    /// The shard record that the tenure's restart or takeover completed on, read at its own `(g, owner, E)`: `None` for a fresh first acquisition, and once a fallback took it.
     warm_read: Option<crate::storage::store::Read<crate::failover::records::ShardRecord>>,
-    /// The account of a dropped load that the same record held, `None` where it held none. The start-up sets it once, and neither a later write of the tenure nor a fallback's taking of the read changes it, so a cold attach reports it for the whole attach, unless the host's recovery status records a drop behind that attach.
-    dropped_load: Option<crate::failover::report::FellBack>,
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
@@ -2264,7 +2261,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             transport_closed: false,
             coverage: None,
             warm_read: None,
-            dropped_load: None,
             published_locally: false,
             store_calls: None,
             held: HeldPairs::new(peers),
@@ -3324,10 +3320,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
     /// report's cause where it names one. An attach that opened cold reports the refusal and cause of the recovery
     /// status's cold-fallback record when the record's drop stands at a lower `E` of the attach's generation and
-    /// owner (`RecoveryStatus::fallen_back_behind`). Where no such record stands, the entry reports the account of the
-    /// shard record that the tenure's restart or takeover completed on, from the first entry and for as long as the
-    /// attach lasts, also behind the checkpoint that ends the account in the store. The status's pair goes first,
-    /// since `RecoveryStatus::acknowledge` marks it as reported only behind an entry that holds it.
+    /// owner (`RecoveryStatus::fallen_back_behind`).
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -3365,8 +3358,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
         let attach = self.volume.tenure().target();
         let fell_back = (observed.recovery.filter(|_| cold))
-            .and_then(|status| status.fallen_back_behind(attach))
-            .or(self.dropped_load.filter(|_| cold));
+            .and_then(|status| status.fallen_back_behind(attach));
         // A cold-fallback record names no class: the fallback drops a checkpoint only behind the cause `Saved` or
         // `Limit` and holds on every other (`decide` in `host::fallback`).
         let (load_refusal, load_cause, clock_class) = match self.refused_load() {
@@ -7032,15 +7024,6 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         _keeper: &crate::host::serve::Keeper,
     ) -> &mut Option<crate::storage::store::Read<crate::failover::records::ShardRecord>> {
         &mut self.warm_read
-    }
-
-    /// Has each entry of an attach that opens cold report `account`, the one that the shard record of the tenure's own
-    /// restart or takeover holds, where the recovery status gives the entry no pair.
-    pub(crate) fn account_dropped_load(
-        &mut self,
-        account: Option<crate::failover::report::FellBack>,
-    ) {
-        self.dropped_load = account;
     }
 
     pub(crate) fn storage(&self) -> &'s crate::storage::Storage<P> {

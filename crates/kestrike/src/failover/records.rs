@@ -64,9 +64,7 @@
 //!   record's current session `g·2^32 + 2E` extends its end, and an appended suffix is of the current session and
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
-//!   therefore adds no journal range to the replay its successor runs. A successor that names no checkpoint keeps the
-//!   account of the prior record, one that names a checkpoint holds none, and none adds or changes one. A volume
-//!   record keeps its volume, creation
+//!   therefore adds no journal range to the replay its successor runs. A volume record keeps its volume, creation
 //!   source, lineage and layout `(M, K, S, N_max)` and keeps or raises its next sequence number. A record that names
 //!   no shard may name one, and a record that names a shard keeps it, so a volume stays with the shard its record
 //!   first names. Its events stay in
@@ -116,9 +114,8 @@
 //!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
 //!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
-//!   A successor write preserves format 4 on a stored single-reach record, and format 8 on a stored record with an
-//!   account until the write that ends it. That range holds the formats this build introduces, so format 8 stands
-//!   outside it, inside [`SHARD_STORED_MAX`]. The store client's
+//!   A successor write preserves format 4 on a stored single-reach record, and no write replaces a stored record of
+//!   format 8 (READ-FORMAT-WRITTEN in `storage::store::client`). The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
@@ -283,8 +280,7 @@ pub enum SuccessorRule {
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
-    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix. It keeps the
-    /// account it found as it is and adds none, and a successor that names a checkpoint holds none.
+    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
     Ancestry,
     /// With the fence unchanged, `Pairs` rejects a write that drops or changes a recorded pair whose entry the prior
     /// record marks live. It permits a change when the write sets or replaces only `limits` on one pair that pins its
@@ -443,14 +439,6 @@ impl Ancestry {
             .copy_from_slice(suffixes);
         chain.len = suffixes.len() as u8;
         Some(chain)
-    }
-
-    /// `suffixes` in the place of this ancestry's, with its account kept; `None` for more than [`MAX_CHAIN`].
-    pub(crate) fn with_suffixes(&self, suffixes: &[Suffix]) -> Option<Self> {
-        Some(Self {
-            account: self.account,
-            ..Self::new(suffixes)?
-        })
     }
 
     pub fn as_slice(&self) -> &[Suffix] {
@@ -1002,9 +990,6 @@ pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
 pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
 /// The version of an [`ACCOUNT_LEN`]-byte record, which holds the account of a dropped load.
 pub(crate) const ACCOUNT_VERSION: u16 = 8;
-/// The highest shard version a successor write stores. Past [`SHARD_SUCCESSOR_MAX`], the highest that one
-/// introduces, it stores what the replaced record holds.
-pub(crate) const SHARD_STORED_MAX: u16 = ACCOUNT_VERSION;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -1480,7 +1465,7 @@ fn written() -> (u64, u16) {
     if NARROW_WRITER.with(std::cell::Cell::get) {
         return (NARROW_END - 1, SINGLE_REACH_VERSION);
     }
-    (LSN_LIMIT, SHARD_STORED_MAX)
+    (LSN_LIMIT, SHARD_SUCCESSOR_MAX)
 }
 
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
@@ -1758,9 +1743,6 @@ impl Record for ShardRecord {
         let unnamed = self.checkpoint.is_none()
             && self.ancestry != prior.ancestry
             && !self.ancestry.as_slice().is_empty();
-        // The account stays while the shard names no checkpoint, and the write that names one ends it.
-        let kept = (prior.ancestry.account).filter(|_| self.checkpoint.is_none());
-        let accounted = self.ancestry.account != kept;
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1773,7 +1755,6 @@ impl Record for ShardRecord {
             ),
             (
                 unnamed
-                    || accounted
                     || !self
                         .ancestry
                         .extends(&prior.ancestry, self.cut, prior.cut, current),
