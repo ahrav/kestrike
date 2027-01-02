@@ -424,8 +424,9 @@ pub enum JoinedReadError {
     /// The record or its row no longer describes the joined fill; the gate
     /// is poisoned.
     Corrupt,
-    /// The `SeqCst` cutoff read after the credit and right were reserved
-    /// found admission closed; both were returned.
+    /// A `SeqCst` read of the cutoff found admission closed: before any
+    /// reservation, with no credit or right taken, or after the reservation,
+    /// with every credit and right it took returned.
     Closed,
 }
 
