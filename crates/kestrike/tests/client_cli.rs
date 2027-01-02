@@ -3782,7 +3782,7 @@ mod words {
             odd,
             &refused,
         ));
-        // A status of one put states one owner, which a control holds to its form and to the put's name.
+        // A status of one put states one owner, which a control holds to nothing but its form. NOT KEPT on the input that words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures plays. A control holds the entry to the put's name as well, and passes no first hit beside it.
         let one = told.status(
             &format!("{fill},{first}"),
             &format!(" put=100.9:Published session=100.9:0:{was}"),
