@@ -433,16 +433,81 @@ fn record_writes_each_state_of_the_receipt() {
     }
 }
 
+/// Each leg of one receipt holds what its own file records, and null where that file records nothing that
+/// the receipt can hold. The receipt is written in each row.
+#[test]
+fn each_leg_of_a_receipt_holds_its_own_environment() {
+    let (base, head) = (Text::from("b".repeat(40)), Text::from("c".repeat(40)));
+    let (options, command) = (options(TEST, EXPECT), Text::from(COMMAND));
+    let (one, other) = (
+        r#"{"environment": {"RUSTFLAGS": "--cfg one"}}"#,
+        r#"{"environment": {"RUSTFLAGS": "--cfg other"}}"#,
+    );
+    let (at_one, at_other) = (
+        r#"{"RUSTFLAGS":"--cfg one"}"#,
+        r#"{"RUSTFLAGS":"--cfg other"}"#,
+    );
+    for (documents, expected) in [
+        ([one, other], [at_one, at_other]),
+        (["{}", other], ["null", at_other]),
+        ([one, r#"{"environment": {"A": 1e400}}"#], [at_one, "null"]),
+    ] {
+        let [red, green] = documents.map(|document| {
+            let read = Readings {
+                artifact: PathBuf::from("/r/artifact.json"),
+                data: document.as_bytes().to_vec(),
+                outputs: [None, None],
+            };
+            leg(0, "", 0.0, Evidence::Read(read))
+        });
+        let written = record(&Record {
+            options: &options,
+            base: &base,
+            head: &head,
+            carried: &[],
+            cargo_target_dir: Path::new("/t"),
+            executable: None,
+            legs: &[("base", red), ("head", green)],
+            reason: None,
+            command: &command,
+        });
+        let receipt = crate::json::parse(&written.expect("a receipt")).expect("JSON");
+        let held = ["base", "head"].map(|name| {
+            let mut value = &receipt;
+            for key in ["legs", name, "environment"] {
+                let Value::Object(object) = value else {
+                    panic!("{key} stands in no object");
+                };
+                value = object.get(key).expect(key);
+            }
+            crate::json::text(value)
+        });
+        assert_eq!(held, expected, "{documents:?}");
+    }
+}
+
 /// A leg's `codegen_units` is the text its `artifact.json` records for
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
 /// such member, a member that is no text, an `environment` or a document that is no object, and bytes
 /// that are no JSON or no UTF-8. Its `lto` is the text recorded for `CARGO_PROFILE_RELEASE_LTO`, which
-/// the first document alone names, and null for the rest. Its `environment` is the whole object as the
-/// document holds it, a member that is no text included, and null where there is none.
+/// the first document alone names, and null for the rest. Its `environment` names each variable of the
+/// document's object, with the value of a setting that the receipt quotes and null for any other, as for
+/// a token, a path or a wrapper. It is null where there is no object and where a member is no text, one
+/// that the receipt's writer refuses among them.
 #[test]
-fn a_leg_holds_the_environment_its_artifact_records_and_two_settings_of_it() {
+fn a_leg_holds_the_names_its_artifact_records_and_the_values_of_the_settings_alone() {
     let named = br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false", "RUSTFLAGS": ""}}"#;
-    let rows: [(&[u8], Option<&str>, &str); 11] = [
+    let rows: [(&[u8], Option<&str>, &str); 13] = [
+        (
+            br#"{"environment": {"KESTRIKE_A_TOKEN": "mark", "LOOM_CHECKPOINT_FILE": "mark", "LOOM_MAX_BRANCHES": "9", "RUSTC_WRAPPER": "mark", "RUSTFLAGS_": "mark", "RUST_MIN_STACK": "8", "SPDK_PKG_CONFIG_PATH": "mark"}}"#,
+            None,
+            r#"{"KESTRIKE_A_TOKEN":null,"LOOM_CHECKPOINT_FILE":null,"LOOM_MAX_BRANCHES":"9","RUSTC_WRAPPER":null,"RUSTFLAGS_":null,"RUST_MIN_STACK":"8","SPDK_PKG_CONFIG_PATH":null}"#,
+        ),
+        (
+            br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "KESTRIKE_A": 1e400}}"#,
+            Some("16"),
+            "null",
+        ),
         (
             named,
             Some("16"),
@@ -471,7 +536,7 @@ fn a_leg_holds_the_environment_its_artifact_records_and_two_settings_of_it() {
         (
             br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": 16}}"#,
             None,
-            r#"{"CARGO_PROFILE_RELEASE_CODEGEN_UNITS":16}"#,
+            "null",
         ),
         (
             br#"{"environment": ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]}"#,

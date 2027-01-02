@@ -670,20 +670,27 @@ impl Checks<'_> {
     }
 
     /// `name_uncommitted` says on standard error that the checkout holds changes of tracked files which no
-    /// commit holds, since both legs run commits. The read takes no lock, so the index keeps its bytes. A
-    /// Git that prints nothing, a failed one among them, adds no line.
-    fn name_uncommitted(&self) -> Result<(), Halt> {
+    /// commit holds, since the legs run in worktrees of two commits. It is a hint and stops nothing: a Git
+    /// that does not start or exits above 0 adds no line, and a line that standard error refuses is lost.
+    /// Git writes no refreshed index here. A filter that the repository configures still runs.
+    ///
+    /// # Errors
+    ///
+    /// A recorded signal alone.
+    fn name_uncommitted(&self) -> Result<(), Interrupted> {
         let status = [
             "--no-optional-locks",
             "status",
             "--porcelain",
             "--untracked-files=no",
         ];
-        if self.git(&status.map(OsStr::new))?.stdout.is_empty() {
-            return Ok(());
+        let done = git_step(self.env, &status, None, self.facts.interrupt)?;
+        if done.is_ok_and(|done| done.code == 0 && !done.stdout.is_empty()) {
+            let line = ": tracked changes of this checkout are not copied into the two worktrees that \
+                        the legs run in";
+            let _ = warn(&text!(TOOL, line));
         }
-        let line = ": the checkout holds uncommitted changes, which neither leg runs";
-        warn(&text!(TOOL, line)).map_err(|error| Halt::Failed(text!(error.to_string())))
+        Ok(())
     }
 
     /// `carried` is each carried path with its blob ID at the head.

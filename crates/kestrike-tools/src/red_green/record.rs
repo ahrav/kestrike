@@ -71,6 +71,24 @@ fn digest(data: &[u8]) -> Value {
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
 const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
 
+/// The variables whose values the receipt quotes: settings of the compiler, of Cargo and of a loom run.
+/// Any other variable that the runner records is named alone, since its value can be private and a pull
+/// request quotes the receipt.
+const QUOTED: [&str; 12] = [
+    "RUSTFLAGS",
+    "CARGO_ENCODED_RUSTFLAGS",
+    "RUSTUP_TOOLCHAIN",
+    "RUST_MIN_STACK",
+    "CARGO_BUILD_TARGET",
+    "CARGO_UNSTABLE_BUILD_STD",
+    "CARGO_PROFILE_DEV_OPT_LEVEL",
+    "CARGO_PROFILE_DEV_DEBUG",
+    UNITS,
+    LTO,
+    "LOOM_MAX_PREEMPTIONS",
+    "LOOM_MAX_BRANCHES",
+];
+
 /// The `environment` object of `artifact`, the bytes of a leg's `artifact.json`: the variables that the
 /// runner recorded of the leg's own. It is `None` where the bytes are no UTF-8 JSON document, or the
 /// document or its `environment` is no object.
@@ -83,6 +101,24 @@ fn recorded_environment(artifact: &[u8]) -> Option<Object> {
         Some(Value::Object(environment)) => Some(environment.clone()),
         _ => None,
     }
+}
+
+/// The names of `environment` as the receipt holds them: each with its value where [`QUOTED`] holds the
+/// name, and with null where it does not. It is null where a member is no text: the runner writes none,
+/// and the receipt's writer refuses some of them.
+fn shown(environment: &Object) -> Value {
+    let mut named = Object::new();
+    for (name, value) in environment.iter() {
+        if !matches!(value, Value::String(_)) {
+            return Value::Null;
+        }
+        let quoted = QUOTED.iter().any(|quoted| *name == *quoted);
+        named.insert(
+            name.clone(),
+            if quoted { value.clone() } else { Value::Null },
+        );
+    }
+    Value::Object(named)
 }
 
 fn leg(name: &str, leg: &Leg) -> Value {
@@ -116,7 +152,7 @@ fn leg(name: &str, leg: &Leg) -> Value {
         ("lto", lto),
         (
             "environment",
-            environment.map_or(Value::Null, Value::Object),
+            environment.as_ref().map_or(Value::Null, shown),
         ),
         ("attempt_sha256", outputs),
     ];

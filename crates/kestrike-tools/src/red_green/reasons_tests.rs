@@ -92,12 +92,12 @@ fn base_reason_names_each_outcome_of_the_base_leg() {
          None),
         ("a build failure without a verdict", 3, "", Evidence::Absent,
          Some("the base is red for the wrong reason, a build failure: ".to_owned()), None),
-        ("a build failure with its files", 3, "build failure: the build exited 101", read(&[]),
+        ("a build failure with its record", 3, "build failure: the build exited 101", read(&[]),
          Some("the base is red for the wrong reason, a build failure: build failure: the build exited 101; the \
-               compiler's words stand in /r/a/build.stdout and Cargo's in /r/a/build.stderr".to_owned()), None),
+               build's output was sent to /r/a/build.stdout and /r/a/build.stderr".to_owned()), None),
         ("an absent test", 2, "rejected input: 'x' matched 0 listed and 0 ignored tests", Evidence::Absent,
-         Some("the test is absent on the base in the target lib; the head was not listed, so a wrong --target or \
-               --test reads the same: rejected input: 'x' matched 0 listed and 0 ignored tests".to_owned()),
+         Some("the test is absent on the base in the target wire, which was built and lists no such case; \
+               the head was not listed on this path: rejected input: 'x' matched 0 listed and 0 ignored tests".to_owned()),
          None),
         ("another rejection", 2, "rejected input: cargo metadata exited 1", Evidence::Absent,
          Some(incomplete(2, "'rejected input: cargo metadata exited 1'")), None),
@@ -112,12 +112,16 @@ fn base_reason_names_each_outcome_of_the_base_leg() {
         ("an exit outside the codes", 7, "x\u{2028}'y", Evidence::Absent,
          Some(incomplete(7, "\"x\\u2028'y\"")), None),
     ];
+    let options = Options {
+        target: Text::from("wire"),
+        ..options(TEST, EXPECT)
+    };
     for (name, code, verdict, evidence, reason, streams) in rows {
         let mut judged = Leg {
             expect_streams: Some(vec!["stderr"]),
             ..leg(code, verdict, evidence)
         };
-        let found = base_reason(&mut judged, &options(TEST, EXPECT));
+        let found = base_reason(&mut judged, &options);
         assert_eq!(found, reason.map(Text::from), "{name}");
         assert_eq!(judged.expect_streams, streams, "{name}");
     }
@@ -142,9 +146,9 @@ fn head_reason_names_each_outcome_of_the_head_leg() {
         ("a signal death", -15, "", Evidence::Absent,
          Some("the head leg did not pass: exit -15, verdict ''".to_owned())),
         ("a build failure", 3, "build failure: the build exited 101", read(&[]),
-         Some("the head leg did not pass: exit 3, verdict 'build failure: the build exited 101'; the compiler's words \
-               stand in /r/a/build.stdout and Cargo's in /r/a/build.stderr".to_owned())),
-        ("a build failure without its files", 3, "build failure: the build exited 101", Evidence::Absent,
+         Some("the head leg did not pass: exit 3, verdict 'build failure: the build exited 101'; the build's output \
+               was sent to /r/a/build.stdout and /r/a/build.stderr".to_owned())),
+        ("a build failure without its record", 3, "build failure: the build exited 101", Evidence::Absent,
          Some("the head leg did not pass: exit 3, verdict 'build failure: the build exited 101'".to_owned())),
     ];
     for (name, code, verdict, evidence, reason) in rows {

@@ -22,19 +22,19 @@ fn complete(leg: &Leg) -> Option<&Readings> {
         .filter(|readings| readings.complete())
 }
 
-/// Where the words of a failed build stand, beside the leg's own `artifact.json`. It is empty for a leg
-/// whose record was not read, since no directory of the receipt is then known to be the leg's.
-fn build_words(leg: &Leg) -> Text {
+/// Where a failed build's output was sent, beside the leg's own `artifact.json`. It is empty for a leg
+/// whose record was not read. Neither file is looked at, so the text promises nothing of what stands there.
+fn build_output(leg: &Leg) -> Text {
     let Some(readings) = leg.evidence.readings() else {
         return Text::new();
     };
-    let [compiler, cargo] =
+    let [stdout, stderr] =
         ["build.stdout", "build.stderr"].map(|name| readings.artifact.with_file_name(name));
     text!(
-        "; the compiler's words stand in ",
-        &compiler,
-        " and Cargo's in ",
-        &cargo
+        "; the build's output was sent to ",
+        &stdout,
+        " and ",
+        &stderr
     )
 }
 
@@ -76,12 +76,12 @@ pub fn base_reason(leg: &mut Leg, options: &Options) -> Option<Text> {
         BUILD_FAILURE => text!(
             "the base is red for the wrong reason, a build failure: ",
             verdict,
-            build_words(leg)
+            build_output(leg)
         ),
         REJECTED if verdict.contains(&Text::from(runner::ABSENT)) => text!(
             "the test is absent on the base in the target ",
             &options.target,
-            "; the head was not listed, so a wrong --target or --test reads the same: ",
+            ", which was built and lists no such case; the head was not listed on this path: ",
             verdict
         ),
         CRASH => text!("the test crashed on the base: ", verdict),
@@ -102,14 +102,14 @@ pub fn head_reason(leg: &Leg) -> Option<Text> {
         return Some(text!("the test fails on the head: ", verdict));
     }
     if !(code == NOT_REPRODUCED && runner::reported(code, verdict)) {
-        let words = match code {
-            BUILD_FAILURE => build_words(leg),
+        let output = match code {
+            BUILD_FAILURE => build_output(leg),
             _ => Text::new(),
         };
         return Some(text!(
             "the head leg did not pass: ",
             quoted(code, verdict),
-            words
+            output
         ));
     }
     if complete(leg).is_none() {

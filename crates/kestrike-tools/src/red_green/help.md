@@ -145,14 +145,17 @@ leg and the outcome:
   failure, an absent integration target among them), exit 2 whose verdict holds
   `matched 0 listed` (the test is absent), exit 4 (a crash) and a reported
   exit 6 (a hang) each have their own reason; any other exit or verdict is
-  quoted in the reason. The reason of an absent test names `--target` and says
-  that the head was not listed: the command lists the base alone, so an ID or a
-  target that is wrong on both commits gives the same refusal;
+  quoted in the reason. The reason of an absent test names `--target`, which
+  was built and lists no such case, and says that the head was not listed on
+  this path: an ID, or a target that exists, which is wrong on both commits
+  gives the same refusal, and it shows nothing of the bug;
 - head: a reported exit 1 has its own reason; any other exit or verdict is
   quoted in the reason;
-- either leg: a failed build ends its reason with the two files of the leg's
-  directory that hold its words, where the leg's `artifact.json` was read:
-  `build.stdout`, the compiler's as lines of JSON, and `build.stderr`, Cargo's;
+- either leg: a failed build ends its reason with the two paths that the
+  build's output was sent to, `build.stdout` and `build.stderr` of the leg's
+  directory, where the leg's `artifact.json` was read. Cargo writes the
+  compiler's messages to the first as lines of JSON, and its own to the
+  second; the command looks at neither file;
 - either leg: a red base or a green head whose own `artifact.json` or attempt
   output is missing from the receipt or unreadable has its own reason. An
   `artifact.json` that is no regular file counts as unreadable; the command
@@ -174,12 +177,22 @@ runner exited and both its streams ended, the codegen-unit count and the LTO
 setting as the texts that the leg's `artifact.json` records for its build
 (`codegen_units` and `lto`: `"16"` and `"false"` for a `--release` leg, which
 the runner builds at the loom lane's values; each of the two is null by itself
-where that file holds no readable text for it), the variables that the same
-file records of the leg's own environment (`environment`, or null where it
-holds no readable object), the base streams that held the
+where that file holds no readable text for it), the names of the variables
+that the same file records of the leg's own environment (`environment`), the
+base streams that held the
 text, the result, and the command that repeats the run from the repository
-root with both revisions as full commit IDs. The command repeats the run under
-that environment and names none of it: a case that is proven under `RUSTFLAGS`
+root with both revisions as full commit IDs. Under `environment` a name has the
+variable's value, as it was typed, where it is one of `RUSTFLAGS`,
+`CARGO_ENCODED_RUSTFLAGS`, `RUSTUP_TOOLCHAIN`, `RUST_MIN_STACK`,
+`CARGO_BUILD_TARGET`, `CARGO_UNSTABLE_BUILD_STD`,
+`CARGO_PROFILE_DEV_OPT_LEVEL`, `CARGO_PROFILE_DEV_DEBUG`,
+`CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, `CARGO_PROFILE_RELEASE_LTO`,
+`LOOM_MAX_PREEMPTIONS` and `LOOM_MAX_BRANCHES`, and null where it is any other:
+a pull request quotes the receipt, and such a value can be private. It stands
+in the leg's own `artifact.json`, which no pull request quotes. `environment` is
+null where that file holds no object of texts under the name. The command
+repeats the run under that environment and names none of it: a case that is
+proven under `RUSTFLAGS`
 or another toolchain needs them set again ahead of the command. The base verdict reads the same attempt bytes that the
 receipt hashes. A leg with a file that cannot be read holds none of the three
 files: no path and no SHA-256 of its `artifact.json`, no SHA-256 of an attempt
@@ -255,10 +268,17 @@ the toolchain the invoking environment provides, through `PATH`, `--cargo`,
 the Cargo home and the rustup home, and the command examines those locations
 only where they are entries of the temporary directory's ancestors.
 
-The invoking checkout keeps its index and working tree. Both legs run commits:
-where `git status --porcelain --untracked-files=no` prints anything there, the
-command says once on stderr that the checkout holds uncommitted changes, which
-neither leg runs, and goes on. The worktrees are
+The invoking checkout keeps its index and working tree. The legs run in
+worktrees of two commits: where `git status --porcelain --untracked-files=no`
+succeeds there and prints anything, the command says once on stderr that
+tracked changes of this checkout are not copied into the two worktrees that
+the legs run in, and goes on. An open change can still reach a leg by another
+way: through a wrapper of the checkout that `--cargo` names, or through the
+command itself, which the launcher builds from the checkout. The look comes
+behind the checks on the input, so a run that those reject says nothing of it,
+as one whose base is the head or whose carried file no commit holds. The look
+itself stops nothing, and Git writes no refreshed index for it; a filter that
+the repository configures still runs. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by
 directory descriptors that follows no link and leaves a directory more than 512
 levels below it in place. SIGTERM, SIGHUP and SIGINT are recorded

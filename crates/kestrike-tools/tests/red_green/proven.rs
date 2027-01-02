@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::time::{Duration, UNIX_EPOCH};
 
 use kestrike_tools::python::say;
 use kestrike_tools::text::Text;
@@ -21,6 +22,7 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         let mut env = fx.path_env(&fx.state);
         env.push(("RUSTFLAGS".into(), "--cfg loom".into()));
         env.push(("RUSTUP_TOOLCHAIN".into(), "a-named-toolchain".into()));
+        env.push(("KESTRIKE_A_TOKEN".into(), "harmless-mark".into()));
         call.env = Some(env);
         call.input = b"the command's standard input\n".to_vec();
     });
@@ -118,14 +120,18 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
             );
         }
         let record = kestrike_tools::json::parse(&read(&artifact)).expect("JSON");
-        // The command of the receipt names no variable, so the variables that a repeat needs stand here.
-        let environment = at(entry, "environment");
-        assert_eq!(json_of(environment), json_of(at(&record, "environment")));
+        // The command of the receipt names no variable, so the settings that a repeat needs stand here. Any
+        // other variable of the leg is named alone: its value stands in the leg's own file. No failure here
+        // prints a value that the case inherited.
+        let (environment, recorded) = (at(entry, "environment"), at(&record, "environment"));
+        assert_eq!(keys(environment), keys(recorded));
         assert_eq!(text(at(environment, "RUSTFLAGS")), "--cfg loom");
         assert_eq!(
             text(at(environment, "RUSTUP_TOOLCHAIN")),
             "a-named-toolchain"
         );
+        assert_eq!(json_of(at(environment, "KESTRIKE_A_TOKEN")), "null");
+        assert!(read(&artifact).contains("harmless-mark"));
         let fields: Vec<String> = [
             "revision",
             "test_id",
@@ -260,17 +266,27 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
     fx.git(&["worktree", "remove", "--force", &control.to_string_lossy()]);
 }
 
-/// Both legs run commits, so a change of the checkout that no commit holds is in neither. The run says so
-/// once on standard error, for a tracked file changed in the working tree and for one changed in the index
-/// alone, and goes on to the result of the two commits. An untracked file, which a later commit has to
-/// name first, adds no line.
+/// The legs run in worktrees of two commits, so a change of the checkout that no commit holds is in
+/// neither. The run says so once on standard error, for a tracked file changed in the working tree and
+/// for one changed in the index alone, and goes on to the result of the two commits. An untracked file,
+/// which a later commit has to name first, adds no line, and neither does a Git whose look at the changes
+/// ends above 0. The look refreshes no entry of the index, whose bytes are read on both sides of the run,
+/// ahead of any other Git: a tracked file with its old bytes and another time stands in each row.
 #[test]
 fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
-    const LINE: &str =
-        "red-green: the checkout holds uncommitted changes, which neither leg runs\n";
+    const LINE: &str = "red-green: tracked changes of this checkout are not copied into the two worktrees \
+                        that the legs run in\n";
     let mut fx = Fixture::new();
     write(&fx.repo.join("scratch.txt"), "untracked\n");
-    for (name, told) in [("untracked", 0), ("working", 1), ("staged", 1)] {
+    for (at, (name, told)) in [
+        ("untracked", 0),
+        ("working", 1),
+        ("staged", 1),
+        ("failed", 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         if name == "working" {
             write(&fx.repo.join("table.rs"), "a later fix\n");
         }
@@ -278,7 +294,26 @@ fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
             fx.git(&["add", "table.rs"]);
         }
         fx.status = fx.git(&["status", "--porcelain"]);
-        let done = fx.run(|_| {});
+        let env = (name == "failed").then(|| {
+            fx.git_wrapper(
+                "case \"$*\" in *' status '*) echo ' M table.rs'; exit 1;; esac\nexec GIT \"$@\"\n",
+            )
+        });
+        let notes = fs::File::options()
+            .write(true)
+            .open(fx.repo.join("notes.txt"));
+        let time = UNIX_EPOCH + Duration::from_secs(1_000_000_000 + at as u64);
+        notes
+            .expect("a tracked file")
+            .set_modified(time)
+            .expect("another time");
+        let index = fx.repo.join(".git/index");
+        let bytes = fs::read(&index).expect("the index");
+        let done = fx.run(|call| call.env = env.or(call.env.take()));
+        assert!(
+            bytes == fs::read(&index).expect("the index"),
+            "{name}: the run wrote the index"
+        );
         assert_eq!(done.code, 0, "{name}: {}", done.shown());
         assert_eq!(
             done.stderr.matches(LINE).count(),

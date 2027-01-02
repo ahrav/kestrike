@@ -41,8 +41,8 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
             "{}",
             Some("notes.txt"),
             None,
-            "the test is absent on the base in the target lib; the head was not listed, so a wrong \
-             --target or --test reads the same: rejected input:",
+            "the test is absent on the base in the target lib, which was built and lists no such case; \
+             the head was not listed on this path: rejected input:",
         ),
         (
             "crash",
@@ -153,7 +153,7 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
                     ["stdout", "stderr"].map(|end| artifact.with_file_name(format!("build.{end}")));
                 assert!(said.is_file() && cargo.is_file(), "{name}");
                 let files = format!(
-                    "; the compiler's words stand in {} and Cargo's in {}",
+                    "; the build's output was sent to {} and {}",
                     said.display(),
                     cargo.display()
                 );

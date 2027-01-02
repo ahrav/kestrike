@@ -9447,18 +9447,24 @@ pull request that cites a mutation report, follow
   them can replace the run directory, send the runner's writes by name into
   files the starter owns, and supply the evidence the receipt digests, so name
   a directory only you control. When the command refuses
-  because the test body or its `mod` line sits in the fixed production file,
-  because the base crashes as the declared defect, or because it hangs as the
-  declared defect under a `--watchdog` well above the head's own time, the
-  pull request cites the
+  because the test body or its `mod` line sits in the fixed production file, or
+  because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
-  A unit test of a binary has no such line, since `--target` names the library
-  or an integration test alone: the pull request says so and states both runs
-  in prose.
-  Where the line reads that the test is absent on the base, first show that
-  the head lists the ID in the named target, with the `--list` of its test
-  binary: a wrong `--target` or `--test` gives the same line.
+  The same holds where the base hangs as the declared defect, with two more
+  things beside the line: a trace or a mark of progress of the base that shows
+  the declared wait, and one pass of the same case at the head under the same
+  settings and the same `--watchdog`. A bound that ran out shows a time-out
+  and no more.
+  A unit test of a binary has no receipt, since `--target` names the library
+  or an integration test alone. In its place the pull request gives two runs of
+  one test body, by `reproduce-test --bin` where that serves: at the base with
+  the test laid in, and at the head. It states both commits, the package, the
+  binary's name, the exact ID and the settings, with the intended failure at the
+  base and one named pass at the head.
+  The line of an absent test says that the base built the named target and that
+  the target lists no such case. It says nothing of the bug or of the head, so
+  cite it under one of these exceptions alone, with both runs.
 - Every ignored test of a target that `scripts/test-inventory.json` declares
   has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;
