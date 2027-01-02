@@ -780,8 +780,7 @@ pub use marks::{
 pub use pin::pinned;
 pub use reads::{Reached, open_beneath, optional_file, pinned_files, readme_text, runbook_file};
 pub use receipt::{
-    Caller, ENVELOPE, Shown, Unjudged, evidence_identity, index_place, inputs_place, judge,
-    objectives_of,
+    Caller, ENVELOPE, Shown, evidence_identity, index_place, inputs_place, judge, objectives_of,
 };
 pub use record::{
     ACTION_KEYS, ACTIVATION, AUTHORIZATION, BUDGETS, CLASS_KEYS, Cited, Context, DEFERRED,

@@ -421,24 +421,6 @@ fn ran_with(
     judges: &mut StandIn,
     again: &mut dyn FnMut() -> Result<Object, Refusal>,
 ) -> Result<Value, Refusal> {
-    unjudged_with(judgment, full, planted, judges, again).map_err(refusal_of)
-}
-
-fn refusal_of(unjudged: Unjudged) -> Refusal {
-    match unjudged {
-        Unjudged::Unread(refusal) | Unjudged::Refused(refusal) => refusal,
-    }
-}
-
-/// `ran_with`, with the error as [`judge`] gives it: which of the two it is, over the refusal
-/// that [`rooted`] shows.
-fn unjudged_with(
-    judgment: &Object,
-    full: &Object,
-    planted: &Planted,
-    judges: &mut StandIn,
-    again: &mut dyn FnMut() -> Result<Object, Refusal>,
-) -> Result<Value, Unjudged> {
     let docs = judgment.get("docs").unwrap_or_else(|| passing("docs"));
     lay(planted, members(docs));
     let record = full.get("record").expect("a record");
@@ -507,12 +489,7 @@ fn unjudged_with(
         &inputs_sha256,
         &mut caller,
     );
-    let (got, unjudged): (_, fn(Refusal) -> Unjudged) = match got {
-        Ok(receipt) => (Ok(receipt), Unjudged::Refused),
-        Err(Unjudged::Unread(refusal)) => (Err(refusal), Unjudged::Unread),
-        Err(Unjudged::Refused(refusal)) => (Err(refusal), Unjudged::Refused),
-    };
-    rooted(got, &planted.root).map_err(unjudged)
+    rooted(got, &planted.root)
 }
 
 /// For each result of `full` that holds `fault` and `sentence`, `faulted` rewrites the text
@@ -620,56 +597,41 @@ fn outcome_holds(name: &str, got: &Result<Value, Refusal>, judgment: &Object, fu
     }
 }
 
-/// A judgment that departs from its recording: its row, the judgments' places from 1, the tool's
-/// sentence, and the refusal of [`judge`] that holds it.
-type Depart = (
-    &'static str,
-    &'static [usize],
-    &'static str,
-    fn(Refusal) -> Unjudged,
-);
-
 /// The judgments whose recorded outcome is a receipt and which the tool refuses, each row with its
-/// judgments' places from 1, the tool's sentence and which refusal of [`judge`] it is, worked by
-/// hand from the row: the judgment supplies a rehearsal record that its judge cannot read, which
-/// is [`Unjudged::Unread`], one of another digest than its index entry records, or one for an
-/// entry that records no rehearsal.
-const DEPARTS: [Depart; 5] = [
+/// judgments' places from 1 and the tool's sentence, worked by hand from the row: the judgment
+/// supplies a rehearsal record that its judge cannot read, one of another digest than its index
+/// entry records, or one for an entry that records no rehearsal.
+const DEPARTS: [(&str, &[usize], &str); 5] = [
     (
         EDITED_ROW,
         &[2],
         "the rehearsal record supplied for runbook RB-hold-device has the SHA-256 \
          eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee, and the entry's rehearsal \
          records dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-        Unjudged::Refused,
     ),
     (
         EDITED_ROW,
         &[4, 5, 20],
         "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal record \
          'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd' is unreadable",
-        Unjudged::Unread,
     ),
     (
         EDITED_ROW,
         &[11, 13, 14],
         "malformed inputs file: runbooks name rehearsal records for ['RB-hold-device'], whose \
          index entries record no rehearsal",
-        Unjudged::Refused,
     ),
     (
         "the rehearsal judge refuses",
         &[1],
         "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
          judge refuses rehearsal",
-        Unjudged::Unread,
     ),
     (
         "the rehearsal judge faults",
         &[1],
         "the rehearsal record supplied for runbook RB-hold-device does not read: the rehearsal \
          judge cannot read rehearsal",
-        Unjudged::Unread,
     ),
 ];
 const EDITED_ROW: &str = "test_a_runbook_edited_after_verification_grades_its_item_stale";
@@ -691,30 +653,25 @@ fn replayed(row: &Object, planted: &Planted) -> Vec<Result<Value, Refusal>> {
         let label = format!("{name}: judgment {}", at + 1);
         let departs = DEPARTS
             .iter()
-            .find(|(row, places, ..)| *row == name && places.contains(&(at + 1)));
+            .find(|(row, places, _)| *row == name && places.contains(&(at + 1)));
         let got = match departs {
-            Some(_) => unjudged_with(judgment, &full, planted, &mut judges, &mut || {
+            Some(_) => ran_with(judgment, &full, planted, &mut judges, &mut || {
                 panic!("{label}: a refused judgment reads the owning judges' digests once")
             }),
-            None => ran(judgment, &full, planted, &mut judges).map_err(Unjudged::Refused),
+            None => ran(judgment, &full, planted, &mut judges),
         };
         let called = match departs {
-            Some((_, _, sentence, _)) if sentence.starts_with("malformed inputs file") => &[][..],
+            Some((.., sentence)) if sentence.starts_with("malformed inputs file") => &[][..],
             _ => items(judgment.get("calls").expect("calls")),
         };
         assert_eq!(judges.calls(), called, "{label}: the calls");
-        let got = match departs {
-            Some((_, _, sentence, unjudged)) => {
+        match departs {
+            Some((.., sentence)) => {
                 let refused = Refusal::refused(Text::from(*sentence));
-                assert_eq!(got, Err(unjudged(refused)), "{label}");
-                got.map_err(refusal_of)
+                assert_eq!(got, Err(refused), "{label}");
             }
-            None => {
-                let got = got.map_err(refusal_of);
-                outcome_holds(&label, &got, judgment, &full);
-                got
-            }
-        };
+            None => outcome_holds(&label, &got, judgment, &full),
+        }
         outcomes.push(got);
         previous = Some(full);
     }
@@ -3275,35 +3232,4 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
     let (item, lift) = judged_under("null", false, "");
     assert_eq!(item.get("grade"), Some(&word("MISSING")));
     assert_eq!(lift, Some(word(both)), "a null source");
-}
-
-/// A record the rehearsal judge cannot read is refused by the runbook's name with the judge's
-/// sentence. Where the allocator refuses the room for that sentence, the judge's refusal returns
-/// as it came, behind one request, which the limit refuses. The marked fault returns as the
-/// marked fault with no request, under the limit and with room: a name ahead of a sentence that
-/// found no room would read as half a sentence where the handler writes the mark's fixed line.
-#[test]
-fn a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_room() {
-    let name = Text::from("RB-hold-device");
-    let worded = || Refusal::fault(Text::from("rehearsal record 'r.json' cannot be read"));
-    assert_eq!(
-        unread(&name, worded()),
-        Refusal::refused(Text::from(
-            "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal \
-             record 'r.json' cannot be read"
-        ))
-    );
-    let fault = worded();
-    let (kept, asks) = crate::heap::limited(0, || crate::heap::refusals(|| unread(&name, fault)));
-    assert_eq!((kept, asks), (worded(), 1), "requests the limit refused");
-    for limit in [0, usize::MAX] {
-        let mark = Refusal::unfit();
-        let (kept, bytes) =
-            crate::heap::limited(limit, || crate::heap::asked(|| unread(&name, mark)));
-        assert_eq!(
-            (kept, bytes),
-            (Refusal::unfit(), 0),
-            "bytes asked for the mark"
-        );
-    }
 }

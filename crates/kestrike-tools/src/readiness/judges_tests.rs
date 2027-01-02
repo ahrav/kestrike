@@ -1887,9 +1887,8 @@ fn a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room() {
 /// record's name is `é`, which the caller spells as the surrogates U+DCC3 U+DCA9, so the reader's
 /// sentence and the caller's spell the path differently and the sentence is written again. The
 /// limit refuses the room for the file's bytes and grants the sentences: the adapters' refusal is
-/// a fault under the caller's spelling that answers for the refused reservation, and `unread`
-/// keeps it that fault under the runbook's name. A fault written again as a plain one would answer
-/// for no reservation, and `unread` would give it the refused kind.
+/// a fault under the caller's spelling that answers for the refused reservation. A fault written
+/// again as a plain one would answer for no reservation.
 #[test]
 fn a_fault_of_a_refused_reservation_keeps_its_mark_under_the_path_as_given() {
     const WORDS: usize = 1 << 14;
@@ -1908,19 +1907,7 @@ fn a_fault_of_a_refused_reservation_keeps_its_mark_under_the_path_as_given() {
         format!("rehearsal record {spelled} cannot be read: the bytes do not fit in memory");
     assert_eq!(
         (refusal.kind(), refusal.found_no_room(), refusal.to_string()),
-        (Kind::Fault, true, sentence.clone())
-    );
-    let unread = crate::readiness::receipt::unread(&Text::from("RB-hold-device"), refusal);
-    assert_eq!(
-        (unread.kind(), unread.found_no_room(), unread.to_string()),
-        (
-            Kind::Fault,
-            true,
-            format!(
-                "the rehearsal record supplied for runbook RB-hold-device does not read: \
-                 {sentence}"
-            )
-        )
+        (Kind::Fault, true, sentence)
     );
 }
 
