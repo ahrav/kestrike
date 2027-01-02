@@ -3161,6 +3161,8 @@ pub(crate) fn ready_confirmed(
         }
         return false;
     }
+    // The pending line is in place and no removal follows, so its file holds no descriptor that the final write can need.
+    attempt.closed();
     if !admitted() {
         notes.push(WITHDRAWN.to_owned());
         return false;

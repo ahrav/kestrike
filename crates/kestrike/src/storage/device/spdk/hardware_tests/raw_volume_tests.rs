@@ -17,7 +17,7 @@ use super::{
     Rising, Settled, Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal,
     identity, length, loaded, named, opened, part, part_rows, patch_sets, placed, placed_below,
     queue, read_start, request, reserved, run, sha256, stopped, tape_bytes, timed, vacant,
-    withdrawn, write_start,
+    write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
 use crate::net::host_pair_tests::{TAPE_LINES_BYTES, TAPE_ROW_BYTES};
@@ -3267,7 +3267,7 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// A step that fails behind the link takes the final name back, and the refusal says what became of it. The
 /// second name's removal is refused here, behind a link that was made: the final name is removed again, the
 /// file stands whole under its second name, and the sentence says that the name is removed and its directory
-/// synced. So it does for the longest name that leaves room for the second one's suffix. Where an entry holds the
+/// synced. So it does for the longest name that the directory takes with the second one's suffix. Where an entry holds the
 /// removal's own name, which the file's inode and this process give, the final name stands and the sentence says that it
 /// may. Where the directory's sync behind that removal fails, the sentence says that the removal is not
 /// settled. It says the same where the unlink itself fails: the final name is free by then, and the file stands at the
@@ -3275,29 +3275,45 @@ fn a_samples_directory_that_is_not_opened_leaves_the_file_under_its_second_name(
 /// Another file that takes the final name while the second name's removal is refused stays there with its
 /// bytes, and a final name that is gone by then is not said to be removed, and its directory is synced as well. Where the
 /// second name no longer holds the
-/// file, the final name is its last one and is not withdrawn. The second name's removal is the case's own, which refuses; the
-/// link, the final name's removal and its syncs are the run's, but for one unlink and one sync that fail.
+/// file, the final name is its last one and is not withdrawn. The second name's removal is the case's own. It asks that it is
+/// given the second name, and refuses. The link, the final name's removal and its syncs are the run's, but for one unlink
+/// and one sync that fail.
 #[test]
 fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_became_of_it() {
     use super::super::cell::binding::{RecordStep, SCRIPT, Script, Scripted};
     use std::io::Write;
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::MetadataExt;
     use std::path::Path;
     const LINES: &[u8] = b"a run's lines\n";
     const OTHER: &[u8] = b"another writer's lines\n";
-    let longest = "v".repeat(255 - super::PENDING.len());
-    for name in ["volume.samples", longest.as_str()] {
+    let longest = |dir: &Path| {
+        let directory = std::fs::File::open(dir).unwrap();
+        // SAFETY: `directory` keeps its file descriptor open throughout the call.
+        let limit = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
+        "v".repeat(usize::try_from(limit).unwrap() - super::PENDING.len())
+    };
+    for long in [false, true] {
         let dir = scratch("raw-volume-settled");
+        let name = match long {
+            true => longest(&dir),
+            false => "volume.samples".to_owned(),
+        };
         let samples = dir.join(name);
         let second = placed_below(&samples, |_| Ok(())).unwrap();
         let mut file = created(&second).unwrap();
         file.write_all(LINES).unwrap();
-        let inode = |path: &Path| std::fs::symlink_metadata(path).map(|meta| meta.ino()).ok();
+        let inode = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(meta) => Some(meta.ino()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{}: {error}", path.display()),
+        };
         let own = inode(&second);
         let held = || std::io::Error::other("the second name is held");
         // The refusal behind a second name's removal that runs `act` and then fails, with the directory's sync `synced`.
         let refused_by = |act: &dyn Fn(), synced: fn(&std::fs::File) -> std::io::Result<()>| {
-            let removed = |_: &Path| {
+            let removed = |entry: &Path| {
+                assert_eq!(entry, second.as_path());
                 act();
                 Err(held())
             };

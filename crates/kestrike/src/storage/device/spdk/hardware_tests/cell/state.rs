@@ -378,6 +378,12 @@ impl Attempt {
             None => vacant(&dir, &name),
         }
     }
+
+    /// `closed` closes the file that this attempt's write installed. The slot stays open and takes the file of a later
+    /// write, as [`reported`] says.
+    pub(crate) fn closed(&self) {
+        ATTEMPTS.with_borrow_mut(|open| open[self.depth].file = None);
+    }
 }
 
 impl Drop for Attempt {

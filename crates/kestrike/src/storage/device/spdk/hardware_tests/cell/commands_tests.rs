@@ -12010,7 +12010,8 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
 /// that each installed goes, and the refusal takes its name beside the confirmed ready record. A reader finds both.
 ///
 /// The publisher that writes the other record by itself breaks the rule that `state::Attempt` gives a command's
-/// publisher. Its look tells the two files apart, so it holds the comparison and not a look that fails.
+/// publisher. The open name is absent when the direct ready write reports, so the slot remains free for the open write.
+/// This row injects no error of a lookup.
 #[test]
 fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() {
     use super::binding::{RecordStep, Scripted};
@@ -12102,7 +12103,8 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
 
 /// A record's publication keeps no file open behind its call: not the open record's, the ready record's or the end
 /// record's. A process that runs start behind start would else hold one more file with each. One record that the case
-/// opens itself shows that a held file is found.
+/// opens itself shows that a held file is found. The ready record's pending line is closed ahead of the final write too,
+/// which would else miss that descriptor at the process's limit.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     use std::os::unix::fs::MetadataExt;
@@ -12114,16 +12116,39 @@ fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
     let identity = super::measure_steps_tests::identity_of;
     let records = names.each_ref().map(|name| identity(name));
     // A record's file is opened with no name, so its descriptor is known by device and inode alone.
-    let held = || -> Vec<_> {
+    let held = |records: &[(u64, u64)]| -> Vec<_> {
         (std::fs::read_dir("/proc/self/fd").unwrap())
             .filter_map(|entry| std::fs::metadata(entry.unwrap().path()).ok())
             .map(|open| (open.dev(), open.ino()))
             .filter(|open| records.contains(open))
             .collect()
     };
-    assert_eq!(held(), [], "{records:?}");
-    let _kept = std::fs::File::open(&names[1]).unwrap();
-    assert_eq!(held(), [records[1]], "{records:?}");
+    assert_eq!(held(&records), [], "{records:?}");
+    let kept = std::fs::File::open(&names[1]).unwrap();
+    assert_eq!(held(&records), [records[1]], "{records:?}");
+    drop(kept);
+
+    let mut pending = Vec::new();
+    let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        if pending.len() == 1 {
+            assert_eq!(held(&pending), [], "ahead of the final write");
+        }
+        put(dir, name, bytes, form)?;
+        pending.push(identity(&dir.join(name)));
+        Ok(())
+    };
+    let by = (
+        &mut publish as super::commands::Publish<'_>,
+        &mut (|| true) as super::commands::Admission<'_>,
+    );
+    let digest = loaded_digest();
+    assert!(super::commands::ready_confirmed(
+        dir,
+        (base, 1, &digest),
+        by,
+        &mut Vec::new()
+    ));
+    assert_eq!(pending.len(), 2, "the pending line and the final one");
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the

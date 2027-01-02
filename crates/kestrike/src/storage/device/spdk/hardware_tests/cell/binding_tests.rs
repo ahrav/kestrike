@@ -15338,8 +15338,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce(&Path) -> Re
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        let lent = std::env::var_os(LENT).expect("the parent lends its namespace child a root");
-        match body(Path::new(&lent)) {
+        match lent_to(std::env::var_os(LENT), body) {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
@@ -15369,6 +15368,26 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce(&Path) -> Re
         }
         _ => panic!("{id} in a namespace child: {outcome:?}"),
     }
+}
+
+/// A namespace child's step from `lent`, its one read of [`LENT`], to `body`, which takes that path.
+///
+/// # Panics
+///
+/// Where the parent lent no root, ahead of `body`.
+fn lent_to(
+    lent: Option<std::ffi::OsString>,
+    body: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let lent = lent.expect("the parent lends its namespace child a root");
+    body(Path::new(&lent))
+}
+
+/// The refusal is the entry's own. A body that ran with no root would end the case with another text.
+#[test]
+#[should_panic(expected = "the parent lends its namespace child a root")]
+fn a_namespace_child_that_was_lent_no_root_panics_ahead_of_its_body() {
+    let _ = lent_to(None, |_| panic!("the body ran"));
 }
 
 #[test]

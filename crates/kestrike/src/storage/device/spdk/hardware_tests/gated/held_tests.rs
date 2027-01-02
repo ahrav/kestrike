@@ -396,7 +396,8 @@ fn a_hit_in_a_gap_ahead_of_the_last_report_in_time_is_found_where_no_earlier_rep
 /// submission it was late whenever its push came, and the finding says so. At 100 ms it can have been in time. With no
 /// reading of its own it was submitted ahead of Report 3, so its window ends at 10,200 at the latest, and at 10,201 where
 /// Report 3 shows its push alone. Where Report 3 was picked up at 200 and pushed at 350 it gave no window itself, so Report 2
-/// alone explains the hit at 10,150. As the last one it was submitted behind Report 5, so it covers nothing ahead of 13,000.
+/// alone explains the hit at 10,150. Where that pick-up is the one reading of Report 3, it bounds both: neither covers a hit
+/// at 12,000. As the last one it was submitted behind Report 5, so it covers nothing ahead of 13,000.
 /// A judge that leaves such a Report unbounded on one side loses the finding on the hit.
 #[test]
 fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_next_submission_leave()
@@ -423,8 +424,9 @@ fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_nex
         handed_us: pushed,
         ..report(3, 200_000, 201_000)
     };
-    let (by_pickup, by_push) = (
+    let (by_pickup, by_pickup_alone, by_push) = (
         third(Some(200_000), Some(350_000)),
+        third(Some(200_000), None),
         third(None, Some(201_000)),
     );
     let last = Line {
@@ -469,6 +471,11 @@ fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_nex
             vec![nothing, by_pickup, late, back],
             10_150_000,
             vec![unread(2), excluded(3)],
+        ),
+        (
+            vec![nothing, by_pickup_alone, late, back],
+            12_000_000,
+            vec![unread(2), unread(3), uncovered()],
         ),
         (
             vec![nothing, by_push, late, back],

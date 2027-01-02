@@ -824,7 +824,7 @@ fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_recei
         let (_, _, read) = ordered(kind, false);
         let stood = turns::stood();
         assert!(
-            stood.is_some_and(|(_, met)| met),
+            stood.is_some_and(|(through, met)| met && through >= TRIES),
             "premise: {kind:?}: the owner looked at its clock through {TRIES:?} of the host's time beside a peer's thread \
              that stood: {stood:?}"
         );
@@ -836,10 +836,14 @@ fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_recei
             .filter(|phase| phase["turned_away"]["client"] != phase["turned_away"]["owner"])
             .map(|phase| members.map(|member| format!("{member}: {}", phase[member])))
             .collect();
+        assert!(
+            apart.is_empty(),
+            "{kind:?}: the phases in which the owner counts other refusals than the client: {apart:#?} in {lives:?}"
+        );
         assert_eq!(
             lives.last().unwrap()["failed"],
             Value::Null,
-            "{kind:?}: the phases in which the owner counts other refusals than the client: {apart:#?} in {lives:?}"
+            "{kind:?}: {lives:?}"
         );
     }
 }
