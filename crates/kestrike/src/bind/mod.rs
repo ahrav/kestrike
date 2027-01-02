@@ -647,7 +647,7 @@ pub use host::{
 pub(crate) use identity::IDENTITIES;
 pub use identity::{Controller, IdentityError, identities};
 pub(crate) use identity::{
-    ControllerIdentity, SerialRule, format_pci, identity_reach, identity_row,
+    ControllerIdentity, PciPair, SerialRule, format_pci, identity_reach, identity_row,
 };
 pub(crate) use kind::SERIAL_MAX;
 pub use kind::{DeviceKind, DeviceRequest, is_serial};

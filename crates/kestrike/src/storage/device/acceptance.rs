@@ -70,7 +70,7 @@ use super::torn_write::TornWriteFields;
 use super::{SpdkAttachError, recorded_identity};
 
 use crate::bind::{
-    DeviceKind, InstanceMark, MappingsError, NvmeBinding, SERIAL_MAX, SerialRule, format_pci,
+    DeviceKind, InstanceMark, MappingsError, NvmeBinding, PciPair, SERIAL_MAX, SerialRule,
     identity_row, is_volume_id,
 };
 use crate::failover::admission::AdmissionError;
@@ -905,7 +905,7 @@ impl fmt::Display for AcceptanceReport<'_> {
             f,
             "model={:?} pci={} sector_size={} capacity={}",
             identity.model,
-            format_pci(identity.pci),
+            PciPair(identity.pci),
             identity.sector_size,
             identity.capacity
         )?;

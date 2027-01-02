@@ -1366,7 +1366,7 @@ fn labelled(recorded: &Recorded) -> bool {
     )
 }
 
-fn unsupplied_record() -> DeviceAcceptance {
+pub(super) fn unsupplied_record() -> DeviceAcceptance {
     let facts = super::super::identify_fixture::facts(HDD_CD02);
     let identity =
         recorded_identity(&RECORDED[2].binding("0000:ab:1c.0", facts.identity.capacity)).unwrap();

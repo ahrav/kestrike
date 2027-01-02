@@ -5,7 +5,7 @@ use super::super::acceptance::AcceptedIdentity;
 use super::super::config::IO_UNIT;
 use super::super::disk::{QuiesceStatus, RefusalReason};
 use super::super::identify::identify_text;
-use crate::bind::{NvmeBinding, SerialRule, format_pci, identity_row, is_serial, serial_of};
+use crate::bind::{NvmeBinding, PciPair, SerialRule, identity_row, is_serial, serial_of};
 
 /// Attach checks the live controller against the identity recorded for its address.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,7 +53,7 @@ impl std::fmt::Display for IdentityPart {
             Self::Namespace => f.write_str("part=namespace"),
             Self::Serial { read } => text(f, "serial", read),
             Self::Model { read } => text(f, "model", read),
-            Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", format_pci(*pci)),
+            Self::Pci { read: Some(pci) } => write!(f, "part=pci read={}", PciPair(*pci)),
             Self::Pci { read: None } => f.write_str("part=pci read=unreadable"),
             Self::Unmarked => f.write_str("part=mark"),
             Self::Instance => f.write_str("part=instance"),

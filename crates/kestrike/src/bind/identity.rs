@@ -348,8 +348,23 @@ pub enum IdentityError {
     OpenFile(String),
 }
 
-pub(crate) fn format_pci((vendor, device): (u16, u16)) -> String {
-    format!("{vendor:04x}:{device:04x}")
+/// A PCI vendor and device pair as the records and the refusals spell it: each as four lowercase hexadecimal
+/// digits, a colon between them. Its `Display` writes the digits into the formatter it is given and builds no
+/// text, so a refusal that names a pair writes itself with no request for memory, also at each later attempt
+/// of a park that holds its controller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PciPair(pub(crate) (u16, u16));
+
+impl std::fmt::Display for PciPair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (vendor, device) = self.0;
+        write!(f, "{vendor:04x}:{device:04x}")
+    }
+}
+
+/// The text [`PciPair`] writes for `pair`, for a caller that keeps it.
+pub(crate) fn format_pci(pair: (u16, u16)) -> String {
+    PciPair(pair).to_string()
 }
 
 /// The pair [`format_pci`] writes as `text`; `None` for any other spelling.

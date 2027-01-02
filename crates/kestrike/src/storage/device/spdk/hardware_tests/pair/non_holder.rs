@@ -402,7 +402,7 @@ pub(super) fn register<N: Native>(
         if (console.clock)().saturating_sub(started) > PATIENCE {
             // The controller may write the buffer of a command the table still owns, so the thread parks with
             // the table and the registration live.
-            super::super::super::connect::hold(&format!(
+            super::super::super::connect::hold(&format_args!(
                 "the registration's table stayed unquiesced: {progress:?}"
             ));
         }

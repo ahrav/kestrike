@@ -900,6 +900,24 @@ pub(super) fn served_under<C>(
     );
 }
 
+// The sentences of the three notices as literals: `concat!` joins two of them into one text as the build
+// compiles, so a park that names a device and a function hands a text that stands and builds none.
+macro_rules! held_in_reach {
+    () => {
+        "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending"
+    };
+}
+macro_rules! held_unreset {
+    () => {
+        "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host does not show the function under an IOMMU"
+    };
+}
+macro_rules! held_unstopped {
+    () => {
+        "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven"
+    };
+}
+
 /// The notice of a case's thread that parks because its start ended with
 /// its network function in reach: the line its park attempts, at once and
 /// again 60 seconds behind the return of each attempt. The line is the
@@ -910,7 +928,7 @@ pub(super) fn served_under<C>(
 /// that is shown stopped can still hold its thread, under
 /// [`HELD_UNRESET`], behind a recorded request to contain: the clear its
 /// stop makes is no proof of its card's reset.
-const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+const HELD_IN_REACH: &str = held_in_reach!();
 
 /// The notice of a case's thread that parks because its start ended
 /// behind a recorded request to contain ([`Recorded`]) with its network
@@ -919,14 +937,22 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// attempted. It names what the hold rests on: the request, which a port
 /// that holds its lease makes where its stop gave no proof; the clear,
 /// which is no proof of the card's reset; and the host's reading.
-const HELD_UNRESET: &str = "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host does not show the function under an IOMMU";
+const HELD_UNRESET: &str = held_unreset!();
 
 /// The notice of a case's thread that parks because its start ended with a
 /// device of its role's stage unstopped: the line its park attempts, at
 /// once and again 60 seconds behind the return of each attempt. The line
 /// is the same where the stage's stop refused, where it
 /// unwound, and where the stage held no driver to ask.
-const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
+const HELD_UNSTOPPED: &str = held_unstopped!();
+
+/// The notice of a park that names an unstopped device and a function in reach under [`HELD_IN_REACH`]: the two
+/// sentences, each on a line of its own, as one text that each attempt of the park writes whole.
+const HELD_UNSTOPPED_IN_REACH: &str = concat!(held_unstopped!(), "\nkestrike: ", held_in_reach!());
+
+/// The notice of a park that names an unstopped device and a function in reach under [`HELD_UNRESET`], joined
+/// as [`HELD_UNSTOPPED_IN_REACH`] is.
+const HELD_UNSTOPPED_UNRESET: &str = concat!(held_unstopped!(), "\nkestrike: ", held_unreset!());
 
 /// Whether the release of a start that returned leaves a device of the
 /// role's stage with no stop proven. Such a release ended at the stage's
@@ -1114,18 +1140,20 @@ where
             (function, device)
         }
     };
-    // A stop that is shown proves the clear and no reset of the card. Behind a recorded request to contain the host is read, there and no earlier, over the record the claim passed, which holds the function.
+    // A stop that is shown proves the clear and no reset of the card. Behind a recorded request to contain the host is read, there and no earlier, over the record the claim passed, which holds the function. Each notice of the function comes with the text that names the device beside it.
     let function = match function {
-        true => Some(HELD_IN_REACH),
-        false if ASKED.get() && protected(&network) != Some(true) => Some(HELD_UNRESET),
+        true => Some((HELD_IN_REACH, HELD_UNSTOPPED_IN_REACH)),
+        false if ASKED.get() && protected(&network) != Some(true) => {
+            Some((HELD_UNRESET, HELD_UNSTOPPED_UNRESET))
+        }
         false => None,
     };
     match (device, function) {
         (false, None) => {}
-        (false, Some(function)) => hold(function),
+        (false, Some((function, _))) => hold(function),
         (true, None) => hold(HELD_UNSTOPPED),
-        // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own.
-        (true, Some(function)) => hold(&format_args!("{HELD_UNSTOPPED}\nkestrike: {function}")),
+        // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own, from one text that the build joined.
+        (true, Some((_, both))) => hold(both),
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));

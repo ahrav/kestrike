@@ -632,7 +632,7 @@ impl<'l, N: Native> Serving<'_, '_, '_, 'l, N> {
             if now.saturating_sub(started) > PATIENCE {
                 // The controller may write the buffer of a command the table still owns, so the thread parks with
                 // the table and the registration live.
-                super::super::super::connect::hold(&format!(
+                super::super::super::connect::hold(&format_args!(
                     "the holder's table stayed unquiesced: {progress:?}"
                 ));
             }

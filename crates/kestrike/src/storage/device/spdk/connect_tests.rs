@@ -1516,6 +1516,222 @@ fn a_refused_attach_that_kept_its_controller_parks_behind_its_whole_notice_with_
     );
 }
 
+/// What each attempt of a park writes behind the refusal's text of a refused attach that kept its controller with
+/// its stop unproven.
+#[cfg(debug_assertions)]
+const KEPT_UNPROVEN: &str = "\nkestrike: the refused attach kept the controller attached with its stop unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
+
+/// Runs an attach that keeps its controller and refuses with `refusal()` under
+/// [`attach_or_hold`](super::connect::attach_or_hold), in a process that refuses memory, and holds the park behind
+/// it to two attempts at its notice, each `kestrike: attach: ` with `text` and [`KEPT_UNPROVEN`] behind it. The
+/// park's wait is the case's own, so its second attempt follows its first with no period between them, and each
+/// attempt writes to descriptor 2, which is led into a pipe. Where `behind` is unset, the attach sets the refusal
+/// of every allocation of every thread as its last act, so both attempts are written under it. Where it is set,
+/// the first attempt is written with memory given and the park's first wait sets the refusal, so the second
+/// attempt, as a park makes one behind each period, is written under it. At its second wait the attaching
+/// thread reads how many of its requests for memory were refused, lifts the refusal and stays parked. That count
+/// is zero, and the pipe holds the notice twice and no byte more.
+///
+/// The case's own thread allocates nothing under the refusal: it reads the pipe into an array. The harness's own
+/// thread allocates where it begins its wait for the case and not behind it, so the case begins once that
+/// thread's state reads `S`. A refusal whose text asks for memory as it is written meets the refusal in an
+/// allocation that cannot fail, which ends the child.
+#[cfg(debug_assertions)]
+fn parks_twice_where_memory_is_refused(refusal: fn() -> SpdkAttachError, text: &str, behind: bool) {
+    use std::io::{Read, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// The park's waits so far.
+    static WAITS: AtomicUsize = AtomicUsize::new(0);
+    /// Whether the refusal is set at the park's first wait, and not by the attach.
+    static BEHIND: AtomicBool = AtomicBool::new(false);
+    /// The attaching thread's refused requests as its second wait read them.
+    static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    /// Descriptor 2 as a stream with no state, so its box asks for no memory.
+    struct Error;
+
+    impl Write for Error {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            // SAFETY: `bytes` gives `bytes.len()` readable bytes, and descriptor 2 is the case's pipe.
+            let wrote = unsafe { libc::write(2, bytes.as_ptr().cast(), bytes.len()) };
+            usize::try_from(wrote).map_err(|_| std::io::Error::last_os_error())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
+    let waits = || {
+        let mut text = [0_u8; 512];
+        let read = harness.read_at(&mut text, 0).expect("the stat reads");
+        let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
+        name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
+    };
+    while !waits() {
+        std::thread::yield_now();
+    }
+    let notice = format!("kestrike: attach: {text}{KEPT_UNPROVEN}").repeat(2);
+    let mut written = [0_u8; 8192];
+    assert!(
+        notice.len() < written.len(),
+        "the array holds the notice twice"
+    );
+    BEHIND.store(behind, Ordering::SeqCst);
+    let (mut reader, writer) = std::io::pipe().expect("a pipe for standard error");
+    let read = exact_child::on_standard_error(writer.as_fd(), || {
+        let attaching = std::thread::spawn(move || {
+            let (env, arena) = (
+                Environment::detached(),
+                crate::storage::gate_fixture::arena(),
+            );
+            let mut registration = registration_tests::registered(&env, &arena);
+            SCRIPTED_PARK.set(Some((
+                None,
+                Box::new(|| Some(Box::new(Error) as Box<dyn Write>)),
+                Box::new(|_| {
+                    if WAITS.fetch_add(1, Ordering::SeqCst) == 0 {
+                        if BEHIND.load(Ordering::SeqCst) {
+                            crate::instrument::refuse_every(true);
+                        }
+                        return;
+                    }
+                    REFUSED.store(crate::instrument::refusals(), Ordering::SeqCst);
+                    crate::instrument::refuse_every(false);
+                    loop {
+                        std::thread::park();
+                    }
+                }),
+            )));
+            let error = refusal();
+            let _ = super::connect::attach_or_hold(&mut registration, move |registration| {
+                let lease = registration.device_attached();
+                registration.device_kept(lease, crate::native::Kept::Unproven);
+                if !BEHIND.load(Ordering::SeqCst) {
+                    crate::instrument::refuse_every(true);
+                }
+                Err::<(), _>(error)
+            });
+        });
+        let mut kept = 0;
+        while kept < notice.len() && !attaching.is_finished() {
+            match reader.read(&mut written[kept..]) {
+                Ok(read) if read > 0 => kept += read,
+                _ => break,
+            }
+        }
+        while REFUSED.load(Ordering::SeqCst) == usize::MAX && !attaching.is_finished() {
+            std::thread::yield_now();
+        }
+        let parked = !attaching.is_finished();
+        crate::instrument::refuse_every(false);
+        // The attaching thread is parked for the life of this process.
+        std::mem::forget(attaching);
+        (kept, parked)
+    });
+    let (kept, parked) = read.expect("the read of the pipe");
+    assert!(parked, "the attaching thread stands in its park");
+    assert_eq!(
+        REFUSED.load(Ordering::SeqCst),
+        0,
+        "the attaching thread's refused requests for memory at its second wait"
+    );
+    let written = std::str::from_utf8(&written[..kept]);
+    assert_eq!(written, Ok(notice.as_str()), "the notice, twice");
+}
+
+/// A refusal of a controller's identity that names the PCI pair it read.
+#[cfg(debug_assertions)]
+fn pci_refusal() -> SpdkAttachError {
+    SpdkAttachError::Identity(super::IdentityPart::Pci {
+        read: Some((0x1d0f, 0x8061)),
+    })
+}
+
+/// The text of [`pci_refusal`]: the pair as four lowercase hexadecimal digits each, a colon between them.
+#[cfg(debug_assertions)]
+const PCI_REFUSAL: &str = "SpdkAttachError::Identity part=pci read=1d0f:8061";
+
+/// A refusal of a device whose record leaves a supply unsupplied, with that record.
+#[cfg(debug_assertions)]
+fn record_refusal() -> SpdkAttachError {
+    SpdkAttachError::Unsupplied(Box::new(super::attach_tests::unsupplied_record()))
+}
+
+/// The text of [`record_refusal`]: the code, and the record on the lines that follow, its PCI pair among them.
+#[cfg(debug_assertions)]
+const RECORD_REFUSAL: &str = "SpdkAttachError::Unsupplied\naddress=0000:ab:1c.0 kind=hdd serial=AWS1F2E3D4C5B6A79802 nsid=1\nmodel=\"Amazon EC2 NVMe Instance Storage\" pci=1d0f:cd02 sector_size=512 capacity=68719476736\nS1 ProfileRefusal::VolatileWriteCache volatile_write_cache=true\nS2 ProfileRefusal::VolatileWriteCache sector_size=512 awupf=0 nawupf=0 namespace_atomics=false unit=none\nS3 Mechanism::SingleReach extended_host_id=false reservations=false share_fits=true shared_namespace=false attach_facts=identity,vfio-pci,device-lock,connect statement_facts=ready\nS4 SupplyRefusal::NoMechanism reading=nothing-at-attach\nverdict=refused";
+
+/// A park that keeps a controller behind an identity refusal writes the PCI pair the refusal read with no
+/// request for memory: at the park and behind a period, in a process that gives its threads none from the
+/// attach's return on ([`parks_twice_where_memory_is_refused`]).
+///
+/// The case rejects a refusal that builds the pair's text as it writes itself: it meets the refusal of memory
+/// at the park's first attempt, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_kept_controller_s_park_writes_a_read_pci_pair_twice_with_no_memory_given() {
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_kept_controller_s_park_writes_a_read_pci_pair_twice_with_no_memory_given",
+        DEADLINE,
+        || parks_twice_where_memory_is_refused(pci_refusal, PCI_REFUSAL, false),
+    );
+}
+
+/// The park of [`a_kept_controller_s_park_writes_a_read_pci_pair_twice_with_no_memory_given`] with memory given up
+/// to its first wait and refused from there on: the attempt behind a period writes the pair with no request for
+/// memory, as the first one did.
+///
+/// The case rejects a refusal that builds the pair's text as it writes itself, also where the first attempt was
+/// given its memory: the second meets the refusal, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_kept_controller_s_park_writes_a_read_pci_pair_again_with_memory_refused_behind_its_first_attempt()
+ {
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_kept_controller_s_park_writes_a_read_pci_pair_again_with_memory_refused_behind_its_first_attempt",
+        DEADLINE,
+        || parks_twice_where_memory_is_refused(pci_refusal, PCI_REFUSAL, true),
+    );
+}
+
+/// A park that keeps a controller behind an unsupplied record writes the record, its PCI pair among its lines,
+/// with no request for memory: at the park and behind a period, in a process that gives its threads none from
+/// the attach's return on ([`parks_twice_where_memory_is_refused`]).
+///
+/// The case rejects a record that builds the pair's text as it writes itself: it meets the refusal of memory at
+/// the park's first attempt, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_kept_controller_s_park_writes_an_unsupplied_record_twice_with_no_memory_given() {
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_kept_controller_s_park_writes_an_unsupplied_record_twice_with_no_memory_given",
+        DEADLINE,
+        || parks_twice_where_memory_is_refused(record_refusal, RECORD_REFUSAL, false),
+    );
+}
+
+/// The park of [`a_kept_controller_s_park_writes_an_unsupplied_record_twice_with_no_memory_given`] with memory
+/// given up to its first wait and refused from there on: the attempt behind a period writes the record with no
+/// request for memory, as the first one did.
+///
+/// The case rejects a record that builds the pair's text as it writes itself, also where the first attempt was
+/// given its memory: the second meets the refusal, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_kept_controller_s_park_writes_an_unsupplied_record_again_with_memory_refused_behind_its_first_attempt()
+ {
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_kept_controller_s_park_writes_an_unsupplied_record_again_with_memory_refused_behind_its_first_attempt",
+        DEADLINE,
+        || parks_twice_where_memory_is_refused(record_refusal, RECORD_REFUSAL, true),
+    );
+}
+
 /// A park of the storage side whose timed wait the host refuses does not unwind: its loop reaches its next
 /// wait. A filter answers the two sleep calls and `ppoll` of this thread with `EPERM`, as a host's system call
 /// policy can, so each timed wait the park can take fails. The park's hook answers on the parked thread ahead of
