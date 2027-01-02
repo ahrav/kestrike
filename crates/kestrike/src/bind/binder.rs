@@ -52,7 +52,9 @@
 //! the release refuses at its `mappings` step. The removal sets the record aside at a name of its own and unlinks
 //! it there, and the kernel unlinks by a name, so what the removal shows of its unlink is the held file's count
 //! of links: a party that puts a file at that name between the removal's last look and its unlink loses that
-//! file, and the release then refuses and says so. A caller that judged the state directory hands it on held open
+//! file. The release then refuses and says so, but where the file came by a rename over the entry, which takes
+//! the read file's name: the count falls by one all the same, and the release answers as for its own removal. A
+//! caller that judged the state directory hands it on held open
 //! ([`Binder::release_admitted`]), and the release locks, sweeps and reads that directory. Its own record and
 //! another owner's are each an entry on their directory's own mount, but for a directory that the look at other
 //! owners takes for the release's own by its device and inode, whose record the release reads once, as its own.
@@ -3185,9 +3187,11 @@ impl<K: Kernel> Binder<K> {
             // Another actor bound the device after the unbind, or its driver cannot be read.
             _ => return refuse(),
         }
-        overridden(original_override.unwrap_or("\n"))?;
+        let recorded = original_override.unwrap_or("\n");
+        overridden(recorded)?;
         self.expect("restore", bdf, original_driver, original_override)?;
-        // The closing read goes by the address, so it tells of this function only while the address names it.
+        // The closing read goes by the address, so it tells of this function only while the address names it. A
+        // closing read that fails or finds another state answers ahead of this comparison.
         named()
     }
 
@@ -3267,9 +3271,11 @@ impl<K: Kernel> Binder<K> {
     /// another file stands at the record's name by then, that file stays
     /// and the release returns the `mappings` step. The kernel unlinks by a
     /// name, so a file that takes the removal's name between that look and
-    /// the unlink is the one unlinked; the count of links of the file that
-    /// was read then does not show it to have lost a name, and the release
-    /// returns the `mappings` step with a text that says so. An entry that
+    /// the unlink is the one unlinked. Where the count of links of the file
+    /// that was read then does not show it to have lost a name, the release
+    /// returns the `mappings` step with a text that says so; a file that was
+    /// renamed over the entry takes the read file's name, and the count
+    /// falls by one all the same. An entry that
     /// stands at the removal's name beside the record refuses the release
     /// with the `mappings` step ahead of its first act on a device. Every
     /// refusal and failure keeps the file, a failed unlink included, except

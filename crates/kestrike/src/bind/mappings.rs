@@ -36,9 +36,11 @@
 //!   to the record's name with its inode and its bytes. The kernel unlinks by a name and takes no file, so the
 //!   removal cannot bind its unlink to the file that it looked at. It reads the held file's count of links
 //!   ahead of the unlink and behind it, and refuses where the count does not show that file to have lost a name.
-//!   What stays is a limit: a party that puts a file at the removal's own name between that look and the unlink
-//!   loses that file, and the removal then refuses and says so. A move back that fails leaves the entry at the
-//!   removal's name, and the removal's error names that name.
+//!   What stays is a limit, in the words of the decision on what a release acts on, for a state directory: a
+//!   party that puts a file at `mappings.removing` between that look and the unlink loses that file. Where it
+//!   put the file there by a rename over the entry, that rename took the read file's name, the count falls by
+//!   one all the same, and the release answers as for its own removal, with no word of the other file. A move
+//!   back that fails leaves the entry at the removal's name, and the removal's error names that name.
 //!
 //!   A removal that ended between its move and its unlink leaves the record at the removal's name. The next
 //!   acquisition of the directory's owner lock that sweeps moves it back ahead of its sweep
@@ -2486,10 +2488,11 @@ impl Mappings {
     /// that is another file, or that the look or the unlink fails on, goes back to `name` with no entry replaced.
     ///
     /// The unlink takes a name as well, so the removal reads the count of links of `read` behind its look at the
-    /// removal's name and once more behind the unlink. A count that is one less shows that `read` lost a name
-    /// there. Any other count refuses: another file took the removal's name between the look and the unlink and
-    /// lost it, or a link of `read` came or went elsewhere in that span, and the count tells the two apart no
-    /// further.
+    /// removal's name and once more behind the unlink. A count that is one less is taken to show that `read` lost
+    /// a name there. Any other count refuses: another file took the removal's name between the look and the
+    /// unlink and lost it, or a link of `read` came or went elsewhere in that span, and the count tells the two
+    /// apart no further. The count does not tell a file that was renamed over the entry in that span: the rename
+    /// takes the name of `read`, the unlink takes the other file, and the count is one less all the same.
     ///
     /// The comparison is of the file and not of its bytes: a change of `read` in place is removed with it. A
     /// process that ends between the move and the unlink leaves the entry at the removal's name, and

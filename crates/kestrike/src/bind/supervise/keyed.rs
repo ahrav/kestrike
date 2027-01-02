@@ -9,8 +9,8 @@
 //!   the one the assignment's tag verified under. No other function of the shell reads either file, and no
 //!   start of a child repeats the read. The read writes nothing of its own. The lock's acquisition writes
 //!   what every acquisition of it does: it makes the lock's file where none stands and its caller is the
-//!   directory's owner, sets the mode of a lock file that stands to `0o600`, and sweeps the staging entries
-//!   of the lock's records.
+//!   directory's owner, sets the mode of a lock file that stands to `0o600`, moves a record that an ended removal
+//!   set aside back to the record's name, and sweeps the staging entries of the lock's records.
 //! - HELD-DIRECTORY: the read takes the owner lock in the directory the supervisor's record holds
 //!   (`OwnerLock::acquire_held`), so the lock's file, the two files and the mappings record resolve in the
 //!   directory whose lock the supervisor took, whatever the state directory's path names by then. The

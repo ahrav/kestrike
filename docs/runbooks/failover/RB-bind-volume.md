@@ -2479,11 +2479,13 @@ What the read does not see:
   no such mark tells from the recorded one, or was not certified so, the release refuses with
   `NotRecorded(...)` and keeps the record, so that refusal does not show that a function stands at the
   address. Under a record of format 4, which states no mark, a controller of the recorded PCI pair that stands at the address on `nvme`, on `vfio-pci` or on no
-  driver passes the device check, whichever volume it serves: the release reads no serial, restores it as the
+  driver passes the device check, whichever volume it serves: that check reads no serial, and the release restores it as the
   record's own and prints `released`; under a record of format 5 it compares the mark that the function at the
   address shows with the recorded one. Under either format it holds that function's directory, compares the
-  address with that directory ahead of each write and once more behind its last read, and refuses with
-  `Changed` where the two differ. It writes `driver_override` through that directory and a driver's `unbind`
+  address with that directory ahead of each write, and refuses with `Changed` where the two differ. Behind its
+  last write it reads the device's driver and override by the address: a read that fails or shows another
+  state than the recorded one ends the release at its `restore` step, and behind a read that shows the
+  recorded state it compares once more, with the same refusal. It writes `driver_override` through that directory and a driver's `unbind`
   and `bind` files by the address: a function that takes the address between a compare and one of those two
   writes is in the span that this step's Precondition states, with its read and its
   write. So the two lines tell the two ends apart: `released` shows a restore at
@@ -2506,12 +2508,18 @@ What the read does not see:
   finds no record syncs the directory ahead of its answer and refuses with `Mappings(Io(...))` of kind `Other`
   where that sync fails, and until a sync has answered, a power cut can bring the removed record back beside
   another owner's record of the same device. Where that line reads
-  `the record's name links another file than the one read, or none`, the release restored the devices of the
-  record that it read and removed no entry: the entry that stands at the record's name now is none that it
-  judged. Where the line names `mappings.displaced`, an entry stands at that name beside the record: a release
-  sets its record aside there for the span of its removal, and the next bind or release of the directory moves
-  a record that an ended release left there back to `mappings` where that name links nothing. Behind either
-  line move and remove no entry of the directory, run no further release of it but on the escalation's word,
+  `the record's name links another file than the one read, or none`, the removal found at the record's name
+  another entry than the file that the release read, or none. Where the line names `mappings.removing`, it names
+  the name at which a release sets its record aside for the span of its removal, and its own words say which of
+  three it is: an entry stands there beside the record, and the release moved and removed neither; the removal
+  could not move the record back from there; or the removal unlinked an entry there that is not shown to be the
+  file that the release read. Neither line shows more of a device or of the directory than its words say. A
+  record that an ended release left at `mappings.removing` goes back to `mappings` under the next lock of the
+  directory that a bind, a release, an owner or a client takes, where `mappings` links nothing and the entry
+  reads as the directory's record; an entry there that does not read so refuses that lock with a line that
+  names `mappings.removing`, and an entry there beside a record at `mappings` stays as it stands and refuses
+  each release of the directory ahead of its first write to a device. Behind each of these lines move and
+  remove no entry of the directory, run no further release of it but on the escalation's word,
   and escalate to `{escalation_owner}` with the output and a listing of the directory. Where `{bind_state_dir}` holds no mappings
   record at the release's read, the command with neither `--volume` nor `--record` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no

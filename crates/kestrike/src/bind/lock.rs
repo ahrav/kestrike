@@ -658,7 +658,9 @@ impl OwnerLock {
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     ///
-    /// Once every check has passed, `acquire` sweeps the held directory's staging names of `OWNER_RECORDS` and
+    /// Once every check has passed, `acquire` moves a record that an ended removal set aside back to `mappings`
+    /// ([`Mappings::returned_in`]), and refuses, with the lock file's `unlock` called, where an entry at that
+    /// name fails the record's judgment. It then sweeps the held directory's staging names of `OWNER_RECORDS` and
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
     /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
