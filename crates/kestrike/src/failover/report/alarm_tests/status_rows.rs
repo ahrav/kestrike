@@ -15,6 +15,9 @@ use super::{COMPLETENESS, catalog, keys_of};
 
 const NOTES: &str = include_str!("../status_rows.json");
 const MEMBERS: [&str; 4] = ["id", "earlier_ticks", "names", "first_act"];
+/// A notes row states `"window_read": false` where the row's first act reads none of the window's other
+/// statuses: its cell then states what the evaluator needs and orders no read.
+const WINDOW_READ: &str = "window_read";
 const SECTION: &str = "### From a printed field to the alarm row\n";
 const HEADER: &str = "| Printed field | Fires when | In a row | Not while | Still counts beside | Only while | Row | \
                       One document shows | Document names | First act |";
@@ -105,7 +108,8 @@ fn in_a_row(row: &Value) -> String {
     }
 }
 
-fn document_shows(row: &Value, earlier: Option<&str>) -> String {
+fn document_shows(row: &Value, notes: &Value) -> String {
+    let earlier = notes["earlier_ticks"].as_str();
     let records = row["window"]["reports"].as_u64();
     let seconds = row["window"]["us"].as_u64().map(|us| us / 1_000_000);
     match (one_document(row), records, seconds) {
@@ -118,6 +122,10 @@ fn document_shows(row: &Value, earlier: Option<&str>) -> String {
         ("yes", ..) => "the condition on this tick: the evaluator fires the row at one accepted status that meets \
                         it, where no firing stands"
             .to_owned(),
+        ("run", Some(records), _) if notes[WINDOW_READ] == false => format!(
+            "the condition on this tick. The row needs {records} accepted statuses in a row that meet it, and one \
+             document shows one tick of them"
+        ),
         ("run", Some(records), _) => {
             let more = records - 1;
             let needs = format!(
@@ -165,7 +173,7 @@ fn line(row: &Value, notes: &Value) -> String {
         shown(&row["guard"], complete),
         shown(&row["where"], |_| true),
         format!("`{}` ({})", text(&row["id"]), text(&row["severity"])),
-        document_shows(row, notes["earlier_ticks"].as_str()),
+        document_shows(row, notes),
         text(&notes["names"]),
         text(&notes["first_act"]),
     ];
@@ -185,7 +193,13 @@ fn the_notes_hold_each_status_row_of_the_catalog_once_in_catalog_order() {
     assert_eq!(ids(&notes), ids(&status_rows()));
     for (row, notes) in status_rows().iter().zip(&notes) {
         let id = &row["id"];
-        assert_eq!(keys_of(notes), BTreeSet::from(MEMBERS), "{id}");
+        let mut keys = keys_of(notes);
+        let stated = keys.remove(WINDOW_READ);
+        assert_eq!(keys, BTreeSet::from(MEMBERS), "{id}");
+        assert!(
+            !stated || (notes[WINDOW_READ] == false && one_document(row) == "run"),
+            "{id}: {WINDOW_READ} stands on a row of a run alone, and reads false"
+        );
         assert!(!notes["names"].as_str().unwrap().is_empty(), "{id}: names");
         let earlier = notes["earlier_ticks"].as_str();
         let rendered = matches!(one_document(row), "run" | "tick");

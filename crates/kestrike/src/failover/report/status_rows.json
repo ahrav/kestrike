@@ -36,6 +36,13 @@
     "first_act": "decision table of RB-route-recovery: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then read each listed shard's receipt and shard record, and each counted receipt again 90 ticks later"
   },
   {
+    "id": "replacement-created-past-window",
+    "earlier_ticks": null,
+    "window_read": false,
+    "names": "no shard: the count is the zone's; near: `.shards[] | select(.state == \"Replacing\" and .phase == \"Created\")`, which shows a receipt over a shard record of single reach that `drive` in `failover/zone_loop/succession.rs` classifies as an unheld claim or as a run, whether or not the plan gives it a step, and, behind no retirement request, one over a shard record of shared reach whose active volume does not read available or whose flip is awaited; under schema 11 or a later one three kinds of counted receipt show in no such row: one behind a row that reads `RetirementRequested`, one over a shard record of single reach that `drive` classifies as neither, and an unheld one over a shard record of shared reach whose active volume reads available with no flip awaited, whatever its cause; under an earlier schema a held receipt at `Created` counts as well, and under an unread one it may count; the count names no shard; rows may name some contributors to this document, not to the firing",
+    "first_act": "RB-correlated-hold step W1, which takes one later document and asks for none of the 93 more that the window counts: record the count and `.part.receipts.held` with the document's tick and `.status_schema`, then take one later document; on the baseline, a proved ticket-series document with a readable `.part.receipts.created`, and a proved later document of the ticket series by the deadline whose `.part.receipts.created` is numeric zero and whose `.part.flags.store` is true, which lists every shard of the baseline's, one or more, and counts no more held receipts than it, the step ends, which closes no ticket; otherwise escalate at once"
+  },
+  {
     "id": "replacement-exhausted",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.blocker == \"ReplacementExhausted\") | .shard`; where the count is above 0 and no row reads so, take the shard from an earlier or later document whose row does: the tick decided no loss of the shard's lost volume, or left the shard's record unread",

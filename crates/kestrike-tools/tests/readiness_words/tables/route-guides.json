@@ -2865,7 +2865,7 @@
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Revision"}],
-   "equals": "143"},
+   "equals": "144"},
   {"case": "the_committed_recovery_guide_routes_a_clock_refusal_by_its_cause_and_holds_the_line_it_cannot_join_blocked",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"row": "Decision authority"}],
@@ -5711,5 +5711,9 @@
   {"case": "the_committed_device_hold_runbook_reads_a_rise_of_unanswered_commands_and_names_what_the_count_misses",
    "document": "crates/kestrike/src/storage/volume/metadata.rs",
    "region": [],
-   "count": {"pub(crate) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;": 1}}
+   "count": {"pub(crate) const BOOTSTRAP_COMMAND_BOUND_US: u64 = 30_000_000;": 1}},
+  {"case": "the_committed_recovery_guide_leaves_the_created_receipts_row_to_the_procedure_it_names",
+   "document": "docs/runbooks/failover/RB-route-recovery.md",
+   "region": [{"row": "Applies to / excludes"}],
+   "in": ["`replacement-held`, `replacement-created-past-window` and `volume-unnamed` name their procedures directly."]}
 ]}

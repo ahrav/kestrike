@@ -6656,7 +6656,7 @@
    "in": ["Give each reconciler that runs at one time a `writer` of its own.",
           "Two reconcilers of two zones under one `writer` are two boots of that writer, and each status of one omits the other's zone.",
           "A row that counts one report then fires again on each status of its zone while its condition holds, `volume-lost` once a tick for one lost volume",
-          "the catalog's 15 rows that count more than one report then stay silent for both zones",
+          "the catalog's 17 rows that count more than one report then stay silent for both zones",
           "refuses every status of the other reconciler with `Tag`, and no row fires for that zone, `status-absent` among them",
           "the first line of each `run` and `init`'s line of the times open with `zone=<zone> name=<name> writer=<n>`, and the configuration files hold the same numbers.",
           "The number is no secret: each `status.sealed` carries it in clear as the 8 bytes behind its magic and schema, where a verifier reads it ahead of the tag to look the key up."]},

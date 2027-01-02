@@ -26,7 +26,7 @@ use crate::storage::store::{Key, Tracked};
 
 use super::actuate::{After, Cell, Faults, Hook, plant_volume, reconciler_client, shard, stored};
 use super::observe::{S, condition, entry, error, in_use, volume};
-use super::survey::state_of;
+use super::survey::{replaced_shards, state_of};
 use super::wide_record::{NARROW_END, chain_ending_at};
 use super::world::{AttachFault, Event, Provisioner, UNITS};
 
@@ -1763,6 +1763,291 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
         assert_eq!(part.receipts, [0, 0, 0, 1], "status {at}");
         assert!(part.flags.store, "status {at}");
     }
+}
+
+/// REPLACE's unit rule beside the row `replacement-created-past-window`, at `replacements_inflight_max = 1`. The
+/// listing takes shard 1's loss back while its receipt stands created, and shard 2's volume then reads lost alone.
+/// Each round is one tick of the loop: its survey gives the round's status and the plan the round actuates, so a
+/// history holds every status from the create on and the loop counts one tick a round. A loop rebuilt inside the
+/// loss stage's bound begins the stage's interval again at each start (FENCE-STAGE in `zone_loop::replace`), so no
+/// run of it withdraws the attempt: attempt 1 stays created and unheld, each status under no hold counts it,
+/// shard 1 keeps the plan's one `Replace` step and shard 2 gets no receipt. Shard 2 is the loss that waits for
+/// the unit: behind the loss run's count of readings, its row of each survey under no hold reads `Replacing` at
+/// `Open` with no blocker. A new loop's first statuses stand
+/// under the warm-up hold and move the row's run neither way, so the row fires on the status under no hold that
+/// fills its window and on none before. Each loop that started anew stands under warm-up on its first round; a
+/// round under warm-up plans no step at all, and its status counts the receipt as a status under no hold does,
+/// on each round that read its store, so the monitor and not the builder leaves it out of the run. Each such
+/// loop holds a witness of that: one status under warm-up whose own survey read its store and shard 1's created
+/// receipt, and that status carries the store flag and the count. The clean twin
+/// is one run of the loop, which withdraws the attempt once
+/// the stage has stood its bound (`ZoneLoop::withdraws`): as many statuses count the receipt as the bound holds
+/// ticks, the first status that counts none is the one behind the round that withdraws the attempt, whose survey
+/// read the receipt created at attempt 1 and whose actuation left it open at attempt 2, the receipt then reads
+/// open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
+/// unheld, which stands behind every later round to the history's end under the request that shard 2's opening
+/// record gives, its namespace, its shard and the next generation, and the row
+/// stays silent. Shard 2's record is provisioned one generation above shard 1's, ahead of the fence and the
+/// designation, so the request of one shard is none of the
+/// other's. The row stays silent as well where the active volume reads no status value on the tick of the
+/// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
+/// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together. At the
+/// default times the two counts read 90 and 92, which the case holds against the statuses it observed.
+/// The row counts statuses and no receipts: the rebuilt history with each count of 1 read as 2, which two unheld
+/// created receipts of one zone give, fires on the same status, the one that fills the window, and a rise to 3
+/// behind the firing raises nothing more. The counts of 2 and 3 are numbers that the case writes over the loop's
+/// statuses: at the bound of one replacement in flight this fixture gives a zone no second created receipt.
+/// Behind the firing a further boot of the writer that opens with a
+/// complete zero under the warm-up flag leaves the firing standing, so the window of unheld counts behind it
+/// raises nothing; one that opens with the clean twin's own zero, unheld and with its store read, ends the firing,
+/// and the row fires again on the status that fills the window anew and not one status short. That boot's ticks
+/// begin at 1, or at the tick of a new loop's first status under no hold, as they do where the monitor accepted
+/// none of the boot's statuses under warm-up. Each history ends
+/// with no break of the fixture's plan, order and world checks (`Cell::clean`).
+#[test]
+fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_window_and_one_run_withdraws_the_attempt()
+ {
+    use super::config::bounds;
+    use super::observe::Fixture;
+    use super::observe::unvalued;
+    use super::slot_host::part_tick;
+    use super::survey::with_room;
+    use crate::failover::report::alarm_tests::controls::{self, Twin};
+    use crate::failover::report::alarm_tests::{fired_on_boots, window_of};
+    use crate::failover::report::status::{RECEIPTS, ReceiptCount, ZonePart};
+    use crate::failover::zone_loop::evidence::loss_run;
+    use crate::storage::store_tests::record;
+    const ROW: &str = "replacement-created-past-window";
+    let window = window_of(ROW);
+    let created_at = at(RECEIPTS, ReceiptCount::Created);
+    let evaluated =
+        |part: &ZonePart| !(part.flags.warm_up || part.flags.zone_host || part.flags.operator);
+    let history = |rebuilt: bool, breaks: bool| {
+        let apart = |number: u32| {
+            let opens = record().generation.get() + u64::from(number == 2);
+            crate::net::ownership::ShardGeneration::new(opens).unwrap()
+        };
+        let fixture = with_room(Fixture::opening(4, 2, apart), 4, 2);
+        let mut cell = Cell::over(fixture, 4, 2, true, bounds());
+        cell.run_until(80, Cell::designated);
+        cell.fixture.world.volume(volume(1), error());
+        let config = cell.bounds.config();
+        assert_eq!(config.replacements_inflight_max, 1);
+        let stage = usize::try_from(cell.bounds.fence_us() / config.tick_us).unwrap();
+        let needed = usize::try_from(loss_run(config.loss_ticks)).unwrap();
+        let opening: ShardRecord = stored(cell.store(), Key::Shard(shard(2)));
+        assert_ne!(
+            opening.generation,
+            cell.shard(1).generation,
+            "the two shards open at distinct generations"
+        );
+        let expected = crate::failover::loss::Request {
+            namespace: opening.namespace,
+            shard: shard(2),
+            generation: crate::net::ownership::ShardGeneration::new(opening.generation.get() + 1)
+                .unwrap(),
+        };
+        let made = created(&mut cell);
+        cell.fixture.world.volume(volume(2), error());
+        let rounds = if rebuilt { 3 * window } else { window };
+        let mut boots = vec![Vec::new()];
+        let (mut freed, mut started, mut sides) = (None, None, None);
+        let mut witnessed = vec![false];
+        for round in 0..rounds {
+            if rebuilt && round > 0 && round % (stage / 2) == 0 {
+                cell.restart();
+                boots.push(Vec::new());
+                witnessed.push(false);
+            }
+            let read = match breaks && round + 1 == stage {
+                true => unvalued(),
+                false => in_use(),
+            };
+            cell.fixture.world.volume(volume(1), read);
+            let tick = part_tick(&mut cell);
+            let surveyed = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+            cell.actuate(&tick.survey);
+            cell.after_actuate();
+            if rebuilt {
+                let steps = replaced_shards(tick.survey.plan());
+                let waits = steps.is_empty() && !evaluated(&tick.part);
+                assert!(steps == [1] || waits, "round {round}: {steps:?}");
+                let warming = tick.part.flags.warm_up;
+                let anew = round > 0 && round % (stage / 2) == 0;
+                assert!(
+                    !anew || warming,
+                    "round {round}: a loop that started anew stands under warm-up"
+                );
+                assert!(
+                    !warming || tick.survey.plan().steps.is_empty(),
+                    "round {round}: {:?} under warm-up",
+                    tick.survey.plan().steps
+                );
+                let observed = tick.survey.observation();
+                let view = observed.zone.as_ref().ok();
+                let first =
+                    view.and_then(|view| view.shards.iter().find(|row| row.shard == shard(1)));
+                let records = first.and_then(|row| row.records.as_ref().ok()?.as_ref());
+                let counts = records
+                    .and_then(|records| records.receipt.as_ref())
+                    .is_some_and(|held| {
+                        !held.held && held.phase == Phase::Created(made) && held.attempt == 1
+                    });
+                let read = observed.complete.store && counts;
+                if read {
+                    assert!(
+                        tick.part.flags.store,
+                        "round {round}: the status carries the survey's read of its store"
+                    );
+                }
+                if tick.part.flags.store {
+                    assert_eq!(tick.part.receipts[created_at], 1, "round {round}");
+                }
+                *witnessed.last_mut().unwrap() |= warming && read;
+                assert_eq!(receipt(&cell, 2), None, "round {round}");
+                if evaluated(&tick.part) && round + 1 >= needed {
+                    let waiting = (ShardState::Replacing { phase: Phase::Open }, None);
+                    assert_eq!(state_of(tick.survey.plan(), 2), waiting, "round {round}");
+                }
+            }
+            let stands = receipt(&cell, 1).map(|held| (held.attempt, held.phase));
+            let withdrawn = stands.is_some_and(|(attempt, _)| attempt > 1);
+            if withdrawn && freed.is_none() {
+                sides = Some((surveyed, stands));
+            }
+            freed = freed.or(withdrawn.then_some(round));
+            let second = receipt(&cell, 2);
+            let request = second.as_ref().map(|held| held.request);
+            assert!(
+                request == Some(expected) || (started.is_none() && request.is_none()),
+                "round {round}: shard 2's receipt stands from its start under the request of its record, and \
+                 reads {request:?}"
+            );
+            started = started.or(second.map(|held| (round, held.held)));
+            boots.last_mut().unwrap().push(tick.part);
+        }
+        let kept = receipt(&cell, 1).unwrap();
+        let kept = (kept.attempt, kept.phase, kept.held, kept.released);
+        cell.clean();
+        assert!(
+            !rebuilt || witnessed[1..].iter().all(|&seen| seen),
+            "each loop that started anew holds a status under warm-up whose survey read the created receipt: \
+             {witnessed:?}"
+        );
+        (boots, kept, (freed, started, sides), (made, stage, needed))
+    };
+    let first = |boots: &[Vec<ZonePart>], runs: usize| {
+        let mut left = runs;
+        let mut kept = Vec::new();
+        for boot in boots {
+            let taken = (boot.iter())
+                .take_while(|part| {
+                    let takes = left > 0;
+                    left -= usize::from(takes && evaluated(part));
+                    takes
+                })
+                .count();
+            kept.push(boot[..taken].to_vec());
+        }
+        kept
+    };
+    let (boots, kept, second, (made, stage, needed)) = history(true, false);
+    assert!(boots.len() > 3, "{}", boots.len());
+    assert_eq!(kept, (1, Phase::Created(made), false, false));
+    assert_eq!(second, (None, None, None));
+    let rebuilt = boots.concat();
+    let runs: Vec<&ZonePart> = rebuilt.iter().filter(|part| evaluated(part)).collect();
+    assert!(window < runs.len() && runs.len() < rebuilt.len());
+    for (at, part) in runs.iter().enumerate() {
+        assert_eq!(part.receipts[created_at], 1, "status {at}");
+        assert!(part.flags.store, "status {at}");
+    }
+    assert_eq!(fired_on_boots(ROW, &first(&boots, window - 1)), 0);
+    assert_eq!(fired_on_boots(ROW, &first(&boots, window)), 1);
+    assert_eq!(fired_on_boots(ROW, &boots), 1);
+    let counting = |behind: u32| {
+        let mut left = window;
+        let mut counted = boots.clone();
+        for part in counted.iter_mut().flatten() {
+            let fills = left > 0;
+            left -= usize::from(fills && evaluated(part));
+            part.receipts[created_at] *= if fills { 2 } else { behind };
+        }
+        counted
+    };
+    assert_eq!(fired_on_boots(ROW, &first(&counting(2), window - 1)), 0);
+    assert_eq!(fired_on_boots(ROW, &first(&counting(2), window)), 1);
+    assert_eq!(fired_on_boots(ROW, &counting(3)), 1);
+    let behind_the_firing = |opens: &ZonePart, counts: usize, from: u64| {
+        let unheld = runs[..counts].iter().map(|&part| part.clone());
+        let mut boot: Vec<ZonePart> = std::iter::once(opens.clone()).chain(unheld).collect();
+        (from..)
+            .zip(&mut boot)
+            .for_each(|(tick, part)| part.tick = tick);
+        fired_on_boots(ROW, &[first(&boots, window), vec![boot]].concat())
+    };
+    let past = boots[1].iter().find(|part| evaluated(part)).unwrap().tick;
+    assert!(
+        past > 1,
+        "a new boot's first status under no hold stands behind its warm-up: {past}"
+    );
+
+    for (breaks, late) in [(false, 0), (true, needed)] {
+        let (once, kept, second, (made, _, _)) = history(false, breaks);
+        let once = once.concat();
+        assert!(once.iter().all(evaluated), "{breaks}");
+        assert_eq!(fired_on_boots(ROW, std::slice::from_ref(&once)), 0);
+        let stood = (once.iter())
+            .take_while(|part| part.receipts[created_at] == 1)
+            .count();
+        assert_eq!(stood, stage + late, "{breaks}");
+        assert_eq!(
+            (breaks, stood),
+            if breaks { (true, 92) } else { (false, 90) },
+            "the default pair of the runbook's section, 90 statuses and 92"
+        );
+        let twin = Twin {
+            fault: runs[window - 1].receipts[created_at],
+            clean: once[stood].receipts[created_at],
+        };
+        assert_eq!(twin, controls::replacement_created_past_window());
+        let zero = &once[stood];
+        assert!(
+            zero.flags.store,
+            "{breaks}: the zero behind the withdrawal read its store"
+        );
+        let mut warm = zero.clone();
+        warm.flags.warm_up = true;
+        assert_eq!(behind_the_firing(&warm, window, 1), 1, "{breaks}");
+        for from in [1, past] {
+            assert_eq!(
+                behind_the_firing(zero, window - 1, from),
+                1,
+                "{breaks} {from}"
+            );
+            assert_eq!(behind_the_firing(zero, window, from), 2, "{breaks} {from}");
+        }
+        assert_eq!(kept, (2, Phase::Open, false, false), "{breaks}");
+        let (freed, started, sides) = second;
+        let freed = freed.expect("the run withdraws the attempt");
+        assert_eq!(
+            stood,
+            freed + 1,
+            "{breaks}: the first status that counts none is the one behind the round that withdraws the attempt"
+        );
+        assert_eq!(
+            sides,
+            Some((Some((1, Phase::Created(made))), Some((2, Phase::Open)))),
+            "{breaks}: shard 1's receipt reads created at attempt 1 at that round's survey and open at attempt 2 \
+             behind its actuation"
+        );
+        assert_eq!(
+            started,
+            Some((freed + 1, false)),
+            "{breaks}: the survey behind the freed unit starts shard 2's receipt, unheld"
+        );
+    }
+    assert!(stage + needed + 1 < window, "{stage} + {needed} + 1");
 }
 
 /// The confirming read's raise write leaves the receipt unchanged. The next settling read commits the raise. The
