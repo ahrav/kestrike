@@ -575,3 +575,7 @@ impl<'a> Required<'a> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "placement_tests.rs"]
+mod tests;
