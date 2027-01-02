@@ -128,7 +128,8 @@ fn fifo(path: &Path) {
 }
 
 /// If `try_wait` reports a running child at the ten-second deadline, `ended` attempts to kill the child, waits
-/// for it, and panics. The deadline bounds an open that waits for a pipe's writer.
+/// for it, and panics. The deadline bounds an open that waits for a pipe's writer, and a run that is to end at
+/// its first reading under a wait longer than the deadline.
 fn ended(mut command: Command) -> std::io::Result<Output> {
     let mut child = command
         .stdout(Stdio::piped())
@@ -139,7 +140,7 @@ fn ended(mut command: Command) -> std::io::Result<Output> {
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            panic!("the command waited at a pipe: {command:?}");
+            panic!("the command had not ended at its deadline of ten seconds: {command:?}");
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -4352,18 +4353,25 @@ mod clock_probe {
     }
 
     /// What a run may not change: the directory's own modification time, and each entry's name, bytes, mode
-    /// and modification time, in name order.
+    /// and modification time, in name order. A pipe stands there with no bytes: a read of one that has no
+    /// writer would wait, so the listing holds it by its name, by its mode, which carries its type, and by its
+    /// modification time.
     pub(super) type Listing = (i64, i64, Vec<(OsString, Vec<u8>, u32, i64, i64)>);
 
     pub(super) fn listing(dir: &Path) -> Listing {
+        use std::os::unix::fs::FileTypeExt;
         let mut entries: Vec<_> = fs::read_dir(dir)
             .unwrap()
             .map(|entry| {
                 let path = entry.unwrap().path();
                 let meta = fs::symlink_metadata(&path).unwrap();
+                let bytes = match meta.file_type().is_fifo() {
+                    true => Vec::new(),
+                    false => fs::read(&path).unwrap(),
+                };
                 (
                     path.file_name().unwrap().to_owned(),
-                    fs::read(&path).unwrap(),
+                    bytes,
                     meta.mode(),
                     meta.mtime(),
                     meta.mtime_nsec(),
@@ -4387,6 +4395,21 @@ mod clock_probe {
             listing(&fixture.0),
             before,
             "the run changed the directory: {command:?}"
+        );
+        output
+    }
+
+    /// Runs `command`, which a case built for the fixture's directory, through [`ended`], and holds the run, as
+    /// [`launched`] holds one, to leaving the directory as it stood: the run ends inside the ten seconds of
+    /// that function or fails the case there.
+    fn bounded(fixture: &Fixture, command: Command) -> Output {
+        let shown = format!("{command:?}");
+        let before = listing(&fixture.0);
+        let output = ended(command).unwrap();
+        assert_eq!(
+            listing(&fixture.0),
+            before,
+            "the run changed the directory: {shown}"
         );
         output
     }
@@ -4502,6 +4525,12 @@ mod clock_probe {
         )
     }
 
+    /// A segment whose reading no wait changes ends a wait at its first reading: one whose disruption support is
+    /// off, and one of a version the reader does not read. Under `--wait-ms 60000` the run reports one reading
+    /// with the changed byte's cause, and it ends inside the ten seconds of [`ended`], through which the case
+    /// starts it: a run that took its one reading and then waited out its minute would print the same four
+    /// lines, and is killed at that deadline. Under `--no-wait-bound` the same segment reads its third line
+    /// with no word `blocked`. Each run leaves the directory as it stood.
     #[test]
     fn a_segment_no_wait_changes_ends_a_wait_at_its_first_reading_and_reads_unblocked() {
         let fixture = Fixture::new("settled");
@@ -4525,7 +4554,17 @@ mod clock_probe {
                 format!("read=2 {read_2}"),
                 untrusted(cause),
             ];
-            let output = probe(&fixture, &waiting);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
+            command
+                .env_clear()
+                .current_dir(&fixture.0)
+                .arg("clock-probe")
+                .arg("--segment")
+                .arg(fixture.segment())
+                .arg("--marker")
+                .arg(fixture.marker())
+                .args(&waiting);
+            let output = bounded(&fixture, command);
             assert_eq!(reads_waiting(&fixture, &output, 1, "60000"), expected);
             let paths = (fixture.segment(), fixture.marker());
             let output = probe(&fixture, &unbounded);
@@ -4908,17 +4947,58 @@ mod clock_probe {
         }
     }
 
+    /// The word `time-ns` that the runbooks' rule gives for `ns`, the `ns` directory of a process, by the case's
+    /// own read of it: the link `time` where it is read; `absent` where that entry is missing and the directory
+    /// lists another entry that is a link and no entry `time`, which is the one evidence of a kernel that keeps
+    /// no time namespace; and `unreadable` for a missing entry without that evidence, as in a directory that is
+    /// missing, that cannot be listed or that lists no link. A link that fails to be read for another cause
+    /// than a missing entry gives no word, and fails the case as a premise.
+    fn time_ns_word(ns: &Path) -> String {
+        let link = match fs::read_link(ns.join("time")) {
+            Ok(text) => return format!("{:?}", text.as_os_str()),
+            Err(error) => error,
+        };
+        assert_eq!(
+            link.kind(),
+            std::io::ErrorKind::NotFound,
+            "premise: the link {ns:?}/time is read, or is missing: {link}"
+        );
+        let listed: std::io::Result<Vec<(OsString, bool)>> = fs::read_dir(ns).and_then(|entries| {
+            entries
+                .map(|entry| {
+                    let entry = entry?;
+                    Ok((entry.file_name(), fs::read_link(entry.path()).is_ok()))
+                })
+                .collect()
+        });
+        let another = listed.is_ok_and(|listed| {
+            listed.iter().all(|(name, _)| name != "time") && listed.iter().any(|(_, link)| *link)
+        });
+        (if another { "absent" } else { "unreadable" }).to_owned()
+    }
+
     /// The first line's word `time-ns` is the link `ns/time` of the probe's own process, the one that reads the
     /// clocks, as `readlink` gives it under that process's directory. The case holds the child at its first
-    /// write: its standard output is a pipe the case filled, so the child lives while the case reads its link
-    /// and ends once the case has read the pipe empty. On a kernel that keeps no time namespace the word is
-    /// `absent`. A child that has not ended ten seconds behind that is killed, and the case fails.
+    /// write: its standard output is a pipe the case filled, so the child lives while the case reads its `ns`
+    /// directory and ends once the case has read the pipe empty. Where the entry `time` is missing there, the
+    /// word is `absent` only on the evidence [`time_ns_word`] reads in that directory while the child is held,
+    /// and `unreadable` without it. The premises hold that reading to three directories of the host that have
+    /// no entry `time`: the case's own directory of open files, which lists links, reads `absent`, and a missing
+    /// directory and the kernel's settings, which list no link, each read `unreadable`. A child that has not
+    /// ended ten seconds behind that is killed, and the case fails.
     #[test]
     fn the_probe_prints_the_time_namespace_link_its_own_process_holds() {
         use std::io::{ErrorKind, Read, Write};
         use std::os::fd::{AsRawFd, FromRawFd};
         use std::time::{Duration, Instant};
 
+        for (ns, word) in [
+            ("/proc/self/fd", "absent"),
+            ("/proc/self/ns/missing", "unreadable"),
+            ("/proc/sys/kernel", "unreadable"),
+        ] {
+            assert_eq!(time_ns_word(Path::new(ns)), word, "premise: {ns}");
+        }
         let fixture = Fixture::new("time-ns");
         fs::write(fixture.segment(), segment()).unwrap();
         fs::write(fixture.marker(), device(MARKER)).unwrap();
@@ -4959,7 +5039,7 @@ mod clock_probe {
                 .stdout(writer);
             command.spawn().unwrap()
         };
-        let link = fs::read_link(format!("/proc/{}/ns/time", child.id()));
+        let expected = time_ns_word(Path::new(&format!("/proc/{}/ns", child.id())));
         let mut filler = vec![0; filled];
         reader.read_exact(&mut filler).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -4973,11 +5053,6 @@ mod clock_probe {
         }
         let mut report = String::new();
         reader.read_to_string(&mut report).unwrap();
-        let expected = match link {
-            Ok(text) => format!("{:?}", text.as_os_str()),
-            Err(error) if error.kind() == ErrorKind::NotFound => "absent".to_owned(),
-            Err(error) => panic!("premise: the child's link is read: {error}"),
-        };
         let first = report.lines().next().expect("the first line");
         assert!(
             first.ends_with(&format!(
@@ -4991,11 +5066,11 @@ mod clock_probe {
 
     /// The run for a change that supplied no bound is given `--no-wait-bound` in the place of `--wait-ms`, and its
     /// first line names that mode. It takes one reading and prints reads 1 and 2 as that reading observed them.
-    /// Over a whole segment and its marker, written before the start, both inputs open: on x86-64, where a wait
-    /// applies, the third line opens with the word `blocked` ahead of the sample's members, and on AArch64 it is
-    /// the reading with its cause. With neither file no wait applies on either target, and the third line is the
-    /// reading with its cause, `Missing`. Each run ends 1. The same whole segment under `--wait-ms 0`, the numeric
-    /// one-shot, prints no such word on either target.
+    /// Over a whole segment and its marker, written before the start, both inputs open, and a wait applies on
+    /// x86-64 and on AArch64 alike, the two targets the word waits on: the third line opens with the word
+    /// `blocked` ahead of the sample's members. With neither file no wait applies on either target, and the
+    /// third line is the reading with its cause, `Missing`. Each run ends 1. The same whole segment under
+    /// `--wait-ms 0`, the numeric one-shot, prints no such word on either target.
     #[test]
     fn a_run_with_no_wait_bound_names_its_mode_and_reads_read_3_blocked_where_a_wait_applies() {
         let fixture = Fixture::new("no-bound");
@@ -5066,12 +5141,14 @@ mod clock_probe {
     /// segment's is the one named, and at the marker device's path beside a whole segment. No pipe has a writer,
     /// so an open that waited for one would hold the child to the time limit. A marker device that is a device
     /// is no pipe and is read as before: over `/dev/null`, which opens and gives no marker, the run reports
-    /// read 2 unreadable beside a readable segment.
+    /// read 2 unreadable beside a readable segment. Each of the four runs is held to leaving the directory as
+    /// it stood: the ordinary file by its bytes, and each pipe, which the case does not read, by its mode and
+    /// its modification time.
     #[test]
     fn a_pipe_at_the_segment_s_path_or_the_marker_s_is_refused_at_once() {
         let fixture = Fixture::new("pipe");
         let (segment_path, marker_path) = (fixture.segment(), fixture.marker());
-        let run = || ended(on_the_fixture(&fixture)).unwrap();
+        let run = || bounded(&fixture, on_the_fixture(&fixture));
         fifo(&segment_path);
         fs::write(&marker_path, device(MARKER)).unwrap();
         refused_as_a_pipe(&run(), "segment", &segment_path);
@@ -5095,7 +5172,7 @@ mod clock_probe {
         assert_eq!(
             reads_at(
                 (&segment_path, null),
-                &ended(command).unwrap(),
+                &bounded(&fixture, command),
                 1,
                 "wait-ms=0"
             ),
