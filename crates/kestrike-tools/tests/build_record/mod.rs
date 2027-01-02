@@ -697,22 +697,37 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     changing.write("state/during", "printf 'another source\\n' > source\n");
     let behind = format!("{differs} behind the build: source");
     assert_eq!(changing.written(), refused(&[&behind]));
-    let moving = Case::new("moving");
-    let commit = format!(
-        "printf 'a later source\\n' > source\nsed -i s/1.99.0/1.97.2/ {WORKFLOW_PATH}\n\
-         git add source {WORKFLOW_PATH}\ngit -c maintenance.auto=false -c user.name=Builder -c \
-         user.email=builder@example.invalid commit -q -m later\n"
-    );
-    moving.write("state/during", &commit);
-    let said = moving.written();
-    let later = moving.head();
-    assert_ne!(later, COMMIT, "premise: the stand-in made a second commit");
-    let pin = moving.git(&["show", &format!("{later}:{WORKFLOW_PATH}")]);
-    assert!(pin.contains("1.97.2"), "premise: of another pin: {pin}");
-    let moved =
-        format!("refused: the checkout's commit moved from {COMMIT} to {later} during the build");
-    assert_eq!(said, refused(&[&moved]));
-    for case in [&changing, &moving] {
+    let moving = |label: &str, workflow: &str| {
+        let case = Case::new(label);
+        let (laid, added) = match workflow == WORKFLOW {
+            true => (String::new(), "source".to_owned()),
+            false => {
+                let text = workflow.replace('\n', "\\n");
+                let laid = format!("printf '{text}' > {WORKFLOW_PATH}\n");
+                (laid, format!("source {WORKFLOW_PATH}"))
+            }
+        };
+        let git = "GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git";
+        let commit = format!(
+            "printf 'a later source\\n' > source\n{laid}{git} add {added}\n{git} -c \
+             maintenance.auto=false -c user.name=Builder -c \
+             user.email=builder@example.invalid commit -q -m later\n"
+        );
+        case.write("state/during", &commit);
+        let said = case.written();
+        let later = case.head();
+        assert_ne!(later, COMMIT, "premise: the stand-in made a second commit");
+        let held = case.git(&["show", &format!("{later}:{WORKFLOW_PATH}")]);
+        assert_eq!(held, workflow, "premise: the second commit's pin");
+        let moved = format!(
+            "refused: the checkout's commit moved from {COMMIT} to {later} during the build"
+        );
+        assert_eq!(said, refused(&[&moved]), "{label}");
+        case
+    };
+    let moved = moving("moving", WORKFLOW);
+    let repinned = moving("moving-pin", &WORKFLOW.replace("1.99.0", "1.97.2"));
+    for case in [&changing, &moved, &repinned] {
         assert_eq!(
             case.words().map(|words| words.len()),
             Some(4),

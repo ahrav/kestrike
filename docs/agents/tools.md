@@ -6995,7 +6995,8 @@ is refused the run prints a line that opens with `refused:` for each cause, writ
 names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
 two names. If either later checkout read finds a different commit (or none), the writer names both
 revisions and refuses: before creating `DIRECTORY` on the middle read, or after the builds on the last.
-Moves between samples or after the last sample need not be noticed. The last
+Moves between samples or after the last sample need not be noticed. The moved-commit line includes no
+status entry. The last
 step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
 record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
