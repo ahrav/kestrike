@@ -51,6 +51,7 @@
 //! decoded ([`Mappings::discard_read`]): another file that takes the record's name behind that read stays, and
 //! the release refuses at its `mappings` step with its devices restored. A caller that judged the state directory
 //! hands it on held open ([`Binder::release_admitted`]), and the release locks, sweeps and reads that directory.
+//! Its own record and another owner's are each an entry on their directory's own mount.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -2029,7 +2030,7 @@ impl<K: Kernel> Binder<K> {
     fn own_record(&self, lock: &OwnerLock) -> Result<OwnRecord, MappingsError> {
         let (directory, name) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
         Mappings::returned_in(directory, name).map_err(MappingsError::Io)?;
-        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
+        let pin = directory.placed(name).map_err(MappingsError::Io)?;
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
         let read = trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule));
@@ -2553,8 +2554,10 @@ impl<K: Kernel> Binder<K> {
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let read =
-                |rule: &dyn Fn(&fs::Metadata) -> bool| Mappings::read_in_where(&held, name, rule);
+            let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
+                let pin = held.placed(name).map_err(MappingsError::Io)?;
+                Mappings::read_pinned(name, &pin, rule)
+            };
             let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {

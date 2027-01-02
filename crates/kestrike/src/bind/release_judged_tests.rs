@@ -7,13 +7,22 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::binder::{BindError, Binder, Released, mappings_path};
-use super::binder_tests::{CONTROLLER, LATER_BOOT, bind_eni, exchanged, new_binder, observed};
-use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, record_at};
-use super::held_directory::PINNED;
+use super::binder_tests::{
+    CONTROLLER, LATER_BOOT, SECONDARY_BDF, bind_eni, exchanged, kernel_logs, new_binder, observed,
+};
+use super::configfs_pin_tests::{
+    MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
+};
+use super::fixture::{
+    BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, not_run, owner_dir, record_at,
+    run_body,
+};
+use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
-use super::mappings::Unconfirmed;
+use super::mappings::{MappingsError, Unconfirmed};
 use super::release_identity_tests::on_nvme_as_another;
 use super::replay_control::ahead_of;
 
@@ -171,4 +180,130 @@ fn a_function_exchanged_behind_the_last_comparison_keeps_its_override_and_the_re
         assert_eq!(refused, expected, "{stated}");
         assert_eq!(fs::read(&record).unwrap(), bytes, "{stated}");
     }
+}
+
+/// The state directory of another owner whose record names another interface than `text` does, and the list of
+/// other owners that holds it.
+fn beside(fixture: &Fixture, text: &str) -> (PathBuf, [PathBuf; 1]) {
+    let beside = fixture.root.join("beside");
+    owner_dir(&beside).unwrap();
+    let other = text
+        .replace(ENI_BDF, SECONDARY_BDF)
+        .replace(ENI, "eni-0fedcba9876543210");
+    record_at(mappings_path(&beside), &other).unwrap();
+    (beside.clone(), [beside])
+}
+
+/// A release refuses a record that is not shown to stand on its directory's own mount, as a file bound over the
+/// name does not, ahead of every driver write and with its own record kept, whether the record is the release's
+/// own or another owner's.
+///
+/// The two mount IDs are scripted for the one comparison of the record's pin, so the case runs where the host
+/// refuses a mount. A release that compares no mount for the record restores its device. A bound file in the two
+/// places is the subject of [`a_record_bound_over_the_name_refuses_the_release_ahead_of_every_write`].
+#[test]
+fn a_record_on_another_mount_than_its_directory_refuses_the_release_ahead_of_every_write() {
+    let (mut seen, mut expected) = (Vec::new(), Vec::new());
+    for step in ["readRecord", "consultRead"] {
+        let (fixture, binder, _, text) = interface();
+        let (_, others) = beside(&fixture, &text);
+        let before = (kernel_logs(&binder), entries(&fixture.state_dir()));
+        let ahead = ahead_of(step, || {
+            PINNED.set(Some(Box::new(|| {
+                MOUNTED.set(Some((7, 3)));
+                PINNED.set(Some(Box::new(|| MOUNTED.set(None))));
+            })));
+        });
+        let released = binder.release(&others);
+        drop(ahead);
+        PINNED.set(None);
+        let told = match &released {
+            Err(BindError::Mappings(MappingsError::Io(error))) => {
+                format!("{:?}: {error}", error.kind())
+            }
+            other => format!("{other:?}"),
+        };
+        let after = (kernel_logs(&binder), entries(&fixture.state_dir()));
+        seen.push((step, told, after == before));
+        let refused = "InvalidData: the file mappings stands on another mount (mount ID 7) than its \
+                       directory (mount ID 3)";
+        expected.push((step, refused.to_owned(), true));
+    }
+    assert_eq!(
+        seen, expected,
+        "each (step of the read, the refusal, nothing changed)"
+    );
+}
+
+/// The copy's exit code for a release that did not refuse the bound record for its mount, and for one that
+/// refused it behind a write, a command or an open of a group file.
+const PASSED: i32 = 30;
+const WROTE: i32 = 31;
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own: binds `source` over `over` and releases.
+fn released_over_a_bound_record(
+    (source, over): (&Path, &Path),
+    binder: &Binder<FakeKernel>,
+    others: &[PathBuf],
+) -> i32 {
+    if own_user_namespace(libc::CLONE_NEWNS).is_err() {
+        return NO_MOUNT;
+    }
+    if let Err(refused) = mount_code(source, over, c"", libc::MS_BIND) {
+        return refused;
+    }
+    let before = kernel_logs(binder);
+    let released = binder.release(others);
+    let refused = match &released {
+        Err(BindError::Mappings(MappingsError::Io(error))) => {
+            matches!(Misplaced::of(error), Some(Misplaced::OtherMount { .. }))
+        }
+        _ => false,
+    };
+    match (refused, kernel_logs(binder) == before) {
+        (true, true) => 0,
+        (true, false) => WROTE,
+        (false, _) => PASSED,
+    }
+}
+
+/// The refusal of [`a_record_on_another_mount_than_its_directory_refuses_the_release_ahead_of_every_write`] over a
+/// real mount. A valid record, a copy of the one that stands, is bound over the release's own record and then
+/// over another owner's. The release refuses ahead of every driver write, and behind the mount's end the
+/// directory and the device stand as they stood. A release that reads the bound record restores the device and
+/// then fails at the record's removal, since the kernel moves and unlinks no mount point.
+#[test]
+fn a_record_bound_over_the_name_refuses_the_release_ahead_of_every_write() {
+    run_body(
+        "bind::release_judged_tests::a_record_bound_over_the_name_refuses_the_release_ahead_of_every_write",
+        Duration::from_secs(120),
+        || {
+            for own in [true, false] {
+                let (fixture, binder, record, text) = interface();
+                let (beside, others) = beside(&fixture, &text);
+                let (source, over) = match own {
+                    true => (fixture.root.join("bound"), record.clone()),
+                    false => (fixture.root.join("bound"), mappings_path(&beside)),
+                };
+                fs::copy(&over, &source).unwrap();
+                let before = (entries(&fixture.state_dir()), observed(&fixture, ENI_BDF));
+                let ended =
+                    in_a_copy(|| released_over_a_bound_record((&source, &over), &binder, &others));
+                let after = (entries(&fixture.state_dir()), observed(&fixture, ENI_BDF));
+                match ended {
+                    0 => {}
+                    NO_MOUNT => {
+                        return not_run("this host refuses a mount in a user and mount namespace");
+                    }
+                    MOUNT_FAILED => {
+                        panic!("premise: a mount fails with an error other than a refusal")
+                    }
+                    PASSED => panic!("own {own}: a release reads the record bound over the name"),
+                    WROTE => panic!("own {own}: the refusal stands behind a write"),
+                    code => panic!("the copy exited {code}"),
+                }
+                assert_eq!(after, before, "own {own}: the directory and the device");
+            }
+        },
+    );
 }
