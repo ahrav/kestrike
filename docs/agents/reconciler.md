@@ -3226,21 +3226,25 @@ status, where a row of its own shard would page `volume-lost`.
 `part.volumes.unknown` also counts a volume of this zone that the
 tick's complete listing leaves out, as it does a deleted volume, or shows
 in a state other than `error` with no status value: the status
-`insufficient-data`, or no row in the status listing. It counts so each
+`insufficient-data`, a status word the listing does not know, or no row in
+the status listing. It counts so each
 volume that the tick's loss judgements read, once: a read shard's active
 volume, the spare its record names, the volume that its receipt of a later
 generation records as created, and, on a tick whose judgements look it up,
 a listed volume with no status value that no read record names, each
 while its own record reads short of retired. The loop gives such
-a volume no health. The row of an active volume's shard reads as it does
-over an available volume, and no line of the tick names the volume. The
+a volume no health. The row of an active volume's shard mostly reads as it
+does over an available volume, but an enrollment that has a step to take
+waits, with the blocker `ControlPlaneUnavailable` where the row names no
+other. No line of the tick names the volume. The
 ticket `volume-unjudged`
 fires once the count stands above zero on 36 statuses in a row. At the
 default tick of 10 s that is 6 minutes, one more than the 5 minutes between
 two of EC2's volume status checks, so one new volume's wait for its first
 check raises none by itself, a replacement's created volume among them,
-which counts from the first tick whose loss judgements read it. Three things
-can bring the run to 36:
+which counts from the first tick whose loss judgements read it. Ways to
+reach 36 include a counted volume in a state other than `error` with a
+status word that the listing does not know and that stays,
 six failed listings directly around the wait, a second volume whose wait
 overlaps the first one's, and a shard record that no tick reads, beside
 which no status ends the run. At a tick under 8.4 s the 5 minutes alone
@@ -5262,7 +5266,7 @@ columns read this way:
 | `.part.tick` | no new status is accepted | - | - | - | - | `status-late` (ticket) | its own age: `observed_at_us`, the service's wall clock at the tick's start, against the reader's clock. The row needs one accepted status of the zone, and fires once more than 20 s pass behind the last one on the evaluator's clock | the zone and the service: `.observed_at_us` is the document's wall-clock time | RB-control-plane step 1: tell an outage from a stopped service; beside a unit that is active, its section on a late status |
 | `.part.unnamed_volumes` | > 0 | 3 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `volume-unnamed` (ticket) | the condition on this tick. The row needs 3 accepted statuses in a row that meet it: read 2 more documents one tick apart | none: no shard names the volume, and the document prints no id of the stranded volume | RB-volume-unnamed step 1: find the stranded volume |
 | `.part.volumes.lost` | > 0 | 1 | - | - | - | `volume-lost` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | near: a shard row's `state` is a clue (`Replacing`, `ReplacementHeld`, `LossUnconfirmed`, `ReplacementExhausted`, `RetirementRequested` in front of a lost volume, `VolumeImpaired` where the count is carried, or `Protected` or `Initial` for a retained loss), and a counted shard can read a state with no sign of loss; the shard record's `active:` line names the volume, and the document prints no id of the lost volume | decision table of RB-route-device: read the shard rows' state, then step G1 (the zone's volumes joined with their status checks) |
-| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. The zone's joined volume listing names each volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row |
+| `.part.volumes.unknown` | > 0 | 36 | - | `.part.flags.store` false | - | `volume-unjudged` (ticket) | the condition on this tick. The row needs 36 accepted statuses in a row that meet it: read 35 more documents one tick apart | no shard and no volume: the count is the zone's. A status word that it does not know fails the join: take row 2 of step G1, not rows 6 or 8. A join that succeeds names each listed volume with no status value, and an `active:` or `spare:` line of a shard record, or the `phase:` line of a later receipt, that names no listed volume names one the listing leaves out | decision table of RB-route-device: read complete.volumes, then step G1's joined listing and its rows 6 and 8 for each volume that a record names with no status value or no row |
 
 ## Failed reads
 
@@ -5324,16 +5328,22 @@ read every shard can print a `store:` line.
   `DescribeInstanceStatus` as the action of the instance listing. An
   instance row whose zone field is present and is not the configured
   zone's name ends the instance listing as a row it cannot read: the
-  listing reads `Unlisted`, and the line names the row by its place,
-  `item <n> of DescribeInstanceStatus is a row the listing cannot read, or one that differs from an earlier row of its volume or instance`.
-  A row with no zone field passes this check. A
+  listing reads `Unlisted`, and the line names the row by its place and
+  can end with the row's ID field, as in
+  `item <n> of DescribeInstanceStatus is a row the listing cannot read, or one that differs from an earlier row of its volume or instance; the row holds the ID <id>`.
+  A row with no zone field passes this check. A status check whose word the
+  listing does not know ends no listing: it reads as `insufficient-data`,
+  which makes no host live and none lost, and an otherwise valid row lists. A row without a
+  check, or with a blank text in one, ends the listing. A
   source that returned `Unlisted` and kept no failure reads
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
 
-A line holds a key, an action, a fault and, for the store, the first lost
-call's action, stage, step, I/O kind and time, and no record value and no
-reply body. The loop's decisions read a failed store read as `Unavailable`
+A line holds a key, an action, a fault, at most the ID field of a refused
+row and, for the store, the first lost
+call's action, stage, step, I/O kind and time, and no record value. Of an
+EC2 reply's body it holds that field or the error code and no other part. The
+loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
 `Unavailable`, where the tick's failed store reads returned one fault
@@ -5541,7 +5551,7 @@ further page:
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
 | `<action> answered HTTP 200 with a reply the listing cannot use` | The body is no one document of the action, holds no set of items, or carries a continuation token that is malformed or already followed. |
 | `<action> holds a further page behind the page bound of <pages>` | The `pages` stop: the action needs more pages than the `pages` the command loaded. |
-| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. |
+| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a size, an attachment set or a tag set outside the forms the listing reads, a volume status row with no status or a blank one, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. The line ends `; the row holds the ID <id>` where the row's ID field reads as 1 to 64 ASCII letters, digits or hyphens. A status word the listing does not know ends no listing by itself ([the command's limits](#verdict-output) say how it reads). |
 
 `<action>` is `DescribeVolumes` or `DescribeVolumeStatus`, `<time>` is the
 time from the start of that page's request, and `<kind>` is the operating
@@ -5569,11 +5579,13 @@ The command has two limits:
   [RB-route-device](../runbooks/failover/RB-route-device.md#decision-table)
   reads it, beside that guide's joined volume listings and the shard's
   record.
-- `InsufficientData` covers two cases. The volume listing returns one result
-  for both describe actions, and a listed volume that the status listing
-  leaves out reads `InsufficientData` as a volume the provider reports so
-  does. The read stays complete and the verdict is the same for both: `none`
-  in every state but `Error`.
+- `InsufficientData` covers three cases. The volume listing returns one result
+  for both describe actions. A listed volume that the status listing
+  leaves out, and one whose status is a word the listing does not know, as
+  a word that EC2 adds would be, each read `InsufficientData` as a volume the
+  provider reports so does, and the line shows neither which case holds nor
+  the word. The read stays complete and the verdict is the same for all
+  three: `none` in every state but `Error`.
 
 The command reads the volume listing and nothing else: no instance, no host
 report and no store record. It judges no shard, since a shard's judgement

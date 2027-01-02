@@ -29,8 +29,9 @@
 //!   whose text is not exactly the listing's name
 //!   (`ZoneListing::check_row`). The check stands behind the row's
 //!   sighting, as each check that can refuse the listing does, and the
-//!   adapter holds the row as `Refusal::Row`, with its action and its
-//!   place in reply order, as it holds any row it refuses. Each request
+//!   adapter holds the row as `Refusal::Row`, with its action, its place
+//!   in reply order and the volume ID it holds, as it holds any row it
+//!   refuses. Each request
 //!   is filtered by the zone's name, so such a row is the one sign a reply
 //!   gives that it is not the zone's listing. The zone loop reads a
 //!   volume's attachment as absent from a whole listing that omits the
@@ -70,14 +71,18 @@
 //!   item and no readable item under `LAYOUT_TAG` has no reading. Two
 //!   differing readings of one volume make the view `Unlisted`, so a
 //!   volume lists with a stated layout only where every row of it states
-//!   that layout. A volume the
-//!   status listing leaves out reads `insufficient-data`, which the loop's
-//!   volume memory treats as no value, and the status of a volume the volume
-//!   listing leaves out is dropped. A volume row repeated with the same
-//!   state, the same capacity, the same stated layout and the same
-//!   attachment entries, in any order, lists again in reply order, and a
-//!   status repeated with the same value counts once. A volume ID that
-//!   `VolumeId` refuses, a state or status outside the documented values, a
+//!   that layout. A volume the status listing leaves out reads
+//!   `insufficient-data`, which the loop's volume memory treats as no
+//!   value, and so does a status whose text is outside the documented
+//!   values, one in another letter case or with a space at its edge
+//!   included: the listing keeps that row and every other, since a volume
+//!   with no value reads neither available nor lost by its status. The
+//!   status of a volume the volume listing leaves out is dropped. A volume
+//!   row repeated with the same state, the same capacity, the same stated
+//!   layout and the same attachment entries, in any order, lists again in
+//!   reply order, and a status repeated with the same value counts once. A
+//!   volume ID that `VolumeId` refuses, a state outside the documented
+//!   values, a status that is absent or blank, a
 //!   `size` that is absent or is no decimal number of 1 to 4,294,967,295
 //!   written without sign or leading zero, a `tagSet` that is present and
 //!   is no set of items, and two differing rows or two differing statuses
@@ -119,6 +124,7 @@ const DESCRIBE_VOLUMES: &str = "DescribeVolumes";
 const ZONE_VOLUMES: Describe = Describe {
     action: DESCRIBE_VOLUMES,
     set: "volumeSet",
+    id: "volumeId",
     params: &[],
     per_page: "100",
 };
@@ -127,6 +133,7 @@ const ZONE_VOLUMES: Describe = Describe {
 const ZONE_STATUSES: Describe = Describe {
     action: "DescribeVolumeStatus",
     set: "volumeStatusSet",
+    id: "volumeId",
     params: &[],
     per_page: "1000",
 };
@@ -458,13 +465,15 @@ fn volume_state(text: &str) -> Option<ListedVolumeState> {
     })
 }
 
+/// The status `text` states, `None` for a blank text. `insufficient-data`
+/// and every text outside the other documented words read as no value.
 fn volume_status(text: &str) -> Option<VolumeStatus> {
     Some(match text {
         "ok" => VolumeStatus::Ok,
         "warning" => VolumeStatus::Warning,
         "impaired" => VolumeStatus::Impaired,
-        "insufficient-data" => VolumeStatus::InsufficientData,
-        _ => return None,
+        blank if blank.trim().is_empty() => return None,
+        _ => VolumeStatus::InsufficientData,
     })
 }
 

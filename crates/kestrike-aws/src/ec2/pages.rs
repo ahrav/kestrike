@@ -32,7 +32,16 @@ use crate::ec2::query::{self, next_token};
 use crate::ec2::xml::Element;
 use crate::wire::{Reply, Wire};
 
-const CODE_MAX: usize = 64;
+/// The most bytes of one text of a reply that a refusal holds.
+const TEXT_MAX: usize = 64;
+
+/// Whether a refusal may hold `text`. A reply is outside text, and a
+/// refusal's line is printed, so it holds a text of 1 to `TEXT_MAX` ASCII
+/// letters, digits and `mark`s and no other.
+fn printable(text: &str, mark: u8) -> bool {
+    (1..=TEXT_MAX).contains(&text.len())
+        && (text.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == mark)
+}
 
 /// The first failure of a zone read that gave `Unlisted`. The failed page is
 /// the read's last request.
@@ -44,7 +53,7 @@ pub enum Refusal {
     /// the action, the stage the call reached and the error kind.
     Call(Fault),
     /// A page's reply carried a status other than 200. `code` holds the EC2
-    /// error code of its body when that code is at most `CODE_MAX` ASCII
+    /// error code of its body when that code is at most `TEXT_MAX` ASCII
     /// letters, digits and periods.
     Status {
         action: &'static str,
@@ -63,8 +72,14 @@ pub enum Refusal {
     /// the values it reads, a volume row, a volume status row or an
     /// instance status row whose zone field is present and is not the
     /// listing's name (`check_row`), and a row that differs from an earlier
-    /// row of the same volume or instance.
-    Row { action: &'static str, item: usize },
+    /// row of the same volume or instance. `id` holds the row's volume ID or
+    /// instance ID when the row holds one, of at most `TEXT_MAX` ASCII
+    /// letters, digits and hyphens.
+    Row {
+        action: &'static str,
+        item: usize,
+        id: Option<String>,
+    },
 }
 
 impl Refusal {
@@ -73,14 +88,10 @@ impl Refusal {
         if reply.status == 200 {
             return Self::Reply { action };
         }
-        let printable = |code: &String| {
-            code.len() <= CODE_MAX
-                && (code.bytes()).all(|byte| byte.is_ascii_alphanumeric() || byte == b'.')
-        };
         Self::Status {
             action,
             status: reply.status,
-            code: query::error_code(&reply.body).filter(printable),
+            code: query::error_code(&reply.body).filter(|code| printable(code, b'.')),
         }
     }
 }
@@ -110,11 +121,17 @@ impl fmt::Display for Refusal {
                     "{action} holds a further page behind the page bound of {pages}"
                 )
             }
-            Self::Row { action, item } => write!(
-                f,
-                "item {item} of {action} is a row the listing cannot read, or one that differs from \
-                 an earlier row of its volume or instance"
-            ),
+            Self::Row { action, item, id } => {
+                write!(
+                    f,
+                    "item {item} of {action} is a row the listing cannot read, or one that differs \
+                     from an earlier row of its volume or instance"
+                )?;
+                match id {
+                    Some(id) => write!(f, "; the row holds the ID {id}"),
+                    None => Ok(()),
+                }
+            }
         }
     }
 }
@@ -155,11 +172,12 @@ pub(crate) fn serves<W: Wire, C: Clock>(client: &Client<W, C>, name: &str) -> bo
 }
 
 /// One describe action of a zone read: its name, the set its replies hold
-/// the items in, its parameters beside the zone filter, and the most items
-/// it returns a page.
+/// the items in, the field of an item that holds its ID, its parameters
+/// beside the zone filter, and the most items it returns a page.
 pub(crate) struct Describe {
     pub(crate) action: &'static str,
     pub(crate) set: &'static str,
+    pub(crate) id: &'static str,
     pub(crate) params: &'static [(&'static str, &'static str)],
     pub(crate) per_page: &'static str,
 }
@@ -271,6 +289,9 @@ impl ZoneListing {
                 each(item).map_err(|Unlisted| Refusal::Row {
                     action,
                     item: items,
+                    id: (item.text_of(describe.id))
+                        .filter(|id| printable(id, b'-'))
+                        .map(str::to_owned),
                 })?;
             }
             let token = next_token(&page).map_err(|Unlisted| Refusal::Reply { action })?;
