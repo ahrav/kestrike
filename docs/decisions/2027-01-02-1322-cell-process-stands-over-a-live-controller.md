@@ -21,8 +21,9 @@ process, and no guard at a single stop.
   bit of their own rig: `tenure_stopped_by` of `cell/commands.rs`, `driven` of `cell/measure.rs` and of
   `cell/shipped.rs`, and `unbound` and `finish_by` of `cell/device.rs`. With the count raised they forget what
   they hold.
-- One thread, made with the gate, acts behind a stand and behind a stop that is half of the unit's stop bound
-  old: it asks the unit's manager for more time, lays the stop mark `cell-unstopped` by `mark_written` until it
+- One thread, made ahead of the library's start and so ahead of the seat that the start gives its caller on
+  the owner's processor, which the thread leaves out of its own, acts behind a stand and behind a stop that is
+  half of the unit's stop bound old: it asks the unit's manager for more time, lays the stop mark `cell-unstopped` by `mark_written` until it
   stands, and writes `cell-parked` beside it. A cycle whose owner asked for more time ends as a cut.
 - `start`, `check` and `stop` end as a cut where `cell-parked` names the running boot, ahead of anything else.
 - The cell's stop loops, their patience, their cuts and the rig's own mark stay as they were.
@@ -33,6 +34,12 @@ of them inside the library, and a guard at each of them misses the next one. Wha
 of the process, and every way to it that the process takes itself passes one of two places: `exit`, and an
 abort. So the gate stands there and asks one question. A step that fails behind the proof of a stop ends as it
 did, since its controller is shown stopped.
+
+The count begins at the gate's arming. The cases of one test program share a process, and a case over a
+scripted driver that ends unproven would leave a count of the process raised for the cases beside it. Every
+start of an environment by the cell's own `started` arms the gate ahead of its first attach. Two roads build the
+cell's rig over an environment that the hardware cases' own `started` made, the warm cycle's three hardware
+cases and the bootstrap deadline's case: they arm no gate, count nothing and end as they did.
 
 The count is a word of the process and not the registration's own count, because the gate runs where every frame
 is gone or forgotten and no registration is in reach. The registration's count decides each taking back at an

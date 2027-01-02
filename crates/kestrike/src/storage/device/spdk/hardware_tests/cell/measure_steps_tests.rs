@@ -7783,8 +7783,12 @@ fn a_tenure_is_refused_under_a_stop_mark_of_this_boot_and_the_mark_stands() {
     let started = &started[..started.find("\n}\n").unwrap()];
     let handed = started.split_once(" {\n").map(|(_, body)| body);
     let real = [
+        "    let owner = cpus.as_ref().map(Cpus::owner);",
         "    let initialize = initialized(cpus, Environment::initialize);",
         "    move |nvme| {",
+        "        if owner.is_some() {",
+        "            super::gate::threaded(owner).map_err(|unmade| Refused::because(\"gate\", unmade))?;",
+        "        }",
         "        let env = initialize(nvme)?;",
         "        match super::gate::armed() {",
         "            Ok(()) => Ok(env),",

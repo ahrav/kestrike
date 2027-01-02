@@ -334,15 +334,22 @@ pub(crate) fn untenured(refused: Refused) -> Untenured {
     Untenured::refused(refused.code)
 }
 
-/// The start of the cell's environment, and behind it the gate of [`super::gate`]: the gate is registered
-/// behind the library's own start, so its exit function runs ahead of each one that the start registered, and
-/// ahead of the first attach. Where the gate cannot be armed the environment is finished again and the start
+/// The start of the cell's environment, and around it the gate of [`super::gate`]. The gate's thread is made
+/// ahead of the library's start, which seats its caller on the owner's processor, so the thread takes the
+/// processors that the process had, less the owner's; a start with no processors makes none and is refused by
+/// the start itself. The gate is registered behind the library's own start, so its exit function runs ahead
+/// of each one that the start registered, and ahead of the first attach. Where the thread cannot be made no
+/// environment is started, and where the gate cannot be armed the environment is finished again; either start
 /// is refused under the code `gate`, so nothing is attached.
 pub(crate) fn started(
     cpus: Option<Cpus>,
 ) -> impl FnOnce(&Recorded) -> Result<Environment, Refused> {
+    let owner = cpus.as_ref().map(Cpus::owner);
     let initialize = initialized(cpus, Environment::initialize);
     move |nvme| {
+        if owner.is_some() {
+            super::gate::threaded(owner).map_err(|unmade| Refused::because("gate", unmade))?;
+        }
         let env = initialize(nvme)?;
         match super::gate::armed() {
             Ok(()) => Ok(env),

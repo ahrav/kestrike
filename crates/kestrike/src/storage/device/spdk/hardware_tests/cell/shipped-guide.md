@@ -194,6 +194,15 @@ never returns needs no gate: the process stands in it. The exit function is regi
 stand no exit function that was registered ahead of it runs, and no destructor of the program, so the library's own
 teardown at the end of a process, `rte_eal_cleanup` by the destructor of its environment layer, does not run either.
 
+The gate's one thread is made ahead of the library's start, which seats its caller on the owner's processor. The
+thread keeps the processors that the process had and leaves the owner's out of them, and it waits a second between two
+looks at its words, so it does not wake on a processor of a measured owner.
+
+Every process that starts its environment by the cell's own `started` has the gate: the cell's owner and the gated
+owner, the measured run, the product's owner under the cell, the batch's measure, the damage exercise and the io2
+stand. The warm cycle's hardware cases and the bootstrap deadline's case start their environment by the hardware
+cases' own `started` and build the cell's rig over it: they arm no gate, count nothing, and end as they do with none.
+
 The same handler takes `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`, each where its default action stands: an owner
 gives them to it ahead of its own handler of the stop request, which keeps its place for the time of the serving and
 whose drop puts the gate's back. With the gate armed and the count raised the handler writes its line and waits.

@@ -16,8 +16,11 @@
 //!   request, which keeps its place for the time of the serving and whose drop puts the gate's back. With the
 //!   gate armed and the count above zero the handler stands as it does at an abort. Otherwise it sets the
 //!   default action again and raises the signal, so the process ends by that signal, with that status.
-//! - THREAD: [`armed`] makes one thread. It acts behind a stand, and behind a stop that the owner took and
-//!   that is not shown at half of the unit's stop bound. It asks the unit's manager for more time, lays the stop
+//! - THREAD: [`threaded`] makes one thread, ahead of the library's start, which seats its caller on the owner's
+//!   processor: the thread keeps the processors that the process had ahead of that and leaves the owner's out
+//!   of them, and it waits a second between two looks at its words unless a unit's bound is shorter than a
+//!   half minute, so a cycle whose stop is shown shares no processor with it. It acts behind a stand, and
+//!   behind a stop that the owner took and that is not shown at half of the unit's stop bound. It asks the unit's manager for more time, lays the stop
 //!   mark by `mark_written` until it stands, and writes [`PARKED`] beside it until it stands. Once it has asked,
 //!   [`cut`] ends the cycle as a cut, also where the stop is shown later.
 //!
@@ -58,7 +61,7 @@ const ENDING: [libc::c_int; 4] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP, lib
 pub(crate) const ASKED_AHEAD: &str =
     "the unit's manager was asked for more time ahead of the shown stop";
 
-/// How long the thread waits between two looks at its words.
+/// The shortest wait of the thread between two looks at its words; [`MARK_PAUSE`] is the longest.
 const TICK: Duration = Duration::from_millis(50);
 
 /// The controllers that this process attached, or may have attached, and has not seen stopped.
@@ -69,6 +72,8 @@ static STANDS: AtomicBool = AtomicBool::new(false);
 static ASKED: AtomicBool = AtomicBool::new(false);
 /// Whether [`armed`] registered the gate in this process.
 static ARMED: Mutex<bool> = Mutex::new(false);
+/// The gate's thread, once [`threaded`] made it.
+static THREAD: Mutex<Option<std::thread::Thread>> = Mutex::new(None);
 /// Whether the gate is registered, as [`attaching`] and the handler read it: ahead of that nothing is counted,
 /// and a signal of [`ENDING`] ends the process as it does with no handler.
 static GATED: AtomicBool = AtomicBool::new(false);
@@ -146,6 +151,16 @@ pub(crate) fn named(ordinal: u64) {
 /// The stop request that the owner's signal handler sets, and the stop bound of the unit it runs in.
 pub(crate) fn unit(stop_asked: fn() -> bool, bound: Duration) {
     *UNIT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Unit { stop_asked, bound });
+    woken();
+}
+
+/// Ends the thread's wait, so that it looks at its words now.
+fn woken() {
+    if let Ok(thread) = THREAD.try_lock()
+        && let Some(thread) = &*thread
+    {
+        thread.unpark();
+    }
 }
 
 /// `stopped`, or the cut [`ASKED_AHEAD`] in the place of a clean stop once the thread's asks began: the unit's
@@ -159,7 +174,26 @@ pub(crate) fn cut(stopped: Stopped) -> Stopped {
     }
 }
 
-/// Registers the gate and makes its thread, once in a process.
+/// Makes the gate's thread, once in a process. A start calls it ahead of the library's start with `owner`, the
+/// owner's processor, which the thread leaves out of its own where it has another.
+///
+/// # Errors
+///
+/// The thread that cannot be made, as text. The caller then starts no environment and attaches nothing.
+pub(crate) fn threaded(owner: Option<u32>) -> Result<(), String> {
+    let mut thread = THREAD.lock().unwrap_or_else(PoisonError::into_inner);
+    if thread.is_some() {
+        return Ok(());
+    }
+    let made = std::thread::Builder::new()
+        .name("cell-gate".to_owned())
+        .spawn(move || watched(owner));
+    let made = made.map_err(|error| format!("the gate's thread: {:?}", error.kind()))?;
+    *thread = Some(made.thread().clone());
+    Ok(())
+}
+
+/// Registers the gate, once in a process, and makes its thread where [`threaded`] has not.
 ///
 /// # Errors
 ///
@@ -170,10 +204,7 @@ pub(crate) fn armed() -> Result<(), String> {
     if *armed {
         return Ok(());
     }
-    let made = std::thread::Builder::new()
-        .name("cell-gate".to_owned())
-        .spawn(watched);
-    made.map_err(|error| format!("the gate's thread: {:?}", error.kind()))?;
+    threaded(None)?;
     // SAFETY: `ended` is an `extern "C"` function that takes no argument, lives for the program, and never
     // unwinds: it parks or returns.
     if unsafe { libc::atexit(ended) } != 0 {
@@ -251,6 +282,7 @@ pub(crate) fn holds(signal: libc::c_int) -> bool {
 extern "C" fn ended() {
     if live() {
         STANDS.store(true, Ordering::SeqCst);
+        woken();
         hold(STANDS_AT_ITS_END);
     }
 }
@@ -292,11 +324,12 @@ fn stood(line: &'static [u8]) -> ! {
     }
 }
 
-/// The thread's body: waits for a stand or for a stop that runs long, then asks the unit's manager for more
+/// The thread's body: leaves `owner`, the owner's processor, out of its own where it has another, waits for a
+/// stand or for a stop that runs long, then asks the unit's manager for more
 /// time, lays the stop mark and writes [`PARKED`], each until it stands, and keeps the asks going for as long as
 /// the process lives. It blocks the signals of [`ENDING`] on itself first, so that the handler's stand takes
 /// another thread than the one that writes behind it.
-fn watched() {
+fn watched(owner: Option<u32>) {
     // SAFETY: all-zero bytes are a valid `sigset_t`, `sigemptyset` and `sigaddset` initialize it, and a null old
     // mask is valid.
     unsafe {
@@ -306,6 +339,22 @@ fn watched() {
             libc::sigaddset(&raw mut ending, signal);
         }
         libc::pthread_sigmask(libc::SIG_BLOCK, &raw const ending, std::ptr::null_mut());
+    }
+    if let Some(owner) = owner.map(|owner| owner as usize)
+        && owner < libc::CPU_SETSIZE as usize
+    {
+        let size = size_of::<libc::cpu_set_t>();
+        // SAFETY: all-zero bytes are a valid `cpu_set_t` of `size` bytes, which the read fills for the calling
+        // thread; `owner` is below the set's size, and the write gives the calling thread a set that holds a
+        // processor.
+        unsafe {
+            let mut own: libc::cpu_set_t = std::mem::zeroed();
+            let read = libc::sched_getaffinity(0, size, &raw mut own) == 0;
+            if read && libc::CPU_ISSET(owner, &own) && libc::CPU_COUNT(&own) > 1 {
+                libc::CPU_CLR(owner, &mut own);
+                libc::sched_setaffinity(0, size, &raw const own);
+            }
+        }
     }
     let mut took: Option<Instant> = None;
     let why = loop {
@@ -321,7 +370,8 @@ fn watched() {
                 break STOP_RUNS_LONG;
             }
         }
-        std::thread::sleep(TICK);
+        let wait = unit.map_or(MARK_PAUSE, |unit| (unit.bound / 32).clamp(TICK, MARK_PAUSE));
+        std::thread::park_timeout(wait);
     };
     let unit = *UNIT.lock().unwrap_or_else(PoisonError::into_inner);
     let asks = unit.map(|unit| {

@@ -350,6 +350,61 @@ fn held_for_two_ranges() {
     }
 }
 
+/// The processors that a line `Cpus_allowed_list` of a thread's status names.
+fn listed(list: &str) -> Vec<u32> {
+    let span = |part: &str| {
+        let (from, to) = part.split_once('-').unwrap_or((part, part));
+        let number = |text: &str| text.trim().parse::<u32>().expect("a processor's number");
+        number(from)..=number(to)
+    };
+    list.trim().split(',').flat_map(span).collect()
+}
+
+/// The processors of the thread of this process whose name is `name`, as the kernel states them.
+fn processors_of(name: &str) -> Option<Vec<u32>> {
+    let tasks = std::fs::read_dir("/proc/self/task").ok()?;
+    let task = (tasks.flatten()).find(|task| {
+        let comm = std::fs::read_to_string(task.path().join("comm"));
+        comm.is_ok_and(|comm| comm.trim_end() == name)
+    })?;
+    let status = std::fs::read_to_string(task.path().join("status")).ok()?;
+    let line = status.lines().find_map(|line| line.strip_prefix("Cpus_allowed_list:"))?;
+    Some(listed(line))
+}
+
+/// The body of the child that makes the gate's thread as a start does: ahead of the seat that the library's
+/// start gives its caller. The child names the processor it runs on as the owner's, makes the thread, seats
+/// itself on that processor alone, arms the gate, and tells the processors it had and those of the thread.
+fn threaded_ahead_of_the_owner_s_seat() {
+    let size = size_of::<libc::cpu_set_t>();
+    // SAFETY: all-zero bytes are a valid `cpu_set_t` of `size` bytes, which the read fills for this thread and
+    // the write gives it, with the one processor the thread runs on; `sched_getcpu` takes no argument.
+    let (owner, had) = unsafe {
+        let mut had: libc::cpu_set_t = std::mem::zeroed();
+        assert_eq!(libc::sched_getaffinity(0, size, &raw mut had), 0);
+        let owner = u32::try_from(libc::sched_getcpu()).expect("the processor of this thread");
+        (owner, libc::CPU_COUNT(&had))
+    };
+    gate::threaded(Some(owner)).unwrap();
+    // SAFETY: as above; the set holds `owner`, a processor of this thread.
+    unsafe {
+        let mut seat: libc::cpu_set_t = std::mem::zeroed();
+        libc::CPU_SET(owner as usize, &mut seat);
+        assert_eq!(libc::sched_setaffinity(0, size, &raw const seat), 0);
+    }
+    gate::armed().unwrap();
+    let until = Instant::now() + Duration::from_secs(10);
+    let settled = |own: &Option<Vec<u32>>| own.as_ref().is_some_and(|own| !own.contains(&owner) || had == 1);
+    let mut own = processors_of("cell-gate");
+    while !settled(&own) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        own = processors_of("cell-gate");
+    }
+    let own = own.expect("the gate's thread");
+    let on = own.contains(&owner);
+    exact_child::report(&format!("had {had}: the thread has {}, the owner's among them: {on}", own.len()));
+}
+
 fn id(name: &str) -> String {
     format!("{TESTS}::{name}")
 }
@@ -789,6 +844,31 @@ fn a_drive_whose_ranges_all_showed_their_proofs_stands_until_the_holder_s_own_st
     told(&read, "the holder's registration counts 1");
     told(&read, "ended Unproven(\"a driver's stop is unproven\")");
     laid(&read.state, STANDS);
+}
+
+/// The gate's thread is made ahead of the seat that the library's start gives its caller, and leaves the
+/// owner's processor out of its own: it has each other processor that the process had, so a cycle whose stop
+/// is shown shares no processor with it. The case turns down a thread that is made behind that seat, which has
+/// the owner's processor alone and wakes there.
+#[test]
+fn the_gate_s_thread_keeps_off_the_owner_s_processor() {
+    const NAME: &str = "the_gate_s_thread_keeps_off_the_owner_s_processor";
+    if is_child(NAME, threaded_ahead_of_the_owner_s_seat) {
+        return;
+    }
+    let Supervised { child, .. } = supervised(NAME);
+    let (outcome, _) = child.finish_observed(Instant::now() + DEADLINE);
+    let Outcome::Completed { reports } = &outcome else {
+        panic!("the child did not end by itself: {outcome:?}");
+    };
+    let told = reports.iter().find_map(|line| line.strip_prefix("had ")).expect("the child's line");
+    let had: usize = told.split(':').next().and_then(|had| had.parse().ok()).expect("a count");
+    if had == 1 {
+        eprintln!("skipped: the process has one processor, which is the owner's");
+        return;
+    }
+    let kept = format!("{had}: the thread has {}, the owner's among them: false", had - 1);
+    assert_eq!(told, kept);
 }
 
 /// A stop mark whose first lay fails, since a directory stands at its name: the gate's thread says so once and
