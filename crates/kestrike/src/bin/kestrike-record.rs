@@ -795,12 +795,28 @@ mod tests {
             "standbys#65536",
             "standbys#-1",
             "replacement#07",
-            "report#7",
             "census#3",
             "7",
             "",
         ];
         for pk in texts {
+            assert_eq!(key(pk), None, "{pk:?}");
+        }
+    }
+
+    /// The inspector parses no key of a host report: the spelling that the store writes for one reads as no
+    /// key, so no report key reaches a match of this file ([`NO_REPORT`]).
+    #[test]
+    fn the_key_of_a_host_report_is_refused() {
+        use kestrike::failover::records::Host;
+        let written = text(&Key::Report(Host::new(7).unwrap()));
+        assert_eq!(written, "report#7");
+        for pk in [
+            "report#7",
+            "report#18446744073709551615",
+            "report#0",
+            "report#",
+        ] {
             assert_eq!(key(pk), None, "{pk:?}");
         }
     }

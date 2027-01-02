@@ -13,10 +13,12 @@
 //!   connection setup.
 //! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
 //!   its rate limit. The write may have committed.
-//! - REPORT-OPAQUE: a record under [`Key::Report`] holds one host's newest sealed report, byte for byte as the
-//!   host's agent sealed it. The store holds no report key and opens no seal: a class stores and returns the
-//!   bytes, no record codec of the client reads them, and the watermark keeps no entry for them. The reader that
-//!   holds the host's report key judges them (`failover::report::Reader`).
+//! - REPORT-OPAQUE: a record under [`Key::Report`] holds one sealed report of a host, byte for byte as the
+//!   host's agent sealed it: the seal of the last commit of the host's writer (`host::report_writer`), which
+//!   the host may have followed by newer ones. The store holds no report key and opens no seal: a class stores
+//!   and returns the bytes, no record codec of the client reads them, a typed read of the key is turned down
+//!   ahead of any request, and the watermark keeps no entry for them. A reader that holds the host's report
+//!   key judges them (`failover::report::Reader`).
 
 use core::num::NonZeroU64;
 
@@ -36,7 +38,8 @@ pub enum Key {
     Standbys(Zone),
     /// The replacement receipt of the shard.
     Replacement(Shard),
-    /// The newest sealed report of the host, byte for byte as its agent sealed it (REPORT-OPAQUE).
+    /// A sealed report of the host, the one its writer committed last, byte for byte as its agent sealed it
+    /// (REPORT-OPAQUE).
     Report(Host),
 }
 

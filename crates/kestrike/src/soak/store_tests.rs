@@ -9790,8 +9790,6 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
         Key::Page(shard, u16::MAX),
         Key::Standbys(crate::failover::standbys::Zone(3)),
         Key::Replacement(shard),
-        Key::Report(Host::new(7).unwrap()),
-        Key::Report(Host::new(u64::MAX).unwrap()),
     ];
     for key in keys {
         assert_eq!(
@@ -9801,10 +9799,7 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
             name_of(&key)
         );
     }
-    let refused: [&[u8]; 13] = [
-        b"report-0",
-        b"report-07",
-        b"report-18446744073709551616",
+    let refused: [&[u8]; 10] = [
         b"shard-0",
         b"shard-07",
         b"shard-+7",
@@ -9819,6 +9814,142 @@ fn each_record_name_the_store_writes_reads_as_its_key_and_another_spelling_reads
     for name in refused {
         assert_eq!(key_of(name), None, "{}", String::from_utf8_lossy(name));
     }
+}
+
+/// A host report's record has the name `report-` and the host's number, and that name reads as no key of the
+/// keyed family in any spelling: the family holds no report, so neither the sweep of the store's open nor the
+/// listing of staged store records, which ask the family for a name as it stands and in lowercase, judges an
+/// entry under such a name.
+#[test]
+fn a_report_s_record_name_reads_as_no_key_of_the_store_s_family() {
+    let report = |host| Key::Report(Host::new(host).unwrap());
+    assert_eq!(name_of(&report(7)), "report-7");
+    assert_eq!(name_of(&report(u64::MAX)), "report-18446744073709551615");
+    let names: [&[u8]; 5] = [
+        b"report-7",
+        b"report-18446744073709551615",
+        b"report-0",
+        b"report-07",
+        b"REPORT-7",
+    ];
+    for name in names {
+        let shown = String::from_utf8_lossy(name);
+        assert_eq!(key_of(name), None, "{shown}");
+        assert!(!store_record(name), "{shown}");
+        assert!(!store_record(&name.to_ascii_lowercase()), "{shown}");
+    }
+}
+
+/// A report that a writer of the host `host` sealed.
+fn sealed_report(host: u64) -> Vec<u8> {
+    use crate::failover::report::BuildIdentity;
+    use crate::failover::report::tests::{unavailable_headroom, unobserved, writer_for};
+    let period = std::num::NonZeroU64::new(1_000).unwrap();
+    let mut writer = writer_for(Host::new(host).unwrap(), &[0xA5; 32], [1; 16], period);
+    let build = BuildIdentity {
+        era: 1,
+        digest: None,
+    };
+    let state = unobserved(build, unavailable_headroom());
+    let sealed = writer.seal(&state, &[], 1_750_000_000_000_000, 1_000);
+    sealed.unwrap()
+}
+
+/// The store proves no host report whole, so its open keeps every staging entry under a report's name and says
+/// nothing of it, as it keeps an entry under a name of no family: a first-version slot that holds a report's
+/// header alone, one that holds another host's header, one that holds a whole sealed report, and an empty
+/// file. A sweep that holds the header's host to the name's unlinks the first and the third, and one that takes
+/// the name into the family unlinks the empty one. The control is a whole first-version census under its own
+/// name, which the same open removes.
+#[test]
+fn the_store_s_open_keeps_every_staging_entry_under_a_report_s_name_and_says_nothing_of_it() {
+    use crate::failover::report::stated;
+    let state = state("staged-report");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let first = |value: Vec<u8>| {
+        slot(
+            0,
+            &Item {
+                version: Version::FIRST,
+                value,
+            },
+        )
+    };
+    let (own, other) = (sealed_report(7), sealed_report(8));
+    // A report's header is its first 48 bytes: they state the writer, and one byte fewer states none.
+    let header = |report: &[u8]| {
+        assert!(stated(&report[..48]).is_some() && stated(&report[..47]).is_none());
+        report[..48].to_vec()
+    };
+    let census =
+        crate::failover::standbys::Census::empty(crate::failover::standbys::Zone(1)).encode();
+    let rows = [
+        ("report-7.tmp", first(header(&own))),
+        ("report-9.tmp", first(header(&other))),
+        ("report-8.tmp", first(other.clone())),
+        ("report-10.tmp", Vec::new()),
+    ];
+    let store = state.join("soak-store");
+    for (name, bytes) in &rows {
+        staged(&store.join(name), bytes);
+    }
+    staged(&store.join("standbys-1.tmp"), &first(census));
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let (_, kept) = KeptStaging::parted(LocalStore::over(dir, owner).unwrap().swept());
+    let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
+    let left: Vec<Option<Vec<u8>>> = (rows.iter())
+        .map(|(name, _)| fs::read(store.join(name)).ok())
+        .collect();
+    let control_stands = store.join("standbys-1.tmp").exists();
+    drop(lock);
+    remove(&state);
+    assert_eq!(kept, [""; 0], "the sweep says nothing of a report's name");
+    let planted: Vec<Option<Vec<u8>>> = rows.into_iter().map(|(_, bytes)| Some(bytes)).collect();
+    assert_eq!(left, planted, "each staged file stands with its bytes");
+    assert!(
+        !control_stands,
+        "control: the whole first-version census is removed"
+    );
+}
+
+/// A staging entry that stands under a report's name lets each create of that host's record end `Unknown`: the
+/// store's open keeps the entry and the create cannot link its staging name over it. The host's report writer
+/// reads behind each such write, finds no record and sends the create again at its next attempt; it counts each
+/// unknown outcome and says the kind once. The entry and the absence of a record stand behind both attempts.
+#[test]
+fn a_create_of_a_report_s_record_over_a_staging_entry_that_stands_ends_unknown_at_each_attempt() {
+    use crate::host::agent::ReportSink as _;
+    use crate::host::report_writer::{Failure, Named, Writer, place};
+    let state = state("staged-report-create");
+    let lock = lock(&state);
+    drop(store_dir(&lock).unwrap());
+    let host = Host::new(7).unwrap();
+    let staging = state.join("soak-store/report-7.tmp");
+    staged(&staging, b"left by a create that ended early");
+    let (dir, owner) = store_dir(&lock).unwrap();
+    let store = LocalStore::over(dir, owner).unwrap();
+    let kept: Vec<String> = store.swept().iter().map(ToString::to_string).collect();
+    let (mut sink, place) = place();
+    let mut writer = Writer::new(store, host);
+    sink.deliver(&sealed_report(7));
+    let named = [writer.attempt(&place), writer.attempt(&place)];
+    let counts = writer.counts();
+    let left = (
+        fs::read(&staging).unwrap(),
+        state.join("soak-store/report-7").exists(),
+    );
+    drop(writer);
+    drop(lock);
+    remove(&state);
+    assert_eq!(kept, [""; 0]);
+    assert_eq!(
+        named,
+        [vec![Named::Failed(host, Failure::Unknown)], Vec::new()]
+    );
+    assert_eq!((counts.unknown, counts.written, counts.unread), (2, 0, 0));
+    let stands = (b"left by a create that ended early".to_vec(), false);
+    assert_eq!(left, stands, "(the staged bytes, a record)");
 }
 
 pub(in crate::soak) fn staged(path: &Path, bytes: &[u8]) {

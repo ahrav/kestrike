@@ -95,7 +95,9 @@ pub enum StoreError {
     Throttled,
     /// The store holds no record under the key, and the watermark holds no mark for it.
     Absent,
-    /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key.
+    /// The stored bytes, or the encoding of a value to write, did not decode as a record of the key. A typed read
+    /// of a host report's key returns `Codec(CodecError::Field)` ahead of any request: no record of the client
+    /// names such a key (REPORT-OPAQUE of [`super::contract`]).
     Codec(CodecError),
     /// The successor value breaks the record's successor rule, [`Record::succeeds`]; no request was made.
     Successor(SuccessorRule),
@@ -188,8 +190,9 @@ axis! {
         Census,
         /// [`Key::Replacement`], the replacement receipt.
         Receipt,
-        /// [`Key::Report`], a host's sealed report, which no typed call of the client names (REPORT-OPAQUE of
-        /// [`super::contract`]).
+        /// [`Key::Report`], a host's sealed report, which no typed call of the client reads or writes
+        /// (REPORT-OPAQUE of [`super::contract`]): a typed read of such a key is turned down ahead of any request,
+        /// and no record that a typed write takes names one.
         Report,
     ]
 }
@@ -1237,9 +1240,21 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             let mut ended = false;
             let mut rest = keys;
             while !rest.is_empty() {
+                // REPORT-OPAQUE: a host report's key stands alone at its place and goes into no call of the store.
+                if let Err(refused) = typed(&rest[0]) {
+                    rest = &rest[1..];
+                    ended = refuses(Err(refused));
+                    results.push(Err(refused));
+                    if ended {
+                        break;
+                    }
+                    continue;
+                }
                 // The loop judges each read of a key before it issues another read of that key.
                 let most = rest.len().min(width);
-                let repeat = (1..most).find(|&at| rest[..at].contains(&rest[at]));
+                let apart =
+                    |at: &usize| rest[..*at].contains(&rest[*at]) || typed(&rest[*at]).is_err();
+                let repeat = (1..most).find(apart);
                 let (group, later) = rest.split_at(repeat.unwrap_or(most));
                 rest = later;
                 let issued = client.admit().is_ok();
@@ -1376,6 +1391,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         resends: &mut Resends<'_>,
     ) -> Result<(Read<R>, bool), StoreError> {
         self.admit()?;
+        typed(&key)?;
         let read = self.sent(&key, resends);
         self.taken(key, read, decode)
     }
@@ -2501,6 +2517,18 @@ fn whole<T>(mut results: Vec<T>, asked: usize) -> Vec<T> {
     }
     results
 }
+/// The door of a typed read: `Ok` for a key whose record the client decodes, and the refusal of a host report's
+/// key, whose bytes are a sealed report that no record codec reads (REPORT-OPAQUE of [`super::contract`]). A
+/// typed read asks it ahead of its request, so such a read sends nothing and tallies nothing.
+fn typed(key: &Key) -> Result<(), StoreError> {
+    match key {
+        Key::Report(_) => Err(StoreError::Codec(CodecError::Field)),
+        Key::Shard(_) | Key::Volume(_) | Key::Page(..) | Key::Standbys(_) | Key::Replacement(_) => {
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod again_tests;
 #[cfg(test)]

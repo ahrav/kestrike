@@ -213,11 +213,9 @@ fn names_key(key: &Key, value: &[u8]) -> bool {
         Key::Volume(_) => named::<VolumeRecord>(key, value),
         Key::Standbys(_) => named::<crate::failover::standbys::Census>(key, value),
         Key::Replacement(_) => named::<crate::failover::loss::Receipt>(key, value),
-        // The store opens no seal (REPORT-OPAQUE of `storage::store::contract`): it holds the header's host
-        // to the key's and reads no byte behind the header.
-        Key::Report(host) => {
-            crate::failover::report::stated(value).is_some_and(|(writer, _)| writer.host == *host)
-        }
+        // The store opens no seal (REPORT-OPAQUE of `storage::store::contract`), so it proves no report whole.
+        // No staged name reads as a report's key ([`key_of`]), so the sweep asks this of no stage.
+        Key::Report(_) => false,
     }
 }
 
@@ -236,6 +234,13 @@ fn record_name(key: &Key) -> OsString {
     name_of(key).into()
 }
 
+/// The key that the record name `name` stands for in the family of keyed records. The name of a host report's
+/// record (`report-<host>` of [`name_of`]) reads as no key: the family does not hold it. Two things follow for
+/// a staging entry under such a name, `report-<host>.tmp` in the store directory. The store's open keeps it
+/// whatever it holds, an empty one too, and `kestrike-bind --move-kept` lists none, so a person removes it by
+/// hand while no process holds the store open. And a create of that host's record over it answers `Unknown`
+/// at each attempt until then. The host's report writer (`host::report_writer`) is the one writer of such a
+/// record, and a program that runs it over this store answers both ahead of that.
 fn key_of(name: &[u8]) -> Option<Key> {
     let rest = |prefix: &str| name.strip_prefix(prefix.as_bytes());
     let shard = |digits: &[u8]| Shard::new(canonical_number(digits)?);
@@ -244,9 +249,6 @@ fn key_of(name: &[u8]) -> Option<Key> {
     }
     if let Some(digits) = rest("replacement-") {
         return shard(digits).map(Key::Replacement);
-    }
-    if let Some(digits) = rest("report-") {
-        return Host::new(canonical_number(digits)?).map(Key::Report);
     }
     if let Some(digits) = rest("standbys-") {
         return canonical_number(digits)

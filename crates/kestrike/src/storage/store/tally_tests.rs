@@ -938,3 +938,63 @@ fn a_single_read_lost_in_the_tick_before_is_sent_once_where_its_second_send_woul
     ];
     assert_eq!(*calls.borrow(), sent);
 }
+
+/// A client over an exchange that answers each call with the next of `replies` and logs each call's keys.
+fn replying(
+    replies: Vec<Vec<Result<Option<super::Item>, Fault>>>,
+) -> (
+    Client<Dynamo<Replies>, MemLog>,
+    std::rc::Rc<std::cell::RefCell<Vec<Vec<String>>>>,
+) {
+    let calls = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let replies = Replies {
+        replies: replies.into(),
+        calls: std::rc::Rc::clone(&calls),
+    };
+    let client = Client::open(Dynamo(replies), MemLog::default()).unwrap();
+    (client, calls)
+}
+
+/// REPORT-OPAQUE: a typed read of a host report's key is turned down ahead of any request, whatever record the
+/// caller names: no call reaches the store, nothing is tallied and the client stands. A client that fetches the
+/// item and hands it to the record's codec sends a request for each of these reads.
+#[test]
+fn a_typed_read_of_a_report_key_is_turned_down_ahead_of_any_request() {
+    use crate::failover::records::{CodecError, Host};
+    let (mut client, calls) = replying(Vec::new());
+    let key = Key::Report(Host::new(7).unwrap());
+    let refused = Err(StoreError::Codec(CodecError::Field));
+    assert_eq!(client.read::<ShardRecord>(key).map(drop), refused);
+    assert_eq!(client.read::<VolumeRecord>(key).map(drop), refused);
+    assert_eq!(client.read::<CoveragePage>(key).map(drop), refused);
+    assert_eq!(client.read_census(key, &None).map(drop), refused);
+    assert_eq!(*calls.borrow(), Vec::<Vec<String>>::new());
+    assert_eq!(nonzero(client.outcomes()), []);
+    assert_eq!(client.alarm(), Alarm::Clear);
+}
+
+/// REPORT-OPAQUE among other keys: a typed read of several keys turns a report's key down at its place, with no
+/// request for it, and reads the keys on both sides of it. A client that sends the whole list sends the
+/// report's key in the first call.
+#[test]
+fn a_typed_read_of_keys_turns_a_report_key_down_and_reads_the_others() {
+    use crate::failover::records::{CodecError, Host};
+    let (mut client, calls) = replying(vec![vec![Ok(None)], vec![Ok(None)]]);
+    let volumes = ["vol-0a", "vol-0b"].map(|name| VolumeId::new(name).unwrap());
+    let report = Key::Report(Host::new(7).unwrap());
+    let keys = [
+        Key::Volume(volumes[0]),
+        report,
+        Key::Volume(volumes[1]),
+        report,
+    ];
+    let read = client.read_all::<VolumeRecord>(&keys);
+    let read: Vec<Result<(), StoreError>> = read.into_iter().map(|read| read.map(drop)).collect();
+    let refused = Err(StoreError::Codec(CodecError::Field));
+    let absent = Err(StoreError::Absent);
+    assert_eq!(read, [absent, refused, absent, refused]);
+    let sent = [vec![text(&keys[0])], vec![text(&keys[2])]];
+    assert_eq!(*calls.borrow(), sent);
+    assert_eq!(nonzero(client.outcomes()), []);
+    assert_eq!(client.alarm(), Alarm::Clear);
+}
