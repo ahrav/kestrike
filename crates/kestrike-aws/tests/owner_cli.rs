@@ -81,13 +81,14 @@ mod refusal {
 
     /// A default build asked to serve, to initialize, for its format set or for nothing exits 2 with the
     /// refusal alone on standard error and nothing on standard output, and the empty state directory it was
-    /// started in, and named, stays empty. The fourteen command lines a lab build answers, `init --config FILE`,
+    /// started in, and named, stays empty. The sixteen command lines a lab build answers, `init --config FILE`,
     /// `reset --config FILE`, `retire --config FILE --shard ID --volume ID`,
     /// `abandon --config FILE --shard ID --volume ID --others N`,
     /// `run --config FILE --incarnation N --ended LABEL --takeover STATE`,
     /// `supervise --config FILE`, `status --config FILE`, `launch --config FILE`, `format-set`,
     /// `start --config FILE -- BIND-PROGRAM`, `kill --config FILE`, `supervised-restart --config FILE`,
-    /// `stop --config FILE` and `page --config FILE --run NAME --at open|close`, are
+    /// `stop --config FILE`, `page --config FILE --run NAME --at open|close`,
+    /// `peers --config FILE --version N --zone Z --partition P --address A` and `agent --config FILE`, are
     /// among the invocations. The case observes the process's exit, its two streams and that directory; it
     /// reads no open the process makes. A process still running at [`DEADLINE`] is killed and fails the case.
     #[test]
@@ -106,7 +107,7 @@ mod refusal {
             "--takeover",
             "unsettled",
         ];
-        let invocations: [&[&str]; 21] = [
+        let invocations: [&[&str]; 23] = [
             &["owner", "run", named],
             &["owner", "init", named],
             &["init", "--config", named],
@@ -126,6 +127,20 @@ mod refusal {
             &["supervised-restart", "--config", named],
             &["stop", "--config", named],
             &["page", "--config", named, "--run", "span-1", "--at", "open"],
+            &[
+                "peers",
+                "--config",
+                named,
+                "--version",
+                "1",
+                "--zone",
+                "1",
+                "--partition",
+                "1",
+                "--address",
+                "127.0.0.1",
+            ],
+            &["agent", "--config", named],
             &serving,
             &["run"],
             &["--version"],

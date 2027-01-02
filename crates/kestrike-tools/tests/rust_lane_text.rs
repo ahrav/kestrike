@@ -1868,7 +1868,8 @@ fn leaving(lane: &str) -> Vec<&str> {
 /// functions of three files of the owner binary, each file's in its order: its lab cases (`lab_tests.rs`);
 /// the cases of its word `run` (`run/tests.rs`); and, from `supervise_tests.rs`, the cases of its words
 /// `supervise`, `status` and `launch` and, behind them, of the exercise's four words, `start`, `kill`,
-/// `supervised-restart` and `stop`, and, behind those, of its word `page`. A case of one of the three files
+/// `supervised-restart` and `stop`, and, behind those, of its word `page`, and, behind that, of the zone link:
+/// its keys and its words `peers` and `agent`. A case of one of the three files
 /// that the list lacks fails here.
 /// The script's text holds the cfg's name once, in
 /// the flags of that step, and the marker's name once, where the step assigns it; the case reads the script's
@@ -2115,7 +2116,8 @@ fn the_lane_case_of_the_lab_guard_starts_the_lab_built_binary_and_requires_three
         "        _ => lab::invoked(words)\n",
         "            .or_else(|| run::invoked(words))\n",
         "            .or_else(|| supervise::invoked(words))\n",
-        "            .or_else(|| exercise::invoked(words)),\n",
+        "            .or_else(|| exercise::invoked(words))\n",
+        "            .or_else(|| zone::invoked(words)),\n",
         "    };\n",
         "    Some(answer.unwrap_or_else(|| {\n",
         "        let _ = writeln!(std::io::stderr().lock(), \"{UNANSWERED}\");\n",

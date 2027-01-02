@@ -14,8 +14,9 @@
 //! where the three are set, no write of it ends or stops the process. The line is a notice to the
 //! reader of standard error: where its write fails, the result is dropped and the build goes on as it would
 //! behind a line that was written.
-//! The lab build recognizes fourteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
-//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop` and `page`. For an empty argument list, an unknown
+//! The lab build recognizes sixteen commands: `init`, `reset`, `format-set`, `retire`, `abandon`, `run`, `supervise`,
+//! `status`, `launch`, `start`, `kill`, `supervised-restart`, `stop`, `page`, `peers` and `agent`. For an empty
+//! argument list, an unknown
 //! first argument, or `format-set` with trailing arguments, it writes `UNANSWERED` to standard error and exits with
 //! status 2: the
 //! default build's refusal says that the build constructs no host gate, and a lab build's `run` constructs
@@ -85,6 +86,14 @@
 //! command line names, to the owner that serves the state directory on the same host, through files of
 //! that directory, and prints that owner's answer, the lines of the raw volume case, on standard output.
 //! It takes no gate, no owner lock and no device.
+//! The fifteenth and the sixteenth word, `peers` and `agent`, are the module `zone`. `peers` makes the peers
+//! file of the state directory, from which a supervisor's agent takes the hosts of its zone: this host's own
+//! line, whose two detection keys derive from the directory's host key under the owner lock, and one line from
+//! each entry file another host's `peers` wrote; it prints host numbers and no key. `agent` runs the host's
+//! agent alone, on a host that serves no shard: it says so in its first line, holds the supervisor's lock and
+//! the owner lock of the state directory to its end, makes a host gate as `supervise` does, for that agent
+//! alone, opens no device, starts no process, installs no report and writes nothing into the zone's store,
+//! and ends at `SIGTERM`.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -101,6 +110,8 @@ mod run;
 mod supervise;
 #[cfg(all(test, kestrike_lab))]
 mod supervise_tests;
+#[cfg(kestrike_lab)]
+mod zone;
 
 /// The refusal's line: the one line a default build prints. A build under the lab cfg prints it at no command
 /// line: `answered` gives a status for every one, and `main` returns that status ahead of the statement that
@@ -118,7 +129,7 @@ const REFUSAL: &str = "kestrike-owner: refused: this build constructs no host ga
 const LAB: &str = "kestrike-owner: lab build: this binary was compiled under the cfg kestrike_lab; it stays on the lab host that built it and is no release artifact patches=";
 
 #[cfg(kestrike_lab)]
-const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop and page, and this command line opens with none of them";
+const UNANSWERED: &str = "kestrike-owner: refused: this lab build answers the words init, reset, retire, abandon, run, supervise, status, launch, start, kill, supervised-restart, stop, page, peers and agent, and this command line opens with none of them";
 
 /// For an empty argument list, an unknown first argument, or `format-set` with trailing arguments, the lab build
 /// writes `UNANSWERED` to standard error and exits with status 2.
@@ -163,7 +174,8 @@ fn answered(words: &[std::ffi::OsString]) -> Option<u8> {
         _ => lab::invoked(words)
             .or_else(|| run::invoked(words))
             .or_else(|| supervise::invoked(words))
-            .or_else(|| exercise::invoked(words)),
+            .or_else(|| exercise::invoked(words))
+            .or_else(|| zone::invoked(words)),
     };
     Some(answer.unwrap_or_else(|| {
         let _ = writeln!(std::io::stderr().lock(), "{UNANSWERED}");

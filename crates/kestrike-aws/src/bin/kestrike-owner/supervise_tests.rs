@@ -13,8 +13,10 @@
 //! no wait of them reads a clock. The stand-ins also say which of the record's children run. The kill's
 //! case and the case of the process's own word alone start a process, a `sleep` that their record names,
 //! and the kill's case takes real readings of the boot clock, which its word prints.
-//! The last case is the answer of `page` over a state directory in which the case plays the owner's side by
-//! hand.
+//! The last case of those words is the answer of `page` over a state directory in which the case plays the
+//! owner's side by hand. Behind it stand the cases of the zone link: the eight keys of the configuration in
+//! a lab build, and the words `peers` and `agent`, each of the two in a fresh process over lab hosts that
+//! `init` provisioned, with addresses of the loopback network that holds the process's ID.
 //!
 //! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The seven
 //! process cases run a word in a fresh process of this test executable. Two give the word a stub script
@@ -26,9 +28,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::os::fd::AsFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -36,15 +39,17 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use kept_threads::child;
+use kestrike::bind::supervise::peers::{ENTRY_NAME, PEERS_NAME};
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
 use kestrike::bind::{DeviceKind, LOCK_NAME, Mappings, NvmeBinding, OwnerLock};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
-use kestrike::host::config::Config;
+use kestrike::host::config::{Config, ConfigError, Key, ZONE};
 use kestrike::host::lab::lab_client;
 use kestrike::host::link::{Incarnation, STATUS_LEN, Status, encode_status};
+use kestrike::host::zone_link::LinkRule;
 use kestrike::net::ownership::Shard;
 
 use crate::exercise::{self, Exercise};
@@ -3065,4 +3070,402 @@ fn ranged() {
 #[test]
 fn the_word_takes_the_statuses_of_each_range_of_a_shared_drive_and_refuses_a_ninth_owner_by_name() {
     child::run_through(alone, RANGES_CASE, Duration::from_secs(60), ranged);
+}
+
+/// The port of every agent of the zone link's cases.
+const PORT: u16 = 7_410;
+
+/// The eight lines of a zone link for the host `host` over the store directory `store`: a window of 200 ms
+/// with a jitter of 100 ms, a count of 3, a sync each 100 ms and a silent window of 7 s.
+fn zone_lines(host: u64, store: &Path) -> [String; 8] {
+    [
+        format!("zone_host={host}"),
+        format!("zone_port={PORT}"),
+        format!("zone_store={}", store.display()),
+        "zone_window_us=200000".to_owned(),
+        "zone_jitter_us=100000".to_owned(),
+        "zone_suspicion=3".to_owned(),
+        "zone_sync_us=100000".to_owned(),
+        "zone_silent_us=7000000".to_owned(),
+    ]
+}
+
+/// Writes `text` as a new file at `path` that its owner alone may read.
+fn private(path: &Path, text: &str) {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true).mode(0o600);
+    let mut file = options.open(path).expect("a new private file");
+    file.write_all(text.as_bytes()).expect("the file's text");
+}
+
+/// The configuration of a lab host with `lines` behind it, as the new file `name` beside it.
+fn with_lines(config: &Path, name: &str, lines: &[String]) -> PathBuf {
+    let mut text = std::fs::read_to_string(config).expect("the configuration");
+    for line in lines {
+        text.push_str(line);
+        text.push('\n');
+    }
+    let path = config.with_file_name(name);
+    private(&path, &text);
+    path
+}
+
+/// LINK-WHOLE in a lab build: a configuration with the eight keys loads with the zone link they state, and
+/// one without them with none. A file that leaves one of the eight out is refused by all eight, whichever
+/// it leaves out. A host number of zero and a store path that is not absolute are refused by their key, and
+/// a jitter below two turns of the supervisor's loop by the rule's name, with the keys the rule reads. The
+/// words `supervise`, `peers` and `agent` each end refused on such a file, with one line that says the
+/// configuration is refused, and leave the state directory as it stood.
+#[test]
+fn a_lab_configuration_states_its_zone_link_whole_or_not_at_all_and_a_broken_rule_by_its_name() {
+    let (files, state, config) = lab_host("zone-config", None);
+    let store = files.join("zone");
+    let lines = zone_lines(7, &store);
+    let whole = Config::load(&with_lines(&config, "whole.conf", &lines)).expect("the eight keys");
+    let link = whole.zone.expect("the zone link");
+    assert_eq!(
+        (link.host().get(), link.port(), link.store()),
+        (7, PORT, store.as_path())
+    );
+    assert_eq!((link.sync_us(), link.silent_us()), (100_000, 7_000_000));
+    let watch = link.watch();
+    assert_eq!(
+        (
+            watch.detect.h,
+            watch.detect.jitter,
+            watch.detect.d,
+            watch.detect.tau
+        ),
+        (200_000, 100_000, 3, 1_000)
+    );
+    assert_eq!(
+        Config::load(&config).expect("no key of the link").zone,
+        None
+    );
+    for (left_out, key) in ZONE.into_iter().enumerate() {
+        let mut some = lines.to_vec();
+        some.remove(left_out);
+        let partial = Config::load(&with_lines(
+            &config,
+            &format!("partial-{left_out}.conf"),
+            &some,
+        ));
+        assert!(
+            matches!(&partial, Err(ConfigError::Partial(keys)) if **keys == ZONE.map(Key::Field)),
+            "without {key}: {partial:?}"
+        );
+    }
+    let changed = |name: &str, at: usize, line: &str| {
+        let mut changed = lines.to_vec();
+        changed[at] = line.to_owned();
+        with_lines(&config, name, &changed)
+    };
+    let unnumbered = Config::load(&changed("host.conf", 0, "zone_host=0")).map(|_| ());
+    assert_eq!(unnumbered, Err(ConfigError::Value(Key::Field("zone_host"))));
+    let relative = Config::load(&changed("store.conf", 2, "zone_store=zone")).map(|_| ());
+    assert_eq!(relative, Err(ConfigError::Value(Key::Field("zone_store"))));
+    let turn = changed("turn.conf", 4, "zone_jitter_us=99999");
+    let short = Config::load(&turn);
+    let read = ZONE.map(Key::Field);
+    assert!(
+        matches!(&short, Err(ConfigError::Link(keys, LinkRule::LinkTurn))
+            if keys[..8] == read && keys[8..] == [Key::Field("clock_error_us")]),
+        "{short:?}"
+    );
+    let turn = turn.to_str().expect("a path of text");
+    let before: Vec<_> = std::fs::read_dir(&state)
+        .expect("the state directory")
+        .collect();
+    for word in ["supervise", "peers", "agent"] {
+        let mut line = vec![word, "--config", turn];
+        if word == "peers" {
+            let rest = ["--version", "1", "--zone", "1", "--partition", "1"];
+            line.extend(rest);
+            line.extend(["--address", "127.0.0.1"]);
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let ended = match word {
+            "supervise" => crate::supervise::own(&words(&line[1..]), &mut err),
+            "peers" => crate::zone::peers(&words(&line[1..]), &mut out, &mut err),
+            _ => crate::zone::agent(&words(&line[1..]), &mut err),
+        };
+        let said = String::from_utf8(err).expect("lines of text");
+        assert_eq!((ended, out.len()), (REFUSED, 0), "{word}: {said}");
+        let refused = format!("kestrike-owner: {word}: the configuration is refused: ");
+        let last = said.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with(&refused) && last.contains("LinkTurn"),
+            "{word}: {said}"
+        );
+    }
+    let after: Vec<_> = std::fs::read_dir(&state)
+        .expect("the state directory")
+        .collect();
+    assert_eq!(
+        after.len(),
+        before.len(),
+        "the state directory holds what it held"
+    );
+    removed([files, state]);
+}
+
+/// A lab host that `init` provisioned under a configuration with the zone link of the host `host` over
+/// `store`: the directory of its files, its state directory and its configuration.
+fn zoned(row: &str, host: u64, store: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let (files, state, config) = lab_host(row, None);
+    let config = with_lines(&config, "zone.conf", &zone_lines(host, store));
+    let loaded = Config::load(&config).expect("the configuration");
+    let line = ["init", "--config", config.to_str().expect("a path of text")];
+    let attachment = Some(loaded.attachment.as_str());
+    let (status, _, said) = crate::lab_tests::invoked(&line, attachment);
+    assert_eq!((status, said.as_str()), (Some(0), ""), "init over {row}");
+    (files, state, config)
+}
+
+/// The address of the host `host` of a case: one of the loopback network that holds this process's ID.
+fn address(host: u64) -> Ipv4Addr {
+    let [high, low] = (std::process::id() as u16).to_be_bytes();
+    Ipv4Addr::new(127, high, low, host as u8)
+}
+
+/// The word `peers` of the host `host` over `config` at `version`, with `entries` behind its words: its
+/// status, what it printed and what it said.
+fn peers(config: &Path, host: u64, version: &str, entries: &[&Path]) -> (u8, String, String) {
+    let (address, partition) = (address(host).to_string(), host.to_string());
+    let config = config.to_str().expect("a path of text");
+    let mut line = words(&[
+        "--config",
+        config,
+        "--version",
+        version,
+        "--zone",
+        "1",
+        "--partition",
+        &partition,
+        "--address",
+        &address,
+    ]);
+    line.extend(entries.iter().map(|entry| entry.as_os_str().to_owned()));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = crate::zone::peers(&line, &mut out, &mut err);
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("lines of text");
+    (ended, text(out), text(err))
+}
+
+/// Whether `text` holds a run of 64 lowercase hexadecimal digits, the form of a key.
+fn holds_a_key(text: &str) -> bool {
+    let digit = |byte: &u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte);
+    text.as_bytes()
+        .split(|byte| !digit(byte))
+        .any(|run| run.len() >= 64)
+}
+
+const PEERS_CASE: &str = "supervise_tests::peers_makes_a_host_s_peers_file_from_its_own_key_and_the_entry_files_it_is_given_and_prints_no_key";
+
+/// The word `peers` over four provisioned hosts, in a process that runs this case alone. Each host first
+/// makes its own entry, with no entry file given, and prints its own number. The first host then makes its
+/// peers file from the three other hosts' entry files and prints the four numbers; both of its files are
+/// its owner's alone, and the peers file holds none of the four host keys. No line the word prints or says
+/// holds a key. With one entry file alone the listing fails the premise of one nomination: the word ends
+/// failed, says so with no key, and leaves the peers file as the earlier call wrote it. A configuration
+/// that states no zone link and a command line out of its form are refused.
+fn made() {
+    let store = crate::lab_tests::state_dir("zone-peers-store");
+    let hosts: Vec<(PathBuf, PathBuf, PathBuf)> = (1..=4)
+        .map(|host| zoned(&format!("zone-peers-{host}"), host, &store))
+        .collect();
+    for (host, (_, _, config)) in (1..).zip(&hosts) {
+        let (ended, printed, said) = peers(config, host, "1", &[]);
+        let line = format!("peers: version=1 zone=1 hosts={host}\n");
+        assert_eq!((ended, printed, said), (STOPPED, line, String::new()));
+    }
+    // One machine plays the four hosts, so each state directory's assignment names the one instance the
+    // machine reads of itself. A directory lists an instance once: the entry the first host is given of
+    // each other host is that host's own, with an instance of that host's own in its instance's place.
+    let entries: Vec<PathBuf> = (2..)
+        .zip(&hosts[1..])
+        .map(|(host, (files, state, _))| {
+            let entry = std::fs::read_to_string(state.join(ENTRY_NAME)).expect("the entry file");
+            let own = format!("i-0123456789abcdef{host}");
+            assert!(
+                entry.contains(crate::lab_tests::INSTANCE),
+                "{host}'s entry names the instance"
+            );
+            let carried = files.join("carried.entry");
+            private(&carried, &entry.replace(crate::lab_tests::INSTANCE, &own));
+            carried
+        })
+        .collect();
+    let entries: Vec<&Path> = entries.iter().map(PathBuf::as_path).collect();
+    let (_, state, config) = &hosts[0];
+    let (ended, printed, said) = peers(config, 1, "2", &entries);
+    let line = "peers: version=2 zone=1 hosts=1,2,3,4\n".to_owned();
+    assert_eq!((ended, printed, said), (STOPPED, line, String::new()));
+    let listed = std::fs::read_to_string(state.join(PEERS_NAME)).expect("the peers file");
+    assert!(
+        listed.starts_with("format=1\nversion=2\nzone=1\nhost.1="),
+        "the file's head"
+    );
+    assert_eq!(
+        listed
+            .lines()
+            .filter(|line| line.starts_with("host."))
+            .count(),
+        4
+    );
+    for name in [PEERS_NAME, ENTRY_NAME] {
+        let mode = std::fs::metadata(state.join(name))
+            .expect("the file")
+            .mode()
+            & 0o7777;
+        assert_eq!(mode, 0o600, "{name}");
+    }
+    for (_, state, _) in &hosts {
+        let key = std::fs::read(state.join("host.key")).expect("the host key");
+        let digits: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert!(!listed.contains(&digits), "the peers file holds a host key");
+    }
+    let (ended, printed, said) = peers(config, 1, "3", &entries[..1]);
+    assert_eq!((ended, printed.as_str()), (FAILED, ""), "{said}");
+    assert!(
+        said.starts_with("kestrike-owner: peers: no peers file is installed: ")
+            && said.contains("Premise")
+            && !holds_a_key(&said),
+        "{said}"
+    );
+    let kept = std::fs::read_to_string(state.join(PEERS_NAME)).expect("the peers file");
+    assert_eq!(kept, listed, "a refused listing leaves the file");
+    let (bare_files, bare_state, bare) = lab_host("zone-peers-bare", None);
+    let (ended, printed, said) = peers(&bare, 1, "1", &[]);
+    let unlinked = "kestrike-owner: peers: the configuration states no zone link\n";
+    assert_eq!(
+        (ended, printed.as_str(), said.as_str()),
+        (REFUSED, "", unlinked)
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let short = words(&["--config", config.to_str().expect("a path of text")]);
+    assert_eq!(crate::zone::peers(&short, &mut out, &mut err), REFUSED);
+    assert!(out.is_empty() && err.starts_with(b"usage: kestrike-owner peers "));
+    removed([bare_files, bare_state]);
+    for (files, state, _) in hosts {
+        removed([files, state]);
+    }
+    std::fs::remove_dir_all(store).expect("the store directory's removal");
+}
+
+/// The word `peers` makes a host's peers file with no key typed ([`made`]): the host's own line from its
+/// state directory's key and assignment, and each other host's from that host's own entry file. A word
+/// that printed a key, or that installed a listing under which the host could gather no quorum, would fail
+/// here.
+#[test]
+fn peers_makes_a_host_s_peers_file_from_its_own_key_and_the_entry_files_it_is_given_and_prints_no_key()
+ {
+    child::run_through(alone, PEERS_CASE, Duration::from_secs(120), made);
+}
+
+/// What the word `agent` answers over `config` with a file of `files` in the place of the process's standard
+/// error: its status and what it said.
+fn agent(files: &Path, config: &Path) -> (Option<u8>, String) {
+    let said = files.join("said");
+    let err = std::fs::File::create(&said).expect("a file");
+    let line = [
+        "agent",
+        "--config",
+        config.to_str().expect("a path of text"),
+    ];
+    let answer = {
+        let _err = swapped(err.as_fd(), io::stderr().as_fd());
+        crate::zone::invoked(&words(&line))
+    };
+    (
+        answer,
+        std::fs::read_to_string(&said).expect("lines of text"),
+    )
+}
+
+const AGENT_CASE: &str = "supervise_tests::agent_runs_the_host_s_agent_alone_under_both_locks_until_sigterm_and_ends_where_the_owner_lock_is_held";
+
+/// The word `agent` over one provisioned host whose peers file lists the host alone, in a process that runs
+/// this case alone. While the case holds the owner lock of the state directory the word ends refused: its
+/// first line says that it runs the agent alone and opens no device, and its second that the link is not
+/// kept for the lock. With the lock free the word runs: once it said the values in force its port is held
+/// against a second bind, the owner lock is refused to the
+/// case while it runs, and the process's own SIGTERM ends it with the status of a stop. Its lines name the
+/// host alone, the values in force and the listing's standing below a zone's partitions, and no report file
+/// stands behind it.
+fn ran_alone() {
+    let store = crate::lab_tests::state_dir("zone-agent-store");
+    let (files, state, config) = zoned("zone-agent", 1, &store);
+    let (ended, printed, said) = peers(&config, 1, "1", &[]);
+    assert_eq!(
+        (ended, printed.as_str()),
+        (STOPPED, "peers: version=1 zone=1 hosts=1\n"),
+        "{said}"
+    );
+    let first = "kestrike-owner: agent: this word runs the host's agent alone and opens no device";
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let (ended, said) = agent(&files, &config);
+    let lines: Vec<&str> = said.lines().collect();
+    let held = "kestrike-owner: agent: refused: the zone link is not kept: agent none: lock";
+    assert_eq!(
+        (ended, lines.as_slice()),
+        (Some(REFUSED), &[first, held][..])
+    );
+    drop(lock);
+    let bound = SocketAddrV4::new(address(1), PORT);
+    let (ended, said) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            let in_force = || {
+                let said = std::fs::read_to_string(files.join("said")).unwrap_or_default();
+                said.contains("zone link in force")
+            };
+            while !in_force() {
+                assert!(Instant::now() < deadline, "the agent said no link in force");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let taken = UdpSocket::bind(bound).map(|_| ());
+            assert!(taken.is_err(), "the agent's port is free beside the agent");
+            let beside = OwnerLock::acquire(&state).map(|_| ());
+            assert!(beside.is_err(), "the owner lock is free beside the agent");
+            // SAFETY: `kill` sends this process one signal, which the word's guard holds.
+            assert_eq!(unsafe { libc::kill(libc::getpid(), libc::SIGTERM) }, 0);
+        });
+        agent(&files, &config)
+    });
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(ended, Some(STOPPED), "{said}");
+    let named = format!(
+        "kestrike-owner: agent: alone: host=1 partition=1 reads the peers file of {} and the zone's records \
+         in {}, opens no device and starts no process",
+        state.display(),
+        store.display()
+    );
+    assert_eq!(lines[..2], [first, named.as_str()], "{said}");
+    let in_force = format!("kestrike-owner: agent: zone link in force: host=1 address={bound} ");
+    assert!(
+        lines[2].starts_with(&in_force) && lines[2].ends_with(" clock=none"),
+        "{said}"
+    );
+    assert!(
+        lines.len() == 4 && lines[3].starts_with("kestrike-owner: agent: PARTITIONS: "),
+        "{said}"
+    );
+    assert!(!state.join(REPORT_NAME).exists(), "a report file");
+    assert!(
+        OwnerLock::acquire(&state).is_ok(),
+        "the owner lock behind the word's end"
+    );
+    removed([files, state]);
+    std::fs::remove_dir_all(store).expect("the store directory's removal");
+}
+
+/// The word `agent` runs the agent of a host alone ([`ran_alone`]): it says so first, holds the owner lock
+/// to its end, ends on SIGTERM and leaves no report. A word that ran beside a holder of the owner lock
+/// would speak for a host whose owner process runs, and one that released the lock behind its read would
+/// let an owner start beside it.
+#[test]
+fn agent_runs_the_host_s_agent_alone_under_both_locks_until_sigterm_and_ends_where_the_owner_lock_is_held()
+ {
+    child::run_through(alone, AGENT_CASE, Duration::from_secs(120), ran_alone);
 }
