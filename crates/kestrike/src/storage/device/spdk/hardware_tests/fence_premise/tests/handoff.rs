@@ -512,6 +512,57 @@ fn a_word_of_another_run_seed_or_trial_and_a_file_with_no_whole_word_admit_nothi
     assert_eq!(line["unadmitted"]["why"], json!(no_word(1_000, 0)));
 }
 
+/// One look reads entries of the directory it listed, whatever its name comes to name during the look. The
+/// listed directory holds two files under the names of trial 0's word, each with no word. Behind the look's
+/// first read the case gives the directory's name to another directory, which holds a word that admits under
+/// the second name. The look reads the second file where it listed it: it finds no word and counts two files
+/// that held none. A look that joined the directory's name with an entry's name for its read would take the
+/// other directory's word for an entry of the directory it listed. The control is the look that follows: it
+/// opens the name anew and finds the word in the directory the name names now.
+#[test]
+fn a_look_reads_the_entries_of_the_directory_it_listed_whatever_its_name_names_since() {
+    let base = crate::bind::fixture::temp_base();
+    let own = crate::scratch::own_dir(&base, "fence-premise-look", 0o700);
+    let (dir, other) = (own.join("record"), own.join("other"));
+    let (run, word) = ((7, 0x5eed), |issuer| Handoff {
+        trial: 0,
+        seed: 7,
+        holders: vec![0x5eed],
+        issuer,
+        read: Word::Counted,
+    });
+    let [first, second] = [1, 2].map(|issuer| Handoff::file_name(issuer, 0));
+    for made in [&dir, &other] {
+        std::fs::create_dir(made).unwrap();
+    }
+    std::fs::write(dir.join(&first), "").unwrap();
+    std::fs::write(dir.join(&second), "").unwrap();
+    std::fs::write(other.join(&second), format!("{}\n", word(2).line())).unwrap();
+    let (listed, stands_in) = (dir.clone(), other.clone());
+    crate::bind::PINNED.set(Some(Box::new(move || {
+        std::fs::rename(&listed, beside(&listed, "-listed")).unwrap();
+        std::fs::rename(&stands_in, &listed).unwrap();
+    })));
+    let looked = look(&dir, run, 0);
+    let exchanged = crate::bind::PINNED.take().is_none();
+    let again = look(&dir, run, 0);
+    std::fs::remove_dir_all(&own).unwrap();
+    assert!(
+        exchanged,
+        "the premise: the name was given away behind a read of the look"
+    );
+    assert_eq!(
+        (looked.word, looked.others),
+        (None, 2),
+        "the look read the files of the directory it listed"
+    );
+    assert_eq!(
+        (again.word, again.others),
+        (Some((second, word(2))), 0),
+        "the next look opens the name anew"
+    );
+}
+
 /// A file that holds no whole word is no word, and it is read again at each look: an empty file stands under
 /// the word's name from the start, and 300 ms later the whole word is renamed into its place, as the cell puts
 /// a copied file. The holder is admitted at the look that follows, with the word whole.
@@ -830,7 +881,7 @@ fn a_moved_directorys_guard_restores_behind_a_failed_stand_in_and_removes_only_w
 /// stand-in, and each must be reached: the record is created, the word is handed from the last image as the
 /// side reads it back, with no `unsynced` line, and the closing scan is taken. The record, the image and the
 /// word stand beside the sides' records in the opened directory, and the stand-in holds its one entry as it
-/// was. The holder's look for a word is no part of this: it reads the directory by its name.
+/// was. The holder's look for a word is no part of this: each look opens the directory by its name.
 #[test]
 fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since() {
     let (rig, [holder, issuer]) = Rig::new();

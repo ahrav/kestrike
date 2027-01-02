@@ -11,10 +11,12 @@
 //! other nonces, a word of another seed or trial names another, and a file that is empty or cut short holds no
 //! word: none of them admits a trial.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use super::reading::Word;
 use super::stamp::Form;
+use crate::bind::{HeldDirectory, Mappings};
 
 /// The most nonces a word lists: the stamps of more runs than these in one trial's region leave the trial with
 /// no word.
@@ -112,19 +114,29 @@ pub(super) struct Looked {
 /// Looks into `dir` for the issuer's word on `trial` that admits the holder of the run `own`, its seed and its
 /// nonce: every regular file named `fence-premise.issuer.<nonce>.word-<trial>` is read whole, a link not
 /// followed. A directory that does not list, and a file that does not read, hold no word.
+///
+/// One look opens the directory that `dir` names at that moment, once, and lists it and reads each of its
+/// entries through that one opening, so every file it reads is an entry of the directory it listed, whatever
+/// `dir` comes to name during the look. The next look opens the name anew: the cell puts the word into the
+/// directory the name names, and a look of a later moment finds it there.
 pub(super) fn look(dir: &Path, own: (u64, u64), trial: u32) -> Looked {
     let suffix = format!(".word-{trial}");
-    let named = |entry: std::io::Result<std::fs::DirEntry>| {
-        let name = entry.ok()?.file_name().into_string().ok()?;
-        let word = name.starts_with("fence-premise.issuer.") && name.ends_with(&suffix);
-        word.then_some(name)
+    let named = |name: &[u8]| {
+        let name = std::str::from_utf8(name);
+        name.is_ok_and(|name| name.starts_with("fence-premise.issuer.") && name.ends_with(&suffix))
     };
-    let listed = std::fs::read_dir(dir).into_iter().flatten();
-    let mut names: Vec<String> = listed.filter_map(named).collect();
-    names.sort();
     let mut looked = Looked::default();
+    let Ok(held) = HeldDirectory::open(dir) else {
+        return looked;
+    };
+    let listed = held.names_where(named).unwrap_or_default();
+    let mut names: Vec<String> = listed
+        .into_iter()
+        .filter_map(|name| name.into_string().ok())
+        .collect();
+    names.sort();
     for name in names {
-        let read = crate::bind::Mappings::read_bytes(&dir.join(&name), WORD_BYTES, |_| true);
+        let read = Mappings::read_bytes_in(&held, OsStr::new(&name), WORD_BYTES, |_| true);
         let word = read.ok().and_then(|bytes| Handoff::parse(&bytes));
         let word = word.filter(|word| {
             word.admits(own, trial) && Handoff::file_name(word.issuer, trial) == name
