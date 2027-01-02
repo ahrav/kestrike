@@ -61,6 +61,7 @@ mod failed_tail;
 #[warn(clippy::disallowed_methods, clippy::disallowed_types)]
 pub(crate) mod fleet;
 mod gameday_export;
+mod half_fence;
 pub(crate) mod held_write;
 mod hold_order;
 mod live_only;

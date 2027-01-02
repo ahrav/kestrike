@@ -235,7 +235,7 @@ fn commits(records: &Shared) -> usize {
 }
 
 /// The page's commit and acknowledged-reply counts.
-fn counts(records: &Shared, key: Key) -> (usize, usize) {
+pub(super) fn counts(records: &Shared, key: Key) -> (usize, usize) {
     let store = records.0.borrow();
     (
         store.commit_count(&key),
@@ -485,7 +485,7 @@ pub(super) fn covered(world: &World, fence: u64, n: u8) -> bool {
 ///
 /// As [`covered`], and when the page does not cover the INVALIDATE and [`reads_suffix`] does not hold or [`removal`]
 /// meets no record where one stands behind the end of its read ([`removal_anywhere`]).
-fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
+pub(super) fn left(world: &World, lost: Tenure, fence: u64, n: u8) -> Left {
     if covered(world, fence, n) {
         return Left::Covered;
     }
