@@ -135,6 +135,12 @@ a marked sentence.
   without a ruling" and are judged again: in which builds a first start that was cut
   off is taken up, and how long the owner of a replaced volume can serve older bytes.
   Until then no claim rests on the later words of one.
+- **The step that ends a killed process's writes.** The first disable of the
+  controller behind the kill is that step only where the start's proof or its first
+  connect finds the controller enabled. Two places of the guarantees say so again. And
+  a paragraph beside the row STOPPED-ENDS-LANDING of the assumptions says that the row
+  speaks there of an attach that connects a controller, and of no other: the driver of a
+  range that a holder lends connects none.
 - **Three older clauses of three further records stay out,** by a reader of one
   maker and the agreement of two others. That the cases of
   `a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone`

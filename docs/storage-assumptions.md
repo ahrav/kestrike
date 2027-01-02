@@ -374,6 +374,11 @@ lets a checkpoint slot that was written before be taken and written again; that 
 no run shows a second write or a loss by one; the change to one write a place carries it). As the code
 stands, those cells of the guarantees rest on that row.
 
+**Which attach connects.** The row STOPPED-ENDS-LANDING says that each attach of the driver connects its
+controller ahead of its first read of the medium. That speaks of an attach that connects a controller, and
+of no other: the driver of a range that a holder lends connects none (`SpdkDisk::lent` in
+`crates/kestrike/src/storage/device/spdk/drive.rs`).
+
 ## END as production reaches it
 
 This record words END-self, END-foreign and NEW-EXCLUSION by the command that production issues. The enum

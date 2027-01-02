@@ -409,8 +409,8 @@ head of this record gives to every guarantee, holds beside every list as well.
   the roads and what a late landing costs where a premise fails. No cell names END-self, which was measured
   false.
 - Across a crash that ended the owner's process the step is assumed to be the first disable of the controller behind the kill, by a start's proof
-  under a mark of the running boot or else by the first connect behind the kill, whether or not its start
-  goes on to serve, and the cell names
+  under a mark of the running boot or else by the first connect behind the kill, each only where it finds
+  the controller enabled, whether or not its start goes on to serve, and the cell names
   STOPPED-ENDS-LANDING; on a host with no IOMMU, which its configuration then lists as such, the mark of the
   boot holds the restart until a start's proofs lift the mark or the host boots again (`docs/runbooks/failover/RB-hold-device.md`, the section on
   a start that the mark of the boot refuses). Behind an orderly end the step is the ended owner's own drain, on the same premise.
@@ -1720,7 +1720,8 @@ object's absence is accounted to it.
   "and no in-tenure barrier ends such attempts."). The start of the next tenure ends those attempts by the step
   of its road, so a tenure's set starts with no slot quarantined (`PossiblyNamed::new` of the same file); its second use, which `Duties::begin` of `crates/kestrike/src/host/duties.rs` switches on, rests on COMPLETED-LANDS-NO-LATER. At a
   same-host restart the step is the first disable of the controller behind a killed process, by a start's
-  proof under a mark of the running boot or else by the first connect, whether or not its start goes on to serve, and the
+  proof under a mark of the running boot or else by the first connect, each only where it finds the
+  controller enabled, whether or not its start goes on to serve, and the
   ended owner's own drain behind an orderly end (STOPPED-ENDS-LANDING for both), at the next tenure of one range
   in a living process of several owners the drain of that range (COMPLETED-LANDS-NO-LATER), at a
   takeover the detach of the lost host's instance (FENCE-EXCLUSION, with END-foreign beside it), at a planned
