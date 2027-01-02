@@ -69,8 +69,11 @@ pub trait Kernel {
     /// function's address is `path`. An implementation that opens the file through `function` writes to that
     /// function or fails, whatever function the address names at the open.
     ///
-    /// The provided body writes `path` by [`write`](Self::write), for an implementation that judges a write by
-    /// the path it names. There a function that takes the address ahead of the open takes the write.
+    /// The provided body writes `path` by [`write`](Self::write), where a function that takes the address ahead
+    /// of the open takes the write. It stays for two kernels that judge a write by the path it names: the
+    /// fixture's `FakeKernel`, which tells the written device by that path, and the three guards of the hardware
+    /// tests' cell, which compare the path with `<address>/driver_override` as text. A kernel that writes to a
+    /// real host overrides it, as [`SysfsKernel`] does.
     ///
     /// # Errors
     ///
