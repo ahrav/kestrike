@@ -2323,9 +2323,13 @@ fn a_signal_recorded_during_the_evidence_digest_leaves_the_case_unstarted() {
 /// so the file it opens at that name behind the case is another: the role fails by a sentence
 /// that names the transcript, and the entry holds none of `summary`, `executed`,
 /// `witness_counts`, `missing_witnesses` and `closed`. A lane that reads a transcript by its name
-/// alone takes the planted file, records `closed` as null and fails nothing.
+/// alone takes the planted file, records `closed` as null and fails nothing. The planted file
+/// stands as a null in the entry's `transcripts`, beside the passing line of the stream the
+/// lane read.
 #[test]
 fn a_file_put_at_a_transcript_s_name_fails_the_case_and_is_not_read_as_the_transcript() {
+    let passing = "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; \
+                   finished in 0.00s";
     for (stream, printed, other) in [("stdout", "out", "err"), ("stderr", "err", "out")] {
         let ran = went(&format!("replaced-{stream}"), closing(), &[], |bench| {
             let run = RUN.replace("{root}", bench.root());
@@ -2356,9 +2360,21 @@ fn a_file_put_at_a_transcript_s_name_fails_the_case_and_is_not_read_as_the_trans
             "restoration",
             "seconds",
             "start",
+            "transcripts",
         ];
         assert_eq!(ran.names(), members, "{stream}");
         assert_eq!(ran.get("exit"), integer(0), "{stream}");
+        let read = |name: &str| match name == stream {
+            true => "null".to_owned(),
+            false => format!(r#"["{passing}"]"#),
+        };
+        let transcripts = format!(
+            r#"{{"stdout":{},"stderr":{}}}"#,
+            read("stdout"),
+            read("stderr")
+        );
+        let transcripts = Value::Object(parsed(&transcripts));
+        assert_eq!(ran.get("transcripts"), transcripts, "{stream}");
     }
 }
 
@@ -2366,7 +2382,8 @@ fn a_file_put_at_a_transcript_s_name_fails_the_case_and_is_not_read_as_the_trans
 /// by a sentence with its path and the budget, and the entry holds none of the five members read
 /// from a transcript: no part of the file is read as what the case printed. The transcript is
 /// the passing summary with a hole behind it. A lane that reads a transcript to its end records
-/// that summary and fails nothing.
+/// that summary and fails nothing. The entry's `transcripts` holds a null for that stream, and
+/// no line for standard error, which the lane read and which printed none.
 #[test]
 fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
     let bench = Bench::new("transcript-budget", plain());
@@ -2389,5 +2406,6 @@ fn a_transcript_past_the_budget_fails_the_case_and_no_part_of_it_is_read() {
     );
     assert_eq!(failure, Some(long));
     assert!(entry.remove("end").is_some());
-    assert_eq!(entry, parsed(r#"{"id":"the::case","exit":0}"#));
+    let half = r#"{"id":"the::case","exit":0,"transcripts":{"stdout":null,"stderr":[]}}"#;
+    assert_eq!(entry, parsed(half));
 }
