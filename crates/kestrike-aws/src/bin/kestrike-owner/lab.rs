@@ -38,8 +38,9 @@
 //!   volume's name, an incarnation and a time as the writer prints them, or the part of one that a cut
 //!   write leaves, and for the open file one open line. That is a check of the file's form and no proof
 //!   of who wrote it. Over a file under either name that is not recognized the reset is refused with
-//!   nothing of the store removed and neither file emptied, and its operator keeps that file and moves
-//!   it away; the owner lock, which the reset takes first, can have swept a staging entry by then. A
+//!   nothing of the store removed and neither file emptied, and its operator leaves that file under its
+//!   name, stops the unit and escalates with the line; the owner lock, which the reset takes first, can
+//!   have swept a staging entry by then. A
 //!   file that begins as a record does, or whose first byte is zero, is taken as a record.
 //!   Over the root of a drive that several owners share it takes each owner's lock behind the root's and removes the
 //!   local records of each `owner.<k>` as well.

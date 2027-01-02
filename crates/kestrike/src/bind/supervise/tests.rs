@@ -2607,9 +2607,9 @@ fn a_first_line_whose_kind_spaces_or_fields_stand_as_no_line_of_the_writer_s_is_
 /// user can write (`record_at` of the bind fixtures), whatever the host's umask, so the rule of a
 /// state directory's record, which the newest child's read holds its file to, decides no row.
 #[test]
-fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers() {
+fn a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_no_reader_that_reads_the_number() {
     exact_child::run(
-        "bind::supervise::tests::a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers",
+        "bind::supervise::tests::a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_no_reader_that_reads_the_number",
         CHILD_DEADLINE,
         || {
             let start = "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none \
@@ -2818,7 +2818,8 @@ fn standing(path: &Path) -> Option<(Vec<u8>, (u64, u64))> {
 }
 
 /// A supervisor's own record opens, takes its next line and is emptied by a reset in each form it can
-/// stand in (RECORD-TOLD), and so does its open file. The rows are the forms a record opens with: no
+/// stand in (RECORD-TOLD), and so does its open file. Over a state directory that holds neither name,
+/// the open makes the record with no byte and makes no open file. The rows are the forms a record opens with: no
 /// byte; a part of a first line, as a first write that was cut leaves it, of two letters and of more,
 /// and one that ends in a volume's name, behind a field's name, in an incarnation, in a time and behind
 /// the three fields;
@@ -2929,6 +2930,15 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
             ];
             let volume = VolumeId::new("vol-0a").unwrap();
             let run = |incarnation: u64| Incarnation::new(incarnation).unwrap();
+            // Neither name stands: the open makes the record with no byte and makes no open file.
+            let fresh = Stage::new("supervise-own-absent");
+            drop(record_of(&fresh, volume));
+            let made = [RECORD_NAME, OPEN_NAME].map(|file| standing(&fresh.state.join(file)));
+            assert_eq!(
+                made.map(|file| file.map(|(bytes, _)| bytes)),
+                [Some(Vec::new()), None],
+                "neither name stood: the record and the open file behind the open"
+            );
             for (name, stood, open) in rows {
                 let stage = Stage::new("supervise-own-record");
                 let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));

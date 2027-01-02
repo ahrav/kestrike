@@ -52,10 +52,11 @@
 //!   which judges the open file ahead of the record's create and the record ahead of its first append, and
 //!   [`reset_files`], ahead of a reset's first removal, each read the first bytes of the file under
 //!   either name, to a bound or to the file's end, and refuse the entry by its name where they are not
-//!   recognized by this build ([`a_record`], [`an_open_file`]). An operator moves such a file away only
-//!   behind the stop of the supervisor's unit and the read of the last child's end, as the runbook of
-//!   a lab start orders (`docs/runbooks/failover/RB-activation.md`): until then the file under its
-//!   name is what ends a start ahead of its first child. The
+//!   recognized by this build ([`a_record`], [`an_open_file`]). An operator leaves such a file under its
+//!   name, stops the supervisor's unit and escalates with the line, as the runbook of a lab start
+//!   orders behind every line of status 1 that it names no act for
+//!   (`docs/runbooks/failover/RB-activation.md`): while the file stands there it ends each start ahead
+//!   of its first child, and the way back is written nowhere. The
 //!   rule is a check of a file's form and no proof of who wrote it: a file of another maker that has
 //!   the form is taken, and a record whose first line is outside the forms below is refused and kept,
 //!   whoever wrote it. Each judges the

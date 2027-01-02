@@ -34,7 +34,8 @@ the form is taken. A file that has not the form is turned back and kept, whoever
   child where the first line has not a record's form. In every other case it is kept: over a record
   whose first line has the form, no line of the record, an `end` line under an unknown label among
   them, is read into a start or into a backoff. `docs/runbooks/failover/RB-activation.md` repeats the
-  clause where it describes `status`, and names that case beside it.
+  clause where it describes `status`; the runbook stands in the main branch's bytes, so that one
+  case is stated here alone.
 
 **The open file, exactly.** A file under `open` is recognized where it holds no byte, or where it
 begins with the open line's tag, is no longer than the longest line the shell takes and its line feed,
@@ -84,7 +85,8 @@ Reason: the two files are written differently, so one rule can be exact and the 
   every state that a loss of power can leave: the cases make no loss of power, and a file system can
   hand back other bytes than a short file or zeros. A record that is damaged in another way, as one
   whose first line holds bytes of another file, has not the form. A start and a reset turn it back
-  and keep it, and its operator takes the runbook's road for a refused file.
+  and keep it, and its operator stops the unit and escalates, as the runbook orders behind a line
+  of status 1 that it names no act for.
 - No true record opens with a beginning that a line feed alone closes. A line goes out in one write
   that ends in the line's one line feed, and the only other line feed of a write is the close's, behind
   its carriage return. So a line feed with no carriage return ahead stands behind a whole line, which
@@ -113,16 +115,16 @@ record closes a part of a line so that a reader can tell it", closed a part by a
 commit of the main branch's own chain holds that form: the first one that holds the close of a part
 holds the carriage return with it. A record of such a library whose first write was cut, as `st` and a
 line feed, is not recognized. A start and a reset turn it back, and it is kept and never emptied: its
-operator acts on it as the runbook states, and moves it away only behind the read of the last
-child's end.
+operator stops the unit and escalates with the line, as the runbook orders, and moves nothing.
 
 **What the record's readers count.** The reader takes the three fields of every line by the same
 function. Before this decision it read the two numbers by `str::parse`, which takes a sign and zeros
 ahead of a digit: a line with `incarnation=01` or `at_us=+5` counted for `status`, for `launch` and for
 a starter's check (`read`, `runs` and `newest_run` of `reader.rs`). It counts for none of them now. The
-reader holds a kind's own numbers to the same form, by `canonical_number` as well: the process ID and
-the start tick of a `start` line, and the number behind `exit=` or `signal=` of an `end` line, which
-the writer prints from a `u32`, a `u64` and the wait's number, zero or above on Linux. A line with
+reader holds a kind's own numbers to the same form, by `canonical_number` as well: for every reader
+the process ID of a `start` line and the number behind `exit=` or `signal=` of an `end` line, and for
+a starter's check alone the start tick of a `start` line. The writer prints them from a `u32`, from
+the wait's number, zero or above on Linux, and from a `u64`. A line with
 `pid=+9` or `exit=+0` counted before and counts for no reader now. No
 build writes such a line, since the writer prints each number by its digits alone. At the tree ahead
 of this change, a search of `crates/` and `docs/` for `at_us=0` or `incarnation=0` ahead of a digit,
@@ -133,7 +135,7 @@ standing sentence on what the readers take stands as it stood: a line counts onl
 the writer writes it (WHOLE-LINES-ONLY of `reader.rs`).
 
 What each reader says of such a line, as one case holds it
-(`a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_none_of_the_record_s_readers`):
+(`a_line_whose_number_carries_a_zero_ahead_or_a_sign_counts_for_no_reader_that_reads_the_number`):
 
 - A start and a reset, over such a line as the record's first: each ends at status 1 with the line
   that names the entry, where the number is one of the three fields'. Their rule ends at the three
@@ -170,46 +172,25 @@ line reads as absent with no word: the operator compares what `status` prints wi
 last lines.
 
 What an operator sees and does. `supervise` ends at status 1 with a line that holds
-`is no file of a supervisor by its first line` and names the entry, and the unit starts it again each
-second while the file stands. `reset` ends at status 1 with the same words for the entry. A `reset`
-stops and holds no unit, so the unit can run beside it or start again behind it. Behind either line
-the acts have one order, and the file stays under its name through the first two:
+`is no file of a supervisor by its first line` and names the entry, the first of the two that it
+found: a start looks at `open` first and a reset at `supervisor`. The unit starts `supervise` again
+each second while the file stands, and each such start ends ahead of a child. `reset` ends at status
+1 with the same words, and a unit can run beside it.
 
-1. The operator reads the unit's three values, its file state, its state and its main process, and
-   keeps them, then stops the unit and masks it. Where the unit read `masked` already, another act
-   holds it, a wave's release among them: this recovery sets no mask and takes none away, and at its
-   end it hands the unit back to that mask's holder and starts nothing. A stop alone holds a unit
-   until the next boot, which starts an enabled unit, and until another unit that wants it starts.
-   The mask holds it against both and against a start by hand, across a boot, until the recovery's
-   own unmask. The one known cause of a refused mask is a file at the unit's own name under
-   `/etc/systemd/system`; this tree installs the unit's file nowhere, so where a host holds it was
-   not read. While the file stands under its name, a `supervise` that is started all the same ends
-   ahead of its first child.
-2. The operator reads the last child's end, as the runbook's paragraph on the stop orders, and holds
-   it to the start that ran in this boot by something other than the refused file. The last child is
-   the last one that ran by the time the stop is shown: a supervisor that runs beside a `reset` can
-   start its next child between the line and the stop, and the stop then ends that child. The line
-   of a refused start shows that this start began no child and nothing of the child before it, and a
-   pair of lines in a file that this build has just turned down proves nothing. Where the entry is
-   `open`, the supervisor's record is another file, and `status` prints the end from it. Where the
-   entry is `supervisor`, the record is the refused file, the runbook names no other witness, and
-   the end is tied to no child.
-3. Where the end is missing, was made by a signal, names another start, cannot be read or is tied to
-   no child, the file stays under its name and the mask in its place. The operator neither starts
-   the unit nor runs `reset`, and escalates.
-4. Only behind an end that lets a start or a `reset` follow does the operator move the file, to a
-   path that no `reset` and no act of the recovery removes, and keep it. The state directory's other
-   names are the owner's, so the file does not stay in it behind that read. Only then comes the
-   `reset`, or the unmask and the start, and behind the start the read that the unit runs its owner:
-   an operator who unmasks and does not look can leave a shard with no owner.
-
-A `status` that reads `No such file or directory` under a name that this recovery cleared does not
-say that no supervisor ran over the directory, and the runbook says so beside that sentence. No run
-of this change started, stopped or masked a unit: the order is stated from the unit file, which
-restarts an ended supervisor a second later with no limit of starts, stays down behind the statuses
-2 and 9 alone and is wanted by `multi-user.target` where it is enabled.
-`docs/runbooks/failover/RB-activation.md` states the act in its paragraph on a lab start that ends
-with status 1.
+- What the line gives: no start, no `reset` and no move. The activation runbook gains no word for
+  it and stands in the main branch's bytes: its paragraph on a lab start that ends with status 1
+  orders, behind every line of status 1 that it names no act for, that the operator stop the unit
+  and escalate with the line (`docs/runbooks/failover/RB-activation.md`). That sentence covers both
+  printings, since `reset` ends at status 1 behind this refusal as `supervise` does. The file stays
+  under its name with its bytes.
+- The way back from such a refusal is not written, in this decision or in a runbook. It is open
+  work, and until it is written the file stays where the refusal found it.
+- Why: a start may follow only behind the end of the last child, and that end cannot be tied to
+  that child by what the host keeps. Where the entry is `supervisor`, the record is the file that
+  this build has just turned down, and a pair of lines in it proves nothing. The unit's journal can
+  hold an earlier child's end as its last line, since a child that a signal ended ahead of its
+  first line leaves none. An order of acts that stops the unit, holds it across a boot, reads that
+  end and moves the file was run on no lab host, so it would be stated and not shown.
 
 Two reads changed with the rule. The read of the first bytes goes on to its bound or to the file's
 end, since one read may return fewer bytes than stand; it is the one bounded read that the boot mark's
