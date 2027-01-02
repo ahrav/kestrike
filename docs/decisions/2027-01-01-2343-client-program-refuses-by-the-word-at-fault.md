@@ -121,6 +121,18 @@ words.path("--mappings")?`, stood ahead of both: such a line without
 `--mappings` read `--mappings is required`. Neither bound changes, nor
 the status, nor what stands ahead of the locks.
 
+The guarantee that a refused `--pool` word has no effect is this
+program's. The C program of the host exercise,
+`crates/kestrike-c/native/c_client.c`, is started in the place of
+`kestrike-client serve` with that program's words, by the entry of
+2026-12-24 in `docs/DECISIONS.md` that opens "The C program of the host
+exercise is the service half alone". It reads its words with a reader of
+its own and goes on taking a pool that the arena's validator refuses, as
+`read-response:0x16384`: it takes its lock, removes the records of the
+start before it and ends at status 1 with the library's answer. That is
+one more place where the two programs differ on one line of words. The
+entry keeps its words, and no line of C changes.
+
 Not shown: the cases run the parse and, for four lines, the built
 program where no mappings file stands. These cases run no start on a
 device. The rows of the two largest refusals hold on a host
