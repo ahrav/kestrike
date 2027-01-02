@@ -1,0 +1,73 @@
+name: abi-generation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/kestrike-c/include/kestrike.h
+      - crates/kestrike-c/tests/abi/layout.aarch64
+      - crates/kestrike-tools/src/tools/abi_generation/**
+      - .github/workflows/abi-generation.yml
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - crates/kestrike-c/include/kestrike.h
+      - crates/kestrike-c/tests/abi/layout.aarch64
+      - crates/kestrike-tools/src/tools/abi_generation/**
+      - .github/workflows/abi-generation.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+    github.event.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# The stable toolchain that agent-checks.yml pins. The launcher builds the
+# tool with it.
+env:
+  STABLE: "1.99.0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  abi-generation:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      # The whole history: the tool takes the merge base of its two commits.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pinned toolchain
+        run: >-
+          exec timeout --kill-after=30s 5m
+          rustup toolchain install "$STABLE" --profile minimal
+      - name: Configure the tool's build
+        run: |
+          mkdir -p "$RUNNER_TEMP/generation-cargo"
+          printf '%s\n' '[profile.dev]' 'debug = 0' \
+            '[profile.dev.package.kestrike-tools]' 'opt-level = 0' \
+            > "$RUNNER_TEMP/generation-cargo/config.toml"
+      # A pull request's checkout is its test merge, whose first parent is the
+      # commit of main it was merged into: the tool compares what would land
+      # with the main it would land on. A checkout with another count of
+      # parents would narrow that comparison, so the job ends here.
+      - name: A pull request's checkout is a merge of two commits
+        if: github.event_name == 'pull_request'
+        run: |
+          parents=$(git rev-list --no-walk --parents HEAD | wc -w)
+          if [ "$parents" -ne 3 ]; then
+            echo "abi-generation: the checkout of a pull request is no merge of two commits" >&2
+            exit 1
+          fi
+      # A push's head is compared with the commit main held ahead of it.
+      - name: The generation of the C interface
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.STABLE }}
+          CARGO_HOME: ${{ runner.temp }}/generation-cargo
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event.before }}
+        run: bash scripts/tool.sh abi-generation --base "$BASE"

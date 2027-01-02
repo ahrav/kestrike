@@ -4,9 +4,11 @@
 //! The expected lines are written out here by hand. Each case names the check that it rejects: one
 //! that passes the tree the case builds, or fails it, where the rule says otherwise.
 
+use std::fs;
 use std::process::Command;
 
-use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input};
+use crate::agent_hooks::stable_pins;
+use crate::pre_push_checks::push::{BINARY, Run, finished, spawn_with_input, top};
 use crate::scan_research_artifacts::Repo;
 
 const TOOL: &str = "abi-generation";
@@ -271,5 +273,135 @@ fn two_changes_that_share_one_number_are_red_at_their_merge_against_its_first_pa
             "{ROWS} differs between the base {ahead} and the head {merged}\n\
              KESTRIKE_ABI_VERSION reads 7 at both\n"
         ),
+    );
+}
+
+/// The steps of the workflow's one job, each from behind its `- ` to the next step, with the
+/// workflow's comment lines left out, and the text ahead of `jobs:`.
+fn workflow() -> (String, Vec<String>) {
+    let path = top().join(".github/workflows/abi-generation.yml");
+    let text = fs::read_to_string(path).expect("the workflow reads");
+    assert_eq!(
+        stable_pins(&text),
+        stable_pins(
+            &fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
+                .expect("the pinning workflow reads")
+        ),
+        "the workflow pins the stable toolchain of agent-checks.yml"
+    );
+    let live: Vec<&str> = text.lines().collect();
+    let live = live
+        .iter()
+        .filter(|line| !line.trim_start().starts_with('#'));
+    let live = live.copied().collect::<Vec<_>>().join("\n");
+    let (events, jobs) = live.split_once("\njobs:\n").expect("jobs");
+    let steps = jobs.split("\n      - ").skip(1).map(str::to_owned);
+    (events.to_owned(), steps.collect())
+}
+
+/// The name of the step that holds a pull request's checkout to a merge of two commits.
+const GUARD: &str = "name: A pull request's checkout is a merge of two commits\n";
+
+/// The workflow `abi-generation` starts on a push to `main` and on a pull request for a change of
+/// the four paths, fetches the whole history, installs the stable toolchain that `agent-checks.yml`
+/// pins, holds a pull request's checkout to a merge and then starts the tool with the event's
+/// base: the first parent of a pull request's merge, and the commit `main` held ahead of a push.
+/// A workflow with a shallow checkout reaches no base, and one that leaves a path out starts for
+/// no change of it.
+#[test]
+fn the_workflow_fetches_the_history_installs_the_pinned_stable_and_names_each_event_s_base() {
+    let (events, steps) = workflow();
+    let paths = format!(
+        "    paths:\n      - {HEADER}\n      - {ROWS}\n      - \
+         crates/kestrike-tools/src/tools/abi_generation/**\n      - \
+         .github/workflows/abi-generation.yml\n"
+    );
+    assert!(events.contains(&format!("  push:\n    branches: [main]\n{paths}")));
+    assert!(events.contains(&format!(
+        "  pull_request:\n    types: [opened, synchronize, reopened, closed]\n{paths}"
+    )));
+    let at = |held: &dyn Fn(&str) -> bool, step: &str| {
+        let found = steps.iter().position(|step| held(step));
+        found.unwrap_or_else(|| panic!("no step {step}: {steps:?}"))
+    };
+    let fetch = at(
+        &|step| step.starts_with("uses: actions/checkout@") && step.ends_with("fetch-depth: 0"),
+        "checks the whole history out at the event's own ref",
+    );
+    assert!(!steps[fetch].contains("ref:"), "{}", steps[fetch]);
+    let install = at(
+        &|step| step.ends_with("rustup toolchain install \"$STABLE\" --profile minimal"),
+        "installs the pin",
+    );
+    let guard = at(
+        &|step| {
+            step.starts_with(&format!(
+                "{GUARD}        if: github.event_name == 'pull_request'\n"
+            ))
+        },
+        "holds a pull request's checkout",
+    );
+    let compare = at(
+        &|step| {
+            step.contains("RUSTUP_TOOLCHAIN: ${{ env.STABLE }}\n")
+                && step.contains(
+                    "BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || \
+                     github.event.before }}\n",
+                )
+                && step.ends_with("run: bash scripts/tool.sh abi-generation --base \"$BASE\"")
+        },
+        "starts the tool with the event's base under the pin",
+    );
+    assert!(
+        fetch < install && install < compare && guard < compare,
+        "{steps:?}"
+    );
+}
+
+/// The script of the workflow's guard step, run as the hosted runner runs a step, passes at a
+/// merge of two commits and ends red with its line at a commit of one parent: there `HEAD^1` is
+/// the commit's own parent, and the tool would compare one commit where a pull request holds many.
+#[test]
+fn the_job_s_guard_passes_a_merge_of_two_commits_and_ends_red_with_a_line_at_any_other() {
+    let (_, steps) = workflow();
+    let step = steps.iter().find(|step| step.starts_with(GUARD));
+    let (_, script) = step
+        .and_then(|step| step.split_once("        run: |\n"))
+        .expect("the guard's script");
+    let script: String = script
+        .lines()
+        .map(|line| {
+            format!(
+                "{}\n",
+                line.strip_prefix("          ").expect("a script line")
+            )
+        })
+        .collect();
+    let (repo, _) = pinned("generation-guard");
+    let file = repo.temp.join("guard.sh");
+    fs::write(&file, script).expect("the script is written");
+    let guard = || {
+        let mut bash = repo.command("bash");
+        bash.args(["--noprofile", "--norc", "-eo", "pipefail"])
+            .arg(&file);
+        finished(spawn_with_input(&mut bash, ""))
+    };
+    let run = guard();
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (
+            Some(1),
+            "",
+            "abi-generation: the checkout of a pull request is no merge of two commits\n"
+        )
+    );
+    repo.git(&["checkout", "-q", "-b", "change"]);
+    repo.commit(&[(ROWS, LAID.replace("count offset 4", "count offset 8"))]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "join", "change"]);
+    let run = guard();
+    assert_eq!(
+        (run.code, run.stdout.as_str(), run.stderr.as_str()),
+        (Some(0), "", "")
     );
 }

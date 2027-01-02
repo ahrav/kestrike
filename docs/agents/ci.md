@@ -10071,7 +10071,8 @@ records with `"outcome": "timeout"`, without a class:
   workflow `tracker-references` runs its one job there on pull requests and on
   pushes to `main`, outside the lanes' order: it installs the pinned stable
   and runs `bash scripts/tool.sh tracker-references --commit HEAD`. Only
-  this job builds the scanner without optimization or debug information.
+  this job and the job of the workflow `abi-generation` build the tools
+  without optimization or debug information.
   It gives Cargo a private configuration under the runner's temporary
   directory. The job restores Rust's incremental compilation data for the
   runner platform, toolchain, manifests, lockfile, tools build script, Cargo
@@ -10081,6 +10082,23 @@ records with `"outcome": "timeout"`, without a class:
   The launcher builds the tool and scans the checked-out tree on every run,
   including a cache hit. Closing a pull request cancels its pending or
   running scan through the same concurrency group and starts no runner.
+  The workflow `abi-generation` runs its one job there as well, outside the
+  lanes' order, on a pull request and on a push to `main` that changes
+  `crates/kestrike-c/include/kestrike.h`,
+  `crates/kestrike-c/tests/abi/layout.aarch64`, a file under
+  `crates/kestrike-tools/src/tools/abi_generation/` or the workflow file. It
+  fetches the whole history, installs the pinned stable and runs
+  `bash scripts/tool.sh abi-generation --base BASE`, which holds the C
+  interface's version number to its pins between the checkout's head and
+  BASE, as [the tools guide](tools.md#the-tool-abi-generation) states. On a
+  pull request the checkout is the merge of the pull request into `main` and
+  BASE is that merge's first parent, so the job compares what would land
+  with the `main` it would land on; a step ahead of the tool ends the job
+  red where that checkout is no merge of two commits. On a push BASE is the
+  commit `main` held ahead of the push. The job gives Cargo a private
+  configuration as the first job does and restores no compilation data, so
+  each run builds the tools anew. Closing a pull request cancels its run as
+  it cancels the scan.
 - `kestrike-vm-build`: pull-request and push preflight, workspace, campaigns,
   search, and fuzz-smoke on the two registrations of the first Linux VM. The
   legacy label `kestrike-ci-build` stays on Linux while old jobs drain; new
