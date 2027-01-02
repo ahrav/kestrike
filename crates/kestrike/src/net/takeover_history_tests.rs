@@ -6944,6 +6944,140 @@ fn an_invalidate_of_versions_3_to_5_ends_an_entry_at_2_and_bars_no_new_fill_ther
     }
 }
 
+/// C fills object 9 at version 7 and acknowledges an INVALIDATE of the versions 3 to 5. Its owner keeps the entry, and
+/// a client's GET behind the acknowledgment is served it.
+fn kept_at_7(world: &mut World, c: &mut Serving<'_>) {
+    assert_eq!(c.read_all(world), [1, 2, 3, 4]);
+    assert!(c.open_suffix(&world.records), "premise: C's suffix opens");
+    assert!(c.fill_at(world, 9, CacheVersion(7)), "premise: the fill");
+    invalidated_9(world, c, (3, 5));
+    let kept = c.read(world, 9, &[first(9)]);
+    assert!(kept, "premise: the owner keeps the entry and serves it");
+}
+
+/// C acknowledges an INVALIDATE of the versions `low` to `high` of object 9.
+fn invalidated_9(world: &mut World, c: &mut Serving<'_>, (low, high): (u64, u64)) {
+    let named = Interval::new(CacheVersion(low), CacheVersion(high));
+    hold_order::hold(c, &object_key(9), named.expect("an ordered interval"));
+    let mut client = store_client(&world.records);
+    assert!(publish(world, c, 9, &mut client), "the acknowledgment");
+}
+
+/// The row of a GET of object 9 in `tenure` that returned the whole `bytes` under `label`.
+fn hit_of_9(world: &World, tenure: Tenure, label: Label, bytes: Vec<u8>) -> Event {
+    Event::Read {
+        n: 9,
+        tenure,
+        high_water: world.high_water(),
+        answer: Answer::Hit(label, bytes),
+    }
+}
+
+/// An entry that its owner keeps behind an INVALIDATE is held to the bytes of its publication ([`kept_at_7`]). The
+/// history passes with the hit of the kept entry. Behind one more hit of the same publication, written by hand with
+/// other content of object 9 in the same length, it fails "a complete read returned bytes other than the label's
+/// content".
+#[test]
+fn a_hit_of_an_entry_kept_at_version_7_with_bytes_of_another_content_fails() {
+    let mut world = World::new(4, false);
+    let tenure = serve_taken(&mut world, c_host(), |world, c, _| {
+        kept_at_7(world, c);
+        c.tenure
+    });
+    assert_eq!(account(world.judged()).served, 4);
+    let other = content(9, SECOND);
+    assert_eq!(other.len(), content(9, first(9)).len());
+    let hit = hit_of_9(&world, tenure, first(9), other);
+    world.events.push(hit);
+    let rule = "a complete read returned bytes other than the label's content";
+    assert_eq!(violated(world.judged()), (Obligation::Bytes, rule));
+}
+
+/// An entry that its owner keeps behind an INVALIDATE is owed to the next tenure ([`kept_at_7`]). C's capture holds the
+/// kept entry and C's host is lost. D's load restores it, a GET is served it, and the history passes. Where the replay
+/// of D's load drops each insert ([`DeltaReplayPlant::DropInserts`]), the load leaves the entry out with no damage on
+/// record, its GET misses, and the history fails "a retained entry outside every damage set was lost on host loss".
+#[test]
+fn a_load_that_leaves_out_an_entry_kept_at_version_7_fails_and_one_that_restores_it_passes() {
+    for left_out in [false, true] {
+        let mut world = World::new(4, false);
+        serve_taken(&mut world, c_host(), |world, c, _| {
+            kept_at_7(world, c);
+            c.capture_pass();
+            c.run_until_quiet();
+            assert!(
+                world.join_fill(c, 9),
+                "premise: the capture holds the entry"
+            );
+        });
+        world.designate_fresh();
+        let plant = left_out.then_some(DeltaReplayPlant::DropInserts);
+        DELTA_REPLAY_PLANT.with(|cell| cell.set(plant));
+        let served = serve_taken(&mut world, d_host(), |world, d, outcome| {
+            DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
+            assert_eq!(outcome, MetadataOutcome::Open);
+            d.read_all(world)
+        });
+        if left_out {
+            assert_eq!(served, [1, 2, 3, 4], "the load left the kept entry out");
+            let rule = "a retained entry outside every damage set was lost on host loss";
+            assert_eq!(violated(world.judged()), (Obligation::Restart, rule));
+        } else {
+            assert_eq!(served, [1, 2, 3, 4, 9]);
+            let accounts = world.judged().expect("the history passes");
+            let served: Vec<u32> = accounts.iter().map(|account| account.served).collect();
+            assert_eq!(served, [4, 5], "C serves A's cut and D the kept entry too");
+        }
+    }
+}
+
+/// An entry that its owner keeps behind an INVALIDATE is held to its version ([`kept_at_7`]). C acknowledges a second
+/// INVALIDATE, of version 7, and takes the entry out. The history passes while the GETs behind it miss, and with the
+/// owner's own fill at version 8. It fails "a hit of a version an acknowledged invalidation covered" behind a hit of
+/// the old bytes, under the label of the kept publication and under a new label at version 7, and behind a hit of a new
+/// label's own bytes at version 7. C's owner serves none of these and refuses a fill at version 7, so their rows are
+/// written by hand.
+#[test]
+fn an_invalidate_of_version_7_bars_an_entry_that_one_of_3_to_5_kept_under_its_label_and_a_new_one()
+{
+    let covered = "a hit of a version an acknowledged invalidation covered";
+    for refill in [None, Some(7), Some(8)] {
+        let mut world = World::new(4, false);
+        let tenure = serve_taken(&mut world, c_host(), |world, c, _| {
+            kept_at_7(world, c);
+            invalidated_9(world, c, (7, 7));
+            let kept = c.read(world, 9, &[first(9)]);
+            assert!(!kept, "the owner takes the entry out");
+            if let Some(version) = refill {
+                refilled(world, c, 9, (version, version == 8));
+            }
+            c.tenure
+        });
+        match refill {
+            Some(7) => assert_eq!(violated(world.judged()), (Obligation::History, covered)),
+            _ => assert_eq!(account(world.judged()).served, 4),
+        }
+        if refill.is_some() {
+            continue;
+        }
+        let rows = world.events.len();
+        for label in [first(9), SECOND] {
+            let new = (label == SECOND).then_some(Event::Publish {
+                n: 9,
+                label,
+                version: 7,
+                tenure: Some(tenure),
+            });
+            world.events.extend(new);
+            let hit = hit_of_9(&world, tenure, label, content(9, first(9)));
+            world.events.push(hit);
+            let broken = violated(world.judged());
+            assert_eq!(broken, (Obligation::History, covered), "{label:?}");
+            world.events.truncate(rows);
+        }
+    }
+}
+
 /// The versions that an INVALIDATE named bar a hit and excuse no omission. A acknowledges an INVALIDATE of version 0 of
 /// object 2. The rows of a second publication at version 0 and of its capture are written by hand, as an owner that
 /// admits such a fill leaves them, and C's load leaves the object out: the history fails "a retained entry outside every
