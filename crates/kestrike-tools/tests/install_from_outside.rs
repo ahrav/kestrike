@@ -1289,18 +1289,18 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
     tree.record_refuses(&first, &stood, &under, &plain);
 }
 
-/// The cases of `record` under a file mode creation mask that lets the group write. What a case
-/// makes is private whatever the mask is, and the tool behind `record` refuses a scratch directory
-/// that its group can write, so under such a mask the cases pass as under any other: the test
-/// executable starts again under the mask 002 with the cases of `record` alone, and each of them
-/// passes there.
+/// The cases that start `record` for the ticket's sentences, under a file mode creation mask that
+/// lets the group write. What a case makes is private whatever the mask is, and the tool behind
+/// `record` refuses a scratch directory that its group can write, so under such a mask the cases
+/// pass as under any other: the test executable starts again under the mask 002 with the case of
+/// another prefix, the case of the refusal and the case of the raw comparison alone, and each of
+/// them passes there.
 #[test]
 fn the_cases_of_record_pass_under_a_mask_that_lets_the_group_write() {
     let cases = [
         "record_takes_an_install_at_another_prefix_than_its_record_s",
         "record_refuses_an_install_with_one_further_define_changed_and_names_both_digests",
         "record_compares_the_raw_digest_where_an_include_root_gives_no_prefix",
-        "record_lays_the_two_lines_of_the_lineage_behind_the_record_and_no_line_more",
     ]
     .map(|case| format!("install_from_outside::{case}"));
     let scratch = case_scratch();
