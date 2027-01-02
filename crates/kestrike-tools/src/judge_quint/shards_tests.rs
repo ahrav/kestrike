@@ -3,7 +3,9 @@ use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::cases::Reads;
-use super::derive_tests::{Built, GITHUB, Made, cases, joined, run_of};
+use super::derive_tests::{
+    Built, GITHUB, HOSTED, Made, Variables, host_joined, joined, run_of, shard_of,
+};
 use super::models::{model_digests, model_files};
 use super::readers::read_json;
 use super::registry::{Pinned, shard_cases};
@@ -14,6 +16,17 @@ use crate::json::{self, Object, Value};
 use crate::text::Text;
 
 const SHARDS: [&str; 2] = ["quint-shard-0-42-3", "quint-shard-1-42-3"];
+/// The names that a join of the host run asks under `shards`: one for each of its eight shards.
+const HOST_SHARDS: [&str; 8] = [
+    "quint-shard-0-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-1-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-2-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-3-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-4-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-5-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-6-host-20261204T112307Z-9f2c61ab",
+    "quint-shard-7-host-20261204T112307Z-9f2c61ab",
+];
 const INPUTS: [&str; 5] = [
     "identity.json",
     "quint.argv",
@@ -24,6 +37,7 @@ const INPUTS: [&str; 5] = [
 
 struct Join {
     built: Built,
+    variables: Variables,
     run: Run,
 }
 
@@ -31,7 +45,26 @@ impl Join {
     fn new() -> Self {
         Self {
             built: joined(GITHUB),
+            variables: GITHUB,
             run: run_of(GITHUB),
+        }
+    }
+
+    /// A join of the host run that holds each of its eight shards.
+    fn host() -> Self {
+        Self {
+            built: host_joined(),
+            variables: HOSTED,
+            run: run_of(HOSTED),
+        }
+    }
+
+    /// A join of the host run that holds its shards 0 and 1 alone, the two that a host run had.
+    fn host_of_two() -> Self {
+        Self {
+            built: joined(HOSTED),
+            variables: HOSTED,
+            run: run_of(HOSTED),
         }
     }
 
@@ -40,7 +73,8 @@ impl Join {
     }
 
     fn shard(&self, index: usize) -> PathBuf {
-        self.evidence().join("shards").join(SHARDS[index])
+        let name = shard_of(index, self.variables);
+        self.evidence().join("shards").join(name)
     }
 
     fn judged(&self, select: Option<Selection<'_>>) -> (Result<Object, Error>, Object, Reads) {
@@ -49,7 +83,7 @@ impl Join {
             read_json(&top, Path::new("verification/quint/expected.json")).expect("the registry");
         let files = model_files(&top, &self.built.environ).expect("the listing");
         let models = model_digests(&top, &files).digests();
-        let cases = cases();
+        let cases = self.built.cases();
         let revision = Text::from("f".repeat(40));
         let (mut manifest, mut reads) = (Object::new(), Reads::new());
         let view = Made::default();
@@ -99,6 +133,15 @@ fn keys(object: &Object) -> Vec<String> {
 
 const PRECISELY: &str = "Quint needs precisely this attempt's shard artifacts: \
                          ['quint-shard-0-42-3', 'quint-shard-1-42-3']";
+const HOST_PRECISELY: &str = "Quint needs precisely this attempt's shard artifacts: \
+                              ['quint-shard-0-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-1-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-2-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-3-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-4-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-5-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-6-host-20261204T112307Z-9f2c61ab', \
+                              'quint-shard-7-host-20261204T112307Z-9f2c61ab']";
 
 fn linked(path: &Path, kept: &Path) {
     fs::rename(path, kept).expect("the entry moves");
@@ -143,12 +186,22 @@ fn a_credited_join_binds_both_shards_in_index_order_with_each_files_digest() {
 #[test]
 fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry() {
     type Change = fn(&Join);
-    let changes: [Change; 3] = [
+    let changes: [Change; 5] = [
         |join| fs::remove_dir_all(join.shard(1)).expect("the shard is removed"),
         |join| fs::create_dir(join.evidence().join("shards/extra")).expect("a third entry"),
         |join| {
             let other = join.evidence().join("shards/quint-shard-1-42-2");
             fs::rename(join.shard(1), other).expect("the shard is renamed");
+        },
+        |join| {
+            let other = join.evidence().join("shards/quint-shard-1-41-3");
+            fs::rename(join.shard(1), other).expect("the shard is renamed");
+        },
+        // The six further shards of a host run, under the GitHub run's own name.
+        |join| {
+            for index in 2..8 {
+                copied(&join.shard(1), &join.shard(index));
+            }
         },
     ];
     for change in changes {
@@ -171,6 +224,126 @@ fn a_directory_of_shards_off_the_two_names_is_incomplete_ahead_of_the_registry()
 
 /// A revision that the join's judged one, forty `f`, is not.
 const EARLIER: &str = "1111111111111111111111111111111111111111";
+
+/// A host run's join credits its eight shards, each under the name of its index and with the one
+/// case of its index, and binds them in index order.
+#[test]
+fn a_credited_host_join_binds_its_eight_shards_in_index_order() {
+    let join = Join::host();
+    let (found, manifest, _) = join.judged(None);
+    let outcomes = found.expect("the join credits");
+    let cases = [
+        "made-h", "made-f", "made-b", "made-e", "made-c", "made-a", "made-k", "made-t",
+    ];
+    assert_eq!(keys(&outcomes), cases);
+    assert_eq!(keys(&manifest), HOST_SHARDS);
+    for name in HOST_SHARDS {
+        let Some(Value::Object(entry)) = manifest.get(name) else {
+            panic!("no entry for {name}");
+        };
+        assert_eq!(json::line(entry.get("cases").unwrap()), "1", "{name}");
+    }
+}
+
+/// A join holds the shards of its own run's kind. A host run's join that holds the two
+/// directories a host run had, one that lacks one of its eight, and one with a ninth entry are
+/// each incomplete, by the eight names, with no shard judged. The walk that holds such a join's
+/// results to the judged revision reads through sixteen entries: the eight shards and eight
+/// more end as incomplete, and a ninth more as a tool failure.
+#[test]
+fn a_host_join_off_its_eight_names_is_incomplete() {
+    let stands = (Code::Incomplete, HOST_PRECISELY, "exhausted");
+    let two = Join::host_of_two();
+    let (found, manifest, _) = two.judged(None);
+    assert_eq!(
+        refusal(&found),
+        stands,
+        "the two directories of shards 0 and 1"
+    );
+    assert!(manifest.is_empty());
+    for index in 0..8 {
+        let join = Join::host();
+        fs::remove_dir_all(join.shard(index)).expect("the shard is removed");
+        let (found, manifest, _) = join.judged(None);
+        assert_eq!(refusal(&found), stands, "without shard {index}");
+        assert!(manifest.is_empty(), "without shard {index}");
+    }
+    let over = (
+        Code::ToolFailure,
+        "Quint's shards directory holds more than 16 entries",
+        "tool failure",
+    );
+    for (entries, ends) in [(1, stands), (8, stands), (9, over)] {
+        let join = Join::host();
+        for entry in 0..entries {
+            let extra = join.evidence().join(format!("shards/extra-{entry}"));
+            fs::create_dir(extra).expect("a further entry");
+        }
+        let (found, _, _) = join.judged(None);
+        assert_eq!(refusal(&found), ends, "{entries} entries beside the shards");
+    }
+}
+
+/// A case that two of a host run's eight shards hold ends the join as a tool failure at the
+/// second of them, with the entries of the shards ahead of it. Shard 5 here holds a copy of shard
+/// 2's evidence under its own index and is given shard 2's case.
+#[test]
+fn a_case_judged_in_two_of_a_host_run_s_shards_is_a_tool_failure() {
+    let join = Join::host();
+    fs::remove_dir_all(join.shard(5)).expect("shard 5 is removed");
+    copied(&join.shard(2), &join.shard(5));
+    rewritten(&join.shard(5).join("identity.json"), |record| {
+        let Some(Value::Object(marker)) = record.get_mut("shard") else {
+            panic!("the record holds no shard");
+        };
+        marker.insert("index", Value::Integer(5u64.into()));
+    });
+    let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
+        5 => shard_cases(cases, &join.run, 2),
+        _ => shard_cases(cases, &join.run, index),
+    }));
+    assert_eq!(
+        refusal(&found),
+        (
+            Code::ToolFailure,
+            "Quint shard results overlap",
+            "tool failure"
+        )
+    );
+    assert_eq!(keys(&manifest), HOST_SHARDS[..5]);
+}
+
+/// A case that none of a host run's eight shards holds leaves the join incomplete behind its
+/// last shard. Shard 6 here ran no case and is given none, so its case `made-k` stands in no
+/// shard.
+#[test]
+fn a_case_that_none_of_a_host_run_s_shards_holds_is_incomplete() {
+    let join = Join::host();
+    let argv = join.shard(6).join("quint.argv");
+    let lines: Vec<String> = fs::read_to_string(&argv)
+        .expect("the command reads")
+        .lines()
+        .take(9)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(&argv, lines.concat()).expect("the command is written");
+    rewritten(&join.shard(6).join("results.json"), |results| {
+        results.insert("results", Value::Array(Vec::new()));
+    });
+    let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
+        6 => Ok(Vec::new()),
+        _ => shard_cases(cases, &join.run, index),
+    }));
+    assert_eq!(
+        refusal(&found),
+        (
+            Code::Incomplete,
+            "Quint shard cases do not cover the declaration",
+            "exhausted"
+        )
+    );
+    assert_eq!(keys(&manifest), HOST_SHARDS);
+}
 
 /// What a row of the mixed joins changes in a join: it returns the directory of the shard
 /// whose results the row then states at another revision.
@@ -364,7 +537,8 @@ fn a_link_at_a_join_s_shards_or_at_an_entry_is_a_tool_failure_with_nothing_read_
 /// tool failure the judgment gives a shard it reads to its end, in the place of the mismatch
 /// or of the incomplete ending, each of which earns a receipt. Each row first ends as its
 /// refusal, with every result at the join's attempt, 3 of run 42, and then, with the results
-/// of one shard at attempt 2, as that tool failure, which names the shard. A judgment that
+/// of one shard at attempt 2, or at run 41 and the join's attempt, as that tool failure, which
+/// names the shard. A judgment that
 /// holds a failed shard's results to the revision alone, and one that reads the second
 /// shard's results for the revision alone, keep the row's first ending.
 #[test]
@@ -411,23 +585,28 @@ fn a_join_that_its_first_shard_ends_is_held_to_its_attempt_by_both_shards_result
         ),
     ];
     for (shows, ends, shard, stands) in rows {
-        let join = Join::new();
-        ends(&join);
-        let (control, _, _) = join.judged(None);
-        assert_eq!(refusal(&control), stands, "{shows}");
-        rewritten(&join.shard(shard).join("results.json"), |results| {
-            let Some(Value::Object(ci)) = results.get_mut("ci") else {
-                panic!("{shows}: the results name their run");
-            };
-            let attempt = ci.get("GITHUB_RUN_ATTEMPT");
-            assert_eq!(attempt, Some(&Value::String("3".into())), "{shows}");
-            ci.insert("GITHUB_RUN_ATTEMPT", Value::String("2".into()));
-        });
-        let (found, manifest, _) = join.judged(None);
-        let other = format!("Quint shard {shard}'s results record another run or attempt");
-        let ended = (Code::ToolFailure, other.as_str(), "tool failure");
-        assert_eq!(refusal(&found), ended, "{shows}");
-        assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+        for (variable, stated, other) in [
+            ("GITHUB_RUN_ATTEMPT", "3", "2"),
+            ("GITHUB_RUN_ID", "42", "41"),
+        ] {
+            let join = Join::new();
+            ends(&join);
+            let (control, _, _) = join.judged(None);
+            assert_eq!(refusal(&control), stands, "{shows}");
+            rewritten(&join.shard(shard).join("results.json"), |results| {
+                let Some(Value::Object(ci)) = results.get_mut("ci") else {
+                    panic!("{shows}: the results name their run");
+                };
+                let held = ci.get(variable);
+                assert_eq!(held, Some(&Value::String(stated.into())), "{shows}");
+                ci.insert(variable, Value::String(other.into()));
+            });
+            let (found, manifest, _) = join.judged(None);
+            let other = format!("Quint shard {shard}'s results record another run or attempt");
+            let ended = (Code::ToolFailure, other.as_str(), "tool failure");
+            assert_eq!(refusal(&found), ended, "{shows}: {variable}");
+            assert!(manifest.is_empty(), "{shows}: {manifest:?}");
+        }
     }
 }
 
@@ -545,7 +724,7 @@ fn a_case_judged_in_both_shards_is_a_tool_failure() {
         };
         marker.insert("index", Value::Integer(1u64.into()));
     });
-    let (found, manifest, _) = join.judged(Some(&|cases, _| shard_cases(cases, 0)));
+    let (found, manifest, _) = join.judged(Some(&|cases, _| shard_cases(cases, &join.run, 0)));
     assert_eq!(
         refusal(&found),
         (
@@ -572,7 +751,7 @@ fn judged_cases_short_of_the_declared_ones_are_incomplete() {
         results.insert("results", Value::Array(Vec::new()));
     });
     let (found, manifest, _) = join.judged(Some(&|cases, index| match index {
-        0 => shard_cases(cases, 0),
+        0 => shard_cases(cases, &join.run, 0),
         _ => Ok(Vec::new()),
     }));
     assert_eq!(
@@ -625,21 +804,22 @@ fn each_manifest_entry_takes_one_provenance_line_of_the_four_tools() {
         Ok(Value::Object(registry)) => registry,
         other => panic!("{other:?}"),
     };
+    let run = run_of(GITHUB);
     let mut manifest = Object::new();
     assert_eq!(
-        shard_pins(&registry, &manifest).expect("no line"),
+        shard_pins(&registry, &manifest, &run).expect("no line"),
         Vec::<String>::new()
     );
     let tools = "java 21 tree sha256 j; node v24 tree sha256 n; apalache 0.62 tree sha256 None; \
                  quint [8] tree sha256 q";
     manifest.insert("first", Value::Null);
     assert_eq!(
-        shard_pins(&registry, &manifest).expect("one line"),
+        shard_pins(&registry, &manifest, &run).expect("one line"),
         [format!("- Quint shard 0: {tools}")]
     );
     manifest.insert("second", Value::Null);
     assert_eq!(
-        shard_pins(&registry, &manifest).expect("two lines"),
+        shard_pins(&registry, &manifest, &run).expect("two lines"),
         [
             format!("- Quint shard 0: {tools}"),
             format!("- Quint shard 1: {tools}")
@@ -647,10 +827,29 @@ fn each_manifest_entry_takes_one_provenance_line_of_the_four_tools() {
     );
     let mut short = registry.clone();
     short.remove("node");
-    assert!(matches!(shard_pins(&short, &manifest), Err(Error::Key(key)) if key == "'node'"));
+    assert!(matches!(shard_pins(&short, &manifest, &run), Err(Error::Key(key)) if key == "'node'"));
     assert!(
-        shard_pins(&short, &Object::new())
+        shard_pins(&short, &Object::new(), &run)
             .expect("no entry reads no tool")
             .is_empty()
+    );
+    // A host run's manifest of eight entries takes eight lines, one for each index.
+    for name in HOST_SHARDS {
+        manifest.insert(name, Value::Null);
+    }
+    manifest.remove("first").expect("the entry stands");
+    manifest.remove("second").expect("the entry stands");
+    let lines: Vec<String> = [0, 1, 2, 3, 4, 5, 6, 7]
+        .iter()
+        .map(|index| format!("- Quint shard {index}: {tools}"))
+        .collect();
+    assert_eq!(
+        shard_pins(&registry, &manifest, &run_of(HOSTED)).expect("eight lines"),
+        lines
+    );
+    // A GitHub run's join pairs its two shards with the first two of them.
+    assert_eq!(
+        shard_pins(&registry, &manifest, &run).expect("two lines"),
+        lines[..2]
     );
 }

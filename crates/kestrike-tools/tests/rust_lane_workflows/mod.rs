@@ -29,7 +29,8 @@ use std::fs;
 
 use kestrike_tools::classes::{SPACE, WORD, captures_bounded, compiled};
 use kestrike_tools::json::{self, Value};
-use kestrike_tools::judge_quint::SHARDS;
+use kestrike_tools::judge_quint::shard_run;
+use kestrike_tools::text::Text;
 use regex::{Captures, Regex};
 
 use selector::Selector;
@@ -965,12 +966,14 @@ fn the_quint_join_judges_the_evidence_of_every_shard_that_ran() {
     const JUDGE: &str = "Judge all Quint shards";
     let jobs = workflow_jobs(&read(WORKFLOW));
     let (shard, join) = (jobs.get(runner("quint")), jobs.get("quint"));
-    // The matrix runs the shards whose runs the Quint judge asks under `shards/` and no other
-    // leg, and one shard's failure leaves the other's cases running.
+    // The matrix runs the shards whose runs the Quint judge asks of a GitHub run under `shards/`
+    // and no other leg, and one shard's failure leaves the other's cases running.
     let keys = workflow::job_keys(shard).expect("the shard job's keys read");
     let strategy = members(keys.get("strategy"), 6);
     assert_eq!(strategy.get("fail-fast"), "false");
-    let indices = format!("{SHARDS:?}");
+    let (id, attempt) = (Text::from("1"), Text::from("1"));
+    let run = shard_run(Some(&id), Some(&attempt), None).expect("a GitHub run");
+    let indices = format!("{:?}", run.shards());
     assert_eq!(
         members(strategy.get("matrix"), 2)
             .iter()

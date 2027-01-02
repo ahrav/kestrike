@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
 
-use super::run::SHARDS;
+use super::run::Run;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{Integer, Object, Value};
 use crate::python;
@@ -322,19 +322,25 @@ pub fn blocked_cases(registry: &Object) -> Result<Object, Error> {
     Ok(blocked.clone())
 }
 
-/// `shard_cases` selects the cases whose name's UTF-8 bytes have a SHA-256 whose last byte has the
-/// parity `index`, in name order, so the two shards partition every declaration whatever its order.
+/// `shard_cases` selects the cases of shard `index` of `run`: those whose name's UTF-8 bytes have a
+/// SHA-256 whose last byte, modulo the count of the run's shards, is `index`, in name order. So the
+/// shards of one run partition every declaration whatever its order.
 ///
 /// # Errors
 ///
 /// `shard_cases` returns a refusal when the shard selects no cases.
-pub fn shard_cases<'a>(cases: &RunnerCases<'a>, index: u64) -> Result<Vec<&'a Case>, Error> {
+pub fn shard_cases<'a>(
+    cases: &RunnerCases<'a>,
+    run: &Run,
+    index: u64,
+) -> Result<Vec<&'a Case>, Error> {
+    let count = run.shards().len() as u64;
     let mut selected: Vec<&Case> = cases
         .0
         .iter()
         .filter(|case| {
             let digest = Sha256::digest(case.fields().name.as_bytes());
-            u64::from(digest[digest.len() - 1]) % SHARDS.len() as u64 == index
+            u64::from(digest[digest.len() - 1]) % count == index
         })
         .collect();
     selected.sort_by(|left, right| left.fields().name.cmp(&right.fields().name));

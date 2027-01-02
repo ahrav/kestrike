@@ -39,6 +39,12 @@ const RUN_VARIABLES: [&str; 4] = [
     "QUINT_HOST_RUN",
     "GITHUB_JOB",
 ];
+/// The variables that name a run.
+type Variables = &'static [(&'static str, &'static str)];
+/// A GitHub run, whose shards are the two that the workflow starts.
+const GITHUB: [(&str, &str); 2] = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
+/// A host run, whose shards are eight.
+const HOST: [(&str, &str); 1] = [("QUINT_HOST_RUN", "host-20261204T112307Z-9f2c61ab")];
 
 fn tree() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -115,12 +121,21 @@ fn last_line(text: &str) -> &str {
     text.lines().last().unwrap_or_default()
 }
 
+/// The help offers `--shard` no list of indices, in its usage line and among its options: the run
+/// that the environment names holds the index to its kind.
 #[test]
 fn help_names_the_fourteen_words_with_nothing_on_standard_error() {
     let ended = ran(&["-h"], &[]);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
     let listed = format!("{{{}}}", WORDS.join(","));
     assert!(ended.out.contains(&listed), "{}", ended.out);
+    assert_eq!(
+        ended.out.matches("--shard SHARD").count(),
+        2,
+        "{}",
+        ended.out
+    );
+    assert_eq!(ended.out.matches("--shard {").count(), 0, "{}", ended.out);
 }
 
 #[test]
@@ -173,7 +188,7 @@ fn a_word_outside_the_fourteen_and_a_word_without_its_arguments_exit_2() {
         ),
         (
             vec!["shard", "--shard", "2"],
-            "judge-quint: error: argument --shard: invalid choice: 2 (choose from 0, 1)",
+            "judge-quint: Quint shards require a GitHub run and attempt",
         ),
         (
             vec!["shard", "--shard", "x"],
@@ -316,10 +331,35 @@ fn artifact_names_the_shards_directory_for_the_one_run_of_its_environment() {
     }
 }
 
+/// Each index of a run's kind names its own artifact: the two of a GitHub run and the eight of a
+/// host run. A tool that read every index but 1 as 0 names shard 0's directory for a host run's
+/// shards 2 to 7, and their evidence would join in shard 0's place.
 #[test]
-fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
-    let names = |index: &str| -> Vec<String> {
-        let ended = ran(&["shard", "--shard", index], &[]);
+fn each_index_of_a_run_s_kind_names_its_own_artifact() {
+    let rows: [(Variables, &str, usize); 2] = [
+        (&GITHUB, "42-3", 2),
+        (&HOST, "host-20261204T112307Z-9f2c61ab", 8),
+    ];
+    for (run, named, count) in rows {
+        for index in 0..count {
+            let ended = ran(&["artifact", "--shard", &index.to_string()], run);
+            assert_eq!(
+                (ended.code, ended.out.as_str(), ended.err.as_str()),
+                (
+                    Some(0),
+                    format!("quint-shard-{index}-{named}\n").as_str(),
+                    ""
+                ),
+                "{run:?}"
+            );
+        }
+    }
+}
+
+/// The listing of each of the `count` shards of `run`, held to strict name order.
+fn listed(run: &[(&str, &str)], count: usize) -> Vec<Vec<String>> {
+    let names = |index: usize| -> Vec<String> {
+        let ended = ran(&["shard", "--shard", &index.to_string()], run);
         assert_eq!(
             (ended.code, ended.err.as_str()),
             (Some(0), ""),
@@ -338,13 +378,11 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
         assert!(rising, "shard {index}'s names stand in strict name order");
         names
     };
-    let (first, second) = (names("0"), names("1"));
-    let both: BTreeSet<&String> = first.iter().chain(&second).collect();
-    assert_eq!(
-        both.len(),
-        first.len() + second.len(),
-        "the shards share a name"
-    );
+    (0..count).map(names).collect()
+}
+
+/// The names that the registry declares.
+fn declared() -> BTreeSet<String> {
     let registry = fs::read_to_string(tree().join("verification/quint/expected.json"))
         .expect("the registry reads");
     let Ok(Value::Object(registry)) = json::parse_unique(&registry) else {
@@ -353,14 +391,42 @@ fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
     let Some(Value::Array(tests)) = registry.get("tests") else {
         panic!("the registry lists no tests");
     };
-    let declared: BTreeSet<String> = tests
+    tests
         .iter()
         .map(|name| match name {
             Value::String(name) => name.to_string(),
             other => panic!("{other:?} is no name"),
         })
-        .collect();
-    assert_eq!(both.into_iter().cloned().collect::<BTreeSet<_>>(), declared);
+        .collect()
+}
+
+#[test]
+fn the_two_shards_share_no_name_and_hold_each_name_of_the_registry() {
+    let shards = listed(&GITHUB, 2);
+    let (first, second) = (&shards[0], &shards[1]);
+    let both: BTreeSet<&String> = first.iter().chain(second).collect();
+    assert_eq!(
+        both.len(),
+        first.len() + second.len(),
+        "the shards share a name"
+    );
+    assert_eq!(
+        both.into_iter().cloned().collect::<BTreeSet<_>>(),
+        declared()
+    );
+}
+
+/// The eight shards of a host run hold each name of today's registry once, and none is empty.
+#[test]
+fn the_eight_shards_of_a_host_run_share_no_name_and_hold_each_name_of_the_registry() {
+    let shards = listed(&HOST, 8);
+    let every: BTreeSet<&String> = shards.iter().flatten().collect();
+    let held: usize = shards.iter().map(Vec::len).sum();
+    assert_eq!(every.len(), held, "the shards share a name");
+    assert_eq!(
+        every.into_iter().cloned().collect::<BTreeSet<_>>(),
+        declared()
+    );
 }
 
 /// `shard_names` returns the listing of `shard`: the registry's `tests` names of that parity in
@@ -380,7 +446,7 @@ fn shard_names(shard: usize) -> String {
             Value::String(name) => name.to_string(),
             other => panic!("{other:?} is no name"),
         })
-        .filter(|name| crate::judge_quint_words::shard_of(name) == shard)
+        .filter(|name| crate::judge_quint_words::shard_of(name, 2) == shard)
         .collect();
     names.sort_unstable();
     names.iter().map(|name| format!("{name}\n")).collect()
@@ -424,9 +490,9 @@ fn a_model_whose_input_text_the_runner_refuses_leaves_the_shard_s_names_as_the_r
         "{sentence}"
     );
 
-    let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &[]);
+    let ended = ran_at(&scratch.0, &["shard", "--shard", "0"], &GITHUB);
     assert_eq!((ended.code, ended.err.as_str()), (Some(0), ""));
-    let unaltered = ran(&["shard", "--shard", "0"], &[]);
+    let unaltered = ran(&["shard", "--shard", "0"], &GITHUB);
     assert_eq!((unaltered.code, unaltered.err.as_str()), (Some(0), ""));
     assert!(!unaltered.out.is_empty());
     assert_eq!(ended.out, unaltered.out);

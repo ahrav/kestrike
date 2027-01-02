@@ -37,7 +37,8 @@ pub(super) fn top() -> &'static Path {
 
 pub(super) struct Made {
     pub name: String,
-    pub shard: usize,
+    /// The last byte of the SHA-256 of the case's name, modulo eight.
+    pub residue: usize,
     pub form: Form,
     pub violation: bool,
     pub port: Option<u16>,
@@ -96,10 +97,22 @@ pub(super) fn declared(tool: &str, key: &str) -> String {
     text(member(object(member(&runner().registry, tool), tool), key))
 }
 
-/// A case's shard is the parity of the last byte of its name's SHA-256.
-pub(crate) fn shard_of(name: &str) -> usize {
-    let odd = ['1', '3', '5', '7', '9', 'b', 'd', 'f'];
-    usize::from(hexdigest(name.as_bytes()).ends_with(odd))
+/// A case's shard in a run of `count` shards is the last byte of its name's SHA-256 modulo
+/// `count`.
+pub(crate) fn shard_of(name: &str, count: usize) -> usize {
+    let digest = hexdigest(name.as_bytes());
+    let last = usize::from_str_radix(&digest[digest.len() - 2..], 16);
+    last.expect("two hexadecimal digits") % count
+}
+
+/// The count of the shards of `run`, written out beside the judge's own lists: eight where `run`
+/// names a host run, and the two that the workflow starts where it names a GitHub run.
+pub(super) fn shards_of(run: &[(&str, &str)]) -> usize {
+    if variable(run, "QUINT_HOST_RUN").is_some() {
+        8
+    } else {
+        2
+    }
 }
 
 fn count(value: &Integer) -> usize {
@@ -305,7 +318,7 @@ pub(super) fn runner() -> &'static Runner {
             let words = argv.iter().map(|word| Value::String(word.as_str().into()));
             cases.push(Made {
                 name: f.name.clone(),
-                shard: shard_of(&f.name),
+                residue: shard_of(&f.name, 8),
                 form: f.command,
                 violation: f.expected == Expected::Violation,
                 port,
@@ -335,14 +348,16 @@ impl Runner {
         found.unwrap_or_else(|| panic!("the runner lists no case {name}"))
     }
 
-    /// The cases of `shard`, or every case, in the runner's order.
-    pub(super) fn selected(&self, shard: Option<usize>) -> Vec<&Made> {
-        let picked = |case: &&Made| shard.is_none_or(|shard| case.shard == shard);
+    /// The cases of `shard`, an index and the count of its run's shards, or every case, in the
+    /// runner's order.
+    pub(super) fn selected(&self, shard: Option<(usize, usize)>) -> Vec<&Made> {
+        let picked =
+            |case: &&Made| shard.is_none_or(|(index, count)| case.residue % count == index);
         self.cases.iter().filter(picked).collect()
     }
 
     /// The names of `selected(shard)` in name order.
-    pub(super) fn names(&self, shard: Option<usize>) -> Vec<&str> {
+    pub(super) fn names(&self, shard: Option<(usize, usize)>) -> Vec<&str> {
         let mut names: Vec<&str> = self
             .selected(shard)
             .iter()
@@ -353,7 +368,11 @@ impl Runner {
     }
 
     /// The first case in name order that `picked` holds for.
-    pub(super) fn first(&self, shard: Option<usize>, picked: impl Fn(&Made) -> bool) -> &Made {
+    pub(super) fn first(
+        &self,
+        shard: Option<(usize, usize)>,
+        picked: impl Fn(&Made) -> bool,
+    ) -> &Made {
         let names = self.names(shard);
         let found = names
             .iter()
@@ -545,11 +564,12 @@ pub(super) fn head(run: Option<&[(&str, &str)]>, edits: &[Edit]) -> String {
     edited[1..edited.len() - 1].to_owned()
 }
 
-/// The lane's record of the runner's command, with the `--case` pairs of `shard` after it.
+/// The lane's record of the runner's command, with the `--case` pairs of `shard`, an index and the
+/// count of its run's shards, after it.
 pub(super) fn argv(
     output: &str,
     workers: Option<u64>,
-    shard: Option<usize>,
+    shard: Option<(usize, usize)>,
     program: &str,
 ) -> String {
     let declared = json::line(member(&runner().registry, "workers"));
@@ -594,7 +614,8 @@ pub(super) fn put(path: &Path, text: &str) {
 /// out, and `cases` counts the case directories made, in name order.
 pub(super) struct Run {
     pub directory: PathBuf,
-    select: Option<usize>,
+    /// A shard's index and the count of its run's shards.
+    select: Option<(usize, usize)>,
     output: String,
     pub identity: Option<String>,
     pub pins: Option<String>,
@@ -629,13 +650,13 @@ impl Run {
         let output = format!("/producer/{index}/quint");
         Self {
             identity: Some(identity(Some((index, run)), &[])),
-            argv: Some(argv(&output, None, Some(index), "bash")),
+            argv: Some(argv(&output, None, Some((index, shards_of(run))), "bash")),
             head: Some(head(Some(run), &[])),
-            ..Self::blank(directory, Some(index), output)
+            ..Self::blank(directory, Some((index, shards_of(run))), output)
         }
     }
 
-    fn blank(directory: PathBuf, select: Option<usize>, output: String) -> Self {
+    fn blank(directory: PathBuf, select: Option<(usize, usize)>, output: String) -> Self {
         Self {
             directory,
             select,

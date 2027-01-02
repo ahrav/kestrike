@@ -10,6 +10,10 @@
 //! the selected code if the write and flush succeed, or 120 if either fails. `derive`, `model-files`,
 //! `blocked-cases`, `outcomes` and `properties` write one document exclusively to standard output at
 //! exit 0.
+//!
+//! `shard`, `artifact` and `identity` with `--shard` read their run from the environment, by
+//! [`shard_run`], and hold the index to the shards of that run's kind, by [`Run::shard`], ahead of
+//! any other read: a listing, a name and a record of one run count its shards alike.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
@@ -25,11 +29,11 @@ use super::readers::{read_json, write_output};
 use super::registry::{Pinned, blocked_cases, declared_cases, runner_cases, shard_cases};
 use super::result::RunnerView;
 use super::roster::roster;
-use super::run::{CI_RUN, HOST_RUN, host_run_name, shard_name, shard_run};
+use super::run::{CI_RUN, HOST_RUN, Run, host_run_name, shard_name, shard_run};
 use super::shards::shard_manifest;
 use super::sources::{head, sources};
 use super::view::NativeView;
-use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, unrecognized};
+use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any, integer, integer_check, unrecognized};
 use crate::environ::{self, Environ};
 use crate::genmc::refusal::{Code, Error, Refusal, tool_failure};
 use crate::json::{self, Integer, Object, Value};
@@ -59,7 +63,7 @@ const WORDS: [&str; 14] = [
 ];
 
 const HELP: &str = concat!(
-    "usage: judge-quint [-h] [--shard {0,1}] [--jdk JDK] [--java JAVA] [--node NODE]\n",
+    "usage: judge-quint [-h] [--shard SHARD] [--jdk JDK] [--java JAVA] [--node NODE]\n",
     "                   [--apalache APALACHE] [--quint QUINT] [--modules MODULES]\n",
     "                   [--evidence EVIDENCE] [--revision REVISION]\n",
     "                   {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
@@ -68,7 +72,7 @@ const HELP: &str = concat!(
     "  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,blocked-cases,outcomes,properties,sources}\n\n",
     "optional arguments:\n",
     "  -h, --help            show this help message and exit\n",
-    "  --shard {0,1}\n",
+    "  --shard SHARD\n",
     "  --jdk JDK\n",
     "  --java JAVA\n",
     "  --node NODE\n",
@@ -76,7 +80,10 @@ const HELP: &str = concat!(
     "  --quint QUINT\n",
     "  --modules MODULES\n",
     "  --evidence EVIDENCE\n",
-    "  --revision REVISION\n",
+    "  --revision REVISION\n\n",
+    "shard, artifact and identity hold --shard to the run that GITHUB_RUN_ID and\n",
+    "GITHUB_RUN_ATTEMPT name, or QUINT_HOST_RUN, and refuse it where no run is\n",
+    "named or the run's kind has no shard of that index.\n",
 );
 
 const OPTIONS: [Opt; 11] = [
@@ -92,7 +99,7 @@ const OPTIONS: [Opt; 11] = [
         names: &["--shard"],
         kind: Kind::Value {
             required: false,
-            check: shard_index,
+            check: integer_check,
         },
     },
     value(&["--jdk"]),
@@ -112,15 +119,6 @@ const fn value(names: &'static [&'static str]) -> Opt {
             required: false,
             check: any,
         },
-    }
-}
-
-fn shard_index(text: &Text) -> Result<(), String> {
-    let index = integer(text)?.to_string();
-    if index == "0" || index == "1" {
-        Ok(())
-    } else {
-        Err(format!("invalid choice: {index} (choose from 0, 1)"))
     }
 }
 
@@ -206,16 +204,10 @@ pub fn run_declared(
     };
     let word = values.get("command").unwrap_or_default();
     let given = |name: &str| values.get(name).unwrap_or_default();
-    let index = || {
-        values
-            .get("--shard")
-            .and_then(|spelled| integer(&Text::from_os(spelled)).ok())
-            .map_or(0, |index| usize::from(index.to_string() == "1"))
-    };
     let done = match word.as_bytes() {
         b"host-run" => host_run(),
-        b"artifact" => artifact(index(), environ),
-        b"shard" => shard(top, declared, index()),
+        b"artifact" => artifact(&values, environ),
+        b"shard" => shard(top, declared, &values, environ),
         b"trees" => trees(
             declared.registry,
             Path::new(given("--node")),
@@ -232,13 +224,7 @@ pub fn run_declared(
             ],
         )
         .map(|()| Done::Quiet),
-        b"identity" => recorded(
-            top,
-            declared.registry,
-            &values,
-            values.get("--shard").map(|_| index()),
-            environ,
-        ),
+        b"identity" => recorded(top, declared.registry, &values, environ),
         b"pins" => pinned(
             top,
             declared,
@@ -382,20 +368,35 @@ fn host_run() -> Result<Done, Error> {
     Ok(Done::Printed(line_of(name)))
 }
 
-fn artifact(index: usize, environ: &Environ) -> Result<Done, Error> {
+/// The run that the environment names and the shard of it that `--shard` names. The refusal of
+/// the run comes ahead of that of an index which the run's kind does not have.
+fn shard_of(values: &crate::args::Values, environ: &Environ) -> Result<(Run, usize), Error> {
     let run = shard_run(
         variable(environ, CI_RUN[0]).as_ref(),
         variable(environ, CI_RUN[1]).as_ref(),
         variable(environ, HOST_RUN).as_ref(),
     )?;
+    let spelled = Text::from_os(values.get("--shard").unwrap_or_default());
+    let index = run.shard(&integer(&spelled).map_err(tool_failure)?)?;
+    Ok((run, index))
+}
+
+fn artifact(values: &crate::args::Values, environ: &Environ) -> Result<Done, Error> {
+    let (run, index) = shard_of(values, environ)?;
     Ok(Done::Printed(line_of(shard_name(index, &run))))
 }
 
-fn shard(top: &Path, declared: Declared<'_>, index: usize) -> Result<Done, Error> {
+fn shard(
+    top: &Path,
+    declared: Declared<'_>,
+    values: &crate::args::Values,
+    environ: &Environ,
+) -> Result<Done, Error> {
+    let (run, index) = shard_of(values, environ)?;
     let (registry, _) = read_json(declared.registry, Path::new(REGISTRY))?;
     let cases = declared.picked(&roster(top)?);
     let checked = declared_cases(&registry, &cases, Pinned::Checked)?;
-    let names: Vec<&str> = shard_cases(&checked, index as u64)?
+    let names: Vec<&str> = shard_cases(&checked, &run, index as u64)?
         .into_iter()
         .map(|case| case.fields().name.as_str())
         .collect();
@@ -406,9 +407,12 @@ fn recorded(
     top: &Path,
     registry: &Path,
     values: &crate::args::Values,
-    index: Option<usize>,
     environ: &Environ,
 ) -> Result<Done, Error> {
+    let index = match values.get("--shard") {
+        Some(_) => Some(shard_of(values, environ)?.1),
+        None => None,
+    };
     let given = |name: &str| values.get(name).unwrap_or_default();
     let paths = Paths {
         java: given("--java"),

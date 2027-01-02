@@ -7,7 +7,9 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::Command as Form;
 
-use super::evidence::{GITHUB, HOST, JOINED, Made, Run, declared, object, runner, shard_name};
+use super::evidence::{
+    GITHUB, HOST, JOINED, Made, Run, declared, object, runner, shard_name, shards_of,
+};
 use super::observed::{Observed, Passed, Stated, indented, laid, observed, parsed};
 use super::scenarios::{Lay, Scenario, Variables, refused, shards_directory};
 use super::{derive, judge, pins};
@@ -95,7 +97,7 @@ fn passed(before: &BTreeMap<String, String>, run: Variables, indexes: &[usize]) 
     for index in indexes {
         let name = shard_name(*index, run);
         let logs: String = runner
-            .names(Some(*index))
+            .names(Some((*index, shards_of(run))))
             .iter()
             .map(|case| hexdigest(runner.case(case).log.as_bytes()))
             .collect();
@@ -118,7 +120,7 @@ fn passed(before: &BTreeMap<String, String>, run: Variables, indexes: &[usize]) 
         entries.push(format!(
             "\"{name}\": {{\"case_logs_sha256\": \"{}\", \"cases\": {}, \"inputs\": {{{}}}}}",
             hexdigest(logs.as_bytes()),
-            runner.names(Some(*index)).len(),
+            runner.names(Some((*index, shards_of(run)))).len(),
             inputs.join(", ")
         ));
     }
@@ -193,7 +195,10 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
     assert_eq!(printed.ended.out, entries(None), "{of}");
     assert_eq!(printed.changed(), Vec::<&str>::new(), "{of}");
 
-    let passed = run.map(|run| passed(&judged.before, run, &[0, 1]));
+    let passed = run.map(|run| {
+        let indexes: Vec<usize> = (0..shards_of(run)).collect();
+        passed(&judged.before, run, &indexes)
+    });
     let shards = passed.as_ref().map_or(String::new(), |passed| {
         format!("\"shards\": {}, ", passed.manifest)
     });
@@ -269,7 +274,7 @@ fn credits(scenario: &Scenario, run: Option<Variables>) {
 fn join(run: Variables) -> Lay {
     Box::new(move |scratch| {
         shards_directory(scratch);
-        for index in 0..2 {
+        for index in 0..shards_of(run) {
             Run::shard(scratch, index, run).whole().write();
         }
     })

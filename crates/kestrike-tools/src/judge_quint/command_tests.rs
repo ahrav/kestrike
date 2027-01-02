@@ -171,10 +171,12 @@ fn derive_binds_the_declared_registry_where_its_first_turn_reads_none() {
     assert!(inputs.get("quint/mint.qnt").is_some(), "{inputs:?}");
 }
 
-#[test]
-fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
-    let scratch = Scratch::new("judge-quint-declared-identity");
-    let root = &scratch.0;
+/// The registry of the declared directory that [`installation`] lays.
+const DECLARED: &str = "{\"blocked\": {}}\n";
+
+/// Lays a made installation and the registry [`DECLARED`] of a declared directory below `root`,
+/// and returns the words of `identity` for them, without `--shard`.
+fn installation(root: &Path) -> Vec<OsString> {
     let tools = [
         (
             "jdk/bin/java",
@@ -202,9 +204,7 @@ fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
             .expect("the file's directory is made");
         fs::write(&path, text).expect("the file is written");
     }
-    let digest = laid(&root.join("declared"), "{\"blocked\": {}}\n");
-    let declared = root.join("declared");
-    let declared = Declared::new(&|_| true, &declared);
+    laid(&root.join("declared"), DECLARED);
     let at = |below: &str| root.join(below).into_os_string();
     let given = [
         ("--java", at("jdk/bin/java")),
@@ -212,18 +212,35 @@ fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
         ("--apalache", at("apalache")),
         ("--quint", at("npm/node_modules/.bin/quint")),
         ("--evidence", at("evidence")),
-        ("--shard", "0".into()),
     ];
-    let mut words = vec![OsStr::new("identity")];
-    for (flag, value) in &given {
-        words.extend([OsStr::new(flag), value.as_os_str()]);
+    let mut words = vec![OsString::from("identity")];
+    for (flag, value) in given {
+        words.extend([OsString::from(flag), value]);
     }
+    words
+}
+
+/// The outcome of `identity --shard index` over a made installation below `root`, under the
+/// run `run`.
+fn recorded(root: &Path, run: &[(&str, &str)], index: usize) -> (u8, String, String) {
+    let mut words = installation(root);
+    words.extend([OsString::from("--shard"), OsString::from(index.to_string())]);
+    let words: Vec<&OsStr> = words.iter().map(OsString::as_os_str).collect();
+    let declared = root.join("declared");
     let mut environ = kept();
-    environ.push((
-        "QUINT_HOST_RUN".into(),
-        "host-20261204T112307Z-9f2c61ab".into(),
-    ));
-    let (code, out, err) = started_in(top(), declared, &words, &environ);
+    for (name, value) in run {
+        environ.push(((*name).into(), (*value).into()));
+    }
+    started_in(top(), Declared::new(&|_| true, &declared), &words, &environ)
+}
+
+#[test]
+fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
+    let scratch = Scratch::new("judge-quint-declared-identity");
+    let root = &scratch.0;
+    let host = [("QUINT_HOST_RUN", "host-20261204T112307Z-9f2c61ab")];
+    let digest = hexdigest(DECLARED.as_bytes());
+    let (code, out, err) = recorded(root, &host, 0);
     assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""));
     let record = fs::read_to_string(root.join("evidence/identity.json")).expect("the record reads");
     let record = json::parse_unique(&record).expect("the record is JSON");
@@ -232,6 +249,42 @@ fn a_host_shard_s_identity_binds_the_registry_below_the_declared_directory() {
         "the shard",
     );
     assert_eq!(shard.get("registry"), Some(&Value::String(digest.into())));
+}
+
+/// `identity` records the index it is given, for each shard of its run's kind, and refuses the
+/// first index past them with one line, ahead of its tools and of its record. A record that
+/// stated 0 or 1 for a further index of a host run would be another shard's, and that shard's
+/// join refuses such a record.
+#[test]
+fn identity_records_each_index_of_its_run_s_kind_and_refuses_the_next() {
+    let github = [("GITHUB_RUN_ID", "42"), ("GITHUB_RUN_ATTEMPT", "3")];
+    let host = [("QUINT_HOST_RUN", "host-20261204T112307Z-9f2c61ab")];
+    for (run, count, kind) in [(&github[..], 2, "GitHub"), (&host[..], 8, "host")] {
+        for index in 0..count {
+            let scratch = Scratch::new("judge-quint-identity-index");
+            let (code, out, err) = recorded(&scratch.0, run, index);
+            assert_eq!((code, out.as_str(), err.as_str()), (0, "", ""), "{index}");
+            let record = scratch.0.join("evidence/identity.json");
+            let record = fs::read_to_string(record).expect("the record reads");
+            let record = json::parse_unique(&record).expect("the record is JSON");
+            let shard = object(
+                object(Some(&record), "the record").get("shard"),
+                "the shard",
+            );
+            let stated = shard.get("index").map(json::line);
+            assert_eq!(stated, Some(index.to_string()), "a {kind} run's shard");
+        }
+        let scratch = Scratch::new("judge-quint-identity-index");
+        let (code, out, err) = recorded(&scratch.0, run, count);
+        let line = format!(
+            "judge-quint: Quint shard {count} is none of the {count} shards of a {kind} run\n"
+        );
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", line.as_str()));
+        assert!(
+            !scratch.0.join("evidence").exists(),
+            "a refused index writes no evidence"
+        );
+    }
 }
 
 fn read(checkout: &Checkout, given: Option<&str>) -> Result<Option<Text>, Error> {
@@ -399,11 +452,16 @@ fn a_roster_whose_model_read_finds_no_room_ends_shard_as_a_tool_failure() {
     }
     let padded = fs::read_to_string(models.join("mint.qnt")).expect("the model reads");
     fs::write(models.join("mint.qnt"), padded + &" ".repeat(ROOM)).expect("the model is written");
+    let github: Environ = vec![
+        ("GITHUB_RUN_ID".into(), "42".into()),
+        ("GITHUB_RUN_ATTEMPT".into(), "3".into()),
+    ];
     let shard = || {
-        started(
+        started_in(
             &scratch.0,
             Declared::new(&|_| true, top()),
-            &["shard", "--shard", "0"],
+            &["shard", "--shard", "0"].map(OsStr::new),
+            &github,
         )
     };
     let (code, out, err) = shard();

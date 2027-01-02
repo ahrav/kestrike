@@ -184,6 +184,38 @@ fn a_shard_s_artifact_is_named_for_its_index_and_its_run() {
     assert_eq!(shard_name(1, &host(HOST)), named);
 }
 
+/// The kind of a run gives its shards: the two that the workflow starts for a GitHub run, and
+/// eight for a host run. A run holds an index to its own list and names the index, its kind and
+/// its count where it has no such shard: index 2 of a GitHub run, index 8 of a host run, and a
+/// negative or a long index of either. A list of two for a host run, or of eight for a GitHub
+/// run, fails here.
+#[test]
+fn the_kind_of_a_run_gives_its_shards_and_holds_an_index_to_them() {
+    let index = |spelled: &str| match parsed(spelled) {
+        Value::Integer(index) => index,
+        other => panic!("{other:?} is no integer"),
+    };
+    let rows: [(Run, &str, &[usize]); 2] = [
+        (github(), "GitHub", &[0, 1]),
+        (host(HOST), "host", &[0, 1, 2, 3, 4, 5, 6, 7]),
+    ];
+    for (run, kind, shards) in rows {
+        assert_eq!(run.shards(), shards, "a {kind} run");
+        for shard in shards {
+            let held = run.shard(&index(&shard.to_string()));
+            assert_eq!(held.ok(), Some(*shard), "a {kind} run");
+        }
+        let count = shards.len();
+        let next = count.to_string();
+        for spelled in [next.as_str(), "-1", "16", "18446744073709551616"] {
+            assert_eq!(
+                reason(run.shard(&index(spelled))),
+                format!("Quint shard {spelled} is none of the {count} shards of a {kind} run")
+            );
+        }
+    }
+}
+
 /// A record that lacks `ci` or `host` reads as one whose variables of that member are null.
 #[test]
 fn a_record_s_run_members_are_written_for_a_run_and_read_from_a_record() {

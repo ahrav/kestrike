@@ -9,7 +9,7 @@ use kestrike_tools::quint_check::Command as Form;
 
 use super::evidence::{
     GITHUB, HOST, JOINED, JOINED_BOUNDS, Made, Run, ZERO, argv, declared, head, identity, make,
-    put, runner, shard_name,
+    put, runner, shard_name, shards_of,
 };
 
 pub(super) type Variables = &'static [(&'static str, &'static str)];
@@ -86,14 +86,17 @@ pub(super) fn shards_directory(scratch: &Path) {
     make(&scratch.join("evidence/shards"));
 }
 
-/// A join of two shards under `run` with empty `quint` directories; `change` edits shard 0.
+/// A join of each shard of `run`, the two of a GitHub run or the eight of a host run, with empty
+/// `quint` directories; `change` edits shard 0.
 fn joined(run: Variables, change: impl Fn(&mut Run) + Send + Sync + 'static) -> Lay {
     Box::new(move |scratch| {
         shards_directory(scratch);
         let mut first = Run::shard(scratch, 0, run);
         change(&mut first);
         first.write();
-        Run::shard(scratch, 1, run).write();
+        for index in 1..shards_of(run) {
+            Run::shard(scratch, index, run).write();
+        }
     })
 }
 
@@ -588,6 +591,29 @@ fn needs(attempt: u8) -> String {
     )
 }
 
+/// The refusal of a host run's join whose entries are not the names of its eight shards.
+fn host_needs() -> String {
+    let names: Vec<String> = [0, 1, 2, 3, 4, 5, 6, 7]
+        .iter()
+        .map(|index| format!("'quint-shard-{index}-{HOST_NAME}'"))
+        .collect();
+    format!(
+        "Quint needs precisely this attempt's shard artifacts: [{}]",
+        names.join(", ")
+    )
+}
+
+/// A join that holds the shards `indices` under the names `run` gives them, each with an empty
+/// `quint` directory.
+fn holding(run: Variables, indices: std::ops::Range<usize>) -> Lay {
+    Box::new(move |scratch| {
+        shards_directory(scratch);
+        for index in indices.clone() {
+            Run::shard(scratch, index, run).write();
+        }
+    })
+}
+
 /// A join whose environment, shard directories or shard records the judge refuses.
 pub(super) fn joins() -> Vec<Scenario> {
     let light = |run: Variables| joined(run, |_| ());
@@ -638,6 +664,27 @@ pub(super) fn joins() -> Vec<Scenario> {
             light(&GITHUB),
         )
         .under(LATER),
+        refused(
+            "a_host_join_of_the_two_shards_a_host_run_had_is_incomplete",
+            3,
+            host_needs(),
+            holding(&HOST, 0..2),
+        )
+        .under(&HOST),
+        refused(
+            "a_host_join_that_lacks_its_last_shard_is_incomplete",
+            3,
+            host_needs(),
+            holding(&HOST, 0..7),
+        )
+        .under(&HOST),
+        refused(
+            "a_github_join_of_a_host_run_s_eight_shards_is_incomplete",
+            3,
+            needs(3),
+            holding(&GITHUB, 0..8),
+        )
+        .under(&GITHUB),
         refused(
             "a_shard_extracted_flat_is_incomplete",
             3,
@@ -716,7 +763,7 @@ pub(super) fn joins() -> Vec<Scenario> {
 
 /// A join in which the judge refuses shard 0's identity, command, record or one case.
 pub(super) fn shards() -> Vec<Scenario> {
-    let first = &runner().first(Some(0), |_| true).name;
+    let first = &runner().first(Some((0, 2)), |_| true).name;
     vec![
         refused(
             "a_shard_of_another_index_is_a_tool_failure",
@@ -738,7 +785,7 @@ pub(super) fn shards() -> Vec<Scenario> {
             OTHER_SHARD,
             Box::new(|scratch| {
                 shards_directory(scratch);
-                for index in 0..2 {
+                for index in 0..shards_of(&HOST) {
                     let mut shard = Run::shard(scratch, index, &GITHUB);
                     shard.directory = scratch
                         .join("evidence/shards")
@@ -833,7 +880,7 @@ pub(super) fn shards() -> Vec<Scenario> {
             2,
             format!("{first}: a case artifact contains a symbolic link"),
             joined(&GITHUB, |shard| {
-                let name = &runner().first(Some(0), |_| true).name;
+                let name = &runner().first(Some((0, 2)), |_| true).name;
                 shard.one(name, &[]);
                 shard
                     .links

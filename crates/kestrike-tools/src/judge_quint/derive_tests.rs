@@ -43,6 +43,12 @@ const MODEL: &str = "module made { val x = 1 }\n";
 pub(super) const LOG: &str = "typechecked made\n";
 /// The registry of the made checkout. Its two shards hold `made-b`, and `made-a` with `made-t`.
 const EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aa"}, "node": {"version": "v24", "install": "bb"}, "apalache": {"version": "0.62.1", "install": "cc"}, "quint": {"version": "0.33.0", "install": "dd"}, "workers": 8, "tests": ["made-a", "made-b", "made-t"], "blocked": {}, "cases": {"made-a": {"outcome": "ok"}, "made-b": {"outcome": "ok"}, "made-t": {"outcome": "ok Safe", "distinct": 7}}}"#;
+/// The registry of the made checkout of a host join: the three cases of [`EXPECTED`] and five more,
+/// so each of a host run's eight shards holds one case. The last bytes of the names' SHA-256, as
+/// `sha256sum` prints them, are `d8` for `made-h`, `29` for `made-f`, `da` for `made-b`, `6b` for
+/// `made-e`, `54` for `made-c`, `0d` for `made-a`, `66` for `made-k` and `3f` for `made-t`, which
+/// modulo eight are 0 to 7 in that order.
+const HOST_EXPECTED: &str = r#"{"java": {"version": "21.0.1", "install": "aa"}, "node": {"version": "v24", "install": "bb"}, "apalache": {"version": "0.62.1", "install": "cc"}, "quint": {"version": "0.33.0", "install": "dd"}, "workers": 8, "tests": ["made-a", "made-b", "made-c", "made-e", "made-f", "made-h", "made-k", "made-t"], "blocked": {}, "cases": {"made-a": {"outcome": "ok"}, "made-b": {"outcome": "ok"}, "made-c": {"outcome": "ok"}, "made-e": {"outcome": "ok"}, "made-f": {"outcome": "ok"}, "made-h": {"outcome": "ok"}, "made-k": {"outcome": "ok"}, "made-t": {"outcome": "ok Safe", "distinct": 7}}}"#;
 const TOOLS: &str = "java 21.0.1 tree sha256 aa; node v24 tree sha256 bb; apalache 0.62.1 tree sha256 \
                      cc; quint 0.33.0 tree sha256 dd";
 
@@ -99,12 +105,14 @@ fn git(top: &Path, environ: &Environ, args: &[&OsStr]) {
 }
 
 /// A checkout under `top` whose repository tracks its files, with evidence under `evidence`.
-/// `written` holds each file's bytes by its path below the scratch directory, and `environ` the
-/// environment of the listing's Git start and of the receipt.
+/// `written` holds each file's bytes by its path below the scratch directory, `environ` the
+/// environment of the listing's Git start and of the receipt, and `declared` the names of the
+/// cases that the checkout's registry declares and its runner lists.
 pub(super) struct Built {
     pub(super) scratch: Scratch,
     pub(super) written: BTreeMap<String, Vec<u8>>,
     pub(super) environ: Environ,
+    declared: &'static [&'static str],
 }
 
 /// The names of the cases that shard `index` holds, or of each case for a single run.
@@ -113,6 +121,28 @@ pub(super) fn held(index: Option<usize>) -> &'static [&'static str] {
         None => &["made-a", "made-b", "made-t"],
         Some(0) => &["made-b"],
         Some(_) => &["made-a", "made-t"],
+    }
+}
+
+/// The name of the one case that shard `index` of a host run holds in the checkout of
+/// [`host_joined`], or the name of each of its cases.
+pub(super) fn host_held(index: Option<usize>) -> &'static [&'static str] {
+    const EVERY: [&str; 8] = [
+        "made-a", "made-b", "made-c", "made-e", "made-f", "made-h", "made-k", "made-t",
+    ];
+    const SHARDS: [[&str; 1]; 8] = [
+        ["made-h"],
+        ["made-f"],
+        ["made-b"],
+        ["made-e"],
+        ["made-c"],
+        ["made-a"],
+        ["made-k"],
+        ["made-t"],
+    ];
+    match index {
+        None => &EVERY,
+        Some(index) => &SHARDS[index],
     }
 }
 
@@ -126,6 +156,11 @@ fn members(variables: Variables) -> String {
 
 impl Built {
     fn checkout() -> Self {
+        Self::declaring(EXPECTED, held(None))
+    }
+
+    /// A checkout whose registry is `registry`, which declares the cases `declared`.
+    fn declaring(registry: &str, declared: &'static [&'static str]) -> Self {
         let scratch = Scratch::new("judge-quint-derive");
         let environ = vec![
             ("PATH".into(), "/usr/bin:/bin".into()),
@@ -135,6 +170,7 @@ impl Built {
             scratch,
             written: BTreeMap::new(),
             environ,
+            declared,
         };
         for (path, text) in [
             ("Cargo.toml", "[workspace]\n"),
@@ -146,7 +182,7 @@ impl Built {
             ("scripts/test-inventory.json", "{}\n"),
             ("scripts/test-registry.json", "{\"tests\": []}\n"),
             ("verification/obligations.json", "{\"records\": []}\n"),
-            (REGISTRY, EXPECTED),
+            (REGISTRY, registry),
         ] {
             built.write(&format!("top/{path}"), text);
         }
@@ -179,8 +215,9 @@ impl Built {
     }
 
     /// Writes passing evidence below `below`: that of shard `index` of the run `variables`, or of a
-    /// single run.
-    fn evidence(&mut self, below: &str, shard: Option<(usize, Variables)>) {
+    /// single run, with the cases `names`. A shard's record states the digest of the checkout's
+    /// registry as it stands at the call.
+    fn evidence(&mut self, below: &str, shard: Option<(usize, Variables)>, names: &[&str]) {
         let index = shard.map(|(index, _)| index);
         let own = self.scratch.0.display().to_string();
         let (quint, output) = match index {
@@ -188,7 +225,7 @@ impl Built {
             Some(index) => (PRODUCER.to_owned(), format!("/work/{index}/quint")),
         };
         let named = members(shard.map_or([None; 3], |(_, variables)| variables));
-        let registry = hexdigest(EXPECTED.as_bytes());
+        let registry = hexdigest(&self.written[&format!("top/{REGISTRY}")]);
         let marker = index.map_or(String::new(), |index| {
             format!(
                 r#", "shard": {{"index": {index}, {named}, "registry": "{registry}", "output": "{output}", "executable": "{PRODUCER}"}}"#
@@ -207,7 +244,7 @@ impl Built {
         let model = hexdigest(MODEL.as_bytes());
         let mut results = Vec::new();
         fs::create_dir_all(self.scratch.0.join(below).join("quint")).expect("it is made");
-        for name in held(index) {
+        for name in names {
             if index.is_some() {
                 argv.push_str(&format!("--case\n{name}\n"));
             }
@@ -266,7 +303,7 @@ pub(super) fn set(document: &mut Object, path: &[&str], value: &str) {
 /// A single run whose evidence credits its three cases.
 pub(super) fn single() -> Built {
     let mut built = Built::checkout();
-    built.evidence("evidence", None);
+    built.evidence("evidence", None, held(None));
     built.write("evidence/pins.txt", "- quint\n");
     built
 }
@@ -279,19 +316,43 @@ pub(super) fn shard_of(index: usize, variables: Variables) -> String {
     format!("quint-shard-{index}-{run}")
 }
 
-/// A join of the run `variables` whose two shards credit their cases, with those variables set.
+/// A join of the run `variables` whose shards 0 and 1 credit their cases, with those variables
+/// set: each shard of a GitHub run, and the first two of a host run's eight.
 pub(super) fn joined(variables: Variables) -> Built {
     let mut built = Built::checkout();
     for index in [0, 1] {
         let below = format!("evidence/shards/{}", shard_of(index, variables));
-        built.evidence(&below, Some((index, variables)));
+        built.evidence(&below, Some((index, variables)), held(Some(index)));
     }
-    for (name, value) in NAMES.iter().zip(variables) {
-        if let Some(value) = value {
-            built.environ.push((name.into(), value.into()));
+    built.named(variables);
+    built
+}
+
+/// A join of the host run [`HOSTED`] whose eight shards credit their cases, with its variable set.
+pub(super) fn host_joined() -> Built {
+    let mut built = Built::declaring(HOST_EXPECTED, host_held(None));
+    for index in 0..8 {
+        let below = format!("evidence/shards/{}", shard_of(index, HOSTED));
+        built.evidence(&below, Some((index, HOSTED)), host_held(Some(index)));
+    }
+    built.named(HOSTED);
+    built
+}
+
+impl Built {
+    /// Sets the variables of the run `variables` in the environment.
+    fn named(&mut self, variables: Variables) {
+        for (name, value) in NAMES.iter().zip(variables) {
+            if let Some(value) = value {
+                self.environ.push((name.into(), value.into()));
+            }
         }
     }
-    built
+
+    /// The cases of the checkout's runner, which are the ones its registry declares.
+    pub(super) fn cases(&self) -> Vec<Case> {
+        cases_of(self.declared)
+    }
 }
 
 pub(super) fn run_of(variables: Variables) -> Run {
@@ -392,6 +453,10 @@ impl RunnerView for Made {
 }
 
 pub(super) fn cases() -> Vec<Case> {
+    cases_of(held(None))
+}
+
+fn cases_of(names: &[&str]) -> Vec<Case> {
     let case = |name: &&str| {
         let mut fields = CaseFields::new(*name);
         match *name {
@@ -400,7 +465,7 @@ pub(super) fn cases() -> Vec<Case> {
         }
         Case::try_from(fields).expect("the case validates")
     };
-    held(None).iter().map(case).collect()
+    names.iter().map(case).collect()
 }
 
 /// How one call of [`derive`] is made beside its evidence: the runner's failure at its constants, the
@@ -423,7 +488,7 @@ impl Call {
     }
 
     fn derived(&self, built: &Built) -> (Object, Object) {
-        let (cases, constants) = (cases(), Value::Object(parsed(r#"{"BOUND": 3}"#)));
+        let (cases, constants) = (built.cases(), Value::Object(parsed(r#"{"BOUND": 3}"#)));
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         let (report, receipt) = derive(
             &Made {
@@ -445,7 +510,7 @@ impl Call {
     }
 
     fn pinned(&self, built: &Built) -> Result<String, Error> {
-        let (cases, constants) = (cases(), Value::Null);
+        let (cases, constants) = (built.cases(), Value::Null);
         let (root, top) = (&built.scratch.0, built.scratch.0.join("top"));
         pins(
             &Made {
@@ -506,6 +571,22 @@ fn provenance(receipt: &Object) -> String {
 
 const PINS: &str = "    \"made-a\": {\"outcome\": \"ok\"},\n    \"made-b\": {\"outcome\": \"ok\"},\n    \
                     \"made-t\": {\"outcome\": \"ok Safe\", \"distinct\": 7}";
+/// The pins of the eight cases that the checkout of [`host_joined`] declares.
+const HOST_PINS: &str = "    \"made-a\": {\"outcome\": \"ok\"},\n    \"made-b\": {\"outcome\": \"ok\"},\n    \
+                         \"made-c\": {\"outcome\": \"ok\"},\n    \"made-e\": {\"outcome\": \"ok\"},\n    \
+                         \"made-f\": {\"outcome\": \"ok\"},\n    \"made-h\": {\"outcome\": \"ok\"},\n    \
+                         \"made-k\": {\"outcome\": \"ok\"},\n    \
+                         \"made-t\": {\"outcome\": \"ok Safe\", \"distinct\": 7}";
+
+/// A join of the run `variables` that holds each shard of its kind: the two of a GitHub run, or
+/// the eight of a host run.
+fn whole(variables: Variables) -> Built {
+    if variables == HOSTED {
+        host_joined()
+    } else {
+        joined(variables)
+    }
+}
 const BOUNDS: [(&str, &str); 3] = [
     (
         "made-a",
@@ -603,29 +684,39 @@ fn a_stale_cases_map_is_refused_by_the_pinned_mode_alone() {
 }
 
 /// A join's receipt binds the manifest and the pin lines it wrote, whatever an earlier join left in
-/// their place, and names its run by the run's own variables.
+/// their place, and names its run by the run's own variables. A GitHub run's join holds its two
+/// shards and a host run's its eight, each with the cases of its index, so a join that took a host
+/// run for two shards, or a GitHub run for eight, credits neither.
 #[test]
 fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
-    for (variables, ci, host) in [
+    let two: [&[&str]; 2] = [held(Some(0)), held(Some(1))];
+    let eight: [&[&str]; 8] = [0, 1, 2, 3, 4, 5, 6, 7].map(|index| host_held(Some(index)));
+    for (variables, ci, host, shards, executed, pinned) in [
         (
             GITHUB,
             r#"{"GITHUB_RUN_ID": "42", "GITHUB_RUN_ATTEMPT": "3", "GITHUB_JOB": "quint"}"#,
             None,
+            &two[..],
+            r#"["made-a", "made-b", "made-t"]"#,
+            PINS,
         ),
         (
             HOSTED,
             r#"{"GITHUB_RUN_ID": null, "GITHUB_RUN_ATTEMPT": null, "GITHUB_JOB": null}"#,
             Some(format!(r#"{{"QUINT_HOST_RUN": "{HOST}"}}"#)),
+            &eight[..],
+            r#"["made-a", "made-b", "made-c", "made-e", "made-f", "made-h", "made-k", "made-t"]"#,
+            HOST_PINS,
         ),
     ] {
-        let mut built = joined(variables);
+        let mut built = whole(variables);
         built.environ.push(("GITHUB_JOB".into(), "quint".into()));
         built.write("evidence/pins.txt", "- an earlier join's pin\n");
         built.write("evidence/quint-shards.json", "{}\n");
         let (report, receipt) = Call::plain().derived(&built);
         assert_eq!(string(get(&report, "verdict")), "credited");
         let mut entries = Vec::new();
-        for index in [0, 1] {
+        for (index, cases) in shards.iter().enumerate() {
             let name = shard_of(index, variables);
             let input = |file: &str| {
                 let bytes = &built.written[&format!("evidence/shards/{name}/{file}")];
@@ -638,7 +729,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
                 "quint.txt",
                 "results.json",
             ];
-            let count = held(Some(index)).len();
+            let count = cases.len();
             let logs = hexdigest(LOG.as_bytes()).repeat(count);
             entries.push(format!(
                 r#""{name}": {{"inputs": {{{}}}, "case_logs_sha256": "{}", "cases": {count}}}"#,
@@ -648,7 +739,9 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         }
         let manifest = parsed(&format!("{{{}}}", entries.join(", ")));
         assert_eq!(get(&report, "shards"), &Value::Object(manifest.clone()));
-        let lines = [0, 1].map(|index| format!("- Quint shard {index}: {TOOLS}"));
+        let lines: Vec<String> = (0..shards.len())
+            .map(|index| format!("- Quint shard {index}: {TOOLS}"))
+            .collect();
         assert_eq!(
             provenance(&receipt),
             format!("[\"{}\"]", lines.join("\", \""))
@@ -662,13 +755,10 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
         assert_eq!(json::line(get(&receipt, "ci")), ci);
         let named = receipt.get("host").map(json::line);
         assert_eq!(named, host);
-        assert_eq!(
-            json::line(get(&receipt, "executed")),
-            r#"["made-a", "made-b", "made-t"]"#
-        );
+        assert_eq!(json::line(get(&receipt, "executed")), executed);
         assert_eq!(
             Call::plain().pinned(&built).expect("the join credits"),
-            PINS
+            pinned
         );
     }
 }
@@ -678,7 +768,7 @@ fn a_credited_join_binds_its_manifest_and_names_its_run_by_kind() {
 #[test]
 fn a_refused_join_keeps_the_shards_that_passed() {
     for variables in [GITHUB, HOSTED] {
-        let mut built = joined(variables);
+        let mut built = whole(variables);
         let second = format!("evidence/shards/{}", shard_of(1, variables));
         built.write(&format!("{second}/quint.exit"), "1\n");
         let call = Call::plain();
@@ -734,7 +824,7 @@ fn a_join_judges_the_given_run_or_the_one_its_variables_name() {
     assert_eq!(json::line(get(&report, "shards")), "{}");
 
     call.run = Some(run_of(HOSTED));
-    for mut built in [joined(HOSTED), single()] {
+    for mut built in [host_joined(), single()] {
         for (name, value) in [
             ("GITHUB_RUN_ID", "42"),
             ("GITHUB_RUN_ATTEMPT", "3"),

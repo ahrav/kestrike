@@ -1,5 +1,5 @@
-//! [`derive`] judges one evidence directory, a single run or a join of two shards, and returns the
-//! report and the receipt in memory; [`pins`] gives the `cases` entries of a run that `derive`
+//! [`derive`] judges one evidence directory, a single run or a join of a run's shards, and returns
+//! the report and the receipt in memory; [`pins`] gives the `cases` entries of a run that `derive`
 //! credits independently of the registry's `cases` map.
 //!
 //! A first turn judges the evidence and keeps its refusal; a second turn, which runs whatever the
@@ -377,7 +377,12 @@ fn second_turn(
     }
     match (&judged.manifest, &judged.registry) {
         (Some(manifest), Some((registry, _))) => {
-            let lines = shard_pins(registry, manifest)?;
+            // A manifest gains an entry only behind its run, so a join whose run the judge refused
+            // holds none and takes no line.
+            let lines = match &judged.run {
+                Some(run) => shard_pins(registry, manifest, run)?,
+                None => Vec::new(),
+            };
             let mut text = lines.join("\n");
             text.push('\n');
             taken.provenance = texts(lines.into_iter().map(Text::from));

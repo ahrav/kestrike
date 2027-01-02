@@ -17,12 +17,15 @@ use regex::Regex;
 use crate::classes::compiled;
 use crate::genmc::refusal::{Code, Refusal};
 use crate::host_stop::{civil_from_days, days_from_civil, days_in};
-use crate::json::{Object, Value};
+use crate::json::{Integer, Object, Value};
 use crate::paths;
 use crate::python;
 use crate::text::Text;
 
-pub const SHARDS: [usize; 2] = [0, 1];
+/// The indices of a GitHub run's shards: the two that the matrix of its workflow starts.
+const GITHUB_SHARDS: [usize; 2] = [0, 1];
+/// The indices of a host run's shards.
+const HOST_SHARDS: [usize; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
 pub const SHARD_INPUTS: [&str; 5] = [
     "identity.json",
     "quint.argv",
@@ -75,6 +78,39 @@ impl Run {
             Kind::Github { id, attempt } => RunKind::Github { id, attempt },
             Kind::Host(host) => RunKind::Host(host),
         }
+    }
+
+    /// The index of each shard this run's cases are split into, in ascending order: the two that
+    /// the workflow starts for a GitHub run, and eight for a host run. The listing of a shard's
+    /// cases, the shard's name and the join each read the count from the run they hold, so no
+    /// two of them count a run's shards apart.
+    pub fn shards(&self) -> &'static [usize] {
+        match &self.0 {
+            Kind::Github { .. } => &GITHUB_SHARDS,
+            Kind::Host(_) => &HOST_SHARDS,
+        }
+    }
+
+    /// The shard of this run that `index` names.
+    ///
+    /// # Errors
+    ///
+    /// The tool failure `Quint shard <index> is none of the <count> shards of a <kind> run`, with
+    /// `GitHub` or `host` for the kind, for an index that [`Run::shards`] does not hold.
+    pub fn shard(&self, index: &Integer) -> Result<usize, Refusal> {
+        let spelled = index.to_string();
+        let shards = self.shards();
+        let named = |shard: &usize| shard.to_string() == spelled;
+        shards.iter().copied().find(named).ok_or_else(|| {
+            let kind = match &self.0 {
+                Kind::Github { .. } => "GitHub",
+                Kind::Host(_) => "host",
+            };
+            refused(format!(
+                "Quint shard {spelled} is none of the {} shards of a {kind} run",
+                shards.len()
+            ))
+        })
     }
 }
 
@@ -234,7 +270,7 @@ pub fn named_run(record: &Object) -> Value {
 }
 
 /// The name of the directory a join of `run` reads shard `index` from, under `shards/`.
-/// `index` may lie outside [`SHARDS`]; the name holds it as given.
+/// `index` may be one that [`Run::shards`] lacks; the name holds it as given.
 pub fn shard_name(index: usize, run: &Run) -> String {
     match &run.0 {
         Kind::Github { id, attempt } => format!("quint-shard-{index}-{id}-{attempt}"),

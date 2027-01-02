@@ -1,5 +1,6 @@
-//! [`judge`] checks a single run. [`judge_shards`] joins a run's two shards, with the join's
-//! manifest ([`shard_manifest`]) and its provenance lines ([`shard_pins`]).
+//! [`judge`] checks a single run. [`judge_shards`] joins the shards of a run, with the join's
+//! manifest ([`shard_manifest`]) and its provenance lines ([`shard_pins`]). The run gives the
+//! shards it has, by [`Run::shards`]: two for a GitHub run and eight for a host run.
 //!
 //! A join reads each shard's five files once below that shard's directory and binds the digest of
 //! each read in the manifest. A refusal keeps the manifest entries of the shards that passed.
@@ -14,7 +15,7 @@ use super::models::rebuilt;
 use super::readers::{read_below, read_json};
 use super::registry::{Pinned, RunnerCases, declared_cases, mark_blocked, shard_cases};
 use super::result::RunnerView;
-use super::run::{Run, SHARD_INPUTS, SHARDS, shard_name};
+use super::run::{Run, SHARD_INPUTS, shard_name};
 use crate::genmc::refusal::{Code, Error, Refusal, member, tool_failure};
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{ignored, is_dir, is_link};
@@ -25,9 +26,10 @@ use crate::text::Text;
 /// The tools a provenance line names, in the line's order.
 const TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
-/// The most entries of a join's `shards` that [`mixed`] lists. A join holds one entry for each
-/// of its two shards, and a directory of more than eight times as many is none whose results
-/// the walk reads through.
+/// The most entries of a join's `shards` whose results [`mixed`] reads. A join holds one entry
+/// for each shard of its run, eight at the most, and a directory of more than twice as many is
+/// none whose results the walk reads through. The walk takes one name more than this to see
+/// that the directory holds more.
 const WALKED: usize = 16;
 
 fn status(error: crate::ownership::PathError) -> Error {
@@ -83,7 +85,7 @@ pub fn judge(
 pub(super) type Selection<'s> =
     &'s dyn for<'a> Fn(&RunnerCases<'a>, u64) -> Result<Vec<&'a Case>, Error>;
 
-/// `judge_shards` judges both shards of `run` below `evidence/shards` and returns each case's
+/// `judge_shards` judges each shard of `run` below `evidence/shards` and returns each case's
 /// outcome by name. `manifest` gains, under each shard's directory name and in index order, the
 /// entry of a shard that passed: `inputs`, the SHA-256 of each of its five files as read;
 /// `case_logs_sha256`, the digest [`judge_cases`] returned; and `cases`, the count judged. `reads`
@@ -95,16 +97,17 @@ pub(super) type Selection<'s> =
 ///
 /// 1. The tool failure `Quint's shards directory is a symbolic link` where `evidence/shards` is
 ///    a link, with nothing listed behind it; the incomplete refusal `Quint needs precisely this
-///    attempt's shard artifacts: <names>` where its entry names differ from the two names
-///    [`shard_name`] gives for `run`; [`Error::Os`] for a listing that fails.
+///    attempt's shard artifacts: <names>` where its entry names differ from the names
+///    [`shard_name`] gives for the shards of `run`, one for each index of [`Run::shards`];
+///    [`Error::Os`] for a listing that fails.
 /// 2. The refusal `cases` holds in place of the runner's cases, then an error of
 ///    [`declared_cases`].
-/// 3. For shard 0, then shard 1: the tool failure `Quint shard <index> is not an artifact
-///    directory` for an entry that is a link or no directory; `Quint shard <index> contains a
-///    symbolic link` where one of [`SHARD_INPUTS`] is a link; a refusal of [`read_json`] for
-///    `identity.json`; an error of [`shard_cases`] and of [`judge_cases`]; the tool failure
-///    `Quint shard results overlap` for a case judged in both shards; and [`Error::Os`] for a
-///    failed read of `quint.txt`, which leaves the shard without an entry.
+/// 3. For each shard of `run` in index order: the tool failure `Quint shard <index> is not an
+///    artifact directory` for an entry that is a link or no directory; `Quint shard <index>
+///    contains a symbolic link` where one of [`SHARD_INPUTS`] is a link; a refusal of
+///    [`read_json`] for `identity.json`; an error of [`shard_cases`] and of [`judge_cases`]; the
+///    tool failure `Quint shard results overlap` for a case judged in two shards; and
+///    [`Error::Os`] for a failed read of `quint.txt`, which leaves the shard without an entry.
 /// 4. The incomplete refusal `Quint shard cases do not cover the declaration` where the judged
 ///    names differ from the declared ones.
 /// 5. An error of [`mark_blocked`].
@@ -141,24 +144,24 @@ pub fn judge_shards(
         directory,
         reads,
         manifest,
-        &|cases, index| shard_cases(cases, index),
+        &|cases, index| shard_cases(cases, run, index),
     )
 }
 
 /// `mixed` holds a join to the judged revision by every result its shards hold: it reads each
 /// `results.json` that stands as a regular file in an entry of `shards`, in the entries' name
 /// order, and compares its revision with `revision`. The results of an entry under one of the
-/// two names that [`shard_name`] gives for `run` are that shard's, and they are held to the
-/// join's run as [`judge_cases`] holds a shard's results, by [`held`]: to its run and attempt
-/// and, under a host run, to the window of its start. So a shard that the judgment did not
-/// reach, and one that ended it, supply no results of another attempt to an ending that
+/// names that [`shard_name`] gives for the shards of `run` are that shard's, and they are held
+/// to the join's run as [`judge_cases`] holds a shard's results, by [`held`]: to its run and
+/// attempt and, under a host run, to the window of its start. So a shard that the judgment did
+/// not reach, and one that ended it, supply no results of another attempt to an ending that
 /// earns a receipt. An entry under another name is no shard of this run by its name, and its
 /// results are held to the revision alone. The walk passes through no link: [`shards_judged`]
 /// has refused a `shards` that is one, and an entry that is a link is a tool failure with
-/// nothing read behind it. It lists at most [`WALKED`] entries, and it reads no results that
-/// the judgment read, which [`judge_cases`] has held and `reads` names: so it reads at most
-/// that many files, each within the bound of [`read_json`]. `reads` gains each file read,
-/// under `shards/<entry>/`.
+/// nothing read behind it. It takes the names of at most [`WALKED`] entries and one more, and
+/// it reads no results that the judgment read, which [`judge_cases`] has held and `reads`
+/// names: so it reads at most [`WALKED`] files, each within the bound of [`read_json`]. `reads`
+/// gains each file read, under `shards/<entry>/`.
 ///
 /// # Errors
 ///
@@ -211,7 +214,7 @@ fn mixed(
             continue;
         };
         let named = |index: &usize| name == OsStr::new(&shard_name(*index, run));
-        let index = SHARDS.iter().copied().find(named);
+        let index = run.shards().iter().copied().find(named);
         held(&results, &judged, index.map(|index| (index, run)))?;
     }
     Ok(())
@@ -272,7 +275,11 @@ fn shards_judged(
             "Quint's shards directory is a symbolic link".to_owned(),
         ));
     }
-    let names: Vec<String> = SHARDS.iter().map(|index| shard_name(*index, run)).collect();
+    let indices = run.shards();
+    let names: Vec<String> = indices
+        .iter()
+        .map(|index| shard_name(*index, run))
+        .collect();
     let mut found = BTreeSet::new();
     for entry in fs::read_dir(&shards).map_err(Error::Os)? {
         found.insert(entry.map_err(Error::Os)?.file_name());
@@ -298,7 +305,7 @@ fn shards_judged(
     let cases = cases.map_err(|refusal| Error::Refusal(refusal.clone()))?;
     let declared = declared_cases(registry.0, cases, pinned)?;
     let mut outcomes = Object::new();
-    for (index, name) in SHARDS.iter().zip(&names) {
+    for (index, name) in indices.iter().zip(&names) {
         let raw = shards.join(name);
         if is_link(&raw).map_err(status)? || !is_dir(&raw).map_err(status)? {
             return Err(tool_failure(format!(
@@ -407,18 +414,18 @@ pub fn shard_manifest(manifest: &Object) -> String {
     text
 }
 
-/// `shard_pins` pairs `SHARDS` with manifest entries until either iterator ends. Each pair yields
-/// a line starting with `- Quint shard <n>: ` followed by `; `-separated tool entries in [`TOOLS`]
-/// order. Each entry contains the tool's name, the registry's `version`, `tree sha256` and the
-/// registry's `install`, each value as [`str_of`] writes it.
+/// `shard_pins` pairs the shards of `run` with manifest entries until either iterator ends. Each
+/// pair yields a line starting with `- Quint shard <n>: ` followed by `; `-separated tool entries
+/// in [`TOOLS`] order. Each entry contains the tool's name, the registry's `version`,
+/// `tree sha256` and the registry's `install`, each value as [`str_of`] writes it.
 ///
 /// # Errors
 ///
 /// `shard_pins` returns [`Error::Key`] for a tool or a member the registry lacks and
 /// [`Error::Type`] for a tool that is no object.
-pub fn shard_pins(registry: &Object, manifest: &Object) -> Result<Vec<String>, Error> {
+pub fn shard_pins(registry: &Object, manifest: &Object, run: &Run) -> Result<Vec<String>, Error> {
     let mut lines = Vec::new();
-    for (index, _) in SHARDS.iter().zip(manifest.iter()) {
+    for (index, _) in run.shards().iter().zip(manifest.iter()) {
         let mut parts = Vec::new();
         for tool in TOOLS {
             let declared = registry
