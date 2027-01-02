@@ -36,5 +36,3 @@ Limit: the property's `line` is the pinned commit's, and the sentence stands
 lower in the file today. `formal validate` alone holds the citation, and no
 check of the repository asks for its run when the pin or the cited line moves,
 as `docs/decisions/2026-12-30-1436-formal-ledger-citations.md` states.
-
-Decided in the owner's place.
