@@ -258,16 +258,22 @@
 //! runbook (`docs/runbooks/failover/RB-hold-device.md`) then restores the host. No recorded run has
 //! shown a restart under the mark.
 //!
-//! No run of either case on a host is recorded. Over a volume that no earlier run seeded, neither can
-//! pass at this revision of the tree. The lab build
-//! answers each command line a case sends, but the owner program has no word that seeds a fresh volume's
-//! records: `init` writes neither the volume's record nor the shard's, and `reset` seeds nothing. A child
-//! of the unit that comes as far as its read of the two ends there, `rerun` at status 3, and the
-//! supervisor starts the next behind it, so no child reaches `Serving`. `start` waits for a serving child
-//! only while its unit stays active and ends short where the unit reads `inactive` or `failed`; behind
-//! such children the unit stays active, so the wait has no end of its own. The cases require only that
-//! no mappings file stands ahead of their `start`, and call neither `init` nor `reset`: over a volume
-//! whose records an earlier run seeded, a child can reach `Serving`, and the second case its kill. The cases give `start` and
+//! No run of either case on a host is recorded. The owner's first start over a fresh volume makes the
+//! volume's two first records, the volume's and the shard's (`first_records` of the owner program's
+//! `run/start.rs`), behind the admission of its assignment and ahead of its store client's open. So a
+//! child of the unit can reach `Serving` over a volume that no earlier run seeded, and the second case
+//! its kill; over records of its own volume, host and reach a start goes on from them. `init` writes
+//! neither the volume's record nor the shard's, `reset` seeds nothing, and the cases call neither:
+//! they require only that no mappings file stands ahead of their `start`. A start also finishes a
+//! creation that was cut behind the volume's record. Two kinds of store give no serving child. Over a
+//! shard's record of another volume, host or reach, and over a volume's record that no first start
+//! left where the shard's is absent, the start is refused ahead of any write. Beside a shard's record
+//! that stands with no record of its volume, as a soak's store leaves it and as the loss of the
+//! volume's record does, the start makes none, so a child that comes as far as its read of the two
+//! ends there, `rerun` at status 3. Each such child ends short, and the supervisor starts the next
+//! behind it. `start` waits for a serving child only while its unit stays active and ends short where the
+//! unit reads `inactive` or `failed`; behind such children the unit stays active, so the wait has no
+//! end of its own. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
@@ -308,6 +314,98 @@
 //! owner's abrupt-death evidence for a
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
+//!
+//! # The owner side: one kill inside a written minute
+//!
+//! A third owner-side case has its body here, `killed_in_its_minute`, and the plain cases of this
+//! module run that body over stand-ins. Its ignored entry stands with its profile's row of the
+//! manifest or not at all, and this tree holds neither: the selector refuses an ignore attribute with
+//! no registry row, and the lane's registry refuses a row that no profile names. The body starts the
+//! owner as the two cases above do, by the parts
+//! of their body, and sends one signal by one run of `kill`, inside a minute that its order wrote
+//! down ahead of the run. It releases nothing: the volume stays bound, and the host is for its
+//! provider to stop. It takes the four words `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
+//! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` as above, and five more. Each of the five is
+//! required and is refused by its name, ahead of every act on the host, where it is unset, no text
+//! or of another form:
+//!
+//! - `KESTRIKE_OWNER_KILL_MINUTE_US` is the minute, `A..B`: two readings of the owner host's boot
+//!   clock in microseconds, A below B and B at most 60,000,000 behind A. The case reads the boot
+//!   clock that `kestrike-owner kill` prints in its note (`BootClock` of the kernel crate), which
+//!   counts a suspend.
+//! - `KESTRIKE_OWNER_KILL_BOOT` is the ID of the boot whose clock gave A and B, as the kernel prints
+//!   it in `/proc/sys/kernel/random/boot_id`. The case reads the running boot's ID as the bind tree
+//!   does, ahead of its `start` and again at its last look: in another boot the same two numbers name
+//!   another minute.
+//! - `KESTRIKE_OWNER_KILL_HOLD` is the absolute path of the hold's file, by which the run's holder
+//!   stops the signal. Whatever stands there is a hold, and so is a path that does not read for
+//!   another reason than that nothing stands there.
+//! - `KESTRIKE_OWNER_KILL_READY` is the absolute path of the ready file, by which the run's holder
+//!   says that the client side is ready. The file is absent ahead of the case's `start`, so one that
+//!   stands at the last look came inside this run. It holds one line and its line feed,
+//!   `ready volume=V incarnation=N reader_pid=P reader_start_us=T first_answer_us=T`: the volume and
+//!   the incarnation of the child that the reader's first answer came from, the reader's process ID,
+//!   and the reader's start and its first answer as readings of the boot clock of the reader's host,
+//!   the first answer not ahead of the start.
+//! - `KESTRIKE_OWNER_KILL_END` is `stop` or `serve`, the case's end behind the restart's line.
+//!
+//! `KESTRIKE_OWNER_RESTART_SECONDS` is the bound of `supervised-restart`, 300 where unset, and
+//! `KESTRIKE_SERVE_SECONDS` the time from the readiness line to the `stop`, as above; each is a word
+//! of a run by hand, as above. For this case an order may put one program
+//! in the bind command's place, with its words: a program that runs the bind runbook's steps, starts
+//! the binder, looks behind the bind in the shell that bound, runs `init`, and ends at 0 only where
+//! each of them answered as wanted, so that the unit is else never asked for. It prints the binder's
+//! own line that opens with `bound `. The case takes the bind's witness from `start` as the two cases
+//! above do and adds no judgment of its own.
+//!
+//! THE RULE of the case: it sends at most one signal, and only where every one of these held at its
+//! last look, and that look lies inside the written minute: the running boot is the minute's, the
+//! child that it looked at is the serving child of its own start, the client side is ready, and no
+//! hold stands. In every other state it runs no `kill`, says which one failed, and ends as no pass.
+//!
+//! Behind its readiness line the case waits for A. Where the clock reads A or later at the readiness
+//! line, gives no reading, or reads behind B at the end of the wait, the case ends there. The last
+//! look has this order. The boot: the running boot's ID is the word's. The child: one run of
+//! `status` shows the record's newest start as the volume and the incarnation of the readiness line
+//! in the phase `Serving`, with no end of that child; the case keeps that child by its volume, its
+//! incarnation, its process ID and the time of its `start` line. The ready file names that volume
+//! and that incarnation. Last the hold: nothing stands at its path. Behind the child, the ready file
+//! and the hold the case reads the clock, which must lie inside A..B, and prints one line with that
+//! reading (`observe: the child of the look ...`, `observe: the client side is ready ...`,
+//! `observe: no hold stands ...`). Then it runs `kill` once. Whatever that run gives, the case runs
+//! it no second time. It holds the run to status 0 and to one note, the note to the child of the
+//! look by those four values, and both readings of the note, `before_us` and `after_us`, to A..B,
+//! prints the note (`observe: kill ...`), and reads the hold once more: a hold that stands behind
+//! the send is no pass. A note of another child is no pass, and the line says that another child was
+//! signalled. The case then runs `supervised-restart` inside its bound and ends the word's process,
+//! its own helper and no child of the supervisor, where the bound passes: the product's wait has no
+//! end over a successor that ended for good. It holds the restart's line to the child of the
+//! readiness line as the second case does and prints it. Under `stop` it serves the rest of its time,
+//! runs `stop`, holds it to status 0 and to the line `stop unit=kestrike-owner@<i>.service
+//! state=inactive` of the configuration `<i>.conf`, and prints that line. Under `serve` it runs no
+//! `stop` and waits for nothing: the owner is a unit of the host and serves on. Its last line opens
+//! with `observe: the volume stays bound` under both ends and says which end it was; under `serve`
+//! it says that no stop was made.
+//!
+//! A case that ends short runs no word more: no `stop`, as the two cases above run none behind a
+//! failure, no release and no second `kill`. A case that a signal ends prints neither its last line
+//! nor the harness's `ok`. A second run of the case over the same state directory ends ahead of its
+//! `start`: at the ready file of the first run, or, where that file is gone, at the mappings file,
+//! which stands since the case releases nothing.
+//!
+//! What the case does NOT KEEP, and only sees behind the act or not at all:
+//!
+//! - Between the last look and the word's own read of the record the child can end, and `kill` then
+//!   signals the record's next child. The case sees it behind the act, by the note. Between the
+//!   look at the hold and the signal a hold can come; the case sees it where it stands at the word's
+//!   return. Only a `kill` of the product that takes the child it may signal and the last instant in
+//!   which it may, and that reads the hold inside its own act, closes the two.
+//! - The reader that the ready file names can be gone by the last look. The client side runs on
+//!   another host, and the case reads no process of it: the client's own record shows it.
+//! - A second run of the case over another configuration and state directory on the same host is
+//!   ended by no line of either run, since no line of either sees the other. The case leans on its
+//!   order there: the order of a run names one host, one unit and one state directory and says that
+//!   the host carries no other owner, as for the two cases above.
 
 use std::io::Write as _;
 
@@ -2615,6 +2713,96 @@ fn one_directory(config: &std::path::Path, state: &std::path::Path) -> Result<()
     Ok(())
 }
 
+/// Whether nothing stands at `path`: the read of the entry's own metadata, which follows no link at
+/// the name, ends as `NotFound`. Every other answer is an entry that stands: an entry of any kind, a
+/// link to nothing among them, and each other error of the read.
+fn nothing_at(path: &std::path::Path) -> bool {
+    matches!(path.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// The four words of an owner-side case that name its programs and its directory: the lab build, the
+/// configuration, the bind command and the state directory.
+struct Owner {
+    binary: String,
+    config: String,
+    bind: String,
+    state: String,
+}
+
+impl Owner {
+    /// The four words as `word` gives them, with the state word held to the configuration
+    /// ([`one_directory`]), ahead of every act on the host.
+    ///
+    /// # Panics
+    ///
+    /// As `word` does for a word it does not give, and with the refusal's line of [`one_directory`].
+    fn of(word: &dyn Fn(&str) -> String) -> Self {
+        let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
+        let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
+        // Ahead of every act on the host: the configuration loads, and its state directory is the stated one.
+        one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
+            .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+        Self {
+            binary,
+            config,
+            bind,
+            state,
+        }
+    }
+
+    /// The bind command: its program and its words.
+    fn bind(&self) -> Vec<&str> {
+        self.bind.split(' ').collect()
+    }
+
+    /// The mappings file of the state directory.
+    fn mappings(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.state).join(crate::bind::MAPPINGS_NAME)
+    }
+
+    /// The lab build's `start` with the bind command, to the readiness line, which it returns: the
+    /// line `start volume=V incarnation=N ...` of the word's standard output. It prints the bind's
+    /// witness ([`bound`]) and the readiness line.
+    ///
+    /// # Panics
+    ///
+    /// Where a mappings file stands ahead of the word, where the word ends at another status than 0,
+    /// where no mappings file stands behind it, and where its output holds no witness of the bind or
+    /// no readiness line.
+    fn start(&self) -> String {
+        // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
+        // stands behind it; the file's absence behind a release is then a change that the case saw.
+        assert!(
+            nothing_at(&self.mappings()),
+            "a mappings file stands ahead of `start`"
+        );
+        let start = [
+            &["start", "--config", &self.config, "--"][..],
+            &self.bind()[..],
+        ]
+        .concat();
+        let (status, out) = ran(&self.binary, &start);
+        assert_eq!(status, Some(0), "start: {out}");
+        assert!(
+            self.mappings().symlink_metadata().is_ok(),
+            "the bind wrote no mappings file in the stated directory"
+        );
+        eprintln!(
+            "observe: {}",
+            bound(&out).expect("start printed the bind's status 0")
+        );
+        let serving = out.lines().find(|line| line.starts_with("start volume="));
+        let serving = serving.expect("start printed the child that serves");
+        eprintln!("owner supervised and serving: {serving}");
+        serving.to_owned()
+    }
+
+    /// One run of `stop`: its exit status and its standard output.
+    fn stop(&self) -> (Option<i32>, String) {
+        ran(&self.binary, &["stop", "--config", &self.config])
+    }
+}
+
 /// The owner side of an exercise on the owner host, as the module's text states it for the two cases:
 /// the lab build's `start`, the serve time, the unit's stop and the release of the binding, with the act
 /// that `beside` names.
@@ -2627,18 +2815,13 @@ fn supervised(beside: Beside) {
     let word = |name: &str| {
         std::env::var(name).unwrap_or_else(|_| panic!("set {name}; see the module docs"))
     };
-    let (binary, config) = (word("KESTRIKE_OWNER_BINARY"), word("KESTRIKE_OWNER_CONFIG"));
-    let (bind, state) = (word("KESTRIKE_OWNER_BIND"), word("KESTRIKE_OWNER_STATE"));
-    // Ahead of every act on the host: the configuration loads, and its state directory is the stated one.
-    one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
-        .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    let owner = Owner::of(&word);
+    let (binary, config) = (&owner.binary, &owner.config);
     let serve = Duration::from_secs(seconds);
-    let bind: Vec<&str> = bind.split(' ').collect();
-    let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
-    let absent = || matches!(mappings.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound);
+    let bind = owner.bind();
     if let Some(refusing) = refusing {
         let refusing = word(refusing);
-        let (status, out) = ran(&refusing, &["start", "--config", &config, "--", bind[0]]);
+        let (status, out) = ran(&refusing, &["start", "--config", config, "--", bind[0]]);
         assert_eq!(
             (status, out.as_str()),
             (Some(2), ""),
@@ -2646,29 +2829,14 @@ fn supervised(beside: Beside) {
         );
         eprintln!("observe: default-build status 2 and nothing on standard output");
     }
-    // The stated directory is the bind's own where its mappings file is absent ahead of `start` and
-    // stands behind it; the file's absence behind the release is then a change that the case saw.
-    assert!(absent(), "a mappings file stands ahead of `start`");
-    let start = [&["start", "--config", &config, "--"][..], &bind[..]].concat();
-    let (status, out) = ran(&binary, &start);
-    assert_eq!(status, Some(0), "start: {out}");
-    assert!(
-        mappings.symlink_metadata().is_ok(),
-        "the bind wrote no mappings file in the stated directory"
-    );
-    eprintln!(
-        "observe: {}",
-        bound(&out).expect("start printed the bind's status 0")
-    );
-    let serving = out.lines().find(|line| line.starts_with("start volume="));
-    let serving = serving.expect("start printed the child that serves");
-    eprintln!("owner supervised and serving: {serving}");
+    let serving = owner.start();
+    let serving = serving.as_str();
     let since = Instant::now();
     if kill {
         std::thread::sleep(serve / 2);
-        let (status, note) = ran(&binary, &["kill", "--config", &config]);
+        let (status, note) = ran(binary, &["kill", "--config", config]);
         assert_eq!(status, Some(0), "kill: {note}");
-        let (status, restart) = ran(&binary, &["supervised-restart", "--config", &config]);
+        let (status, restart) = ran(binary, &["supervised-restart", "--config", config]);
         assert_eq!(
             status,
             Some(0),
@@ -2685,14 +2853,18 @@ fn supervised(beside: Beside) {
         eprintln!("observe: {restart}");
     }
     std::thread::sleep(serve.saturating_sub(since.elapsed()));
-    let (status, out) = ran(&binary, &["stop", "--config", &config]);
+    let (status, out) = owner.stop();
     assert_eq!(status, Some(0), "stop: {out}");
     // The release names the volume of the readiness line, so the bind tool holds its record to it.
-    let release = release_words(&state, serving).expect("the readiness line names its volume");
+    let release =
+        release_words(&owner.state, serving).expect("the readiness line names its volume");
     let (status, out) = ran(bind[0], &release);
     assert_eq!(status, Some(0), "the release: {out}");
     assert!(released(&out), "the release's verdict: {out}");
-    assert!(absent(), "the release left the mappings file");
+    assert!(
+        nothing_at(&owner.mappings()),
+        "the release left the mappings file"
+    );
     eprintln!("observe: release status 0 with the verdict released and no mappings file");
 }
 
@@ -2709,6 +2881,544 @@ fn the_supervised_owner_serves_its_time_and_releases_its_volume() {
 #[ignore = "needs the owner host of a lab pair: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text and the deployment owner's abrupt-death evidence"]
 fn the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume() {
     supervised(Beside::Kill);
+}
+
+/// The word of the third owner-side case that holds its minute.
+const MINUTE: &str = "KESTRIKE_OWNER_KILL_MINUTE_US";
+/// The word that holds the ID of the boot whose clock the minute was read from.
+const BOOT: &str = "KESTRIKE_OWNER_KILL_BOOT";
+/// The word that holds the path of the hold's file.
+const HOLD: &str = "KESTRIKE_OWNER_KILL_HOLD";
+/// The word that holds the path of the ready file.
+const READY: &str = "KESTRIKE_OWNER_KILL_READY";
+/// The word that says how the case ends behind the restart's line: `stop` or `serve`.
+const END: &str = "KESTRIKE_OWNER_KILL_END";
+/// The word that holds the bound of `supervised-restart` in seconds.
+const RESTART: &str = "KESTRIKE_OWNER_RESTART_SECONDS";
+/// The longest minute, in microseconds of the boot clock.
+const MINUTE_US: u64 = 60_000_000;
+/// The bytes a ready file holds at the most.
+const READY_BYTES: u64 = 512;
+
+/// How the third owner-side case ends behind the restart's line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum End {
+    /// It serves the rest of its time and stops the unit.
+    Stop,
+    /// It ends at once and leaves the unit running.
+    Serve,
+}
+
+/// The words of the third owner-side case beside the four of [`Owner`].
+#[derive(Debug, PartialEq, Eq)]
+struct Minute {
+    /// The minute's first instant, a reading of the owner host's boot clock in microseconds.
+    first_us: u64,
+    /// The minute's last instant, a reading of the same clock.
+    last_us: u64,
+    /// The ID of the boot whose clock gave the two readings.
+    boot: String,
+    hold: std::path::PathBuf,
+    ready: std::path::PathBuf,
+    end: End,
+    /// The bound of `supervised-restart`.
+    restart: Duration,
+    /// The time from the readiness line to the stop.
+    serve: Duration,
+}
+
+impl Minute {
+    /// The words as `word` gives them. The minute is `A..B`, two whole numbers with A below B and B at
+    /// most [`MINUTE_US`] behind A; the boot's ID is a text of one line; each path is absolute; the end
+    /// is `stop` or `serve`. The bound of `supervised-restart` is 300 seconds and the serve time 600
+    /// where its word is unset.
+    ///
+    /// # Errors
+    ///
+    /// The refusal's line, by the word's name, for a required word that is not set and for a value
+    /// of another form. A value that is no text is one: `word` gives it with a character that no
+    /// number, no ID, no path of the case and neither end holds.
+    fn of(word: &dyn Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let set = |name: &str| word(name).ok_or_else(|| format!("{name} is not set"));
+        let text = |name: &str, value: &str| match value.contains('\u{fffd}') {
+            true => Err(format!("{name}={value} is no text")),
+            false => Ok(()),
+        };
+        let minute = set(MINUTE)?;
+        let readings = minute.split_once("..").and_then(|(first, last)| {
+            let (first, last): (u64, u64) = (first.parse().ok()?, last.parse().ok()?);
+            (first < last && last - first <= MINUTE_US).then_some((first, last))
+        });
+        let (first_us, last_us) = readings.ok_or_else(|| {
+            format!(
+                "{MINUTE}={minute} is no minute A..B of two readings of the boot clock in microseconds, \
+                 A below B and B at most {MINUTE_US} behind A"
+            )
+        })?;
+        let boot = set(BOOT)?;
+        text(BOOT, &boot)?;
+        if boot.is_empty() || boot.contains(char::is_whitespace) {
+            return Err(format!("{BOOT}={boot} is no ID of a boot"));
+        }
+        let path = |name: &str| {
+            let value = set(name)?;
+            text(name, &value)?;
+            match value.starts_with('/') {
+                true => Ok(std::path::PathBuf::from(value)),
+                false => Err(format!("{name}={value} is no absolute path")),
+            }
+        };
+        let (hold, ready) = (path(HOLD)?, path(READY)?);
+        let end = match set(END)?.as_str() {
+            "stop" => End::Stop,
+            "serve" => End::Serve,
+            other => return Err(format!("{END}={other} is neither `stop` nor `serve`")),
+        };
+        let restart = Duration::from_secs(counted(word, RESTART, 300)?);
+        let serve = Duration::from_secs(counted(word, "KESTRIKE_SERVE_SECONDS", 600)?);
+        Ok(Self {
+            first_us,
+            last_us,
+            boot,
+            hold,
+            ready,
+            end,
+            restart,
+            serve,
+        })
+    }
+}
+
+/// What the third owner-side case reads of its host beside its files and its programs' output.
+struct Reads<'r> {
+    /// A word of the environment, as [`word`] gives it.
+    word: &'r dyn Fn(&str) -> Option<String>,
+    /// The ID of the host's running boot, and `None` where it does not read.
+    boot: &'r dyn Fn() -> Option<String>,
+    /// The host's boot clock in microseconds, the clock whose readings `kestrike-owner kill` prints in
+    /// its note, and `None` where it gives no reading.
+    now: &'r dyn Fn() -> Option<u64>,
+    /// A wait of the given length.
+    pause: &'r dyn Fn(Duration),
+}
+
+impl Reads<'_> {
+    /// Holds the running boot to the one whose clock the minute was read from.
+    fn same_boot(&self, minute: &Minute) -> Result<(), String> {
+        match (self.boot)() {
+            Some(boot) if boot == minute.boot => Ok(()),
+            Some(boot) => Err(format!(
+                "the boot: {BOOT}={} is not the ID of the running boot, {boot}",
+                minute.boot
+            )),
+            None => Err("the boot: the ID of the running boot does not read".to_owned()),
+        }
+    }
+
+    /// A reading of the boot clock that lies inside the minute.
+    fn inside(&self, minute: &Minute) -> Result<u64, String> {
+        let (first, last) = (minute.first_us, minute.last_us);
+        match (self.now)() {
+            Some(at_us) if (first..=last).contains(&at_us) => Ok(at_us),
+            Some(at_us) => Err(format!(
+                "the minute: the boot clock reads {at_us}, outside the minute {first}..{last}"
+            )),
+            None => Err("the minute: the boot clock gave no reading".to_owned()),
+        }
+    }
+
+    /// Waits for the minute's first instant, from the readiness line.
+    ///
+    /// # Errors
+    ///
+    /// Where that instant has passed at the readiness line, where the clock gives no reading, and
+    /// where the reading that ends the wait lies behind the minute.
+    fn awaited(&self, minute: &Minute) -> Result<(), String> {
+        let unread = || "the minute: the boot clock gave no reading".to_owned();
+        let (first, last) = (minute.first_us, minute.last_us);
+        let mut at_us = (self.now)().ok_or_else(unread)?;
+        if at_us >= first {
+            return Err(format!(
+                "the minute: the boot clock reads {at_us} at the readiness line, and the first instant \
+                 of the minute {first}..{last} has passed"
+            ));
+        }
+        while at_us < first {
+            (self.pause)(Duration::from_micros((first - at_us).min(SLICE_US)));
+            at_us = (self.now)().ok_or_else(unread)?;
+        }
+        self.inside(minute).map(|_| ())
+    }
+}
+
+/// The values of the words of `line` behind its first word: `Some` where the line is `opens`, then
+/// one word for each key of `keys` in their order, each the key and its value, and no word more, with
+/// one space between two words.
+fn values<'l, const N: usize>(line: &'l str, opens: &str, keys: [&str; N]) -> Option<[&'l str; N]> {
+    let mut words = line.split(' ');
+    if words.next()? != opens {
+        return None;
+    }
+    let mut values = [""; N];
+    for (value, key) in values.iter_mut().zip(keys) {
+        *value = words.next()?.strip_prefix(key)?;
+    }
+    words.next().is_none().then_some(values)
+}
+
+/// A child of the supervisor's record as a word of the owner program names it: by its volume, its
+/// incarnation, its process ID and the time of its `start` line in the record, each as the word
+/// prints it. `status` prints that time as `at_us` and the note of `kill` as `start_us`.
+#[derive(Debug, PartialEq, Eq)]
+struct Child {
+    volume: String,
+    incarnation: String,
+    pid: String,
+    start_us: String,
+}
+
+/// The child that `shown`, the standard output of `status`, names as the record's newest, where it
+/// is the serving child of the readiness line `serving`: the first line of `shown` is
+/// `start volume=V incarnation=N at_us=T pid=P phase=Serving` with the volume and the incarnation of
+/// the readiness line, and the second is `no end` or the end of another child.
+///
+/// # Errors
+///
+/// What `shown` holds in the place of such a child: no `start` line of that form, another child,
+/// another phase, the end of this child, or a second line that is neither form.
+fn serving_child(serving: &str, shown: &str) -> Result<Child, String> {
+    let mut lines = shown.lines();
+    let first = lines.next().unwrap_or_default();
+    let keys = ["volume=", "incarnation=", "at_us=", "pid=", "phase="];
+    let Some([volume, incarnation, start_us, pid, phase]) = values(first, "start", keys) else {
+        return Err(format!("`status` shows no start of a child: {first}"));
+    };
+    let named = |key: &str| (serving.split_whitespace()).find_map(|word| word.strip_prefix(key));
+    if (named("volume="), named("incarnation=")) != (Some(volume), Some(incarnation)) {
+        return Err(format!(
+            "the record's newest child is not the child of the readiness line: {first}"
+        ));
+    }
+    if phase != "Serving" {
+        return Err(format!(
+            "the child of the readiness line does not serve: {first}"
+        ));
+    }
+    let end = lines.next().unwrap_or_default();
+    let holds = |word: String| end.split(' ').any(|held| held == word);
+    let ended = holds(format!("volume={volume}")) && holds(format!("incarnation={incarnation}"));
+    match end {
+        "no end" => {}
+        _ if end.starts_with("end ") && !ended => {}
+        _ => {
+            return Err(format!(
+                "the child of the readiness line has ended, or `status` shows no end that reads: {end}"
+            ));
+        }
+    }
+    let text = str::to_owned;
+    Ok(Child {
+        volume: text(volume),
+        incarnation: text(incarnation),
+        pid: text(pid),
+        start_us: text(start_us),
+    })
+}
+
+/// The ready file's one line, where the file at `path` says that the client side is ready for
+/// `child`: a regular file of [`READY_BYTES`] at the most, read without a wait, that holds the one line
+/// `ready volume=V incarnation=N reader_pid=P reader_start_us=T first_answer_us=T` and its line feed,
+/// with the volume and the incarnation of `child`, a process ID above 0 and two whole numbers of
+/// which the first answer is not the smaller. The reader's two times are readings of the boot clock of
+/// the reader's host, so the case compares them with each other alone.
+///
+/// # Errors
+///
+/// What stands in the place of such a file.
+fn ready_line(path: &std::path::Path, child: &Child) -> Result<String, String> {
+    let shown = path.display();
+    let bytes = crate::bind::Host::bytes_of(path, READY_BYTES);
+    let bytes = bytes
+        .ok_or_else(|| format!("{shown} is no regular file of {READY_BYTES} bytes at the most"))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{shown} holds no text"))?;
+    let line = text.strip_suffix('\n').filter(|line| !line.contains('\n'));
+    let line = line.ok_or_else(|| format!("{shown} holds no one line with its line feed"))?;
+    let keys = [
+        "volume=",
+        "incarnation=",
+        "reader_pid=",
+        "reader_start_us=",
+        "first_answer_us=",
+    ];
+    let Some([volume, incarnation, pid, start_us, answer_us]) = values(line, "ready", keys) else {
+        return Err(format!("{shown} holds no ready line: {line}"));
+    };
+    if (volume, incarnation) != (child.volume.as_str(), child.incarnation.as_str()) {
+        return Err(format!(
+            "{shown} names another child than volume={} incarnation={}: {line}",
+            child.volume, child.incarnation
+        ));
+    }
+    let reader = pid.parse::<u32>().ok().filter(|pid| *pid > 0);
+    let times = (start_us.parse::<u64>().ok()).zip(answer_us.parse::<u64>().ok());
+    match reader.zip(times.filter(|(start_us, answer_us)| start_us <= answer_us)) {
+        Some(_) => Ok(line.to_owned()),
+        None => Err(format!(
+            "{shown} names no reader with a first answer behind its start: {line}"
+        )),
+    }
+}
+
+/// THE LAST LOOK of the third owner-side case, in this order: the boot, the child, the ready file and
+/// last the hold. The running boot is the minute's ([`Reads::same_boot`]); the record's newest child is
+/// the serving child of the readiness line ([`serving_child`]), by one run of `status`; the ready file
+/// names that child ([`ready_line`]); and nothing stands at the hold's path ([`nothing_at`]), where
+/// every answer but that one is a hold. Behind each of the last three the boot clock is read and must
+/// lie inside the minute, and the look prints one line with that reading.
+///
+/// # Errors
+///
+/// The condition that failed, by its name: the boot, the child, the client side, a hold, the minute.
+fn last_look(
+    reads: &Reads<'_>,
+    minute: &Minute,
+    owner: &Owner,
+    serving: &str,
+) -> Result<Child, String> {
+    reads.same_boot(minute)?;
+    let (status, shown) = ran(&owner.binary, &["status", "--config", &owner.config]);
+    if status != Some(0) {
+        return Err(format!("the child: `status` ended at {status:?}: {shown}"));
+    }
+    let child = serving_child(serving, &shown).map_err(|other| format!("the child: {other}"))?;
+    let at_us = reads.inside(minute)?;
+    let Child {
+        volume,
+        incarnation,
+        pid,
+        start_us,
+    } = &child;
+    eprintln!(
+        "observe: the child of the look volume={volume} incarnation={incarnation} pid={pid} \
+         start_us={start_us} serves at clock_us={at_us}"
+    );
+    let line = ready_line(&minute.ready, &child)
+        .map_err(|other| format!("the client side is not ready: {other}"))?;
+    let at_us = reads.inside(minute)?;
+    eprintln!("observe: the client side is ready at clock_us={at_us}: {line}");
+    let hold = minute.hold.display();
+    if !nothing_at(&minute.hold) {
+        return Err(format!("a hold stands: {hold}"));
+    }
+    let at_us = reads.inside(minute)?;
+    eprintln!("observe: no hold stands at {hold} at clock_us={at_us}");
+    Ok(child)
+}
+
+/// The note of the one run of `kill`, where that run signalled `child` inside the minute: the run
+/// ended at status 0, its standard output `out` holds one line that opens with `kill`, that line is
+/// `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T` with the four values of
+/// `child`, and both readings around the signal lie inside the minute. The product prints 0 for a
+/// first reading that its clock refused, which lies in no minute.
+///
+/// # Errors
+///
+/// What the run gave in the place of such a note. Every one of them stands behind the one run of
+/// the word, and the line says whether a signal went out: by the statuses of the owner program's
+/// table, none at status 1, and one at status 5 and behind every note.
+fn signalled(
+    minute: &Minute,
+    child: &Child,
+    (status, out): (Option<i32>, &str),
+) -> Result<String, String> {
+    let once = "the word is run no second time";
+    match status {
+        Some(0) => {}
+        Some(1) => {
+            return Err(format!(
+                "`kill` ended at status 1, at which it sent no signal; {once}: {out}"
+            ));
+        }
+        other => {
+            return Err(format!(
+                "`kill` ended at {other:?}, and its signal is taken as sent; {once}: {out}"
+            ));
+        }
+    }
+    let Some(note) = opening_with(out, "kill") else {
+        return Err(format!(
+            "no note stands: `kill` ended at status 0 without its one line; {once}: {out}"
+        ));
+    };
+    let keys = [
+        "volume=",
+        "incarnation=",
+        "pid=",
+        "start_us=",
+        "before_us=",
+        "after_us=",
+    ];
+    let Some([volume, incarnation, pid, start_us, before_us, after_us]) =
+        values(note, "kill", keys)
+    else {
+        return Err(format!(
+            "no note stands: the line of `kill` is no note; {once}: {note}"
+        ));
+    };
+    let text = str::to_owned;
+    let noted = Child {
+        volume: text(volume),
+        incarnation: text(incarnation),
+        pid: text(pid),
+        start_us: text(start_us),
+    };
+    if noted != *child {
+        return Err(format!(
+            "another child was signalled than the look read, {child:?}; {once}: {note}"
+        ));
+    }
+    let (first, last) = (minute.first_us, minute.last_us);
+    let inside =
+        |reading: &str| (reading.parse::<u64>()).is_ok_and(|at_us| (first..=last).contains(&at_us));
+    if !(inside(before_us) && inside(after_us)) {
+        return Err(format!(
+            "the signal's readings lie outside the minute {first}..{last}; {once}: {note}"
+        ));
+    }
+    Ok(note.to_owned())
+}
+
+/// One run of the program at `program` with `words`, as [`ran`] makes it, that is given `bound` to
+/// end: its exit status and its standard output, or `None` for a run that has not ended at the bound.
+/// Behind the bound the case ends the program's process, its own child, by the standard library's
+/// kill, awaits that end, and drops what the run printed. Both of the run's pipes are drained from its
+/// start, so a program that fills one does not wait on the case.
+fn ran_within(program: &str, words: &[&str], bound: Duration) -> Option<(Option<i32>, String)> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut command = std::process::Command::new(program);
+    command.args(words).stdin(Stdio::null());
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let quiet = crate::bind::fixture::spawn_quiet();
+    let spawned = command.spawn();
+    drop(quiet);
+    let mut child = spawned.unwrap_or_else(|error| panic!("{program} starts: {error}"));
+    let drained = |pipe: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.map(|mut pipe| pipe.read_to_end(&mut bytes));
+            bytes
+        })
+    };
+    let out = drained(child.stdout.take().map(|pipe| Box::new(pipe) as _));
+    let err = drained(child.stderr.take().map(|pipe| Box::new(pipe) as _));
+    let end = Instant::now() + bound;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) | Err(_) => {
+                let _ = child.kill().and_then(|()| child.wait());
+                return None;
+            }
+        }
+    };
+    let read = |drained: std::thread::JoinHandle<Vec<u8>>| {
+        String::from_utf8_lossy(&drained.join().unwrap_or_default()).into_owned()
+    };
+    eprint!("{}", read(err));
+    Some((status.code(), read(out)))
+}
+
+/// The last line of the third owner-side case under the end `serve`.
+const SERVES_ON: &str = "observe: the volume stays bound: the owner serves on, no stop was made and nothing is released";
+/// The last line of the third owner-side case under the end `stop`.
+const STOPPED: &str = "observe: the volume stays bound: the unit is stopped, nothing is released, and the host is for its provider to stop";
+
+/// The owner side of the third owner-side case, as the module's text states it: the words, the
+/// lab build's `start`, the wait for the minute, THE LAST LOOK, the one run of `kill`, the restart
+/// inside its bound, and the end that the end's word names, whose last line it prints and returns. It
+/// releases nothing.
+///
+/// THE RULE: the case sends at most one signal, by one run of `kill`, and only where every condition
+/// of the last look held and that look lies inside the written minute. In every other state it runs
+/// no `kill`. `kill` is run at one place, in no loop, and nothing behind it runs it again.
+///
+/// # Errors
+///
+/// The line of the condition that failed, ahead of the send or behind it; the case then runs no word
+/// more, no `stop` among them.
+///
+/// # Panics
+///
+/// As [`Owner::of`] and [`Owner::start`] do, ahead of the minute, and where a word does not start.
+fn killed_in_its_minute(reads: &Reads<'_>) -> Result<&'static str, String> {
+    let minute = Minute::of(reads.word)?;
+    let set = |name: &str| {
+        (reads.word)(name).unwrap_or_else(|| panic!("set {name}; see the module docs"))
+    };
+    let owner = Owner::of(&set);
+    let (binary, config) = (&owner.binary, &owner.config);
+    reads.same_boot(&minute)?;
+    if !nothing_at(&minute.ready) {
+        let ready = minute.ready.display();
+        return Err(format!(
+            "{READY}={ready} stands ahead of `start`: a ready file is of this run only where the run saw \
+             it come"
+        ));
+    }
+    let serving = owner.start();
+    let since = Instant::now();
+    reads.awaited(&minute)?;
+    let child = last_look(reads, &minute, &owner, &serving)?;
+    // THE ONE SIGNAL: the one run of `kill` of this case. Whatever it gives, no line below runs it again.
+    let (status, out) = ran(binary, &["kill", "--config", config]);
+    let note = signalled(&minute, &child, (status, &out))?;
+    eprintln!("observe: {note}");
+    if !nothing_at(&minute.hold) {
+        let hold = minute.hold.display();
+        return Err(format!(
+            "a hold stands behind the send, which the last look did not see: {hold}"
+        ));
+    }
+    let words = ["supervised-restart", "--config", config];
+    let Some((status, restart)) = ran_within(binary, &words, minute.restart) else {
+        let bound = minute.restart.as_secs();
+        return Err(format!(
+            "`supervised-restart` did not end inside the {bound} s of {RESTART}, and the case ended \
+             its process"
+        ));
+    };
+    if status != Some(0) {
+        return Err(format!(
+            "`supervised-restart` ended at {status:?}: {restart}; the kill's note: {note}"
+        ));
+    }
+    let Some((_, restart)) = one_child(&serving, &out, &restart) else {
+        return Err(format!(
+            "the restart's line does not name the child of the readiness line: {restart}; the \
+             kill's note: {note}"
+        ));
+    };
+    eprintln!("observe: {restart}");
+    if minute.end == End::Serve {
+        eprintln!("{SERVES_ON}");
+        return Ok(SERVES_ON);
+    }
+    (reads.pause)(minute.serve.saturating_sub(since.elapsed()));
+    let (status, out) = owner.stop();
+    let unit = std::path::Path::new(config).file_stem();
+    let unit = unit.unwrap_or_default().to_string_lossy();
+    let stopped = format!("stop unit=kestrike-owner@{unit}.service state=inactive");
+    if (status, opening_with(&out, "stop")) != (Some(0), Some(stopped.as_str())) {
+        return Err(format!(
+            "`stop` ended at {status:?} and did not show the unit stopped as `{stopped}`: {out}"
+        ));
+    }
+    eprintln!("observe: {stopped}");
+    eprintln!("{STOPPED}");
+    Ok(STOPPED)
 }
 
 /// The owner-side cases take the bind's witness from the first line of `start`'s standard output alone,
@@ -2952,5 +3662,800 @@ fn the_two_owner_side_cases_run_their_words_and_print_their_lines_in_one_order()
             !std::path::Path::new(&mappings).exists(),
             "{case}: the mappings file stands"
         );
+    }
+}
+
+/// The minute of the plain cases of the third owner-side case, and the boot whose clock it is of.
+const PLAIN_MINUTE: (u64, u64) = (5_000_000, 5_400_000);
+const PLAIN_BOOT: &str = "5d7c2f4e-0a1b-4c3d-8e9f-a0b1c2d3e4f5";
+/// The child that the stand-in of a good run serves, as `status` shows it and as `kill` notes it.
+const PLAIN_SHOWN: &str = "start volume=vol-0a incarnation=2 at_us=900 pid=41 phase=Serving";
+const PLAIN_NOTE: &str =
+    "kill volume=vol-0a incarnation=2 pid=41 start_us=900 before_us=5000100 after_us=5000200";
+const PLAIN_RESTART: &str =
+    "supervised-restart volume=vol-0a killed=2 successor=3 signal_sent_us=5000100..5000200";
+const PLAIN_READY: &str =
+    "ready volume=vol-0a incarnation=2 reader_pid=77 reader_start_us=40 first_answer_us=90";
+
+/// The ground of one plain case of the third owner-side case: a scratch directory that holds a
+/// configuration over its own state directory, and a stand-in for the owner program and one for the
+/// bind program, which write each of their runs to one log.
+struct Ground {
+    scratch: crate::host::config::tests::Scratch,
+    config: String,
+}
+
+impl Ground {
+    fn new(prefix: &str) -> Self {
+        use crate::host::config::tests::{Scratch, VALID, edited};
+
+        let scratch = Scratch::new(prefix);
+        let state = scratch.path("state");
+        std::fs::create_dir(&state).unwrap();
+        let config = edited(VALID, "state", Some(&state.display().to_string()));
+        let config = scratch.file("owner.conf", config.as_bytes(), 0o600);
+        let config = config.display().to_string();
+        Self { scratch, config }
+    }
+
+    fn at(&self, name: &str) -> String {
+        self.scratch.path(name).display().to_string()
+    }
+
+    /// Lays the two stand-ins. The owner program's answers each word as in a good run: `start` lays
+    /// the mappings file and the ready file and prints the bind's witness and the readiness line,
+    /// `status` shows the child that serves, `kill` prints its note, `supervised-restart` its line and
+    /// `stop` the unit's stop. A word that `other` names runs that body in the place of the good run's.
+    fn lay(&self, other: &[(&str, &str)]) {
+        let (mappings, ready) = (self.at("state/mappings"), self.at("ready"));
+        assert_eq!(crate::bind::MAPPINGS_NAME, "mappings");
+        let started = format!(
+            ": > '{mappings}'\necho '{PLAIN_READY}' > '{ready}'\necho 'bind status=0 line=bound'\n\
+             echo 'start volume=vol-0a incarnation=2 serving_us=1150'"
+        );
+        let shown = format!("echo '{PLAIN_SHOWN}'\necho 'no end'");
+        let (noted, restarted) = (
+            format!("echo '{PLAIN_NOTE}'"),
+            format!("echo '{PLAIN_RESTART}'"),
+        );
+        let good = [
+            ("start", started.as_str()),
+            ("status", shown.as_str()),
+            ("kill", noted.as_str()),
+            ("supervised-restart", restarted.as_str()),
+            (
+                "stop",
+                "echo 'stop unit=kestrike-owner@owner.service state=inactive'",
+            ),
+        ];
+        let bodies = good.map(|(word, body)| {
+            let named = other.iter().find(|(named, _)| *named == word);
+            (word, named.map_or(body, |(_, body)| *body))
+        });
+        let log = self.scratch.path("log");
+        stand_in(&self.scratch.path("owner"), ("owner", &log), &bodies);
+        stand_in(&self.scratch.path("bind"), ("bind", &log), &[]);
+    }
+
+    /// The words of a good run that ends as `end` names, with the restart's bound of two seconds and a
+    /// serve time of none; a word that `other` names holds that value, or is unset for `None`.
+    fn words(&self, end: &str, other: &[(&str, Option<&str>)]) -> Vec<(&'static str, String)> {
+        let (first, last) = PLAIN_MINUTE;
+        let good = [
+            ("KESTRIKE_OWNER_BINARY", self.at("owner")),
+            ("KESTRIKE_OWNER_CONFIG", self.config.clone()),
+            ("KESTRIKE_OWNER_BIND", format!("{} a-word", self.at("bind"))),
+            ("KESTRIKE_OWNER_STATE", self.at("state")),
+            (MINUTE, format!("{first}..{last}")),
+            (BOOT, PLAIN_BOOT.to_owned()),
+            (HOLD, self.at("hold")),
+            (READY, self.at("ready")),
+            (END, end.to_owned()),
+            (RESTART, "2".to_owned()),
+            ("KESTRIKE_SERVE_SECONDS", "0".to_owned()),
+        ];
+        let stated = |(name, value): (&'static str, String)| match other
+            .iter()
+            .find(|(named, _)| *named == name)
+        {
+            Some((_, other)) => other.map(|other| (name, other.to_owned())),
+            None => Some((name, value)),
+        };
+        good.into_iter().filter_map(stated).collect()
+    }
+
+    /// The runs that the stand-ins logged, each as the program's name and the run's first word.
+    fn runs(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.scratch.path("log")).unwrap_or_default();
+        let opened = |line: &str| line.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        log.lines().map(opened).collect()
+    }
+}
+
+/// One run of the third owner-side case over `words`, under the boot `boot`, the boot clock `now`
+/// and the wait `pause`.
+fn minute_run(
+    words: &[(&'static str, String)],
+    boot: &dyn Fn() -> Option<String>,
+    now: &dyn Fn() -> Option<u64>,
+    pause: &dyn Fn(Duration),
+) -> Result<&'static str, String> {
+    let word = |name: &str| {
+        let held = words.iter().find(|(named, _)| *named == name);
+        held.map(|(_, value)| value.clone())
+    };
+    let reads = Reads {
+        word: &word,
+        boot,
+        now,
+        pause,
+    };
+    killed_in_its_minute(&reads)
+}
+
+/// A run as [`minute_run`] makes it under the minute's boot and a boot clock that reads one second
+/// ahead of the minute at the readiness line and that each pause moves on by its length: the run's
+/// result and its pauses.
+fn plain_run(words: &[(&'static str, String)]) -> (Result<&'static str, String>, Vec<Duration>) {
+    let at_us = std::cell::Cell::new(PLAIN_MINUTE.0 - 1_000_000);
+    let pauses = std::cell::RefCell::new(Vec::new());
+    let pause = |length: Duration| {
+        pauses.borrow_mut().push(length);
+        at_us.set(at_us.get() + u64::try_from(length.as_micros()).unwrap());
+    };
+    let boot = || Some(PLAIN_BOOT.to_owned());
+    let result = minute_run(words, &boot, &|| Some(at_us.get()), &pause);
+    (result, pauses.into_inner())
+}
+
+/// The runs of a good run of the third owner-side case to its `kill`, and those behind it.
+const TO_THE_KILL: [&str; 3] = ["owner start", "owner status", "owner kill"];
+
+/// A good run of the third owner-side case under the end `stop`: over a stand-in whose child serves,
+/// with the ready file of that child, no hold, the minute's boot and a clock that comes to the minute
+/// from ahead of it, the case runs `start` with the bind command, `status`, `kill` once,
+/// `supervised-restart` and `stop`, each with the configuration, waits the rest of its serve time
+/// ahead of the `stop`, and returns the last line of that end. It runs no bind program and removes
+/// no mappings file: a case that released, as the two other owner-side cases do, would leave a run of
+/// the bind program in the log and no mappings file.
+#[test]
+fn the_third_case_kills_once_inside_its_minute_and_stops_and_releases_nothing() {
+    let ground = Ground::new("exercise-minute-stop");
+    ground.lay(&[]);
+    let words = ground.words("stop", &[("KESTRIKE_SERVE_SECONDS", Some("7"))]);
+    let (result, pauses) = plain_run(&words);
+    assert_eq!(result, Ok(STOPPED));
+    let (config, bind) = (&ground.config, ground.at("bind"));
+    let ran = format!(
+        "owner start --config {config} -- {bind} a-word\nowner status --config {config}\n\
+         owner kill --config {config}\nowner supervised-restart --config {config}\n\
+         owner stop --config {config}\n"
+    );
+    let log = std::fs::read_to_string(ground.scratch.path("log")).unwrap();
+    assert_eq!(log, ran);
+    assert!(std::path::Path::new(&ground.at("state/mappings")).exists());
+    // The wait for the minute is cut into slices, and the one pause behind it is the serve time's rest.
+    let (rest, to_the_minute) = pauses.split_last().expect("the pause ahead of the stop");
+    assert!(
+        Duration::from_secs(6) < *rest && *rest <= Duration::from_secs(7),
+        "{rest:?}"
+    );
+    assert_eq!(
+        to_the_minute.iter().sum::<Duration>(),
+        Duration::from_secs(1)
+    );
+    assert!(STOPPED.starts_with("observe: the volume stays bound: "));
+}
+
+/// Under the end `serve` the third owner-side case ends behind the restart's line: it runs no `stop`
+/// and no bind program, waits for nothing behind its minute, though its serve time is the 600
+/// seconds of an unset word, and its last line says that no stop was made. A case that ran the end of
+/// `stop` under both words would log a `stop`, ask for a pause of the serve time and return the line
+/// of a stopped unit, which a reader would take for a proven stop.
+#[test]
+fn under_serve_the_third_case_ends_behind_the_restart_s_line_and_stops_nothing() {
+    let ground = Ground::new("exercise-minute-serve");
+    ground.lay(&[]);
+    let words = ground.words("serve", &[("KESTRIKE_SERVE_SECONDS", None)]);
+    let (result, pauses) = plain_run(&words);
+    assert_eq!(result, Ok(SERVES_ON));
+    let ran = [&TO_THE_KILL[..], &["owner supervised-restart"]].concat();
+    assert_eq!(ground.runs(), ran);
+    assert_eq!(pauses.iter().sum::<Duration>(), Duration::from_secs(1));
+    assert!(SERVES_ON.starts_with("observe: the volume stays bound: "));
+    assert!(SERVES_ON.contains("no stop was made"));
+    assert!(std::path::Path::new(&ground.at("state/mappings")).exists());
+}
+
+/// Each word of the third owner-side case is required and is refused by its name, ahead of every act
+/// on the host: no program of the ground is run. The minute is refused where it is unset, one number,
+/// no numbers, two equal readings, a first reading above the second, a minute longer than sixty
+/// seconds, and a value that is no text; the boot's ID where it is unset, empty, two words or no
+/// text; each path where it is unset, not absolute or no text; the end where it is unset or another
+/// word than `stop` and `serve`; the restart's bound and the serve time where set to no whole number.
+/// A minute of exactly sixty seconds is taken. A reader that took any two numbers for a minute would
+/// start the owner under a minute of an hour.
+#[test]
+fn each_word_of_the_third_case_is_refused_by_its_name_with_nothing_run() {
+    let ground = Ground::new("exercise-minute-words");
+    ground.lay(&[]);
+    let refused = [
+        (MINUTE, None, "KESTRIKE_OWNER_KILL_MINUTE_US is not set"),
+        (
+            MINUTE,
+            Some("5000000"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=5000000 is no minute",
+        ),
+        (
+            MINUTE,
+            Some("a..b"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=a..b is no minute",
+        ),
+        (
+            MINUTE,
+            Some("5..5"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=5..5 is no minute",
+        ),
+        (
+            MINUTE,
+            Some("9..5"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=9..5 is no minute",
+        ),
+        (
+            MINUTE,
+            Some("0..60000001"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=0..60000001 is no minute",
+        ),
+        (
+            MINUTE,
+            Some("5..\u{fffd}"),
+            "KESTRIKE_OWNER_KILL_MINUTE_US=5..\u{fffd} is no minute",
+        ),
+        (BOOT, None, "KESTRIKE_OWNER_KILL_BOOT is not set"),
+        (
+            BOOT,
+            Some(""),
+            "KESTRIKE_OWNER_KILL_BOOT= is no ID of a boot",
+        ),
+        (
+            BOOT,
+            Some("a b"),
+            "KESTRIKE_OWNER_KILL_BOOT=a b is no ID of a boot",
+        ),
+        (
+            BOOT,
+            Some("\u{fffd}"),
+            "KESTRIKE_OWNER_KILL_BOOT=\u{fffd} is no text",
+        ),
+        (HOLD, None, "KESTRIKE_OWNER_KILL_HOLD is not set"),
+        (
+            HOLD,
+            Some("hold"),
+            "KESTRIKE_OWNER_KILL_HOLD=hold is no absolute path",
+        ),
+        (
+            HOLD,
+            Some("/\u{fffd}"),
+            "KESTRIKE_OWNER_KILL_HOLD=/\u{fffd} is no text",
+        ),
+        (READY, None, "KESTRIKE_OWNER_KILL_READY is not set"),
+        (
+            READY,
+            Some("./ready"),
+            "KESTRIKE_OWNER_KILL_READY=./ready is no absolute path",
+        ),
+        (
+            READY,
+            Some("/\u{fffd}"),
+            "KESTRIKE_OWNER_KILL_READY=/\u{fffd} is no text",
+        ),
+        (END, None, "KESTRIKE_OWNER_KILL_END is not set"),
+        (
+            END,
+            Some("halt"),
+            "KESTRIKE_OWNER_KILL_END=halt is neither `stop` nor `serve`",
+        ),
+        (
+            END,
+            Some(""),
+            "KESTRIKE_OWNER_KILL_END= is neither `stop` nor `serve`",
+        ),
+        (
+            RESTART,
+            Some("soon"),
+            "KESTRIKE_OWNER_RESTART_SECONDS=soon is no whole number",
+        ),
+        (
+            "KESTRIKE_SERVE_SECONDS",
+            Some("\u{fffd}"),
+            "KESTRIKE_SERVE_SECONDS=\u{fffd} is no whole number",
+        ),
+    ];
+    for (name, value, opens) in refused {
+        let (result, _) = plain_run(&ground.words("stop", &[(name, value)]));
+        let line = result.expect_err(opens);
+        assert!(line.starts_with(opens), "{line}");
+        assert_eq!(ground.runs(), [""; 0], "{opens}");
+    }
+    let word = |name: &str| (name == MINUTE).then(|| "0..60000000".to_owned());
+    let unset = Minute::of(&word).expect_err("the boot's word is not set");
+    assert_eq!(unset, "KESTRIKE_OWNER_KILL_BOOT is not set");
+}
+
+/// The minute is a stretch of one boot's clock, and the third owner-side case sends only in the boot
+/// that its word names. A running boot of another ID and one whose ID does not read refuse the case
+/// ahead of its `start`, with no program run. A boot that reads as the word's ahead of the `start`
+/// and as another at the last look ends the case with no `status` and no `kill` run. A case that
+/// took the minute and asked no boot would send in the minute that the same two numbers name in the
+/// host's next boot.
+#[test]
+fn a_boot_that_is_not_the_minute_s_sends_nothing() {
+    let ground = Ground::new("exercise-minute-boot");
+    ground.lay(&[]);
+    let words = ground.words("stop", &[]);
+    let clock = || Some(PLAIN_MINUTE.0);
+    let other = || Some("0c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f".to_owned());
+    let line = minute_run(&words, &other, &clock, &|_| {}).expect_err("another boot");
+    assert!(
+        line.starts_with("the boot: KESTRIKE_OWNER_KILL_BOOT="),
+        "{line}"
+    );
+    let line = minute_run(&words, &|| None, &clock, &|_| {}).expect_err("no boot");
+    assert_eq!(line, "the boot: the ID of the running boot does not read");
+    assert_eq!(ground.runs(), [""; 0]);
+    // The host started again between the readiness line and the last look.
+    let looks = std::cell::Cell::new(0);
+    let at_us = std::cell::Cell::new(PLAIN_MINUTE.0 - 1);
+    let boot = || {
+        looks.set(looks.get() + 1);
+        if looks.get() == 1 {
+            Some(PLAIN_BOOT.to_owned())
+        } else {
+            other()
+        }
+    };
+    let pause = |_| at_us.set(PLAIN_MINUTE.0);
+    let line = minute_run(&words, &boot, &|| Some(at_us.get()), &pause).expect_err("a later boot");
+    assert!(
+        line.starts_with("the boot: KESTRIKE_OWNER_KILL_BOOT="),
+        "{line}"
+    );
+    assert_eq!(ground.runs(), ["owner start"]);
+}
+
+/// A ready file that stands ahead of the `start` is of an earlier run, and the third owner-side case
+/// refuses it by its word's name with no program run. A case that did not look ahead of its `start`
+/// would take that file, which names the volume and the incarnation of a readiness line, for the
+/// readiness of this run's client side.
+#[test]
+fn a_ready_file_that_stands_ahead_of_the_start_refuses_the_third_case() {
+    let ground = Ground::new("exercise-minute-early");
+    ground.lay(&[]);
+    std::fs::write(ground.at("ready"), format!("{PLAIN_READY}\n")).unwrap();
+    let (result, _) = plain_run(&ground.words("stop", &[]));
+    let line = result.expect_err("a ready file stands");
+    assert!(line.starts_with("KESTRIKE_OWNER_KILL_READY="), "{line}");
+    assert!(line.contains(" stands ahead of `start`"), "{line}");
+    assert_eq!(ground.runs(), [""; 0]);
+}
+
+/// A second run of the third owner-side case on the host of a first one sends nothing, under either
+/// end of the first. Behind a first run that ended, its ready file stands, and the second run is
+/// refused by that word's name with no program run. Where an order took that file away, the mappings
+/// file stands, since the case releases nothing, and the second run ends at the assertion ahead of
+/// its `start`. The log holds the runs of the first run alone, its one `kill` among them.
+#[test]
+fn a_second_run_of_the_third_case_ends_ahead_of_its_start() {
+    for end in ["stop", "serve"] {
+        let ground = Ground::new("exercise-minute-twice");
+        ground.lay(&[]);
+        let words = ground.words(end, &[]);
+        assert!(plain_run(&words).0.is_ok());
+        let first = ground.runs();
+        assert_eq!(first[..3], TO_THE_KILL);
+        let line = plain_run(&words)
+            .0
+            .expect_err("the first run's ready file stands");
+        assert!(line.starts_with("KESTRIKE_OWNER_KILL_READY="), "{line}");
+        std::fs::remove_file(ground.at("ready")).unwrap();
+        let again = std::panic::AssertUnwindSafe(|| plain_run(&words).0);
+        let unwound = std::panic::catch_unwind(again).expect_err("the mappings file stands");
+        let said = unwound.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert_eq!(said, "a mappings file stands ahead of `start`");
+        assert_eq!(ground.runs(), first, "{end}");
+    }
+}
+
+/// A case that comes to its minute late sends nothing: where the boot clock reads the minute's first
+/// instant or a later one at the readiness line, the case ends behind its `start` with no `status` and
+/// no `kill` run, and its line names the minute. A case that only waited for the first instant would
+/// send at once, at an instant that its order did not write.
+#[test]
+fn a_third_case_that_comes_late_to_its_minute_sends_nothing() {
+    let ground = Ground::new("exercise-minute-late");
+    ground.lay(&[]);
+    let words = ground.words("stop", &[]);
+    let boot = || Some(PLAIN_BOOT.to_owned());
+    for at_us in [PLAIN_MINUTE.0, PLAIN_MINUTE.0 + 1, PLAIN_MINUTE.1 + 1] {
+        let line = minute_run(&words, &boot, &|| Some(at_us), &|_| {}).expect_err("late");
+        let passed = format!(
+            "the minute: the boot clock reads {at_us} at the readiness line, and the first instant"
+        );
+        assert!(line.starts_with(&passed), "{line}");
+        std::fs::remove_file(ground.at("ready")).unwrap();
+        std::fs::remove_file(ground.at("state/mappings")).unwrap();
+    }
+    assert_eq!(ground.runs(), ["owner start"; 3]);
+}
+
+/// The boot clock counts a suspend, so it can jump over the minute while the case waits for it. A
+/// clock that reads behind the minute's last instant at the end of the wait, and one that gives no
+/// reading at the readiness line or inside the wait, end the case with no `status` and no `kill`
+/// run. A case that took a missing reading for an instant inside the minute would send under a clock
+/// that it cannot read.
+#[test]
+fn a_clock_that_leaves_the_minute_inside_the_wait_sends_nothing() {
+    let ground = Ground::new("exercise-minute-jump");
+    ground.lay(&[]);
+    let words = ground.words("stop", &[]);
+    let boot = || Some(PLAIN_BOOT.to_owned());
+    let (ahead, behind) = (Some(PLAIN_MINUTE.0 - 1), Some(PLAIN_MINUTE.1 + 1));
+    let unread = "the minute: the boot clock gave no reading";
+    let outside = "the minute: the boot clock reads 5400001, outside the minute 5000000..5400000";
+    for (first, waited, said) in [
+        (ahead, behind, outside),
+        (None, None, unread),
+        (ahead, None, unread),
+    ] {
+        let at_us = std::cell::Cell::new(first);
+        let pause = |_| at_us.set(waited);
+        let line = minute_run(&words, &boot, &|| at_us.get(), &pause).expect_err(said);
+        assert_eq!(line, said);
+        std::fs::remove_file(ground.at("ready")).unwrap();
+        std::fs::remove_file(ground.at("state/mappings")).unwrap();
+    }
+    assert_eq!(ground.runs(), ["owner start"; 3]);
+}
+
+/// The last look ends inside the minute or the case sends nothing. The stand-in's `status` lays a
+/// mark, and the clock reads behind the minute's last instant from that mark on, as under a suspend
+/// inside the look or a look that runs long: the case ends behind its `status` with no `kill` run. A
+/// case that read the clock ahead of its look and not behind it would send behind the minute.
+#[test]
+fn a_look_that_ends_behind_the_minute_sends_nothing() {
+    let ground = Ground::new("exercise-minute-long-look");
+    let mark = ground.at("looked");
+    let shown = format!(": > '{mark}'\necho '{PLAIN_SHOWN}'\necho 'no end'");
+    ground.lay(&[("status", &shown)]);
+    let words = ground.words("stop", &[]);
+    let at_us = std::cell::Cell::new(PLAIN_MINUTE.0 - 1);
+    let now = || match std::path::Path::new(&mark).exists() {
+        true => Some(PLAIN_MINUTE.1 + 1),
+        false => Some(at_us.get()),
+    };
+    let boot = || Some(PLAIN_BOOT.to_owned());
+    let pause = |_| at_us.set(PLAIN_MINUTE.0);
+    let line = minute_run(&words, &boot, &now, &pause).expect_err("the look ends late");
+    let outside = "the minute: the boot clock reads 5400001, outside the minute 5000000..5400000";
+    assert_eq!(line, outside);
+    assert_eq!(ground.runs(), ["owner start", "owner status"]);
+}
+
+/// The child of the last look is the serving child of the case's own start, or the case sends
+/// nothing: it runs `status` once and no `kill`, and its line opens with `the child: `. That holds
+/// for a `status` that ends at another status than 0, for a record with no start, for a newest child
+/// of another incarnation or of another volume than the readiness line's, for that child in another
+/// phase, for its end in the record, and for a second line of no form. The end of another child in
+/// the record hinders nothing. A case that took the readiness line for its look would send behind the
+/// end of the child that it had seen serve.
+#[test]
+fn a_look_that_does_not_read_the_serving_child_of_the_start_sends_nothing() {
+    let later = PLAIN_SHOWN.replace("incarnation=2", "incarnation=3");
+    let elsewhere = PLAIN_SHOWN.replace("volume=vol-0a", "volume=vol-0b");
+    let parked = PLAIN_SHOWN.replace("phase=Serving", "phase=KeepsCustody");
+    let unphased = PLAIN_SHOWN.replace("phase=Serving", "phase=none");
+    let ended = "end volume=vol-0a incarnation=2 at_us=950 status=9 label=Ended withdrawal=none";
+    let of_another = ended.replace("incarnation=2", "incarnation=1");
+    let shows = |first: &str, second: &str| format!("echo '{first}'\necho '{second}'");
+    let unserved = [
+        "exit 1".to_owned(),
+        "echo 'no start'\necho 'no end'".to_owned(),
+        shows(&later, "no end"),
+        shows(&elsewhere, "no end"),
+        shows(&parked, "no end"),
+        shows(&unphased, "no end"),
+        shows(PLAIN_SHOWN, ended),
+        shows(
+            PLAIN_SHOWN,
+            "line volume=vol-0a incarnation=2 at_us=950 text=late",
+        ),
+        format!("echo '{PLAIN_SHOWN}'"),
+    ];
+    for shown in unserved {
+        let ground = Ground::new("exercise-minute-child");
+        ground.lay(&[("status", &shown)]);
+        let (result, _) = plain_run(&ground.words("stop", &[]));
+        let line = result.expect_err(&shown);
+        assert!(line.starts_with("the child: "), "{shown}: {line}");
+        assert_eq!(ground.runs(), ["owner start", "owner status"], "{shown}");
+    }
+    let ground = Ground::new("exercise-minute-child");
+    ground.lay(&[("status", &shows(PLAIN_SHOWN, &of_another))]);
+    assert_eq!(plain_run(&ground.words("serve", &[])).0, Ok(SERVES_ON));
+}
+
+/// The ready file names the child of the look in its one line, or the case sends nothing: it runs
+/// no `kill`, and its line opens with `the client side is not ready: `. That holds for no file, for a
+/// directory at the path, for a file longer than its bound, for a line without its line feed, for two
+/// lines, for a missing word, for two words in the other order, for another volume, for another
+/// incarnation, for a reader with the process ID 0 and for a first answer ahead of the reader's
+/// start. A case that took any file that stands would send for a client side that answered an
+/// earlier child.
+#[test]
+fn a_ready_file_of_another_form_or_another_child_sends_nothing() {
+    let long = format!("{PLAIN_READY}{}", " ".repeat(512));
+    let unready = [
+        ":".to_owned(),
+        "mkdir \"$READY\"".to_owned(),
+        format!("echo '{long}' > \"$READY\""),
+        format!("printf '%s' '{PLAIN_READY}' > \"$READY\""),
+        format!("printf '%s\\n%s\\n' '{PLAIN_READY}' '{PLAIN_READY}' > \"$READY\""),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace(" reader_pid=77", "")
+        ),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace("volume=vol-0a incarnation=2", "incarnation=2 volume=vol-0a")
+        ),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace("vol-0a", "vol-0b")
+        ),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace("incarnation=2", "incarnation=1")
+        ),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace("reader_pid=77", "reader_pid=0")
+        ),
+        format!(
+            "echo '{}' > \"$READY\"",
+            PLAIN_READY.replace("first_answer_us=90", "first_answer_us=39")
+        ),
+    ];
+    for written in unready {
+        let ground = Ground::new("exercise-minute-ready");
+        let (mappings, ready) = (ground.at("state/mappings"), ground.at("ready"));
+        let started = format!(
+            ": > '{mappings}'\nREADY='{ready}'\n{written}\necho 'bind status=0 line=bound'\n\
+             echo 'start volume=vol-0a incarnation=2 serving_us=1150'"
+        );
+        ground.lay(&[("start", &started)]);
+        let (result, _) = plain_run(&ground.words("stop", &[]));
+        let line = result.expect_err(&written);
+        assert!(
+            line.starts_with("the client side is not ready: "),
+            "{written}: {line}"
+        );
+        assert_eq!(ground.runs(), ["owner start", "owner status"], "{written}");
+    }
+}
+
+/// A hold stops the signal. Whatever stands at the hold's path at the last look is a hold: a file, a
+/// directory and a link to nothing. So is a path that does not read for another reason than that
+/// nothing stands there: one that names a file as a directory, and one whose name is longer than a
+/// name may be. Under each the case runs `status` and no `kill`, and its line opens with
+/// `a hold stands: `. A case that looked at no hold would send under each, and one that took every
+/// error of the read for no hold would send under the last two.
+#[test]
+fn a_hold_and_a_hold_s_path_that_does_not_read_send_nothing() {
+    let long = "n".repeat(300);
+    let holds = [
+        "a-file",
+        "a-directory",
+        "a-link",
+        "a-file-as-a-directory/hold",
+        long.as_str(),
+    ];
+    for name in holds {
+        let ground = Ground::new("exercise-minute-hold");
+        ground.lay(&[]);
+        let named = ground.at(name);
+        let hold = std::path::Path::new(&named);
+        match name {
+            "a-file" => std::fs::write(hold, "").unwrap(),
+            "a-directory" => std::fs::create_dir(hold).unwrap(),
+            "a-link" => std::os::unix::fs::symlink("nothing-here", hold).unwrap(),
+            "a-file-as-a-directory/hold" => std::fs::write(hold.parent().unwrap(), "").unwrap(),
+            _ => {}
+        }
+        let (result, _) = plain_run(&ground.words("stop", &[(HOLD, Some(&named))]));
+        let line = result.expect_err("a hold");
+        assert_eq!(line, format!("a hold stands: {named}"));
+        assert_eq!(ground.runs(), ["owner start", "owner status"], "{name}");
+    }
+}
+
+/// The hold is the last of the look. The stand-in's `status` lays the hold, as a holder does who
+/// comes while the case looks at the child: the case reads it behind that look and runs no `kill`. A
+/// case that looked at the hold ahead of the child and no more behind it would send under that
+/// hold.
+#[test]
+fn a_hold_that_comes_inside_the_look_sends_nothing() {
+    let ground = Ground::new("exercise-minute-hold-comes");
+    let hold = ground.at("hold");
+    let shown = format!(": > '{hold}'\necho '{PLAIN_SHOWN}'\necho 'no end'");
+    ground.lay(&[("status", &shown)]);
+    let (result, _) = plain_run(&ground.words("stop", &[]));
+    assert_eq!(result, Err(format!("a hold stands: {hold}")));
+    assert_eq!(ground.runs(), ["owner start", "owner status"]);
+}
+
+/// Each failure behind the one run of `kill` ends the third owner-side case at that run, under either
+/// end: the stand-in's `kill` runs the body `killed`, the case's line opens with `opens`, and the
+/// log holds one `kill` and no run behind it, no `stop` among them.
+fn ends_at_its_one_kill(killed: &str, opens: &str) {
+    for end in ["stop", "serve"] {
+        let ground = Ground::new("exercise-minute-sent");
+        ground.lay(&[("kill", killed)]);
+        let words = ground.words(end, &[]);
+        let line = plain_run(&words).0.expect_err(killed);
+        assert!(line.starts_with(opens), "{end}: {killed}: {line}");
+        assert_eq!(ground.runs(), TO_THE_KILL, "{end}: {killed}");
+    }
+}
+
+/// `kill` is run once, whatever it gives. At status 1 the word sent no signal, and the case's line
+/// says so; at status 5, at an end by a signal and at every other status its signal is taken as sent;
+/// at status 0 with no line of a note, with two, or with a line of another form, no note stands. Under
+/// each the case ends with that one run and with no `stop`. A case that ran the word again behind a
+/// status 1 would signal whichever child the record then names as its newest.
+#[test]
+fn a_kill_that_gives_no_note_of_its_signal_is_run_no_second_time() {
+    let short = PLAIN_NOTE.replace(" after_us=5000200", "");
+    let twice = format!("echo '{PLAIN_NOTE}'\necho '{PLAIN_NOTE}'");
+    let unsent =
+        "`kill` ended at status 1, at which it sent no signal; the word is run no second time";
+    ends_at_its_one_kill("exit 1", unsent);
+    ends_at_its_one_kill(
+        "exit 5",
+        "`kill` ended at Some(5), and its signal is taken as sent",
+    );
+    ends_at_its_one_kill(
+        "kill -9 $$",
+        "`kill` ended at None, and its signal is taken as sent",
+    );
+    ends_at_its_one_kill(
+        ":",
+        "no note stands: `kill` ended at status 0 without its one line",
+    );
+    ends_at_its_one_kill(
+        &twice,
+        "no note stands: `kill` ended at status 0 without its one line",
+    );
+    ends_at_its_one_kill(
+        &format!("echo '{short}'"),
+        "no note stands: the line of `kill` is no note",
+    );
+}
+
+/// The note is held to the child of the look by its volume, its incarnation, its process ID and the
+/// time of its `start` line. A note of the next incarnation, as `kill` gives it where the child of
+/// the look ended between that look and the word's own read of the record, a note of another volume,
+/// and a note of the readiness line's volume and incarnation with another process ID or another
+/// start each end the case as no pass, with the line that another child was signalled. A case that
+/// held the note to the readiness line alone would pass the last two.
+#[test]
+fn a_note_of_another_child_than_the_look_s_is_no_pass() {
+    let signalled = "another child was signalled than the look read, ";
+    for (of, other) in [
+        ("incarnation=2", "incarnation=3"),
+        ("volume=vol-0a", "volume=vol-0b"),
+        ("pid=41", "pid=42"),
+        ("start_us=900", "start_us=901"),
+    ] {
+        ends_at_its_one_kill(
+            &format!("echo '{}'", PLAIN_NOTE.replace(of, other)),
+            signalled,
+        );
+    }
+}
+
+/// Both readings of the note lie inside the minute, or the run is no pass: a first reading of 0, which
+/// the product prints where its clock refused the reading, a first reading ahead of the minute, a
+/// second behind it, and a reading that is no number each end the case behind its one `kill`. A case
+/// that held the second reading alone would pass a signal whose first reading is the product's
+/// substitute.
+#[test]
+fn a_signal_whose_readings_lie_outside_the_minute_is_no_pass() {
+    let outside = "the signal's readings lie outside the minute 5000000..5400000";
+    for (of, other) in [
+        ("before_us=5000100", "before_us=0"),
+        ("before_us=5000100", "before_us=4999999"),
+        ("after_us=5000200", "after_us=5400001"),
+        ("after_us=5000200", "after_us=soon"),
+    ] {
+        ends_at_its_one_kill(
+            &format!("echo '{}'", PLAIN_NOTE.replace(of, other)),
+            outside,
+        );
+    }
+}
+
+/// The hold is read once more behind the return of `kill`. The stand-in's `kill` lays the hold, as a
+/// holder does who comes between the case's last look and its send: the signal went out, and the case
+/// ends as no pass with the line that a hold stands behind the send. A case with no second look would
+/// pass a run whose holder had stopped the signal.
+#[test]
+fn a_hold_that_stands_behind_the_send_is_no_pass() {
+    for end in ["stop", "serve"] {
+        let ground = Ground::new("exercise-minute-hold-late");
+        let killed = format!(": > '{}'\necho '{PLAIN_NOTE}'", ground.at("hold"));
+        ground.lay(&[("kill", &killed)]);
+        let line = plain_run(&ground.words(end, &[]))
+            .0
+            .expect_err("a hold behind the send");
+        assert!(
+            line.starts_with("a hold stands behind the send"),
+            "{end}: {line}"
+        );
+        assert_eq!(ground.runs(), TO_THE_KILL, "{end}");
+    }
+}
+
+/// The restart's wait has an end. A `supervised-restart` that has not ended inside the bound of its
+/// word, as the product's wait over a successor that ended for good, is ended by the case, which
+/// ends as no pass with the line of the bound; one that ends at another status than 0, and one
+/// whose line names another killed child than the readiness line's, end it as no pass as well. Under
+/// each the log holds the one `kill`, the one `supervised-restart` and no `stop`, under either end.
+/// The stand-in of the first answers the restart's good line behind the bound: a case that gave the
+/// word no bound would take that line and pass.
+#[test]
+fn a_restart_that_outlasts_its_bound_or_names_another_child_is_no_pass() {
+    let late = format!("sleep 4\necho '{PLAIN_RESTART}'");
+    let other = format!("echo '{}'", PLAIN_RESTART.replace("killed=2", "killed=3"));
+    let unrestarted = [
+        (
+            late.as_str(),
+            "`supervised-restart` did not end inside the 2 s of KESTRIKE_OWNER_RESTART_SECONDS",
+        ),
+        ("exit 1", "`supervised-restart` ended at Some(1)"),
+        (
+            other.as_str(),
+            "the restart's line does not name the child of the readiness line",
+        ),
+    ];
+    for (restarted, opens) in unrestarted {
+        for end in ["stop", "serve"] {
+            let ground = Ground::new("exercise-minute-restart");
+            ground.lay(&[("supervised-restart", restarted)]);
+            let began = Instant::now();
+            let line = plain_run(&ground.words(end, &[])).0.expect_err(opens);
+            assert!(line.starts_with(opens), "{end}: {line}");
+            assert!(began.elapsed() < Duration::from_secs(4), "{end}: {opens}");
+            let ran = [&TO_THE_KILL[..], &["owner supervised-restart"]].concat();
+            assert_eq!(ground.runs(), ran, "{end}: {opens}");
+        }
+    }
+}
+
+/// Under the end `stop` the case holds `stop` to status 0 and to the line by which the product shows
+/// the unit stopped, `stop unit=kestrike-owner@<i>.service state=inactive` for the configuration
+/// `<i>.conf`. A `stop` that ends at another status, one that ends at 0 and prints nothing, and one
+/// that shows another unit stopped each end the case as no pass. A case that took the status alone
+/// would print the line of a stopped unit for a word that showed no stop.
+#[test]
+fn a_stop_without_its_line_is_no_pass() {
+    let shown = "echo 'stop unit=kestrike-owner@other.service state=inactive'";
+    for stopped in ["exit 4", ":", shown] {
+        let ground = Ground::new("exercise-minute-unstopped");
+        ground.lay(&[("stop", stopped)]);
+        let line = plain_run(&ground.words("stop", &[])).0.expect_err(stopped);
+        let opens = "`stop` ended at ";
+        assert!(line.starts_with(opens), "{stopped}: {line}");
+        let named = "`stop unit=kestrike-owner@owner.service state=inactive`";
+        assert!(line.contains(named), "{stopped}: {line}");
     }
 }
