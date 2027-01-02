@@ -261,21 +261,23 @@ struct Replayed {
     again: BTreeSet<[u8; 32]>,
 }
 
-/// The short removals that a start reads: those of a block whose session and LSN lie in a suffix of the shard record
-/// from the cut on, inside its region and below its certified end where a later session follows. A removal names its
-/// key by the insert of its own allocation and session, which can stand below the cut. A key is stored again where an
-/// insert of it follows a removal that names an object of the removal's own session.
-fn short_removals_above_the_cut(
-    volume: &Volume,
-    layout: &crate::failover::records::Layout,
-) -> Replayed {
+fn word(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes.try_into().unwrap())
+}
+
+fn lsn(page: &[u8]) -> u64 {
+    word(&page[48..56])
+}
+
+fn session(page: &[u8]) -> u64 {
+    word(&page[56..64])
+}
+
+/// The blocks that a start reads and the ones below its cut, in the order of their LSNs: those whose session and LSN
+/// lie in a suffix of the shard record, inside its region and below its certified end where a later session follows.
+fn blocks(volume: &Volume, layout: &crate::failover::records::Layout) -> Vec<Vec<u8>> {
     let (media, units) = (volume.media.borrow(), journal_units(layout));
     let region = &media[units.start as usize * IO_UNIT..units.end as usize * IO_UNIT];
-    let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().unwrap());
-    let (lsn, session) = (
-        |page: &[u8]| word(&page[48..56]),
-        |page: &[u8]| word(&page[56..64]),
-    );
     let shard = volume.shard();
     let suffixes = shard.ancestry.as_slice();
     let read = |page: &[u8]| {
@@ -289,11 +291,25 @@ fn short_removals_above_the_cut(
         })
     };
     let written = |page: &&[u8]| page.iter().any(|&byte| byte != 0);
-    let mut pages: Vec<_> = region.chunks(IO_UNIT).filter(written).collect();
+    let pages = region.chunks(IO_UNIT).filter(written);
+    let mut pages: Vec<_> = pages
+        .filter(|page| read(page))
+        .map(<[u8]>::to_vec)
+        .collect();
     pages.sort_by_key(|page| lsn(page));
+    pages
+}
+
+/// The short removals that a start reads: those of a block of [`blocks`] from the cut on. A removal names its
+/// key by the insert of its own allocation and session, which can stand below the cut. A key is stored again where an
+/// insert of it follows a removal that names an object of the removal's own session.
+fn short_removals_above_the_cut(
+    volume: &Volume,
+    layout: &crate::failover::records::Layout,
+) -> Replayed {
     let (mut found, mut keys) = (Replayed::default(), BTreeMap::new());
-    let (mut gone, cut) = (BTreeSet::new(), shard.cut);
-    for page in pages.into_iter().filter(|page| read(page)) {
+    let (mut gone, cut) = (BTreeSet::new(), volume.shard().cut);
+    for page in &blocks(volume, layout) {
         for (kind, count, body) in parts(page) {
             assert_eq!(count, 1, "premise: each record stands whole in one block");
             let new = match kind {
@@ -410,4 +426,152 @@ fn a_start_over_short_removals_misses_each_removed_key_and_serves_a_key_stored_a
         }
         left = read;
     }
+}
+
+/// The records of `page`: each one's kind, and the allocation and session that it names first, the removed entry's where
+/// it removes one.
+fn named(page: &[u8]) -> Vec<(u8, u64, u64)> {
+    let of = |(kind, _, body): (u8, u16, &[u8])| match kind {
+        1..=3 => (kind, word(&body[32..40]), word(&body[40..48])),
+        7 | 8 if body[8] & 0x80 == 0 => (kind, word(&body[..8]), session(page)),
+        _ => panic!("premise: no record of kind {kind} that names an earlier session"),
+    };
+    parts(page).into_iter().map(of).collect()
+}
+
+/// The keys that an owner stores ahead of the checkpoint, of which an INVALIDATE takes the first out behind it.
+const STORED: u32 = 8;
+
+/// Sends the PUT of `key` at `version`, or asks for its end, and returns whether it was published.
+fn stores(round: &mut Round<'_, '_>, upload: &mut Upload, (key, version): (u32, u64)) -> bool {
+    let (object, named) = (object_of(key as usize, 1_000), (turning_key(key), version));
+    let end = put(&mut round.clients[0], upload, named, &object, round.now).0;
+    let stored = end.is_none_or(|end| end == UploadOutcome::Published);
+    assert!(stored, "key {key}: {end:?}");
+    end.is_some()
+}
+
+/// A tenure under the plan of `nvme` stores [`STORED`] keys, and the last of them again, a block each, until a pass is due
+/// that publishes a checkpoint of them all. Behind its cut the journal ends in two records: the removal of key 0, and the
+/// insert of a key that takes the slot key 0 left. The slot's count is set back by `back` ahead of that claim, so with a
+/// `back` of 1 both objects hold one allocation and one session. Returns the key that came, and each key that the owner
+/// served ahead of its stop and the start behind it misses.
+fn missed_by_a_start(short: bool, back: u32) -> (u32, Vec<u32>) {
+    let config = Config {
+        endpoint: OWNER.endpoint,
+        volume_bytes: 1 << 28,
+        keys_max: HELD,
+        ..configured()
+    };
+    let mut plan = planned_on(&config, DeviceKind::Nvme).expect("the configuration plans");
+    plan.configured.volume.short_removals = short;
+    let storage = plan.configured.validate();
+    plan.storage = storage.expect("the plan's storage in either form");
+    plan.capture.time_ceiling_ns /= 100;
+    let (bytes, layout) = (config.volume_bytes, plan.layout());
+    let volume = blank_volume(DeviceKind::Nvme, &plan, bytes);
+    let deferred = crate::failover::records::delta_blocks(&layout) / u64::from(layout.slots);
+    let (mut upload, mut fetch): (Upload, _) = (None, None);
+    let (mut stored, mut version, mut first) = (0, 1, None);
+    let (mut asked, mut gone) = (false, false);
+    let (mut comes, mut placed, mut read) = (None, false, Vec::new());
+    let script = &mut |round: &mut Round<'_, '_>| {
+        let log = round.storage.with_suffix(|log| {
+            log.is_open()
+                .then(|| (log.head(), log.pending_records() == 0))
+        });
+        let Some((head, durable)) = log.ok().flatten().filter(|_| opened(&volume)) else {
+            return;
+        };
+        if stored < STORED {
+            stored += u32::from(stores(round, &mut upload, (stored, 1)));
+            return;
+        }
+        if first.is_none() && durable {
+            first = Some((head, named(&blocks(&volume, &layout)[0])[0]));
+        }
+        let Some((filled, (_, allocation, _))) = first else {
+            return;
+        };
+        if volume.shard().cut < filled {
+            if upload.is_some() || (durable && head - volume.shard().cut <= deferred) {
+                let again = (STORED - 1, version + 1);
+                version += u64::from(stores(round, &mut upload, again));
+            }
+            return;
+        }
+        if !gone {
+            let client = &mut round.clients[0];
+            asked = asked || client.invalidate(turning_key(0), 0, 1).is_ok();
+            gone = client.take_invalidated().is_some();
+            return;
+        }
+        let slot = (allocation >> 32) as usize;
+        let takes = |&key: &u32| {
+            let key = turning_key(key);
+            round.storage.sets_back_the_claim(slot, &key, back)
+        };
+        comes = comes.or_else(|| (STORED..KEYS as u32).find(takes));
+        match comes {
+            Some(key) if !placed => placed = stores(round, &mut upload, (key, 1)),
+            Some(_) if read.len() < KEYS as usize => {
+                let key = turning_key(read.len() as u32);
+                read.extend(get(&mut round.clients[0], &mut fetch, key, round.now));
+            }
+            _ => round.stop.store(placed && durable, Ordering::Relaxed),
+        }
+    };
+    let device = (DeviceKind::Nvme, nvme_facts(bytes));
+    let fresh = (Role::Fresh, &volume);
+    let exit = single_reach_served(device, &plan, bytes, fresh, (1, Some(LAB)), script);
+    assert_eq!(exit, Exit::Stopped);
+    let (came, (_, (_, allocation, session))) = comes.zip(first).expect("a key came");
+    let cut = volume.shard().cut;
+    let pages = blocks(&volume, &layout);
+    let above = pages.iter().filter(|page| lsn(page) >= cut);
+    let mut above: Vec<_> = above.flat_map(|page| named(page)).collect();
+    let ends = above.split_off(above.len().saturating_sub(2));
+    let removal = if short { 7 } else { 2 };
+    assert_eq!(
+        ends,
+        [
+            (removal, allocation, session),
+            (1, allocation + 1 - u64::from(back), session)
+        ],
+        "premise: short {short}, back {back}: the journal ends in the removal of key 0 and the insert of key {came}"
+    );
+    assert!(
+        !above.contains(&(1, allocation, session)),
+        "premise: the insert of key 0 stands below the cut {cut}"
+    );
+    let (_, behind) = lived(&plan, (Role::Restart, &volume, bytes), (0, &[]));
+    let mut missed = Vec::new();
+    for (key, (ahead, behind)) in (0..).zip(read.iter().zip(&behind)) {
+        if behind.0 == Fetched::Missing && ahead.0 == Fetched::Complete {
+            missed.push(key);
+            continue;
+        }
+        assert_eq!(behind, ahead, "short {short}, back {back}: key {key}");
+    }
+    assert_eq!(read[came as usize].0, Fetched::Complete, "premise");
+    (came, missed)
+}
+
+/// What one pair for one entry is worth to the short form. A short removal names a pair and no key, so where the slot's
+/// count is issued twice in a session, the removal of the first object names the second one too. The first stands in the
+/// checkpoint, so no insert of the log takes the removal up: the replay keeps the pair and leaves out the insert that
+/// carries it. The long form states the key and the version beside the pair, and they are not the second object's.
+#[test]
+fn a_second_object_under_one_count_and_session_is_lost_to_a_start_over_short_removals_and_kept_by_one_over_long_ones()
+ {
+    let runs = [(true, 1), (false, 1), (true, 0)];
+    let ended = runs.map(|(short, back)| missed_by_a_start(short, back));
+    let key = ended[0].0;
+    assert_eq!(
+        ended,
+        [(key, vec![key]), (key, vec![]), (key, vec![])],
+        "the key that came and the keys that the start misses, in the short form with one count twice, in the long form \
+         with one count twice, and in the short form with each count once. Key {key} came under the allocation and \
+         session of key 0, which the journal removes ahead of it"
+    );
 }
