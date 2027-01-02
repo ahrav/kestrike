@@ -6648,6 +6648,87 @@
       "reference": "scan-barriers judge, the scan's own judgment, rerun on the bound extents record; credit-trusts-stored-selection"
     },
     {
+      "id": "bind-release-acts-on-what-it-judged",
+      "property": "bind-release-acts-on-what-it-judged",
+      "transition": "Binder::release, Binder::release_found and Binder::bind over a state directory of the bind fixture, Mappings::ruled_at and OwnerLock::acquire over such a directory, admit_state_dir over a path and each record writer over a name: with another file put at the record's name behind the release's locked read and behind the removal's look, once with other bytes and once with the same bytes in another inode; with a file put at mappings.removing between the removal's last look and its unlink; with a record, a text that is no record, a record that its group can write and a link laid at mappings.removing, beside no entry and beside a record at mappings; with a record laid at mappings.displaced; with a whole staged record beside a record at mappings.removing; with another PCI function put at the recorded address ahead of the open of driver_override, through the system's kernel; with the two mount IDs of a record's pin scripted apart; with a controller's class name passed to another controller between the look's reads, and with a serial file rewritten between the look and the read on the held function; with a removal whose directory sync fails and a record laid at mappings.removing behind it, on one thread; with the working directory under the empty spelling of the state path; and with a path spelled over the kernel's bound or taken by another directory behind the walk's open",
+      "invariant": "a release removes its record at the removal's own name, mappings.removing, behind a look that shows there the file whose bytes it decoded, and where the record's name links another file it refuses at its mappings step with that file's inode and bytes kept; where its unlink ran and the held file's count of links is not one less than ahead of it, it refuses at its mappings step with a text that names mappings.removing and says that the count does not show the file that was read to have lost its name, it returns no Restored, and the file that was read keeps its inode and bytes where it was moved, while the file that took the removal's name in that span is unlinked, which is the limit that the kernel's unlink by a name leaves; a record at mappings.removing beside no entry at mappings refuses a bind as a record that stands, is released by the next release, is the witness against which the owner lock's sweep keeps a whole staged record of another volume, and is read as its owner's record by another owner's release and by a read with no lock; an entry there that is no record, that its group can write or that is a link keeps its inode, mode and bytes, no entry comes to stand at mappings, and a release and a bind refuse at their lock with a text that names mappings.removing; beside a record at mappings the entry stays, a bind answers AlreadyBound, a read with no lock returns the record at mappings, and each release refuses at its mappings step ahead of every driver write, or behind its restore where the entry comes later; an entry at mappings.displaced beside no entry at mappings is released by no release, read by no read and passed over by another owner's release, and a release that names no record answers that there is nothing to release, with no lock file made where none stood; each record writer and the watermark log's constructor refuse a name that ends in .removing ahead of their first step; through the system's kernel the override's write reaches the function that the release held while another function stands at the address, and the release refuses; a record whose pin reads another mount ID than its directory refuses the release ahead of every write; where no other ground holds the address for it, a release of a record of the running boot passes over another owner's record of an earlier boot at its controller's address only where the look found a controller at that address under the serial of the release's own record and the function there states that serial once more; a refusal of trust names the entry under the name at which it was pinned; a release whose lock moved a record back is not held by the device lock that its thread kept; a release under the empty spelling of the state path releases the record of the working directory; and admit_state_dir refuses a path whose whole lookup fails or reaches another directory than its walk, with no entry made in either directory",
+      "job": "workspace",
+      "tests": [
+        "bind::release_judged_tests::a_record_put_in_place_behind_the_locked_read_stays_and_the_release_refuses",
+        "bind::release_judged_tests::a_removal_that_unlinks_another_file_than_the_one_read_refuses_and_says_so",
+        "bind::release_judged_tests::a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_release",
+        "bind::release_judged_tests::an_entry_at_a_record_s_displaced_name_is_no_record_of_its_directory",
+        "bind::release_judged_tests::a_record_beside_an_entry_that_an_ended_removal_left_binds_and_is_not_released",
+        "bind::release_judged_tests::an_entry_at_the_removal_s_name_that_fails_the_record_s_judgment_stays_and_refuses_by_that_name",
+        "bind::release_judged_tests::a_record_that_an_ended_removal_set_aside_is_its_owner_s_record_to_a_look_that_moves_nothing",
+        "bind::release_judged_tests::a_function_exchanged_behind_the_last_comparison_keeps_its_override_and_the_release_refuses",
+        "bind::release_judged_tests::a_record_on_another_mount_than_its_directory_refuses_the_release_ahead_of_every_write",
+        "bind::release_judged_tests::a_class_name_that_changes_hands_between_the_serial_and_the_address_shows_no_recorded_controller",
+        "bind::release_judged_tests::a_controller_found_under_another_serial_than_the_recorded_one_shows_no_recorded_controller",
+        "bind::release_judged_tests::a_trust_refusal_names_the_entry_that_was_judged",
+        "bind::release_judged_tests::a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept",
+        "bind::release_judged_tests::a_release_of_an_empty_state_path_takes_the_working_directory",
+        "bind::binder_tests::admit_state_dir_refuses_a_path_whose_whole_lookup_does_not_reach_the_directory_of_its_walk",
+        "bind::mappings_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
+        "bind::staging_sweep_tests::the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_set_aside"
+      ],
+      "controls": [
+        {
+          "test": "bind::release_judged_tests::a_removal_that_unlinks_another_file_than_the_one_read_refuses_and_says_so",
+          "violation": "a release whose removal unlinked another file than it read"
+        },
+        {
+          "test": "bind::release_judged_tests::a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_release",
+          "violation": "a bind beside a record set aside"
+        },
+        {
+          "test": "bind::release_judged_tests::an_entry_at_a_record_s_displaced_name_is_no_record_of_its_directory",
+          "violation": "a read with no lock"
+        },
+        {
+          "test": "bind::release_judged_tests::a_record_beside_an_entry_that_an_ended_removal_left_binds_and_is_not_released",
+          "violation": "the directory, the driver writes and"
+        },
+        {
+          "test": "bind::release_judged_tests::an_entry_at_the_removal_s_name_that_fails_the_record_s_judgment_stays_and_refuses_by_that_name",
+          "violation": "{row}: a release: {released:?}"
+        },
+        {
+          "test": "bind::release_judged_tests::a_record_that_an_ended_removal_set_aside_is_its_owner_s_record_to_a_look_that_moves_nothing",
+          "violation": "a release beside another owner's record of its device at"
+        },
+        {
+          "test": "bind::release_judged_tests::a_controller_found_under_another_serial_than_the_recorded_one_shows_no_recorded_controller",
+          "violation": "a release over a device that another owner's record names"
+        },
+        {
+          "test": "bind::release_judged_tests::a_trust_refusal_names_the_entry_that_was_judged",
+          "violation": "the release's look"
+        },
+        {
+          "test": "bind::release_judged_tests::a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept",
+          "violation": "a release behind a record that its lock moved back"
+        },
+        {
+          "test": "bind::release_judged_tests::a_release_of_an_empty_state_path_takes_the_working_directory",
+          "violation": "a release whose state path is the empty spelling"
+        },
+        {
+          "test": "bind::binder_tests::admit_state_dir_refuses_a_path_whose_whole_lookup_does_not_reach_the_directory_of_its_walk",
+          "violation": "a path that another directory took behind the walk's open"
+        },
+        {
+          "test": "bind::mappings_tests::a_record_name_ending_in_the_removal_s_suffix_is_refused_ahead_of_every_step_and_is_no_staging_name",
+          "violation": "the error names the name and the suffix"
+        },
+        {
+          "test": "bind::staging_sweep_tests::the_owner_lock_holds_a_staged_record_against_a_record_that_an_ended_removal_set_aside",
+          "violation": "the sweep's report, whether"
+        }
+      ],
+      "reference": "each expected refusal, name and text is a literal of its case; each inode and each byte string that a case holds an entry to is read from the file that the case laid, ahead of the call under test, and the record under release is the one the fixture's bind wrote, so its bytes are the product's and only their keeping is compared; a listing that a case compares is the whole directory, with an entry that does not read as a failure, and an absence is NotFound alone. Each control names a case and the assertion of its body that fails where one line or call of the tree is taken out or turned, and each was run so, by the case's exact name, on the tree with that change laid and no other that reaches the case: with the arm of Mappings::unlink_read that returns Unlinked turned to pass an unchanged count of links, the release whose removal unlinked another file answers Ok; with the call of Mappings::returned_in out of OwnerLock::acquire_in, a bind beside a record set aside goes on to its device, and the sweep removes the staged record of the other volume; with the second look of Mappings::pinned_or_set_aside made at mappings.displaced, a read with no lock returns the entry there; with the call of Mappings::removal_free out of Binder::released, the release beside an entry at mappings.removing restores its device and then refuses; with the judgment of Mappings::returned_in passed over, the release over a text at mappings.removing answers Mappings(Version) and no refusal of its lock; with the second look of Mappings::pinned_or_set_aside made at the record's name, another owner's release passes over the record at mappings.removing; with the comparison of the serial that the look found out of the closure carried of Binder::released, the release passes over the other owner's record and answers Ok; with Trusted::ruled given the path of mappings in Binder::check_unrecorded and in Mappings::ruled_in, the refusal names mappings; with the three calls of Binder::settled out, the release behind a record that its lock moved back ends Lock(Kind(WouldBlock)); with Binder::release_found opening the state path as it is given, the release under the empty spelling refuses at its lock with NotFound; with the lookup of the given path in admit_state_dir turned to the walk's own descriptor, both paths are admitted; and with the third arm of check_record_name out, each writer writes a record under a removal's name. The four cases that are cited with no control, of a record put in place behind the locked read, of a function exchanged at its address, of a record on another mount and of a class name that changes hands, stood ahead of this record's change, and this record states no run of theirs on a tree without their cure. What the cases do not show: no case puts a file at mappings.removing by a rename over the entry between the removal's last look and its unlink, where the count of links falls by one all the same and the release answers as for its own removal; each function of every case is a directory of the fixture's file tree, also where the system's kernel writes, so no case writes to a device; the case that binds a record over its name on a real mount is not cited, since its body has run on no host; the tool's case of a directory that takes the state path behind the admission stands in the tool's own target; no case reads the release's own directory through a second mount view; no case writes through the provided body of Kernel::write_held to a real host; and the comparison behind a release's closing read is reached only behind a closing read that shows the recorded state, as the first row of the function's case shows by its restore step"
+    },
+    {
       "id": "bind-unbind-follows-the-kernels-count-of-the-namespaces-open-files",
       "property": "unbind-only-behind-a-count-of-no-open-file",
       "transition": "Binder::move_recorded between the controller's second check and its first driver write: count::recount over the claim the check took and the node path the check opened (the geometry and the size as found, the canary's set, the control open, the close of the claim, the second claim and the sync), over the fixture kernel's block devices, with an open file of the namespace or of a partition that no descriptor table of the fixture's process table shows (a fork child's copied table, a descriptor queued on a socket, a ring's registered file, a mapping), a failure at each device call and at each set of the size as found, another file put at the node's path before the control open and before the second claim, a kernel that sets the size at every open, a file opened afresh between the binder's two claims, and a binder killed at each call of the count with and without such an open file",
