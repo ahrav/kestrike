@@ -2069,8 +2069,9 @@ where
     }
     let released = ended.and_then(|()| {
         if let Ok(Some(made)) = ring {
-            // Behind an environment's stage that may have probed and that no finish followed, the libraries' pages stay pinned, because a device may still write to them.
-            let probed = matches!(&body, Err(StartError::Environment(refused)) if refused.probed());
+            // Behind an environment's stage that may have probed and that no finish followed, the libraries' pages stay pinned, because a device may still write to them. A refusal at or behind the entry of the native initialization's call may have probed, whatever its log shows: a log that lacks the line of a probe keeps the pins as one that holds it.
+            let probed =
+                matches!(&body, Err(StartError::Environment(refused)) if refused.entered());
             let finished = start.ran.contains(&ReleaseStage::EnvironmentFinish);
             start.stages.unpin(&arena, made && (finished || !probed));
         }

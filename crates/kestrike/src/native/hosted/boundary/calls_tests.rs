@@ -1178,6 +1178,40 @@ fn a_start_in_reach_returns_its_contained_number_with_its_polling_thread_parked(
 }
 
 /// The case below by its whole name: it runs in a process of its own.
+const PROBED_QUIET: &str = "native::hosted::boundary::calls_tests::a_start_whose_environment_failed_behind_its_probe_returns_its_contained_number_though_its_function_reads_quiet";
+
+/// A start whose environment's stage failed behind its native initialization's probe, and handed back no environment, returns [`START_CONTAINED`], the number 4, over a network function whose command register reads bus mastering off with no request pending: the call writes the one stage the start holds, the arena's, and no token, and the polling thread parks behind the two lines of its notice, whole. A C caller reads a stage's number as its leave to end the process, and that reading shows no stop of a function the probe programmed and no port of the start holds.
+///
+/// The case runs in a process of its own and stands the error stream on a pipe it reads to its end, as the case of a start in reach does.
+///
+/// The case rejects a boundary that returns the environment's number, 202, with nothing written, over that reading; one that returns that number and parks its polling thread; and a contained return that writes a token or names another stage than the arena's.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_whose_environment_failed_behind_its_probe_returns_its_contained_number_though_its_function_reads_quiet()
+ {
+    run_in_scratch(PROBED_QUIET, PROMPT, || {
+        use std::io::Read as _;
+        assert_eq!(START_CONTAINED, 4, "the number `kestrike.h` writes");
+        let (mut read, write) = std::io::pipe().expect("a pipe");
+        let parked = crate::exact_child::on_standard_error(write.as_fd(), || {
+            launched(|script| {
+                script.fail.set(Some(bringup::Stage::Environment));
+                script.function.set(Some(QUIET));
+            })
+        });
+        drop(write);
+        let mut line = String::new();
+        (read.read_to_string(&mut line)).expect("the error stream's bytes are read");
+        let held = contained(false, ahead_of(bringup::Stage::Environment));
+        assert_eq!(parked.ok(), Some(held), "a quiet reading returns no start");
+        assert_eq!(line, IN_REACH_LINES);
+    });
+}
+
+/// The case below by its whole name: it runs in a process of its own.
 const RETAINED: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_registration_returns_203_only_behind_a_clear_that_read_back";
 
 /// A start refused at its registration, with the registration retained and the environment's finish held, returns the registration's number only behind a clear that read back. The release stops no port, so no stop is proven; the environment holds its port at the recorded address, which shows the start to control its function. Over a function whose clear reads back, the call returns 203 with the caller's result untouched, the launch's own result names the environment's finish as held, and the scripted function's register reads bus mastering off. Over a function that reads all zeroes from the environment's stage on, the call returns [`START_CONTAINED`] with the two stages ahead of the registration written as held and no token: the hosted start returns contained, and the polling thread parks with the notice, whole.
@@ -1324,9 +1358,9 @@ fn a_refused_start_returns_its_error_s_number_writes_nothing_and_the_corrected_r
 
 const KEPT_LOG: &str = "native::hosted::boundary::calls_tests::a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_stream_at_its_return";
 
-/// The number of a start refused at its environment's stage names no cause, and the native libraries' own lines of that failure stand in the log the stage kept. Through the boundary's start over the scripted stages, under the boundary's own observer, in a child whose refused native start set the native log's destination up and whose error stream is then full: a start refused at its environment's stage returns that stage's number with nothing written, behind the reader that begins to drain the stream [`UNREAD`](crate::native::log_tests::UNREAD) behind the start's begin, and at its return the error stream holds the kept log and nothing else. A start refused behind its environment's stage, which completed with the same log kept, returns with the stream as it stood.
+/// The number of a start whose environment's stage failed names no cause, and the native libraries' own lines of that failure stand in the log the stage kept. Through the boundary's start over the scripted stages, under the boundary's own observer, in a child whose refused native start set the native log's destination up and whose error stream is then full: a start whose environment's stage failed behind an entered initialization returns the contained number, with the one stage it holds written and no token, behind the reader that begins to drain the stream [`UNREAD`](crate::native::log_tests::UNREAD) behind the start's begin, and at its return the error stream holds the kept log and nothing else. A start refused behind its environment's stage, which completed with the same log kept, returns with the stream as it stood.
 ///
-/// The case rejects a boundary whose start watches nothing, as the linked start's does, one that echoes the kept log and returns ahead of its write, and one that echoes the log of a start whose environment came up.
+/// The case rejects a boundary whose start watches nothing, as the linked start's does, one that echoes the kept log and returns ahead of its write, one that tells the containment and parks ahead of the log's write, and one that echoes the log of a start whose environment came up.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1359,23 +1393,23 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
                 hosted_start_observed(config, process_latch(), scripted, calls::observer)
             };
             let code = start_over(&valid.record, result.out(), start);
-            (code, result.untouched(), error.held())
+            (code, result.written(), error.held())
         };
         // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
         let reader = error.drained_behind(UNREAD);
-        // The function of the start refused at its environment reads its memory space on and bus mastering off, so that start returns: one that the start is not shown to control, and that reads bus mastering on, parks the start's polling thread, and the call returns `PANICKED`.
+        // The start refused at its environment's stage entered its native initialization, which failed, so it ends contained, also over a function that reads its memory space on and bus mastering off: the call returns the contained number in the place of the stage's, with the one stage the start holds written and no token, and the kept log is the one thing that says why the environment did not start.
         let at_the_environment = refused(bringup::Stage::Environment, Some(0x0402));
         let drained = reader.join().expect("the reader ends");
         let behind_it = refused(bringup::Stage::PortStart, None);
         assert_eq!(drained, full, "premise: the reader took the fill whole");
         let number = |stage| abi::start_error(&refused_at(Stage::Dataplane(stage)));
         let held = KEPT.len();
-        let environment = number(bringup::Stage::Environment);
-        assert_eq!(at_the_environment, (environment, true, held));
+        let arena = Some(contained_result(&UP[..1]));
+        assert_eq!(at_the_environment, (START_CONTAINED, arena, held));
         let later = number(bringup::Stage::PortStart);
         assert_eq!(
             behind_it,
-            (later, true, held),
+            (later, None, held),
             "a later refusal echoes nothing"
         );
         let text = error.read_behind(0, |text| text.len() >= KEPT.len());

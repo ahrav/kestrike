@@ -2,6 +2,7 @@
 //!
 //! The cases read the mark as a file of the mappings' directory, by the name and the bytes written out here, and the stages a start called from the script's own count of them.
 
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -15,7 +16,10 @@ use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::contained::{ended, on_the_notice};
-use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
+use super::{
+    Bound, EnvError, HELD_IN_REACH, PROMPT, QUIET, Scripted, park_told, refused_as_mappings,
+    resumed, unwinding,
+};
 use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 
@@ -396,4 +400,134 @@ fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives(
         assert_eq!(mark(&bound), None, "no mark stands");
         assert!(!bound.held(), "the lock is given back");
     });
+}
+
+/// The libtest ID of the case of the boot's next start, under which a child process runs the first starts: the last of them leaves its polling thread parked with the lock of its mappings' directory, which the kernel frees at that process's end.
+const NEXT: &str = "native::hosted::runtime_tests::boot_mark::a_start_contained_behind_its_failed_initialization_keeps_its_mark_and_the_mark_refuses_the_boot_s_next_start";
+
+/// The variable by which the case of the boot's next start names its child the mappings' directory of the contained start.
+const NEXT_DIRECTORY: &str = "KESTRIKE_TEST_NEXT_START_DIRECTORY";
+
+/// The first starts of the case of the boot's next start, in its child. Two controls lift their mark and give their lock back, as they did: a start whose environment's stage refuses ahead of its native initialization's call, and a start refused at its port's attach whose release stopped its function and read its reset back through the port of its environment. Then the start over `root`: its environment's stage refuses as a failed initialization that may have probed, over a function whose register reads bus mastering off with no request pending and that no port of the start holds, so no reset is read back. Its release is the arena's alone and ran to its end. It returns `Contained`, and its polling thread parks with the lock of `root` and the mark of the boot.
+fn contained_over(root: PathBuf) {
+    let ahead = Bound::new("next-unentered");
+    let scene = Scripted {
+        refuses: Some(bringup::Stage::Environment),
+        refusal: Some(EnvError::PreInit(-libc::ENOMEM)),
+        function: Some(QUIET),
+        ..Scripted::new()
+    };
+    let refused = scene.public(ahead.config()).0.err();
+    assert!(
+        matches!(refused, Some(StartError::Stage(_))),
+        "control: a refusal ahead of the initialization returns: {refused:?}"
+    );
+    let left = (scene.steps().clears(), ahead.held(), mark(&ahead));
+    assert_eq!(
+        left,
+        (0, false, None),
+        "control: it asks nothing, gives its lock back and lifts its mark"
+    );
+
+    let reset = Bound::new("next-reset");
+    let scene = Scripted {
+        refuses: Some(bringup::Stage::PortAttach),
+        ..Scripted::new()
+    };
+    let refused = scene.public(reset.config()).0.err();
+    assert!(
+        matches!(refused, Some(StartError::Stage(_))),
+        "control: a stop with its reset read back returns: {refused:?}"
+    );
+    let steps = scene.steps();
+    let left = (steps.clears(), steps.function(), reset.held(), mark(&reset));
+    assert_eq!(
+        left,
+        (1, Some(QUIET), false, None),
+        "control: its clear read back, and it gives its lock back and lifts its mark"
+    );
+
+    // The case's own process removes the directory, behind its next start.
+    let bound = std::mem::ManuallyDrop::new(Bound { root });
+    let scene = Scripted {
+        refuses: Some(bringup::Stage::Environment),
+        refusal: Some(EnvError::Init(-libc::ENOMEM)),
+        function: Some(QUIET),
+        unwritable: true,
+        ..Scripted::new()
+    };
+    let (on_polling_thread, parked) = park_told();
+    let started = scene.public_with(bound.config(), on_polling_thread).0;
+    let steps = scene.steps();
+    assert_eq!(
+        steps.read(),
+        (2, 1),
+        "premise: the release is the arena's alone, and ran"
+    );
+    assert_eq!(
+        (steps.clears(), steps.answered(), steps.behind_asking()),
+        (1, Some((true, true)), Some(QUIET)),
+        "premise: both bits read clear, and no reset was made: the card still writes"
+    );
+    let held = bringup_tests::UP[..1].to_vec();
+    let left = (started.err(), bound.held(), mark(&bound));
+    assert_eq!(
+        left,
+        (Some(StartError::Contained { held }), true, laid()),
+        "the start is contained, with its lock and its mark"
+    );
+    let notice = parked.recv_timeout(PROMPT);
+    assert_eq!(
+        notice,
+        Ok(HELD_IN_REACH.to_owned()),
+        "the polling thread parks"
+    );
+}
+
+/// THE BOOT IS MARKED AHEAD OF THE ARENA, for a start that ends contained behind its failed native initialization: the mark it keeps refuses the boot's next start over its mappings' directory. The first starts run in a child process, over a directory this process made: two controls, which lift their mark, and then the start whose environment's stage failed behind an initialization that may have probed, over a function that reads bus mastering off with no request pending and shows no reset, behind a release of the arena alone. That start is contained, and its polling thread keeps the directory's lock to the end of the child's process. Behind that end the lock is free and the mark stands with the boot's ID. The next start over that directory, in this process, is refused as the mappings' own with a line that names the reboot: no stage is called, the mark stands and the lock is given back.
+///
+/// The case rejects a start that lifts its mark on a command register that reads quiet, with no reset shown, so that the boot's next start goes on over memory a card may still write; and one that keeps the mark of a start that returned ahead of its initialization or behind a reset read back.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_contained_behind_its_failed_initialization_keeps_its_mark_and_the_mark_refuses_the_boot_s_next_start()
+ {
+    use crate::exact_child::{ExactChild, credited, entered, is_child, report};
+    let caller = std::thread::current();
+    let declared = "the test on this thread declares another ID";
+    assert_eq!(caller.name(), Some(NEXT), "{declared}");
+    if is_child(NEXT) {
+        report(&entered(NEXT));
+        let named = std::env::var_os(NEXT_DIRECTORY);
+        return contained_over(PathBuf::from(named.expect("the case names the directory")));
+    }
+    let bound = Bound::new("next-contained");
+    let base = crate::bind::fixture::temp_base();
+    let scratch = crate::scratch::own_dir(&base, "child-scratch", 0o700);
+    let env = [
+        ("TMPDIR", scratch.as_os_str()),
+        (NEXT_DIRECTORY, bound.root.as_os_str()),
+    ];
+    let child = ExactChild::spawn(NEXT, &env).expect("the child of the first starts");
+    let outcome = child.finish(std::time::Instant::now() + Duration::from_secs(120));
+    let _ = std::fs::remove_dir_all(&scratch);
+    assert!(
+        credited(NEXT, &outcome),
+        "{NEXT} in a fresh child: {outcome:?}"
+    );
+    // A child another case forks while a lock's file is open here would hold the lock until it executes.
+    let _live = Live::enter();
+    assert!(!bound.held(), "the process's end frees the lock");
+    assert_eq!(mark(&bound), laid(), "the mark outlives its process");
+    let scene = Scripted::new();
+    let refused = scene.public(bound.config()).0.err();
+    let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
+        panic!("the next start is refused as the mappings': {refused:?}");
+    };
+    assert!(said.contains(REBOOT), "{said}");
+    assert_eq!(scene.steps().read(), (0, 0), "no stage called");
+    assert_eq!(mark(&bound), laid(), "the mark stands");
+    assert!(!bound.held(), "the lock is given back");
 }

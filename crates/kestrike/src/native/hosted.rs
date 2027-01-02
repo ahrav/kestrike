@@ -2594,6 +2594,10 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// port's stop is proven, and one whose function was shown stopped: its
 /// bus mastering off, by a clear that read back or by a read where the
 /// start wrote nothing, and no request of its own pending behind that. A
+/// start whose environment's stage failed at or behind its native
+/// initialization's call, and handed back no environment, is none of
+/// them: the runtime reads it as in reach whatever that read shows, and
+/// it parks behind its attempt at the end record, as above. A
 /// supervisor asked to contain, by the port or by the
 /// teardown watchdog at its deadline, may hold the polling thread for
 /// good; the runtime tells the containment first, so the start or the

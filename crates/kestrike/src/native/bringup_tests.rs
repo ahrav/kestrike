@@ -275,6 +275,8 @@ pub(super) struct Steps {
     clears: AtomicUsize,
     /// One more than the release steps recorded where a start first asked that; zero until then.
     asked: AtomicUsize,
+    /// What the last asking of the stages showed, and whether the script's card could still write there: the low bit for a stop the stages showed, the next for a card that could write, beside [`LEFT`]; zero until a start asked.
+    answered: AtomicU32,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
     /// The scripted function's command register behind the last asking of the stages that returned, beside [`LEFT`]; zero until then.
@@ -301,6 +303,12 @@ impl Steps {
     /// The release steps recorded ahead of the first ask of the stages to show the scripted function stopped, its bus mastering off and no request of its own pending: `Some(0)` where no release step was recorded ahead of that ask. The count holds each recorded step, a refused one among them, and not what the release gave back. `None` where no start asked.
     pub(super) fn asked_at(&self) -> Option<usize> {
         self.asked.load(Ordering::SeqCst).checked_sub(1)
+    }
+
+    /// What the last asking of the stages that returned gave: whether the stages showed the scripted function stopped, and whether the script's card, which ignores the bus-master enable and writes until its own reset, could still write there. `None` where no asking returned.
+    pub(super) fn answered(&self) -> Option<(bool, bool)> {
+        let answered = self.answered.load(Ordering::SeqCst);
+        (answered & LEFT != 0).then_some((answered & 1 != 0, answered & 2 != 0))
     }
 
     /// The registrations the release undid.
@@ -333,6 +341,8 @@ pub(super) type Watch = Box<dyn Fn(Step)>;
 pub(super) struct Script {
     /// The acquisition stage that refuses.
     pub(super) fail: Cell<Option<Stage>>,
+    /// The refusal the environment's stage gives where the script fails it, where a case sets one. Unset, the stage refuses as a failed initialization that does not say whether its probe ran ([`EnvError::Init`]).
+    pub(super) refusal: RefCell<Option<EnvError>>,
     pub(super) plant: Cell<Option<Plant>>,
     /// The count of the steps [`up`](Self::up) and [`down`](Self::down) recorded, which a case may keep past the script's own thread.
     pub(super) counted: Arc<Steps>,
@@ -805,7 +815,8 @@ impl Stages<TestPlatform> for Scripted {
             }
         }
         if refused {
-            return Err(EnvError::Init(-libc::ENOMEM));
+            let scripted = self.script.refusal.borrow().clone();
+            return Err(scripted.unwrap_or(EnvError::Init(-libc::ENOMEM)));
         }
         self.script.card.probed();
         for listed in self.script.listed.borrow().iter() {
@@ -1423,6 +1434,9 @@ impl Stages<TestPlatform> for Scripted {
             panic!("the scripted function's stop unwinds");
         }
         let stopped = self.custody.stop();
+        let writes = u32::from(self.script.card.writes()) << 1;
+        let answered = LEFT | writes | u32::from(stopped.is_ok());
+        (self.script.counted.answered).store(answered, Ordering::SeqCst);
         if let Some(command) = self.pci.command_read() {
             let behind = LEFT | u32::from(command);
             self.script.counted.behind.store(behind, Ordering::SeqCst);

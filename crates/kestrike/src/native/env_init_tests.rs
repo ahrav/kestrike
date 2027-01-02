@@ -230,6 +230,9 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
     if let Err(refused) = &result {
         let reached = steps.contains(&Step::Init) && !matches!(refused, EnvError::Unprobed { .. });
         assert_eq!(refused.probed(), reached, "{refused:?} behind {steps:?}");
+        // It counts as entered exactly where they reached it, whatever its log shows.
+        let entered = steps.contains(&Step::Init);
+        assert_eq!(refused.entered(), entered, "{refused:?} behind {steps:?}");
     }
     Observed {
         result,
@@ -237,6 +240,20 @@ fn attempt(config: &EnvConfig<'_>, latch: &Arc<AtomicBool>, script: &mut Script)
         options: script.options.take(),
         latched: latch.load(Ordering::Acquire),
     }
+}
+
+/// The refusal of an initialization that was entered and returned `code`, for a start that is allowed a device: what the environment's own initialization gives over scripted steps whose captured log is one line of another logger, so it is not empty and holds no line of the bus's call of a driver. The steps reached the native initialization's call and no step behind it.
+pub(crate) fn entered_and_failed(code: i32) -> EnvError {
+    let mut script = Script::healthy(CORE);
+    script.init = code;
+    let ended = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+    let ended = ended.map(|_| ()).expect_err("the library's call refuses");
+    assert_eq!(
+        script.steps,
+        [Step::PreInit, Step::Init],
+        "the call was entered"
+    );
+    ended
 }
 
 /// Runs the environment's initialization over the scripted steps with `hugepage_dir` as its hugepage directory, and returns its result with the count of the steps it called.
