@@ -4704,7 +4704,8 @@ fn the_inventory_rows_list_the_pinned_runs_and_the_swept_roots() {
 /// value, whether `Cell::settle_held` credits the held INVALIDATE of object 1 under tenure `T`, by the warm loader's
 /// rule. A page version under `T`'s fence that holds an entry of the object's key, whatever the entry's interval,
 /// excludes it (version 0 is judged by its key); one that holds only another key's entry does not; one under
-/// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page; a
+/// another tenure's fence does not; a saturated version under `T`'s fence excludes every object on the page, but is
+/// no evidence where it holds an entry, here one of the object's key, since the coverage refuses such a page; a
 /// saturated version whose entry bytes do not decode is no evidence; and an entry held for another tenure stays
 /// unsettled.
 #[test]
@@ -4810,6 +4811,14 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
     );
     let torn = |_: &Cell| page(T, true, vec![0xAB; 7]);
     assert_eq!(settled("undecodable entries", &torn, T), (false, 0, 0));
+    let beside = |_: &Cell| {
+        let entries = encode_entries(&[(object_key(1), interval(0, 4))]);
+        page(T, true, entries)
+    };
+    assert_eq!(
+        settled("saturated beside an entry", &beside, T),
+        (false, 0, 0)
+    );
     let held = Tenure { g: 3, a: 10 };
     assert_eq!(
         settled("another tenure's hold", &own_key(0), held),
@@ -4830,7 +4839,10 @@ fn a_saturated_page_excludes_a_captured_object_at_every_version() {
         let page = cell.world.page_key(1);
         let mut client = crate::storage::store_tests::client(&cell.world.records);
         let read = client.read::<CoveragePage>(page).expect("a seeded page");
-        let entries = encode_entries(&[(object_key(1), super::super::interval())]);
+        let entries = match saturated {
+            true => Vec::new(),
+            false => encode_entries(&[(object_key(1), super::super::interval())]),
+        };
         let value = CoveragePage {
             fence: super::degraded::fence_of(T),
             saturated,
