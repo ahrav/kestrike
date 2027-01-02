@@ -266,6 +266,10 @@
 //! refusals keep their order among themselves; a resolution of the ENI
 //! that counts the capture inside its deadline answers `"deadline"` ahead
 //! of the capture's refusal where a program runs past that deadline.
+//! A capture is one whole read, or one of several: a pass across which the
+//! host's count of uevents moved shows nothing of the ENI, and the capture
+//! makes the whole read again, eight passes at the most that share the time
+//! of the first pass's programs (`Host::net_state_listed`).
 //!
 //! Release replays `NetState` alone: the MTU, the link state, each recorded
 //! address through `addr replace` and each recorded main-table route,
@@ -336,6 +340,7 @@ use super::identity::Mounts;
 use super::listing;
 use super::metadata::Metadata;
 use super::names::{self, NamesRefusal};
+use super::tool::LIMITS;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
@@ -472,7 +477,8 @@ const IFF_UP: u32 = 1;
 /// runs of one program a settled listing run takes
 /// ([`Kernel::start_settled_listing`]).
 pub(super) const TABLE_LISTINGS: usize = 6;
-/// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses.
+/// Passes over a device's sysfs entries and route tables [`Host::ena_function`] takes before it refuses, and whole
+/// reads of a device's network state [`Host::net_state_listed`] makes before it refuses.
 const NAME_PASSES: u32 = 8;
 
 /// The seven counts of `proc/thread-self/net/rt6_stats`, as the kernel prints them, the IPv6 tables' nodes and
@@ -726,6 +732,10 @@ pub(crate) struct IpShows<'k> {
     ip6: Box<dyn Started + 'k>,
     rules4: Box<dyn Started + 'k>,
     device: Box<dyn Started + 'k>,
+    /// The end of the time a network read has for all its passes: the tool
+    /// runner's total ([`LIMITS`]) behind the kernel's clock as it read
+    /// ahead of these programs' start.
+    ends: Instant,
 }
 
 impl<'k> IpShows<'k> {
@@ -735,12 +745,33 @@ impl<'k> IpShows<'k> {
     /// namespace ([`Host::shown_census`]), and takes the IPv4 program's
     /// settled listing run, whose processes start at its finish.
     pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
+        let ends = kernel.now() + LIMITS.total;
         Ok(Self {
             ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
             ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
             rules4: kernel.start_settled_listing("ip", &IP_RULES4, None)?,
             device: kernel.start_listing("ip", &IP_DEVICE, None)?,
+            ends,
         })
+    }
+
+    /// The programs of a further pass of a network read, started as
+    /// [`start`](Self::start) starts them and held to `ends`, the end of the
+    /// time the read's first programs gave it.
+    fn again(kernel: &'k dyn Kernel, host: &'k Host, ends: Instant) -> io::Result<Self> {
+        let mut shows = Self {
+            ends,
+            ..Self::start(kernel, host)?
+        };
+        for program in [
+            &mut shows.ip,
+            &mut shows.ip6,
+            &mut shows.rules4,
+            &mut shows.device,
+        ] {
+            program.end_by(ends);
+        }
+        Ok(shows)
     }
 }
 
@@ -1882,12 +1913,33 @@ impl Host {
     /// beyond the routes the tool's listing holds of that entry, or a line
     /// outside its form (`"routes"`), or cannot be read on a host with
     /// IPv6 (`"ipv6_route"`), or the host's uevent
-    /// counter is unreadable, is not a number or moved while the state was
-    /// read (`"name"`).
+    /// counter is unreadable, is not a number or moved across each of the
+    /// passes [`net_state_listed`](Self::net_state_listed) makes
+    /// (`"name"`).
     pub fn net_state(&self, kernel: &dyn Kernel, netdev: &str) -> Result<NetState, EniError> {
         self.net_state_listed(kernel, None, netdev, None).0
     }
 
+    /// The device's network state as [`net_state`](Self::net_state) returns
+    /// it, with the listings of the pass that answered, through `shows`, the
+    /// programs started ahead of the read, or through its own.
+    ///
+    /// The host's uevent counter moves with an event of any device of the
+    /// host, so a pass it moved across ([`net_state_from`](Self::net_state_from)
+    /// answers `None`) shows neither the device's state nor a fault of it.
+    /// The whole read is then made again, each pass through programs of its
+    /// own, and nothing of an earlier pass goes into the answer. The read
+    /// makes at most [`NAME_PASSES`] passes, and begins none once the time
+    /// the first pass's programs have has passed on the kernel's clock. The
+    /// programs of a further pass end by that instant as well, so all passes
+    /// together hold what the caller holds, in a bind the host's route-step
+    /// lock, no longer than one pass may. Every refusal of a pass ends the
+    /// read at once.
+    ///
+    /// # Errors
+    ///
+    /// As [`net_state`](Self::net_state), and `Unverifiable("ip")` where a
+    /// pass's programs do not start.
     pub(crate) fn net_state_listed<'k>(
         &'k self,
         kernel: &'k dyn Kernel,
@@ -1896,19 +1948,33 @@ impl Host {
         carried: Option<[u8; 6]>,
     ) -> (Result<NetState, EniError>, Listings) {
         let mut kept = Listings::default();
+        let unstarted = |_| EniError::Unverifiable("ip");
         let shows = match shows {
             Some(shows) => Ok(shows),
-            None => IpShows::start(kernel, self).map_err(|_| EniError::Unverifiable("ip")),
+            None => IpShows::start(kernel, self).map_err(unstarted),
         };
-        let state = shows.and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
+        let state = shows.and_then(|mut shows| {
+            let ends = shows.ends;
+            for pass in 1..=NAME_PASSES {
+                if let Some(state) = self.net_state_from(shows, netdev, carried, &mut kept)? {
+                    return Ok(state);
+                }
+                if pass == NAME_PASSES || kernel.now() >= ends {
+                    break;
+                }
+                shows = IpShows::again(kernel, self, ends).map_err(unstarted)?;
+            }
+            Err(EniError::Unverifiable("name"))
+        });
         (state, kept)
     }
 
-    /// The device's network state, as [`net_state`](Self::net_state)
-    /// returns it, with the IPv4 routes and rules through `ip IP_SHOW`, the
+    /// One pass of [`net_state_listed`](Self::net_state_listed): the device's
+    /// network state, with the IPv4 routes and rules through `ip IP_SHOW`, the
     /// IPv6 ones through `ip IP_SHOW6`, the host's links and its IPv4
     /// rules as JSON through `ip IP_RULES4`, and the device's IPv4 addresses and
-    /// names through `ip IP_DEVICE`.
+    /// names through `ip IP_DEVICE`; or `None` where the host's uevent counter
+    /// moved across a pass that met no refusal.
     ///
     /// The address and route tables, and `ip`, name a device by the name it
     /// has when they are read, so a device renamed while its state is read
@@ -1916,21 +1982,23 @@ impl Host {
     /// sends a uevent when a network device is renamed, and
     /// `sys/kernel/uevent_seqnum` counts every uevent sent on the host, so a
     /// state is returned only when the counter reads the same before and
-    /// after the read. The pass is made once, each of its three programs that
-    /// list routes and rules a settled listing run and its address listing a
-    /// plain one, so a read the counter moved across
-    /// refuses and is not repeated.
+    /// after the pass. Each of the pass's three programs that
+    /// list routes and rules is a settled listing run and its address listing a
+    /// plain one.
     ///
     /// # Errors
     ///
-    /// As [`net_state`](Self::net_state).
+    /// As [`net_state`](Self::net_state), with `Unverifiable("name")` for a
+    /// counter that is unreadable or no number, and for one that moved across
+    /// a pass behind which the name does not carry the MAC `carried`: the
+    /// device then lost its name, which no event of another device explains.
     fn net_state_from(
         &self,
         shows: IpShows<'_>,
         netdev: &str,
         carried: Option<[u8; 6]>,
         kept: &mut Listings,
-    ) -> Result<NetState, EniError> {
+    ) -> Result<Option<NetState>, EniError> {
         let counter = self.sys.join("kernel/uevent_seqnum");
         let sequence = || {
             self.kernel_text(&counter)
@@ -1947,25 +2015,26 @@ impl Host {
             || kept.rules4.is_some()
             || kept.device.is_some();
         if state.is_err() && !listed {
-            return state;
+            return state.map(Some);
         }
         let address = self.sys.join("class/net").join(netdev).join("address");
         let held = carried.is_none_or(|mac| {
             self.kernel_text(&address).and_then(|text| parse_mac(&text)) == Some(mac)
         });
-        let still = sequence().ok() == Some(before);
-        if !(still && held) {
+        let after = sequence();
+        if !(after == Ok(before) && held) {
             *kept = Listings::default();
         }
         let state = state?;
-        match (still, held) {
-            (false, _) => Err(EniError::Unverifiable("name")),
+        match (after? == before, held) {
+            (true, true) => Ok(Some(state)),
             (true, false) => Err(EniError::Unverifiable("class/net")),
-            (true, true) => Ok(state),
+            (false, true) => Ok(None),
+            (false, false) => Err(EniError::Unverifiable("name")),
         }
     }
 
-    /// The one pass of [`net_state_from`](Self::net_state_from): the
+    /// The tables and listings of one [`net_state_from`](Self::net_state_from): the
     /// device's sysfs entries, the IPv6 address table and the `ip`
     /// listings, each read by the name `netdev`, and behind them, on a host
     /// with IPv6, the kernel's IPv6 route
@@ -1983,6 +2052,7 @@ impl Host {
             ip6,
             rules4,
             device,
+            ends: _,
         } = shows;
         // A listing by device holds the device's routes without their `dev` word, and before `ip` 6.10 leaves
         // out each route that names its device only in a next hop or a nexthop object, or names none. The

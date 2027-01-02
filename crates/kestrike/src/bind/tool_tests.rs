@@ -977,6 +977,49 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
     );
 }
 
+/// A started listing run ends by an instant ahead of the 30 seconds its start gave it, where its caller sets one:
+/// a plain listing run, a settled one whose first process its start started, and a settled one that starts each
+/// process at its finish. Each tool here sleeps 20 seconds, and each run is stopped as `TimedOut` inside five. A
+/// settled run that keeps its first process on the start's deadline, or its later processes, runs on. An instant
+/// behind the one the start gave moves nothing.
+#[test]
+fn a_started_listing_run_ends_by_the_earlier_instant_its_caller_sets() {
+    exact_child::run(
+        "bind::tool_tests::a_started_listing_run_ends_by_the_earlier_instant_its_caller_sets",
+        CHILD_DEADLINE,
+        || {
+            let kernel = SysfsKernel;
+            let settled = |program: &str, args: &[&str]| {
+                kernel.start_settled_listing(program, args, None).unwrap()
+            };
+            let plain = kernel.start_listing("sleep", &["20"], None).unwrap();
+            let forms = [
+                ("a plain listing run", plain),
+                (
+                    "a settled run of one process",
+                    settled("sh", &["-c", "sleep 20", "-batch", "-"]),
+                ),
+                (
+                    "a settled run of a process a command",
+                    settled("sleep", &[]),
+                ),
+            ];
+            for (form, mut run) in forms {
+                let started = Instant::now();
+                run.end_by(started + Duration::from_millis(100));
+                let error = run.feed("20\n").finish().expect_err(form);
+                let took = started.elapsed();
+                assert_eq!(error.kind(), ErrorKind::TimedOut, "{form}: {error}");
+                assert!(took < LIMITS.cleanup, "{form} took {took:?}");
+            }
+            let mut running = Running::new(spawn_sh("exit 0"));
+            let given = running.deadline();
+            running.end_by(given + Duration::from_secs(1));
+            assert_eq!(running.deadline(), given);
+        },
+    );
+}
+
 /// A kernel whose start of a tool takes `starting` on its own clock, and
 /// whose tool notes each input it is fed and prints that input.
 struct SlowStart {

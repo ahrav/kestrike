@@ -1142,7 +1142,8 @@ fn unverifiable(what: &str) -> Option<String> {
         "network" => UNSHOWN,
         "name" => {
             "the host's uevent counter could not be read as a number, or moved while the tool \
-             read the interface's network state, as an event of any device of the host moves it"
+             read the interface's network state, in each of the reads it made, as an event of \
+             any device of the host moves it"
         }
         "version" => {
             "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version in \
@@ -7295,7 +7296,7 @@ mod tests {
         let (eni, release) = (eni_request(), release_request(&[]));
         let escalate = "kestrike-bind: remedy: escalate with this output to the owner of the \
                         host's bindings";
-        let stated: [(&str, &str); 13] = [
+        let stated: [(&str, &str); 14] = [
             ("master", "a port of a bond, a bridge or a VRF"),
             ("upper", "stacked on the interface"),
             (
@@ -7328,6 +7329,7 @@ mod tests {
                 "name",
                 "uevent counter could not be read as a number, or moved while the tool read",
             ),
+            ("name", "in each of the reads it made"),
             (
                 "version",
                 "the host's ip is no iproute2 6.2.0 or newer, or ip -V did not print its version \

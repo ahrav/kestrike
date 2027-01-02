@@ -581,6 +581,17 @@ pub trait Kernel {
 /// no input until [`feed`](Self::feed) gives it one: only what the program
 /// does with that input waits for the feed.
 pub trait Started {
+    /// Ends each later input, output and exit wait of the program's runs by
+    /// `deadline`, where that instant lies ahead of the one the start gave
+    /// them. A read made again inside the time of its first pass holds its
+    /// further programs to that time so. An implementation that starts a
+    /// process, or wraps one that does, says in a body of its own how it
+    /// keeps the instant; the provided body serves one that starts none,
+    /// which has no wait to end. A scripted program that keeps the provided
+    /// body shows nothing of the instant: a case over it passes whether its
+    /// caller sets one or not, and a case of the bound overrides the method.
+    fn end_by(&mut self, _deadline: Instant) {}
+
     /// Gives the program `input` as its whole standard input. The program
     /// acts on the input from this call on, beside whatever the caller does
     /// before it calls [`Fed::finish`].
@@ -720,6 +731,10 @@ impl<K: Kernel + ?Sized> Fed for Unstarted<'_, K> {
 pub struct SysfsKernel;
 
 impl Started for Running {
+    fn end_by(&mut self, deadline: Instant) {
+        Running::end_by(self, deadline);
+    }
+
     /// Writes the part of `input` the program's input pipe takes at once,
     /// and closes the pipe when that is all of it; [`Fed::finish`] writes
     /// the rest.
@@ -771,7 +786,7 @@ struct SettledListing<'c> {
     first: Option<Running>,
     /// What every run's input, output and exit waits end by: the deadline
     /// of `first`, or the one a process started with the settled run
-    /// would have.
+    /// would have, or the earlier one [`end_by`](Started::end_by) gave.
     deadline: Instant,
     program: String,
     args: Vec<String>,
@@ -825,6 +840,13 @@ impl SettledListing<'_> {
 }
 
 impl Started for SettledListing<'_> {
+    fn end_by(&mut self, deadline: Instant) {
+        self.deadline = self.deadline.min(deadline);
+        if let Some(first) = &mut self.first {
+            first.end_by(deadline);
+        }
+    }
+
     /// Takes the census's reading ahead of the first run, where `input`
     /// is not empty, then feeds that run's process, as [`Running`]'s feed
     /// does, where the settled run started one,

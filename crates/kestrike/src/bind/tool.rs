@@ -471,8 +471,13 @@ impl Running {
     /// one command a process, which share the settled run's
     /// ([`Kernel::start_settled_listing`](super::host::Kernel::start_settled_listing)).
     pub(crate) fn ending_by(mut self, deadline: Instant) -> Self {
-        self.deadline = self.deadline.min(deadline);
+        self.end_by(deadline);
         self
+    }
+
+    /// Moves this tool's deadline as [`ending_by`](Self::ending_by) does.
+    pub(crate) fn end_by(&mut self, deadline: Instant) {
+        self.deadline = self.deadline.min(deadline);
     }
 
     /// This tool with its run capturing at most `stdout` bytes of standard

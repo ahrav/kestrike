@@ -1913,6 +1913,18 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   driver supports. `Unverifiable("<what>")`: the ENI's network state
   could not be read or lies outside what a release restores; `<what>`
   names the part, as `routes`, `rules`, `text` and `tables` do above.
+  `name` stands for the host's count of device events,
+  `/sys/kernel/uevent_seqnum`, which the read takes ahead of its first
+  listing and behind its last one, since a device renamed away and back
+  between two listings would lose its addresses or routes from one of
+  them. The kernel counts the events of every device there, so a device
+  that is added, removed or renamed anywhere on the host moves it. The
+  bind makes the whole read again where the count moved across a read
+  that met no other refusal, eight reads at the most inside the 30
+  seconds that the first one's `ip` runs have, and takes the state of
+  the first read across which the count stood. It refuses with `name`
+  where there is none, and at once where the count cannot be read as a
+  number.
   `neighbors` stands for the neighbor listings, for the device they are
   held to and for the lookups of the next hops' proxy entries, as stated
   above. The bind takes one sentence for the kernel's answer that a proxy

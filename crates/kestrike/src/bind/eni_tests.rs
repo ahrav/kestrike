@@ -2325,6 +2325,10 @@ struct Bounded<'k, T: ?Sized> {
 }
 
 impl<'k> Started for Bounded<'k, dyn Started + 'k> {
+    fn end_by(&mut self, deadline: std::time::Instant) {
+        self.deadline = self.deadline.min(deadline);
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
@@ -4690,6 +4694,28 @@ fn no_further_pass_of_a_capture_begins_once_the_time_of_its_first_programs_has_p
             "(the state, the passes begun, the settled listings started, the seconds taken), runs of {run} s"
         );
     }
+}
+
+/// The programs of a further pass of a capture end by the 30 seconds of its first programs, and not by 30 seconds of
+/// their own. Two passes of 12 seconds on the fake clock each meet an event. The third begins behind 24 seconds,
+/// meets none, and its second program passes the instant, so the capture refuses with `"ip"` as for every listing
+/// past its deadline. A capture that gives each pass's programs their own 30 seconds hands out a state behind 36.
+#[test]
+fn the_programs_of_a_further_pass_of_a_capture_end_by_the_time_of_its_first_programs() {
+    let fixture = Rc::new(Fixture::new(512));
+    let binder = Rc::new(new_binder(&fixture));
+    let kernel = Deadlined {
+        kernel: &binder.kernel,
+        run: Rc::new(Cell::new(Duration::from_secs(2))),
+        started: Cell::new(0),
+    };
+    let (steps, begun) = uevents_inside(&fixture, &binder, 2);
+    let state = under(steps, || binder.host.net_state(&kernel, "ens6").map(drop));
+    assert_eq!(
+        (state, begun.get()),
+        (Err(EniError::Unverifiable("ip")), 3),
+        "(the state, the passes begun)"
+    );
 }
 
 /// Resolves the ENI once while `during`, the work the resolution runs on the located device before it reads that

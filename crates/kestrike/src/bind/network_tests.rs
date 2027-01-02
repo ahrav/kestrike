@@ -1273,7 +1273,7 @@ impl Namespace {
 
     /// The ENI's network state through the production capture and the
     /// system kernel. The capture refuses `Unverifiable("name")` when the
-    /// host's uevent counter moves across it, and that one counter counts
+    /// host's uevent counter moves across each of its passes, and that one counter counts
     /// the devices the other namespace cases create beside this one. Such a
     /// refusal says nothing about this namespace, so the capture is taken
     /// again until one ends under a still counter or the case's deadline
