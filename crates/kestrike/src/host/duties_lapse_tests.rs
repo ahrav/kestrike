@@ -32,16 +32,16 @@ use crate::storage::store::{Client, Item, Key, Outcome, Store, Unavailable, Writ
 use crate::storage::test_platform::TestPlatform;
 
 /// The deferral window the scenarios lapse, sixty rounds.
-const WINDOW: u64 = 6_000;
+pub(super) const WINDOW: u64 = 6_000;
 /// The store outage, three windows long.
 const OUTAGE: u64 = 3 * WINDOW;
 
 /// A store over [`Shared`] whose every request takes [`Arm::Unavailable`] while `down` holds: a read returns no
 /// value and a write is unknown and does not apply. Writes the test makes on [`Shared`] itself take no arm.
 #[derive(Clone)]
-struct Outage {
-    inner: Shared,
-    down: Rc<Cell<bool>>,
+pub(super) struct Outage {
+    pub(super) inner: Shared,
+    pub(super) down: Rc<Cell<bool>>,
 }
 
 impl Store for Outage {

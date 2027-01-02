@@ -1108,6 +1108,151 @@ fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_
     );
 }
 
+/// What the span left of a tenure of [`cut_off`], read on the entries its owner built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CutOff {
+    /// How often the shipped row `checkpoint-stale` fired over the span's entries.
+    fired: usize,
+    /// Whether each of those entries read an age at or under the row's number.
+    under: bool,
+    /// Whether the tenure stood through the span as its arm names it: each entry under the role owner with no
+    /// flip requested, the authority serving with no withdrawal where nothing registered and withdrawn for an
+    /// unverified registrant where a pair did, and each turn ending with no exit, the pass idle, the duties' read
+    /// of the record kept and the entry naming the tenure's own checkpoint.
+    stood: bool,
+}
+
+/// Runs the capturing tenure of [`undecided`] on a store that answers nothing from the turn its first pass
+/// published, the `Outage` of the lapse cases: each read and each write fails there. The authority's serving
+/// window is those cases' `WINDOW`. With `registers`, a pair that no record names registers on the device on the
+/// outage's first turn: the authority defers it for one window and then withdraws with `Cause::Unverified` and no
+/// flip request (LAPSE-UNVERIFIED), and since no view reads a record, no poll ends the tenure, which keeps its
+/// Report and its views. The tenure runs three windows one round a turn, and then one ceiling a turn over the
+/// turns of [`aged`]'s idle span, longer than the number of the shipped row `checkpoint-stale`. Nothing changes
+/// behind the tenure's checkpoint. The case reads the owner's entry at each turn's time ahead of that turn, as
+/// [`undecided`] does.
+fn cut_off(registers: bool) -> CutOff {
+    use crate::failover::report::alarm_tests::{catalog, fired_on_entries, row};
+    use crate::failover::report::{RecordedRole, Withdrawal};
+    use crate::failover::serving::State;
+    use crate::host::duties::lapse_tests::{Outage, WINDOW, register, stranger};
+
+    let number = row(&catalog(), "checkpoint-stale")["condition"]["value"]
+        .as_u64()
+        .unwrap();
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let down = Rc::new(Cell::new(false));
+        let store = Outage {
+            inner: stage.store.clone(),
+            down: Rc::clone(&down),
+        };
+        let policy = policy_every(CEILING_US * 1_000);
+        let mut duties = step_duties_on(&stage, store, Some(policy), 2 * ROUND_US);
+        duties.margin_only = false;
+        let (storage, registry) = (stage.storage, stage.registry.clone());
+        // `waits` counts down the outage's turns one round apart, and `left` then the span's turns.
+        let (mut clock, mut waits, mut left) = (0u64, 3 * WINDOW / ROUND_US, None::<u64>);
+        let (mut entries, mut stood) = (Vec::new(), true);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if clock == 0 {
+                    owner.set_deferral_window(WINDOW);
+                }
+                let capture = duties.capture.as_ref().unwrap();
+                let opened = matches!(capture.pass, Pass::Idle) && duties.open == Open::Opened;
+                clock += match (down.get(), left) {
+                    (false, _) if opened => CEILING_US,
+                    (true, Some(_)) => CEILING_US,
+                    _ => ROUND_US,
+                };
+                if left.is_some() {
+                    entries.extend(owner.report_entry(clock, &duties.observed()));
+                }
+                let exit = duties.turn(owner, clock);
+                let session = owner.tenure().get();
+                let own = owner
+                    .report_entry(clock, &duties.observed())
+                    .and_then(|entry| entry.checkpoint)
+                    .is_some_and(|named| named.session == session);
+                let capture = duties.capture.as_ref().unwrap();
+                let resting = matches!(capture.pass, Pass::Idle);
+                match left {
+                    None if !down.get() => {
+                        if capture.published == 1 && resting && own {
+                            down.set(true);
+                            if registers {
+                                register(&registry, stranger());
+                            }
+                        }
+                    }
+                    None => {
+                        waits -= 1;
+                        if waits == 0 {
+                            left = Some(number / CEILING_US + 2);
+                        }
+                    }
+                    Some(turns) => {
+                        stood &= exit.is_none() && resting && own && duties.read.is_some();
+                        left = Some(turns.saturating_sub(1));
+                        ended.set(turns <= 1);
+                    }
+                }
+                tick_fills(storage, now + ROUND_US);
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let capture = duties.capture.as_ref().unwrap();
+        assert_eq!(
+            (capture.abandoned, capture.published),
+            (0, 1),
+            "the tenure's one pass published"
+        );
+        let (serving, withdrawal) = match registers {
+            true => (State::Withdrawn, Some(Withdrawal::Unverified)),
+            false => (State::Serving, None),
+        };
+        CutOff {
+            fired: fired_on_entries("checkpoint-stale", &entries),
+            under: (entries.iter())
+                .all(|entry| entry.checkpoint_age_us.is_some_and(|age| age <= number)),
+            stood: stood
+                && entries.iter().all(|entry| {
+                    entry.role == Some(RecordedRole::Owner)
+                        && entry.serving == Some(serving)
+                        && entry.withdrawal == withdrawal
+                        && !entry.flip
+                }),
+        }
+    })
+}
+
+/// An unchanged tenure whose store answers nothing for longer than the row's number gets the silence the catalog's
+/// record promises a tenure whose views fail, whether or not a lapse withdrew its authority meanwhile. Where the
+/// outage is all that happens, the authority goes on serving, each turn a ceiling apart finds the checkpoint
+/// current and restarts the owner's age, and the row fires nothing. Where a pair that no record names registers
+/// as the outage sets in, the lapse of its deferral withdraws the authority, and the tenure lives on through the
+/// outage: its entries stand under the role owner and name its own checkpoint, which nothing changed behind, so
+/// each reads an age at or under the number and the row fires on none of them. A duty whose start returns ahead
+/// of the reading for the age once the owner is closed to writes lets that tenure's age count on and fires the
+/// row once, on the first entry above the number.
+#[test]
+fn an_unchanged_tenure_that_a_lapse_withdrew_while_its_store_answers_nothing_fires_no_checkpoint_stale()
+ {
+    let silent = CutOff {
+        fired: 0,
+        under: true,
+        stood: true,
+    };
+    assert_eq!([false, true].map(cut_off), [silent; 2]);
+}
+
 /// A tenure whose changes passed the policy's blocks while its views fail has a pass to make that cannot start:
 /// no turn of the outage finds its checkpoint current, its age counts on, and the row fires once, on the first
 /// entry above the number. An arm that restarts the age wherever a view fails keeps that age under the number and
