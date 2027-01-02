@@ -23,10 +23,12 @@ use std::time::Duration;
 use super::POLL;
 use super::clock::Clocks;
 use super::custody::{
-    CustodyError, absent, group_census, is_pid_name, listed, member, number, pid, present_fields,
-    process_root, read_closed, stat_fields, unread,
+    CustodyError, absent, group_census, held_marker, is_pid_name, listed, marker_at, member,
+    number, pid, present_fields, process_root, pure, read_closed, stat_fields, unread,
 };
-use super::marker::{MarkerError, admitted, too_deep, write_custody_marker};
+use super::marker::{
+    MarkerError, admitted, create_custody_marker, too_deep, unmark_custody, write_custody_marker,
+};
 use crate::fis_controller::SystemError;
 use crate::hardware_lane::STOP_SECONDS;
 use crate::host_stop::{Delivered, Interrupted, Record};
@@ -474,6 +476,47 @@ pub struct Custody {
 }
 
 impl Custody {
+    /// Writes the marker `<pgid>.json` of a group. Where `written` holds, the file at that
+    /// name is the one that this process wrote for this case, and the write goes into it.
+    /// Otherwise the write makes the file. A file that holds the host at the name, as that
+    /// of an earlier group of the same number whose recorded member still lives, stays as it
+    /// stood, and the write fails with its line. A file there that holds nothing goes as an
+    /// admission removes it. The file is then made exclusively, so the write never cuts a
+    /// file that it did not make.
+    fn marked(&self, pgid: u32, record: &Object, written: bool) -> Result<(), Text> {
+        let name = pgid.to_string();
+        let sentence = |error: MarkerError| error.sentence();
+        if written {
+            return write_custody_marker(&self.directory, &name, record, &self.boot)
+                .map_err(sentence);
+        }
+        // An entry at the name that is no regular file is refused as each write of a marker
+        // refuses it.
+        let path = pure(&self.directory.join(format!("{name}.json")));
+        if path.symlink_metadata().is_ok_and(|entry| !entry.is_file()) {
+            return Err(sentence(MarkerError::Irregular(Text::from_os(
+                path.as_os_str(),
+            ))));
+        }
+        match held_marker(&self.directory, &name, &self.proc, &self.boot) {
+            Ok(None) => unmark_custody(&self.directory, pgid),
+            Ok(Some(held)) => {
+                return Err(text!(
+                    "a file holds the host at the marker's name, ",
+                    name.as_str(),
+                    ".json: ",
+                    held
+                ));
+            }
+            Err(error) => {
+                return Err(text!(
+                    "the file at the marker's name cannot be judged: ",
+                    error.to_string()
+                ));
+            }
+        }
+        create_custody_marker(&self.directory, &name, record, &self.boot).map_err(sentence)
+    }
     /// `directory` holds the markers, `proc` is the root of the process table and `boot` the path of
     /// the boot identity; `new` stores the three paths as given. For a live group, `proc` is the procfs
     /// of the PID namespace the caller signals from, mounted to expose every member of the group to the
@@ -618,6 +661,9 @@ impl Custody {
         if custody.is_none() && entry.get("custody").is_none() {
             return Err(StopError::Entry("custody"));
         }
+        // The write of a case's start gives the custody text; each later one reads the
+        // entry's.
+        let start = custody.is_some();
         let group = Integer::from(u64::from(pgid));
         let proc = process_root(&self.proc).map_err(StopError::Processes)?;
         let failure = match group_census(&proc, &group) {
@@ -648,16 +694,40 @@ impl Custody {
                         (Some(custody), _) => Value::String(custody.clone()),
                         (None, kept) => kept.cloned().ok_or(StopError::Entry("custody"))?,
                     };
-                    let mut members = Object::new();
+                    // The census of the start is what the marker records of the group. A later
+                    // write adds the members it finds and replaces none: a member that the
+                    // start recorded and that left the group is asked for by its recorded
+                    // number and start time for as long as the marker stands.
+                    let name = pgid.to_string();
+                    let own = u64::from(std::process::id());
+                    let standing = if start {
+                        None
+                    } else {
+                        marker_at(&self.directory, &name)
+                    };
+                    // The file of this case: the one that this process wrote for this
+                    // episode and case.
+                    let written = standing.as_ref().is_some_and(|record| {
+                        record.get("supervisor") == Some(&Value::Integer(Integer::from(own)))
+                            && record.get("episode") == Some(&Value::String(self.episode.clone()))
+                            && record.get("case") == Some(case)
+                    });
+                    let mut members =
+                        match standing.as_ref().and_then(|record| record.get("members")) {
+                            Some(Value::Object(recorded)) if written => recorded.clone(),
+                            _ => Object::new(),
+                        };
                     for (pid, started) in census {
-                        members.insert(pid.to_string(), Value::Integer(started));
+                        let pid = pid.to_string();
+                        if members.get(pid.as_str()).is_none() {
+                            members.insert(pid, Value::Integer(started));
+                        }
                     }
                     let mut record = Object::new();
                     record.insert("pgid", Value::Integer(group));
                     // The process that supervises the group's case: a lane of another
                     // process takes the marker for that of a live peer by it, and the
                     // removal of the marker asks for it.
-                    let own = u64::from(std::process::id());
                     record.insert("supervisor", Value::Integer(Integer::from(own)));
                     record.insert("members", Value::Object(members));
                     record.insert("episode", Value::String(self.episode.clone()));
@@ -665,10 +735,9 @@ impl Custody {
                     record.insert("role", Value::String(self.role.clone()));
                     record.insert("case", case.clone());
                     record.insert("custody", custody);
-                    let name = pgid.to_string();
-                    match write_custody_marker(&self.directory, &name, &record, &self.boot) {
+                    match self.marked(pgid, &record, written) {
                         Ok(()) => return Ok(Marked::Written),
-                        Err(error) => error.sentence(),
+                        Err(failure) => failure,
                     }
                 }
             }

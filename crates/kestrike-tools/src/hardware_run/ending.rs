@@ -3,7 +3,7 @@ use super::lane::{Case, Error, recorded};
 use super::role::{Execution, Halt};
 use super::supervise::{Ended, Start};
 use crate::environ::Environ;
-use crate::hardware_host::unmark_custody;
+use crate::hardware_host::unmark_own_custody;
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Object, Value};
 use crate::test_run::Stop;
@@ -116,7 +116,9 @@ impl Execution<'_> {
         }
         let passed = acted.is_ok() && ended.is_ok();
         if passed && lane.held().iter().all(|(group, _)| *group != pid) {
-            unmark_custody(&lane.directory, pid);
+            // The removal reads the file first: it takes away the marker that this process
+            // wrote for this episode and case, and leaves every other file at that name.
+            unmark_own_custody(&lane.directory, pid, &lane.marks.episode, &case.id);
         }
         if let Err(error) = acted.and(ended) {
             return Err(self.faulted(Text::from(error.to_string())));

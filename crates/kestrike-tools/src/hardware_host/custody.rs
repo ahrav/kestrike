@@ -310,6 +310,13 @@ fn marker_record(marker: &Path) -> Option<(Object, Value)> {
     Some((record, pgid))
 }
 
+/// The record of the marker `<directory>/<name>.json`, or none where no marker reads as a
+/// record there.
+pub(super) fn marker_at(directory: &Path, name: &str) -> Option<Object> {
+    let marker = pure(&directory.join(format!("{name}.json")));
+    marker_record(&marker).map(|(record, _)| record)
+}
+
 /// Whether the marker `<directory>/<name>.json` reads, to the reader by which [`held_custody`]
 /// judges a marker, as one that holds the host in the running boot with no process group: it
 /// stands, it is a record whose `pgid` is null, and it records the boot identity that `boot` gives

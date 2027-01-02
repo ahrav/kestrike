@@ -2231,3 +2231,65 @@ fn a_status_that_cannot_be_read_decides_nothing_of_a_core_dump() {
         }
     }
 }
+
+/// The marker of a group is made by the write of its case's start, and a later write adds
+/// to what that start recorded. In the first half a file stands at the marker's name that
+/// holds the host: the marker of an earlier group of the same number, whose recorded member
+/// lives in another group. The start's write of the new group's marker leaves that file
+/// with its bytes and fails, in the words of a marker that could not be written. In the
+/// second half the start's write records the members 7 and 8 of the group 7. The member 8
+/// then leaves the group and the member 9 joins it, and the write of a hold records the
+/// member 8 still, with its start time, beside the members 7 and 9.
+///
+/// The case rejects a start that writes its marker over the file at the name, which loses
+/// the earlier group's recorded holder, and a later write that replaces the start's census
+/// with its own, which loses a recorded member that left the group.
+#[test]
+fn the_start_s_marker_leaves_a_file_that_holds_and_a_later_write_adds_to_its_census() {
+    let scratch = Scratch::new("stop-marker-made");
+    let proc = scratch.0.join("proc");
+    let held = custody(&scratch, &boot(&scratch), &proc);
+    // The earlier group 7 recorded the process 30, which lives in the group 30.
+    full(&proc, 30, "S", 30, 900);
+    let identity = fs::read_to_string(boot(&scratch)).expect("the boot identity reads");
+    let identity = identity.trim();
+    let earlier = format!(
+        "{{\"boot\": \"{identity}\", \"case\": \"the::earlier\", \"custody\": \"held: x\", \
+         \"episode\": \"e0\", \"members\": {{\"30\": 900}}, \"pgid\": 7, \"profile\": \
+         \"spdk-volume\", \"role\": \"owner\", \"supervisor\": 1}}\n"
+    );
+    let marker_file = scratch.0.join("custody/7.json");
+    fs::create_dir_all(scratch.0.join("custody")).expect("the custody directory is made");
+    fs::write(&marker_file, &earlier).expect("the earlier marker is laid");
+    full(&proc, 7, "S", 7, 100);
+    let running = Text::from("running: x");
+    let mut entry = case(None);
+    let marked = held.mark_custody(7, &mut entry, Some(&running));
+    assert!(
+        matches!(&marked, Ok(Marked::Failed(failure)) if failure.to_string().contains("7.json")),
+        "{marked:?}"
+    );
+    let stands = fs::read_to_string(&marker_file).expect("the earlier marker reads");
+    assert_eq!(stands, earlier, "the earlier marker stands as it stood");
+
+    fs::remove_file(&marker_file).expect("the earlier marker goes");
+    full(&proc, 8, "S", 7, 200);
+    let mut entry = case(None);
+    let marked = held.mark_custody(7, &mut entry, Some(&running));
+    assert_eq!(marked.expect("marked"), Marked::Written);
+    // The member 8 leaves the group for one of its own, and the member 9 joins the group.
+    full(&proc, 8, "S", 8, 200);
+    full(&proc, 9, "S", 7, 300);
+    let mut entry = case(Some("held: y"));
+    let marked = held.mark_custody(7, &mut entry, None);
+    assert_eq!(marked.expect("marked"), Marked::Written);
+    let mut members = Object::new();
+    for (pid, start) in [("7", 100_u64), ("8", 200), ("9", 300)] {
+        members.insert(pid, Value::Integer(Integer::from(start)));
+    }
+    assert_eq!(
+        marker(&scratch, 7).get("members"),
+        Some(&Value::Object(members)),
+        "the start's census stands, and the later one adds to it"
+    );
+}
