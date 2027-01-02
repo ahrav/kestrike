@@ -4816,11 +4816,17 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// selection stands no later than the changed bundle's, since the
     /// tape gives that turn no more decisions than the recorded turn
     /// drew, and its event is `chosen`, the candidate at the selection's
-    /// new index. Between the selection and that turn stand the draws of
-    /// the selected action alone, as the recorder writes a turn behind its
-    /// own choices: a clock's record, an event's or any other that is no
-    /// draw there is a boundary that the changed selection did not
-    /// choose. A replay that stops ahead of the turn, or applies
+    /// new index. Between the selection and that turn stand draws that the
+    /// tape gives that turn, and no other record: the replay's records
+    /// there are the first records of the changed bundle's choice records
+    /// between its selection and its turn, in the tape's order, and end
+    /// behind a whole decision, since a replay takes each of a turn's
+    /// draws from the tape and records none that the tape refused. None
+    /// stands there where the run left the tape at the turn's first draw,
+    /// and fewer than the tape holds where it left at a later one. A
+    /// clock's record, an event's, a candidate's record of no decision
+    /// and a whole decision of another place of the tape are none of that
+    /// turn's draws. A replay that stops ahead of the turn, or applies
     /// another candidate than the one the tape's selection names, holds
     /// no such record.
     fn divergence_placed(
@@ -4851,8 +4857,22 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let turn = crate::sim::trace::Tag::Turn as u8;
         let draw = crate::sim::trace::Tag::Choice as u8;
         let theirs = records_of(&replayed, semantic)?;
-        let strays =
-            |place: usize| (theirs[drawn + 1..place].iter()).any(|record| record[0] != draw);
+        // The draws that the tape gives the turn behind the changed
+        // selection: the changed bundle's choice records between that
+        // selection and its turn. A decision's last record is its
+        // selection, whose choice tag reads 3.
+        let ours = records_of(changed, semantic)?;
+        let given: Vec<&[u8]> = (ours[drawn + 1..turned].iter())
+            .filter(|record| record[0] == draw)
+            .copied()
+            .collect();
+        let strays = |place: usize| {
+            let taken = &theirs[drawn + 1..place];
+            let whole = taken
+                .last()
+                .is_none_or(|last| last[0] == draw && last[4] == 3);
+            !(whole && given.starts_with(taken))
+        };
         let applied =
             (theirs.iter().enumerate().skip(drawn + 1)).find(|(_, record)| record[0] == turn);
         match applied {
@@ -4861,7 +4881,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 "the turn behind the changed selection stands at {place}, behind the changed bundle's at {turned}"
             )),
             Some((place, _)) if strays(place) => Err(format!(
-                "a record that is no draw stands between the changed selection and its turn at {place}"
+                "the records between the changed selection and its turn at {place} are not the first whole decisions that the tape gives that turn"
             )),
             Some((place, record)) if record[EVENT] != chosen[..] => Err(format!(
                 "the turn at {place} names another candidate than the changed selection's"
