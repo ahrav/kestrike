@@ -743,9 +743,28 @@ impl Run {
 /// Runs `body` with the heap memory a client borrows: a receive view, a release board and the source
 /// slots of a PUT.
 fn over_heap<T>(body: impl for<'m> FnOnce(Memory<'m>) -> T) -> T {
-    let (view, sourced) = (pool(), arena_on(TestPlatform::heap(4096), SOURCES, 1));
+    over_heap_of(SESSION_SLOTS, body)
+}
+
+/// The request slots of a session as the fixture's client asks for them: the slots of the release
+/// board that every client case borrows.
+const SESSION_SLOTS: u32 = 4;
+
+/// [`over_heap`] for a client whose request table holds `places` requests: a release board of that
+/// many slots and, above the fixture's own count of them, a receive view that backs a window of
+/// boxes for each place beside the fixture's reserve. At the fixture's count and below, the memory
+/// is that of every other client case.
+fn over_heap_of<T>(places: u32, body: impl for<'m> FnOnce(Memory<'m>) -> T) -> T {
+    let view = match places.checked_sub(SESSION_SLOTS + 1) {
+        None => pool(),
+        Some(_) => {
+            let boxes = places * client_config(0).fetch.window;
+            crate::net::packet::test_pool(boxes + 8, 8).expect("a receive view")
+        }
+    };
+    let sourced = arena_on(TestPlatform::heap(4096), SOURCES, 1);
     let mut budget = EngineBudget::new(1 << 24);
-    let releases = Releases::new(4, &mut budget).unwrap();
+    let releases = Releases::new(places.max(SESSION_SLOTS), &mut budget).unwrap();
     let sources = crate::net::memory::sources(&sourced, SOURCES, &mut budget).unwrap();
     body((&view, &releases, sources))
 }
@@ -1203,14 +1222,30 @@ impl Seen {
     }
 }
 
-/// The reader's two bounds, each a whole number that its word holds: its longest time in
-/// microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, 1 to 4,294,967,295, and the longest
-/// wait of one GET, the microseconds of `KESTRIKE_READER_WAIT_US`, from 1,000 to [`WAIT_US`].
+/// The reader's two bounds, each a whole number that its word holds ([`bounds_of`]): its longest time
+/// in microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, and the longest wait of one GET,
+/// the microseconds of `KESTRIKE_READER_WAIT_US`.
+///
+/// # Errors
+///
+/// As [`bounds_of`].
+fn bounds(word: &dyn Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
+    let names = ["KESTRIKE_READER_SECONDS", "KESTRIKE_READER_WAIT_US"];
+    bounds_of(word, names, 1_000)
+}
+
+/// Two bounds of a run, each a whole number that its word holds: its longest time in microseconds,
+/// from the seconds of the word `seconds`, 1 to 4,294,967,295, and the longest wait of one request,
+/// the microseconds of the word `wait`, from `least_us` to [`WAIT_US`].
 ///
 /// # Errors
 ///
 /// The refusal's line, by the word's name, for a word that is unset or is no such number.
-fn bounds(word: &dyn Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
+fn bounds_of(
+    word: &dyn Fn(&str) -> Option<String>,
+    [seconds, wait]: [&str; 2],
+    least_us: u64,
+) -> Result<(u64, u64), String> {
     let number = |name: &str, (least, most): (u64, u64)| {
         let text = word(name).ok_or_else(|| format!("{name} is not set"))?;
         let number = text
@@ -1219,11 +1254,8 @@ fn bounds(word: &dyn Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
             .filter(|number| (least..=most).contains(number));
         number.ok_or_else(|| format!("{name}={text} is no whole number from {least} to {most}"))
     };
-    let life_us = number("KESTRIKE_READER_SECONDS", (1, u64::from(u32::MAX)))? * 1_000_000;
-    Ok((
-        life_us,
-        number("KESTRIKE_READER_WAIT_US", (1_000, WAIT_US))?,
-    ))
+    let life_us = number(seconds, (1, u64::from(u32::MAX)))? * 1_000_000;
+    Ok((life_us, number(wait, (least_us, WAIT_US))?))
 }
 
 /// One reading of this host's clocks ([`paired`]), for a reader whose end on the boot clock is
@@ -1258,11 +1290,25 @@ fn paired(until: u64, micros: &mut dyn FnMut(libc::clockid_t) -> u64) -> Pair {
     }
 }
 
-/// Turns `pump` until GET `id` of `client` has its outcome and is retired, and gives that outcome
-/// with the bytes the GET handed over, in their order; or `None` where either has not come once the
-/// pump's clock reads past `by_us`. It is not the standing `fetch`, which turns its pump until the
-/// retirement clears: a reader closes at an end that its caller gives. It keeps no lease of a
-/// fragment behind the copy of its bytes.
+/// One step of GET `id` of `client`, with no turn of a pump: takes the bytes that the GET hands over
+/// onto `bytes`, in their order, and gives the GET's outcome once it has one and is retired. It keeps
+/// no lease of a fragment behind the copy of its bytes.
+fn fetched<'m>(
+    client: &mut Client<'m, Observer>,
+    id: RequestId,
+    bytes: &mut Vec<u8>,
+) -> Option<Outcome> {
+    while let Some(fragment) = client.take(id) {
+        assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
+        bytes.extend_from_slice(fragment.bytes());
+    }
+    client.outcome(id).filter(|_| client.retire(id))
+}
+
+/// Turns `pump` until GET `id` of `client` has its outcome and is retired ([`fetched`]), and gives
+/// that outcome with the bytes the GET handed over, in their order; or `None` where either has not
+/// come once the pump's clock reads past `by_us`. It is not the standing `fetch`, which turns its
+/// pump until the retirement clears: a reader closes at an end that its caller gives.
 fn fetched_by<'m>(
     client: &mut Client<'m, Observer>,
     id: RequestId,
@@ -1272,14 +1318,10 @@ fn fetched_by<'m>(
     let mut bytes = Vec::new();
     loop {
         pump.turn(client);
-        while let Some(fragment) = client.take(id) {
-            assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
-            bytes.extend_from_slice(fragment.bytes());
-        }
-        match client.outcome(id) {
-            Some(outcome) if client.retire(id) => return Some((outcome, bytes)),
-            _ if pump.now_us() > by_us => return None,
-            _ => {}
+        match fetched(client, id, &mut bytes) {
+            Some(outcome) => return Some((outcome, bytes)),
+            None if pump.now_us() > by_us => return None,
+            None => {}
         }
     }
 }

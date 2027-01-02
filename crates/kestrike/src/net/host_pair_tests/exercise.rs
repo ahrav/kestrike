@@ -527,59 +527,138 @@ fn put_shown(outcome: UploadOutcome, sent: u32, count: u64) -> Result<(), (Unpub
     })
 }
 
+/// A PUT that its client admitted, on its way to its end: the request, the clock at its admission,
+/// whether the object's lengths are prepared, the index of the first fragment that is not supplied,
+/// and the count of the object's fragments as the owner's grant of a first fragment leaves it.
+struct Put {
+    id: RequestId,
+    begun: u64,
+    prepared: bool,
+    next: u32,
+    count: u64,
+}
+
+/// Admits one PUT of `body`, with no metadata, under `key` at `version`, at the clock `now_us`, to
+/// end inside `wait_us`.
+///
+/// # Errors
+///
+/// The refusal's words for a PUT that its client refused, which shows no confirmation.
+fn put_admitted<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    (key, version): ([u8; 32], CacheVersion),
+    body: &[u8],
+    (now_us, wait_us): (u64, u64),
+) -> Result<Put, (Unpublished, String)> {
+    let id = client
+        .put(key, version, now_us, wait_us)
+        .map_err(|refused| (Unpublished::Unconfirmed, format!("{refused:?}")))?;
+    // The count under a whole first fragment stands until the owner grants the first fragment's length.
+    Ok(Put {
+        id,
+        begun: now_us,
+        prepared: false,
+        next: 0,
+        count: FragmentGeometry::fragments(body.len() as u64),
+    })
+}
+
+/// One step of the admitted PUT `put` of `body` at the clock `now_us`, with no turn of a pump: `None`
+/// where the PUT has no end yet and a turn has to come ahead of the next step, and else its end, ahead
+/// of its retire. The object is cut by the first fragment's length that the owner grants.
+///
+/// # Errors
+///
+/// The refusal's words for a PUT that was supplied no further, and behind its end as [`put_result`],
+/// each with what it shows of the publication ([`put_shown`]).
+fn put_stepped<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    put: &mut Put,
+    body: &[u8],
+    now_us: u64,
+) -> Option<Result<(), (Unpublished, String)>> {
+    let unconfirmed = |words: String| Some(Err((Unpublished::Unconfirmed, words)));
+    let id = put.id;
+    if !put.prepared {
+        if let Err(refused) = client.prepare(id, 0, body.len() as u32, PUT_TTL_MS) {
+            if let Some(outcome) = client.put_outcome(id) {
+                return unconfirmed(format!("{outcome:?}"));
+            }
+            if !matches!(refused, PrepareRefused::Phase) {
+                return unconfirmed(format!("{refused:?}"));
+            }
+            if now_us - put.begun >= PATIENCE_US {
+                return unconfirmed("no authority inside the patience".to_owned());
+            }
+            return None;
+        }
+        put.prepared = true;
+    }
+    if let Some(outcome) = client.put_outcome(id) {
+        return Some(put_shown(outcome, put.next, put.count));
+    }
+    if now_us - put.begun >= PATIENCE_US {
+        let (next, count) = (put.next, put.count);
+        return unconfirmed(format!(
+            "no outcome inside the patience, {next} of {count} fragments supplied"
+        ));
+    }
+    if let Some(first) = client.put_first(id) {
+        put.count = FragmentGeometry::cut_fragments(first, body.len() as u64);
+        let supply = supplied(body, first, put.next, |index, piece| {
+            client.supply(id, index, piece)
+        });
+        match supply {
+            Ok(next) => put.next = next,
+            Err(words) => return unconfirmed(words),
+        }
+    }
+    None
+}
+
+/// One PUT of `body`, with no metadata, under `key` at `version`, to its end and not through its
+/// retire: the request where its client admitted it, which stands unretired, and the PUT's end.
+///
+/// # Errors
+///
+/// As [`put_admitted`], with no request, and as [`put_stepped`].
+fn put_ended<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    named: ([u8; 32], CacheVersion),
+    body: &[u8],
+    wait_us: u64,
+) -> (Option<RequestId>, Result<(), (Unpublished, String)>) {
+    let mut put = match put_admitted(client, named, body, (pump.now_us(), wait_us)) {
+        Ok(put) => put,
+        Err(refused) => return (None, Err(refused)),
+    };
+    loop {
+        if let Some(ended) = put_stepped(client, &mut put, body, pump.now_us()) {
+            return (Some(put.id), ended);
+        }
+        pump.turn(client);
+    }
+}
+
 /// One PUT of `body`, with no metadata, under `key` at `version`, to its end and through its retire.
 /// The object is cut by the first fragment's length that the owner grants.
 ///
 /// # Errors
 ///
 /// The refusal's words for a PUT that was refused or supplied no further, and behind its end as
-/// [`put_result`], each with what it shows of the publication ([`put_shown`]).
+/// [`put_result`], each with what it shows of the publication ([`put_shown`]). A PUT that ends so is
+/// not retired.
 fn put<'m, D: Datagrams<'m>>(
     client: &mut Client<'m, D>,
     pump: &mut impl Pump<'m, D>,
-    (key, version): ([u8; 32], CacheVersion),
+    named: ([u8; 32], CacheVersion),
     body: &[u8],
     wait_us: u64,
 ) -> Result<(), (Unpublished, String)> {
-    let unconfirmed = |words: String| (Unpublished::Unconfirmed, words);
-    let id = client
-        .put(key, version, pump.now_us(), wait_us)
-        .map_err(|refused| unconfirmed(format!("{refused:?}")))?;
-    let begun = pump.now_us();
-    while let Err(refused) = client.prepare(id, 0, body.len() as u32, PUT_TTL_MS) {
-        if let Some(outcome) = client.put_outcome(id) {
-            return Err(unconfirmed(format!("{outcome:?}")));
-        }
-        if !matches!(refused, PrepareRefused::Phase) {
-            return Err(unconfirmed(format!("{refused:?}")));
-        }
-        if pump.now_us() - begun >= PATIENCE_US {
-            return Err(unconfirmed("no authority inside the patience".to_owned()));
-        }
-        pump.turn(client);
-    }
-    // The count under a whole first fragment stands until the owner grants the first fragment's length.
-    let mut count = FragmentGeometry::fragments(body.len() as u64);
-    let mut next = 0;
-    let outcome = loop {
-        if let Some(outcome) = client.put_outcome(id) {
-            break outcome;
-        }
-        if pump.now_us() - begun >= PATIENCE_US {
-            return Err(unconfirmed(format!(
-                "no outcome inside the patience, {next} of {count} fragments supplied"
-            )));
-        }
-        if let Some(first) = client.put_first(id) {
-            count = FragmentGeometry::cut_fragments(first, body.len() as u64);
-            next = supplied(body, first, next, |index, piece| {
-                client.supply(id, index, piece)
-            })
-            .map_err(unconfirmed)?;
-        }
-        pump.turn(client);
-    };
-    put_shown(outcome, next, count)?;
+    let (id, ended) = put_ended(client, pump, named, body, wait_us);
+    ended?;
+    let id = id.expect("a PUT that ended published was admitted");
     retire_put(client, id, pump);
     Ok(())
 }
@@ -1006,8 +1085,26 @@ fn open_line_at(path: &std::path::Path) -> Option<OpenLine> {
 
 /// A client of the lab owner with an active session, for the principal and the key `who` that the
 /// carried key file named; or the transport back where no session opened, with the cause of a refused
-/// initialization.
+/// initialization. Its request table holds [`SLOTS`] requests, and its configuration is the fixture's
+/// ([`carried_client_in`]).
 fn carried_client<'m, D: Datagrams<'m>>(
+    who: (u32, [u8; crate::net::KEY_LEN]),
+    view: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    sources: Box<[SourceSlot<'m>]>,
+    transport: D,
+    pump: &mut impl Pump<'m, D>,
+) -> Result<Client<'m, D>, (Box<D>, Option<ClientError>)> {
+    carried_client_in(None, who, view, releases, sources, transport, pump)
+}
+
+/// [`carried_client`] whose request table holds `places` requests where a count is named: the client
+/// then asks its session for as many slots, and its fetch configuration holds a window of boxes for
+/// each, so that a GET can stand in every place where the receive view `view` backs those boxes. With
+/// no count named the table holds [`SLOTS`] and the configuration is the fixture's, as every client
+/// case but the observer's asker opens it.
+fn carried_client_in<'m, D: Datagrams<'m>>(
+    places: Option<u32>,
     (principal, key): (u32, [u8; crate::net::KEY_LEN]),
     view: &'m PacketPool<'m>,
     releases: &'m Releases,
@@ -1015,16 +1112,21 @@ fn carried_client<'m, D: Datagrams<'m>>(
     transport: D,
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, (Box<D>, Option<ClientError>)> {
-    let config = ClientConfig {
+    let mut config = ClientConfig {
         principal,
         ..client_config(0)
     };
+    if let Some(places) = places {
+        config.caps.slots = places;
+        config.fetch.boxes = places * config.fetch.window;
+    }
     let entry = KeyEntry {
         principal,
         key: &key,
     };
     client_as(
         (config, entry, EPOCH),
+        places.unwrap_or(SLOTS),
         view,
         releases,
         sources,
@@ -1352,7 +1454,15 @@ fn a_refused_initialization_hands_its_transport_back_with_its_cause() {
         ..client_config(1)
     };
     let who = (config, entries()[1], 1);
-    let refused = client_as(who, &pool, &releases, Box::default(), end, &mut Wall::new());
+    let refused = client_as(
+        who,
+        SLOTS,
+        &pool,
+        &releases,
+        Box::default(),
+        end,
+        &mut Wall::new(),
+    );
     let cause = refused.err().expect("a batch of 0 is refused").1;
     assert_eq!(cause, Some(ClientError::Batch));
     let line = "no session opened: the client's initialization was refused: Batch";

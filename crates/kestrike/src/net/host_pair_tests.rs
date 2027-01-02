@@ -907,19 +907,21 @@ fn client<'m, D: Datagrams<'m>>(
     pump: &mut impl Pump<'m, D>,
 ) -> Result<Client<'m, D>, Box<D>> {
     let fixture = (client_config(index), entries()[index], 1);
-    match client_as(fixture, view, releases, sources, transport, pump) {
+    match client_as(fixture, SLOTS, view, releases, sources, transport, pump) {
         Ok(client) => Ok(client),
         Err((transport, None)) => Err(transport),
         Err((_, Some(cause))) => panic!("the client's initialization was refused: {cause:?}"),
     }
 }
 
-/// A client of `who`, its configuration, its one key and that key's epoch, with an active session; or the
+/// A client of `who`, its configuration, its one key and that key's epoch, whose request table holds
+/// `slots` requests, with an active session; or the
 /// transport back, with the cause where the client's initialization is refused and with none where no
 /// session opened inside [`PATIENCE`]. `client_as` writes nothing: a caller that holds a port behind the
 /// transport stops it in both, and says the cause behind that stop.
 fn client_as<'m, D: Datagrams<'m>>(
     who: (ClientConfig, KeyEntry<'_>, u32),
+    slots: u32,
     view: &'m PacketPool<'m>,
     releases: &'m Releases,
     sources: Box<[SourceSlot<'m>]>,
@@ -930,7 +932,7 @@ fn client_as<'m, D: Datagrams<'m>>(
     let memory = ClientMemory {
         receive: view,
         releases,
-        requests: RequestTable::new(SLOTS, 1, SLOTS),
+        requests: RequestTable::new(slots, 1, slots),
         sources,
         routes: super::client_tests::routes(),
     };
