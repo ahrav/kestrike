@@ -239,7 +239,7 @@ const DAY: u64 = 86_400 * NANOS_PER_SECOND;
 
 /// The recovery under `local` and the month ends of `leaps`, from the reading `[earliest, latest]` after the sample `before`.
 fn under(
-    leaps: &Leaps,
+    leaps: &Leaps<'_>,
     local: &ClockContract,
     (earliest, latest): (u64, u64),
     before: u64,
@@ -249,7 +249,7 @@ fn under(
 }
 
 /// The whole seconds behind `M` that the recovery at the label `at` and the sample `M` gives `pair` under the month ends of `leaps`.
-fn seconds_left(leaps: &Leaps, pair: (u64, u32), at: u64) -> Result<u32, Withheld> {
+fn seconds_left(leaps: &Leaps<'_>, pair: (u64, u32), at: u64) -> Result<u32, Withheld> {
     let given = under(leaps, &contract(0), (at, at), M).deadline(pair);
     given.map(|second| second - (M / NANOS_PER_SECOND) as u32)
 }
@@ -335,8 +335,8 @@ fn a_life_over_two_month_ends_gives_up_a_second_for_each() {
 /// The labels of an inserted second's smear hide one part in 86,400 of themselves, and those of a removed one run ahead by as much, from the first nanosecond of its 24 hours to the last and not outside them, whether the writer's reading, the recovering one or both lie inside. The part of a nanosecond that is left counts as time that has passed. A smear drops out of what a pair can have met once the longest lifetime lies between them.
 #[test]
 fn the_labels_of_a_smear_hide_time_from_its_first_nanosecond_to_its_last() {
-    let met = |leaps: &Leaps, to: u64| leaps.smears(ClockScale::UtcSmeared, to);
-    let hidden = |leaps: &Leaps, from: u64, to: u64| {
+    let met = |leaps: &Leaps<'_>, to: u64| leaps.smears(ClockScale::UtcSmeared, to);
+    let hidden = |leaps: &Leaps<'_>, from: u64, to: u64| {
         let met = met(leaps, to);
         met.map_or(0, |met| met.hidden_ns(from, to))
     };
@@ -590,7 +590,7 @@ fn label(leap: i64, true_ns: u64) -> [u64; 2] {
 }
 
 /// Runs seeded scenarios around the smear at the end of 2016, whose labels `leap` seconds slow or hurry, through the recovery under `leaps`, and judges each in true time. A recovered deadline may not outlive the writer's instant plus the lifetime. Where the stored end has not passed by the latest bound, it may end ahead of that by no more than the widths of the two readings, `spare` nanoseconds, the rate bound and the rounding. A pair that a load drops for good may be alive at no later reading, whatever the later table says. Returns how many deadlines and how many dropped pairs it judged, or the first violation.
-fn smeared_run(leaps: &Leaps, leap: i64, spare: u64) -> Result<[usize; 2], &'static str> {
+fn smeared_run(leaps: &Leaps<'_>, leap: i64, spare: u64) -> Result<[usize; 2], &'static str> {
     let mut seeds = Seeds(0x9E37_79B9_7F4A_7C15);
     let [mut judged, mut dropped] = [0; 2];
     for _ in 0..40_000 {
@@ -608,7 +608,7 @@ fn smeared_run(leaps: &Leaps, leap: i64, spare: u64) -> Result<[usize; 2], &'sta
         let (rho, gap) = (seeds.below(1_000_000) as u32, seeds.below(1_000_000));
         let before = NANOS_PER_SECOND + seeds.below(1 << 50);
         let pair = (label(leap, written)[0] - written_early + span, lifetime_ms);
-        let read = |at: u64, leaps: &Leaps| {
+        let read = |at: u64, leaps: &Leaps<'_>| {
             let [below, above] = label(leap, at);
             under(leaps, &contract(rho), (below - early, above + late), before)
         };
@@ -641,7 +641,7 @@ fn smeared_run(leaps: &Leaps, leap: i64, spare: u64) -> Result<[usize; 2], &'sta
         if recovery.retained(pair) == Err(Withheld::Expired) {
             dropped += 1;
             let later = recovered + seeds.below(2 * NANOS_PER_SECOND);
-            let alive = |leaps: &&Leaps| read(later, leaps).deadline(pair).is_ok();
+            let alive = |leaps: &&Leaps<'_>| read(later, leaps).deadline(pair).is_ok();
             if [&LEAPS, &REMOVED, &NONE, &UNKNOWN].iter().any(alive) {
                 return Err("a later recovery judges a dropped pair alive");
             }

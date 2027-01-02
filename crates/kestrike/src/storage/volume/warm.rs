@@ -140,7 +140,7 @@ use super::super::owner::{Pool, Rekey};
 #[cfg(test)]
 use super::super::owner_fixture::UNPLACED;
 use super::super::portable::recovery::{Recovery, Withheld, absent};
-use super::super::portable::{ClockContract, ClockReason, Reading};
+use super::super::portable::{ClockContract, ClockReason, Reading, Smears};
 use super::super::prefetch::hint_read;
 use super::super::publish::{Pair, PublishError, publish_restored};
 use super::super::readiness::{Event, State};
@@ -494,6 +494,8 @@ pub(super) struct Convert {
     /// carries, and the storage's own, and the recovery sample.
     contracts: ([u8; 24], ClockContract),
     sample: (Option<u64>, Reading),
+    /// The smears that a pair can have met by the sample's reading.
+    smears: Option<Smears>,
     record: ValidRecordConfig,
     max_units: u64,
     tail_bound: u64,
@@ -626,7 +628,7 @@ thread_local! {
 
 pub(super) fn convert<const BEHIND: bool>(job: Convert) -> Converted {
     let ((root, local), (before, reading)) = (job.contracts, job.sample);
-    let recovery = Recovery::new(&root, &local, &reading, before);
+    let recovery = Recovery::with_smears(&root, &local, &reading, before, job.smears);
     let split = job.split;
     let entries = job.chunks.iter().map(Chunk::len).sum();
     let mut out = Converted {
@@ -1547,6 +1549,7 @@ pub(super) struct Warm {
     routing: (KeyHasher, ValidatedIndex),
     contracts: [u8; 24],
     sample: (Option<u64>, Reading),
+    smears: Option<Smears>,
     /// Conversions dispatched and not yet landed.
     converting: u32,
     /// `deferred` retains the first `Unloadable` piece refusal with a droppable cause, along with that cause.
@@ -1596,7 +1599,8 @@ impl Warm {
 
     fn lapsing(&self, local: &ClockContract) -> u64 {
         let (before, reading) = self.sample;
-        let recovery = Recovery::new(&self.contracts, local, &reading, before);
+        let smears = self.smears;
+        let recovery = Recovery::with_smears(&self.contracts, local, &reading, before, smears);
         let units = |piece: &Converted| {
             let lapsing = |placed: &&Placed| {
                 let entry = placed.entry(&piece.chunks);
@@ -1741,6 +1745,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             .is_some_and(|bytes| self.budget.charge(bytes).is_ok());
         let refused = refused.or((!fits).then_some((LoadRefusal::Memory, None)));
         let sample = self.recovery_sample();
+        let smears = self.smears(&sample.1);
         let clock = clock_verdict(&self.storage.clock, &sample);
         let clocked = (LoadRefusal::Unrestorable, Some(LoadCause::Clock));
         // `convert` omits an absent pair at every clock reading, so the clock's refusal applies only to a load that
@@ -1806,6 +1811,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             routing,
             contracts,
             sample,
+            smears,
             converting: 0,
             deferred: None,
             units: 0,
@@ -2235,6 +2241,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 coverage,
                 contracts: (warm.contracts, local),
                 sample: warm.sample,
+                smears: warm.smears,
                 record,
                 max_units: u64::from(max_units),
                 tail_bound,
@@ -2941,6 +2948,9 @@ mod apart_sim_tests;
 #[cfg(any(test, feature = "measure"))]
 #[path = "warm_cycle_tests.rs"]
 pub(crate) mod cycle_tests;
+#[cfg(test)]
+#[path = "warm_leap_tests.rs"]
+mod leap_tests;
 #[cfg(test)]
 #[path = "warm_placed_tests.rs"]
 mod placed_tests;

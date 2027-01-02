@@ -3,6 +3,7 @@
 //! A reading names an interval `[earliest, latest]` of nanoseconds since the Unix epoch on the provider's scale, which holds true time when the provider reports it trusted, and otherwise one typed cause from a closed set.
 
 use super::expiry::NANOS_PER_SECOND;
+use super::leap_list::LeapTable;
 
 /// One leap second, in nanoseconds.
 const LEAP_NS: u128 = NANOS_PER_SECOND as u128;
@@ -17,15 +18,15 @@ const HALF_SMEAR_NS: u64 = SMEAR_SECONDS / 2 * NANOS_PER_SECOND;
 
 /// What the announcements of leap seconds say of the UTC month ends, the only instants at which a leap second falls.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Leaps {
+pub(crate) struct Leaps<'a> {
     /// Each month end that carries a leap second, by the second since the Unix epoch at which the next month starts, and 1 for an inserted second or -1 for a removed one.
-    pub(crate) seconds: &'static [(u64, i64)],
+    pub(crate) seconds: &'a [(u64, i64)],
     /// Every other month end up to this second since the Unix epoch carries none. Of a later one nothing is known.
     pub(crate) known_until: u64,
 }
 
 /// The list `leap-seconds.list` of the International Earth Rotation and Reference Systems Service in its edition of 6 July 2026, which expires on 28 June 2027. Its leap seconds before 2016 are left out, since no clock that reads true time meets them again.
-pub(crate) const LEAPS: Leaps = Leaps {
+pub(crate) const LEAPS: Leaps<'static> = Leaps {
     seconds: &[(1_483_228_800, 1)],
     known_until: 1_814_140_800,
 };
@@ -34,7 +35,7 @@ pub(crate) const LEAPS: Leaps = Leaps {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Smears([(u64, i64); 3]);
 
-impl Leaps {
+impl Leaps<'_> {
     /// The smears that a pair whose stored deadline lies past `label` of `scale` can have met by then, or `None` where no month end among them carries a leap second and on a stepped scale. A month end that the table does not know counts as an inserted second.
     ///
     /// Such a pair was read at most `u32::MAX` ms before `label`. From half a smear ahead of that to half a smear behind `label` lie less than 51 days, which hold at most two month ends.
@@ -231,4 +232,9 @@ pub trait PhysicalClock: sealed::Sealed {
 
     /// One bounded reading, trusted or untrusted with one cause.
     fn read(&mut self) -> Reading;
+
+    /// The month ends that a load counts by, the build's table by default. A volume asks once, at its attach, ahead of its load and its first publication, so an implementation may block here.
+    fn leaps(&mut self) -> LeapTable {
+        LeapTable::build(None)
+    }
 }

@@ -28,6 +28,7 @@ use super::clock::{
 use super::clock_writer::{ClockWriter, FileId, LinuxFacts, Writer, file_id, open_input};
 use super::contract::ClockContract;
 use super::expiry::NANOS_PER_SECOND;
+use super::leap_list::{HOST_LIST, LeapTable};
 
 /// The segment's default path.
 #[cfg(not(target_arch = "aarch64"))]
@@ -1084,6 +1085,10 @@ impl StartClock {
 impl PhysicalClock for SegmentV2 {
     fn scale(&self) -> ClockScale {
         self.0.scale
+    }
+
+    fn leaps(&mut self) -> LeapTable {
+        LeapTable::of_host(Path::new(HOST_LIST))
     }
 
     fn read(&mut self) -> Reading {

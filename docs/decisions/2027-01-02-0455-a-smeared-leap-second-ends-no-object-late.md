@@ -1,4 +1,4 @@
-# 2027-01-02. On a smeared scale the load counts the true time since a pair's reading, by a table of the month ends that carry a leap second
+# 2027-01-02. On a smeared scale the load counts the true time since a pair's reading, by a table of the month ends that carry a leap second and the host's own list behind it
 
 A smeared leap second changes the rate of the calendar's labels for the 24 hours
 around a UTC month end, and an inserted one slows them. The load took the labels
@@ -31,14 +31,42 @@ on 28 June 2027. Its last leap second is the one inserted at the end of 2016. A 
 asks the table once. Where no month end that a life can have met carries a second or
 is unknown, each pair converts as it did before.
 
-**What it costs.** Where the table knows the month ends, a life gives up nothing
-for a smear but the rounding of a nanosecond, and the client guide's list of what
-ends an object sooner behind a load (`docs/agents/hosted-client.md`) holds by its
-bytes. A month end past the table's date can hide an inserted second. There the
-load takes the most that it can hide: the part of a second that has passed inside
-its 24 hours, and a whole one behind them. Where no second came, the object ends
-that much sooner than the list says. So a build that runs past noon of 30 June 2027
-needs a newer edition of the table.
+**The host's own list.** The package `tzdata` lays the same list on each host, at
+`/usr/share/zoneinfo/leap-seconds.list`, and a host can hold a newer edition than
+the build. It extends the table behind the table's date, with its leap seconds and
+its date of expiry, and changes nothing up to it
+(`crates/kestrike/src/storage/portable/leap_list.rs`). A volume asks its clock's
+provider for the month ends once, at the attach. That stands ahead of the load of
+each tenure, a takeover's too, and ahead of the owner's first turn, so a read of a
+file there delays no request. A load itself has no place that may block away from
+the owner's core. A list that cannot be read, does not parse, fails its own
+checksum, ends no later than the table or names other leap seconds up to the
+table's date leaves the table alone. Each has a cause of its own in the volume's
+report (`ClockReport::leaps`), beside the source and the date in use, and none
+refuses a start. A list that ends no later than the table is no fault: the build
+knows all that it does. An expired list still settles the month ends ahead of its
+expiry. An owner that stays attached keeps the table it read until its next attach,
+also where the host gets a newer list in between.
+
+**What it costs.** Where the table or the list knows the month ends, a life gives up
+nothing for a smear but the rounding of a nanosecond, and the client guide's list of
+what ends an object sooner behind a load (`docs/agents/hosted-client.md`) holds by
+its bytes. A month end that neither settles can hide an inserted second. There the load
+takes the most that it can hide: the part of a second that has passed inside its 24
+hours, and a whole one behind them.
+
+**What the client guide gives up there, and why no code keeps it.** Where
+no second came, such an object ends up to one second sooner than the guide's
+list says, and up to two where a second was removed. Take the two labels at
+which such a smear starts and ends. Between them lie 86,401 true seconds in
+the history with an inserted second and 86,400 in the one without. A load
+that nobody has told which one it was sees the same labels in both. If it
+counts 86,400, it serves an object past its life in the first history. If
+it counts 86,401, it ends one a second too soon in the second. To serve an
+object past its life is the fault that this change ends, so the guide names
+the other, for such a month end alone. Its old list stands whole ahead of
+that sentence, as the rule wherever the month end is known. A host that runs
+past noon of 30 June 2027 needs a newer build or a newer `tzdata` for that.
 
 **A label that has passed ends a life.** The labels of a removed second run ahead of
 true time, so a life can outlast its stored end by up to one second, and a load that

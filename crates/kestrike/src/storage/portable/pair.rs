@@ -5,6 +5,7 @@
 use super::clock::{Reading, Trust};
 use super::contract::ClockContract;
 use super::expiry::{Absent, CAUSES, NANOS_PER_MILLI, portable};
+use super::leap_list::LeapReport;
 
 /// A slot's portable pair, or [`ABSENT`](Self::ABSENT).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -87,4 +88,6 @@ pub struct ClockReport {
     /// The monotonic sample taken after the last trusted reading; `None` before the first. A reader subtracts it from its own sample for the reading's age.
     pub last_trusted_at: Option<u64>,
     pub absent: AbsentCounts,
+    /// The date up to which the volume's loads know the month ends that carry a leap second, and its source.
+    pub leaps: LeapReport,
 }

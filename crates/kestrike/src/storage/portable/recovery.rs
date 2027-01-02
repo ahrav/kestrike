@@ -5,8 +5,10 @@
 //! A pair's lifetime is true time from its reading on. On a smeared scale the labels hide a part of each inserted leap second whose smear has passed since, and run ahead by a part of each removed one, so `R` loses or gains that part ([`Smears::hidden_ns`]), and a smear that lies ahead changes nothing. A pair whose label `deadline_ns` has passed by the latest bound is expired whatever `R` would gain, so no recovery judges a pair alive once an earlier one has read that label.
 
 #[cfg(test)]
+use super::clock::Leaps;
+#[cfg(test)]
 use super::clock::PhysicalClock;
-use super::clock::{ClockScale, LEAPS, Leaps, Reading, Smears, Trust};
+use super::clock::{ClockScale, LEAPS, Reading, Smears, Trust};
 use super::contract::{CONTRACT_LEN, ClockContract};
 use super::expiry::{NANOS_PER_MILLI, NANOS_PER_SECOND};
 
@@ -79,23 +81,34 @@ impl Recovery {
         reading: &Reading,
         before: Option<u64>,
     ) -> Self {
+        let met = LEAPS.smears(local.scale, reading.latest);
+        Self::with_smears(root, local, reading, before, met)
+    }
+
+    /// [`Recovery::new`] with the smears that a pair can have met by the reading's latest bound, from the table that the load counts by.
+    pub(crate) fn with_smears(
+        root: &[u8; CONTRACT_LEN],
+        local: &ClockContract,
+        reading: &Reading,
+        before: Option<u64>,
+        met: Option<Smears>,
+    ) -> Self {
         Self {
-            shared: shared(root, local, reading, before, &LEAPS),
+            shared: shared(root, local, reading, before, met),
         }
     }
 
     /// [`Recovery::new`] with the month ends of `leaps`.
     #[cfg(test)]
     pub(crate) fn under(
-        leaps: &Leaps,
+        leaps: &Leaps<'_>,
         root: &[u8; CONTRACT_LEN],
         local: &ClockContract,
         reading: &Reading,
         before: Option<u64>,
     ) -> Self {
-        Self {
-            shared: shared(root, local, reading, before, leaps),
-        }
+        let met = leaps.smears(local.scale, reading.latest);
+        Self::with_smears(root, local, reading, before, met)
     }
 
     /// The pair-independent checks of the clock contracts, the reading and the sample: `Err` withholds every pair.
@@ -197,7 +210,7 @@ fn shared(
     local: &ClockContract,
     reading: &Reading,
     before: Option<u64>,
-    leaps: &Leaps,
+    met: Option<Smears>,
 ) -> Result<Shared, Withheld> {
     let written = ClockContract::decode(root).map_err(|_| Withheld::ContractMismatch)?;
     if written.scale != local.scale {
@@ -225,7 +238,7 @@ fn shared(
             local.rate_error_ppb
         },
         scale: local.scale,
-        met: leaps.smears(local.scale, reading.latest),
+        met,
         before,
     })
 }

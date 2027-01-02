@@ -5,7 +5,7 @@
 //! - EXPIRY-SHORTENS: a present pair comes only from a reading its provider reported trusted within the contract's maximum uncertainty, taken before the publication's monotonic sample, and names a physical instant at or before the physical instant of the binding's whole-second live deadline, through the writer's upper rate bound; the recovery conversion converts back from the recovering host's latest bound through its lower rate bound and withholds every other case by cause.
 //! - Every other reading yields `PortableExpiry::ABSENT` with one counted [`Absent`] cause and changes no live outcome: the live deadline, lookups, sweeps and PUT outcomes read only the monotonic deadline.
 //! - COLD-START: a cold attach writes RESET roots carrying the clock contract; a warm attach writes no root and converts the checkpoint's pairs under the shard's configured contract (the `volume` module's warm ONE-CONTRACT).
-//! - A provider's `read` does constant work, never blocks, allocates or calls into storage, and runs outside every storage gate.
+//! - A provider's `read` does constant work, never blocks, allocates or calls into storage, and runs outside every storage gate. Its `leaps` runs once, at the attach, and can read a file.
 
 mod clock;
 mod clock_record;
@@ -20,6 +20,9 @@ mod contract_provider_tests;
 mod expiry;
 #[cfg(test)]
 mod expiry_tests;
+mod leap_list;
+#[cfg(test)]
+mod leap_list_tests;
 pub(crate) mod owner_clock;
 mod pair;
 #[cfg(test)]
@@ -44,6 +47,7 @@ mod segment_v2_barrier_tests;
 #[cfg(test)]
 mod segment_v2_tests;
 
+pub(crate) use clock::Smears;
 #[cfg(test)]
 pub(crate) use clock::sealed as clock_seal;
 pub use clock::{
@@ -59,6 +63,7 @@ pub(crate) use contract::Malformed;
 pub(crate) use contract::PROTOCOL_VERSION as CONTRACT_VERSION;
 pub use contract::{ClockContract, ContractError};
 pub use expiry::Absent;
+pub use leap_list::{LeapRefusal, LeapReport, LeapSource, LeapTable};
 pub(crate) use pair::PortableExpiry;
 pub use pair::{AbsentCounts, ClockReport};
 pub use reason::{ClockContractFailure, ClockInput, ClockOther, ClockReason, ProviderCause};

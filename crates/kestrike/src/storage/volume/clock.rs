@@ -4,7 +4,9 @@ use super::super::device::Disk;
 use super::super::os::Platform;
 #[cfg(test)]
 use super::super::portable::plant::{Plant, planted};
-use super::super::portable::{Absent, ClockReport, PhysicalClock, PortableExpiry, Reading, Trust};
+use super::super::portable::{
+    Absent, ClockReport, LeapTable, PhysicalClock, PortableExpiry, Reading, Smears, Trust,
+};
 use super::super::slot::deadline_seconds;
 use super::attach::Volume;
 
@@ -24,17 +26,26 @@ pub(super) struct Clock {
     expected_at: Option<u64>,
     /// The last conversion under `pair`: the live deadline in whole seconds and what it gave.
     converted: Option<(u32, Result<PortableExpiry, Absent>)>,
+    /// The month ends that the volume's loads count by.
+    leaps: LeapTable,
     pub(super) report: ClockReport,
 }
 
 impl Clock {
-    pub(super) fn new(provider: Box<dyn PhysicalClock>) -> Self {
+    /// It asks `provider` for its table of month ends, which can read a file.
+    pub(super) fn new(mut provider: Box<dyn PhysicalClock>) -> Self {
+        let leaps = provider.leaps();
+        let report = ClockReport {
+            leaps: leaps.report,
+            ..ClockReport::default()
+        };
         Self {
             provider,
             pair: None,
             expected_at: None,
             converted: None,
-            report: ClockReport::default(),
+            leaps,
+            report,
         }
     }
 
@@ -102,6 +113,12 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 PortableExpiry::ABSENT
             }
         }
+    }
+
+    /// The smears that a pair can have met by the latest bound of `reading`, by the table that the attach read.
+    pub(super) fn smears(&self, reading: &Reading) -> Option<Smears> {
+        let leaps = self.clock.leaps.leaps();
+        leaps.smears(self.storage.clock.scale, reading.latest)
     }
 
     /// Sampling before the provider reading keeps a recovered deadline's start at or before the reading's physical instant.
