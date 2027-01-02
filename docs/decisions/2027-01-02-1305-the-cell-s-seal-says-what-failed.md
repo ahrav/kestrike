@@ -5,7 +5,7 @@ publication of that record fails the command exits 1, and a record that reads
 exit 0 can stay at the name all the same: the seal's own first one, or one
 that stood there ahead of it. `sealed` and `sealed_by` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/cell/measure.rs` take
-away only the files the seal holds, as before, and now say on the error
+away what they took before, under the same limits, and now say on the error
 stream, each in one line that opens with `measure: cell-record: `:
 
 - each removal that failed, with the error's kind. The line names the record's
@@ -14,9 +14,10 @@ stream, each in one line that opens with `measure: cell-record: `:
   unlinked and can be back behind a power cut;
 - a directory sync of the seal's own publication that failed ahead of a
   replacement, the replaced publication's or the first one's;
-- an entry that stands at the name behind a retirement with no failed removal.
-  This is the one line for a rename that was made and then returned an error:
-  the writer hands no file back there, so no removal is tried.
+- an entry that stands at the name behind a retirement with no failed removal,
+  another writer's among them. This covers a rename that was made and then
+  returned an error: the writer hands no file back there, so the seal tries no
+  removal of that record.
 
 The publication hands the failed sync back beside the replacement:
 `write_kept_answered` of `crates/kestrike/src/bind/mappings.rs` returns the
@@ -33,9 +34,9 @@ record does not prove that the command exited 0. `measure-host run` starts its
 owners itself, reads their exits and takes no figure where one is not 0, so it
 passes nothing.
 
-Reason: a record cannot say of itself that its seal failed, since the failure
-is that the seal could not change it. Only the command's own exit and the
-`RECORD` line tell, and the caller of each reader holds both. The two words are
+Reason: a record that a failed seal left reads as one of a run that passed.
+The command's own exit and its `RECORD` line tell the two apart, and the caller
+that started the command can keep both. The two words are
 optional because a call that lacks them was right before and would otherwise
 end as a usage fault. No mark is written beside the record: a file system that
 fails the removal can fail the mark as well. The seal still removes no entry by

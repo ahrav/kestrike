@@ -2658,7 +2658,10 @@ fn a_seal_whose_first_rename_is_made_and_returns_an_error_leaves_no_record_of_ex
 /// the amended one ahead of its rename, so the retirement is handed the first record alone, which reads exit 0.
 /// An entry at the name aside refuses the rename there: the record stands at its name. A failed unlink leaves it
 /// at the name aside. Behind an unlink that ran and a directory sync that failed no entry stands, and the line says
-/// that and not that one does. A removal that succeeds is followed by no line.
+/// that and not that one does. In the last two rows another writer moves the record away from the name aside and puts
+/// a file of its own there: the removal puts that file back, and the sync behind its return fails, or a third file
+/// holds the name and the other writer's stays aside. Neither is an unlink that ran, and the line says none. A
+/// removal that succeeds is followed by no line.
 #[test]
 fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_stands() {
     use super::binding::{RecordStep, Scripted};
@@ -2666,17 +2669,36 @@ fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_s
     let aside = state::aside_name(RECORD);
     let zero = "a record of exit 0 can stand at";
     let eio = Scripted::Errno(libc::EIO);
+    let blocked = |dir: &Path| {
+        std::fs::write(
+            dir.join(state::aside_name(RECORD)),
+            b"an ended process's entry",
+        )
+        .unwrap();
+    };
+    let swapped = |dir: &Path, third: bool| {
+        let (named, kept) = (dir.join(RECORD), dir.join("kept"));
+        let taken = dir.join(state::aside_name(RECORD));
+        state::COMPARING.set(Some(Box::new(move || {
+            std::fs::rename(&taken, kept).unwrap();
+            for path in [taken].into_iter().chain(third.then_some(named)) {
+                std::fs::write(path, b"{\"exit\":0}\n").unwrap();
+            }
+        })));
+    };
     type Row<'r> = (
         &'r str,
+        &'r dyn Fn(&Path),
         Option<(RecordStep, Scripted)>,
         Option<i64>,
         &'r [&'r str],
         Option<String>,
     );
-    let rows: [Row; 4] = [
-        ("a removal that succeeds", None, None, &[], None),
+    let rows: [Row; 6] = [
+        ("a removal that succeeds", &|_| {}, None, None, &[], None),
         (
             "an entry at the name aside",
+            &blocked,
             None,
             Some(0),
             &["cell-record", &aside],
@@ -2686,6 +2708,7 @@ fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_s
         ),
         (
             "a failed unlink",
+            &|_| {},
             Some((RecordStep::Unlink, eio)),
             None,
             &[&aside],
@@ -2695,6 +2718,7 @@ fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_s
         ),
         (
             "a failed directory sync behind the unlink",
+            &|_| {},
             Some((RecordStep::DirectorySync, eio)),
             None,
             &[],
@@ -2703,13 +2727,31 @@ fn a_seal_says_each_failed_removal_of_its_retirement_and_where_the_record_then_s
                  {zero} the name behind a power cut"
             )),
         ),
+        (
+            "a failed directory sync behind the return of another writer's file",
+            &|dir| swapped(dir, false),
+            Some((RecordStep::DirectorySync, eio)),
+            Some(0),
+            &["cell-record", "kept"],
+            Some(format!(
+                "the retirement's removal: {kind:?}: {zero} the name"
+            )),
+        ),
+        (
+            "another writer's file that a third one keeps aside",
+            &|dir| swapped(dir, true),
+            None,
+            Some(0),
+            &["cell-record", &aside, "kept"],
+            Some(format!(
+                "the retirement's removal: AlreadyExists: {zero} {aside}, and at the name behind a power cut"
+            )),
+        ),
     ];
-    for (row, removal, stands, left, line) in rows {
+    for (row, plant, removal, stands, left, line) in rows {
         let held = Scratch::new();
         let dir = held.path();
-        if row == "an entry at the name aside" {
-            std::fs::write(dir.join(&aside), b"an ended process's entry").unwrap();
-        }
+        plant(dir);
         let mut outcomes = vec![
             (RecordStep::DirectorySync, super::binding::eio_on(dir)),
             (RecordStep::FileSync, Scripted::Pass),
