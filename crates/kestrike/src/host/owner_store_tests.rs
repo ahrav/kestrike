@@ -14,8 +14,8 @@ use crate::failover::fresh::Refusals;
 use crate::failover::fresh::tests::{Card, Log, fresh_of, own, plane_of, records};
 use crate::failover::poll::Holder;
 use crate::failover::records::{
-    AttachmentEvent, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
-    VolumeState,
+    AttachmentEvent, EventKind, Host, Layout, NamedCheckpoint, Reach, Record, ShardRecord,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::host::config::tests::Scratch;
 use crate::host::recover::{Role, role};
@@ -313,6 +313,15 @@ fn a_write_of_a_former_cycle_commits_on_records_made_anew_at_the_version_it_expe
 /// store away at the seed's fourth request, ends the seed with that error and not as an absent page: a
 /// seed that took every failed read for absence would send its operator to a new table over a store that
 /// only did not answer.
+///
+/// A shard's record at its first version and `E = 0` that holds more than a create writes ends the seed
+/// with a no as well. Each row is a table whose volume record and two pages are a seed's own, with a
+/// shard record that differs from the seed's in the fields the row names: a spare, a checkpoint, a
+/// checkpoint with a cut, a standby. The seed names those fields and commits nothing, and over the seed's
+/// own record in the same table it returns its line. A seed that compares the fields of a create alone
+/// returns its line in every row. No row holds a cut with no checkpoint, which the record's decoder
+/// refuses, an ancestry or a label, which it refuses at `E = 0`, or a binding, which the encoding of this
+/// reach leaves out.
 #[test]
 fn a_seed_ends_with_a_no_over_an_enrollment_or_an_absent_page_beside_a_first_shard_record() {
     let (state, nvme) = host("owner-store-first-state");
@@ -357,7 +366,11 @@ fn a_seed_ends_with_a_no_over_an_enrollment_or_an_absent_page_beside_a_first_sha
 
     let second = Shared::new();
     cycle_reset(&mut lock);
-    assert_eq!(seeds(&mut lock, &second), Ok(line), "a second table");
+    assert_eq!(
+        seeds(&mut lock, &second),
+        Ok(line.clone()),
+        "a second table"
+    );
     let removed = second.0.borrow_mut().remove(&Key::Page(shard(), 1));
     assert_eq!(removed, 1, "page 1 at its first version");
     cycle_reset(&mut lock);
@@ -367,6 +380,71 @@ fn a_seed_ends_with_a_no_over_an_enrollment_or_an_absent_page_beside_a_first_sha
                   the seed made no page in its place and no further write";
     assert_eq!(seeds(&mut lock, &second), Err(absent.to_owned()));
     assert_eq!(committed(&second), stood, "the seed makes no page");
+
+    let third = Shared::new();
+    cycle_reset(&mut lock);
+    assert_eq!(seeds(&mut lock, &third), Ok(line.clone()), "a third table");
+    let key = Key::Shard(shard());
+    let first = held::<ShardRecord>(&third, key).1;
+    let spare = VolumeId::new("vol-0fedcba9876543210").unwrap();
+    let named = NamedCheckpoint {
+        slot: 0,
+        session: (1 << 32) | 2,
+        capture: 1,
+        units: 1,
+    };
+    let (spare, checkpoint) = (Some((spare, Host::new(8).unwrap())), Some(named));
+    let (cut, standby) = (1, Host::new(8));
+    let rows = [
+        (ShardRecord { spare, ..first }, Some("a spare")),
+        (
+            ShardRecord {
+                checkpoint,
+                ..first
+            },
+            Some("a checkpoint"),
+        ),
+        (
+            ShardRecord {
+                checkpoint,
+                cut,
+                ..first
+            },
+            Some("a checkpoint and a cut"),
+        ),
+        (ShardRecord { standby, ..first }, Some("a standby")),
+        (first, None),
+    ];
+    let beside = [
+        Key::Volume(volume()),
+        Key::Page(shard(), 0),
+        Key::Page(shard(), 1),
+    ];
+    let (ends, expected): (Vec<_>, Vec<_>) = (rows.into_iter())
+        .map(|(record, more)| {
+            let mut made = Shared::new();
+            let values = beside.map(|key| third.0.borrow().current(&key).unwrap().value.clone());
+            let creates = values.into_iter().chain([record.encode()]);
+            for (key, value) in beside.into_iter().chain([key]).zip(creates) {
+                let created = made.write(&key, &Write::Create(value));
+                assert_eq!(created, Outcome::Committed(Version::FIRST));
+            }
+            assert_eq!(held::<ShardRecord>(&made, key), (1, record), "{more:?}");
+            cycle_reset(&mut lock);
+            let end = seeds(&mut lock, &made);
+            assert_eq!(committed(&made), 4, "the seed commits nothing: {more:?}");
+            let expected = more.map(|more| {
+                format!(
+                    "owner store: behind the seed of shard 1 the table's record of the shard, at its \
+                     first version and E = 0, holds {more}, where a create writes none: a cycle used \
+                     this table, and a new cycle takes a table that no cycle used; the seed made no \
+                     further write"
+                )
+            });
+            (end, expected.map_or(Ok(line.clone()), Err))
+        })
+        .unzip();
+    assert_eq!(ends, expected);
 }
 
 /// A session seeds the shard's record with the host number it is given and the volume's record with that

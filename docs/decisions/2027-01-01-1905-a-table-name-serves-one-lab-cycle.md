@@ -30,6 +30,13 @@ coverage page that the shard's record declares stands. The seed reads
 every declared page at every seed, makes no page in an absent one's
 place and repairs nothing: it says no.
 
+The shard's record itself is held to the one a seed creates. The create
+answers with a record that stands where the fields it states match the
+seed's, and reads no other field. So a record at its first version and
+`E = 0` that holds a spare, a checkpoint, a cut, an ancestry, a standby,
+a label or a binding is the mark of a cycle that used the table: the
+seed says no, names each such field and writes nothing further.
+
 Reason: an exact-version write is held to the version alone (the
 condition `ver = :expect` that `put` of
 `crates/kestrike-aws/src/dynamo.rs` writes), and no record

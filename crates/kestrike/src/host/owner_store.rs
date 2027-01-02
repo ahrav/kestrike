@@ -300,6 +300,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// early. In either state the seed says no, makes no page in an absent one's place and repairs nothing.
 /// The reads raise the session's marks of the pages that stand, which one write of the watermark log makes
 /// durable ahead of the seed's end.
+/// The shard's record is held to the seed's own as well: `Reconciler::create_first` returns a record that
+/// stands where the fields a create states match the seed's, and it reads no other field. So the seed
+/// holds that record's spare, checkpoint, cut, ancestry, standby, label and binding to those of the record
+/// it creates, which has none of them, and says no where one differs.
 ///
 /// # Errors
 ///
@@ -320,7 +324,9 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// its first version or above `E = 0` (USED-TABLE), with the writes the seed made: none where its first
 /// read found that record, and otherwise the volume's record and each coverage page that did not stand,
 /// which it created ahead of a create of the shard's record that the store turned down. And under a
-/// shard's record at its first version and `E = 0` (FIRST-STATE), each with no further write: a volume's
+/// shard's record at its first version and `E = 0` (FIRST-STATE), each with no further write: a shard's
+/// record that holds a spare, a checkpoint, a cut, an ancestry, a standby, a label or a binding, by the
+/// name of each such field; a volume's
 /// record that holds an enrollment of the seed's host; the first declared coverage page, in the pages'
 /// order, that is absent, by its number; and a declared page whose read fails otherwise, with that error.
 pub(crate) fn seeded<S: Store>(
@@ -426,6 +432,30 @@ pub(crate) fn seeded<S: Store>(
              which reads E = {attempts}: a cycle used this table, and a new cycle takes a table that no \
              cycle used; {wrote}",
             version.get()
+        ));
+    }
+    // FIRST-STATE: the create answers with a record that stands where the fields it states match, and
+    // reads no other field of it. A field that a create leaves empty and this record fills is the mark of
+    // a cycle that used the table.
+    let first = read.value();
+    let more = [
+        (first.spare != record.spare, "a spare"),
+        (first.checkpoint != record.checkpoint, "a checkpoint"),
+        (first.cut != record.cut, "a cut"),
+        (first.ancestry != record.ancestry, "an ancestry"),
+        (first.standby != record.standby, "a standby"),
+        (first.label != record.label, "a label"),
+        (first.binding != record.binding, "a binding"),
+    ];
+    let more: Vec<&str> = (more.into_iter())
+        .filter_map(|(differs, field)| differs.then_some(field))
+        .collect();
+    if !more.is_empty() {
+        return Err(format!(
+            "owner store: behind the seed of shard {SHARD} the table's record of the shard, at its first \
+             version and E = 0, holds {}, where a create writes none: a cycle used this table, and a new \
+             cycle takes a table that no cycle used; the seed made no further write",
+            more.join(" and ")
         ));
     }
     // FIRST-STATE: a create that found the shard's record read none of the pages it declares. Every
