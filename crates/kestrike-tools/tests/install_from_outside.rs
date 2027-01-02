@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use crate::paths::tests::Scratch;
-use crate::restart::bounded;
-use crate::rust_lane::LIMIT;
+use crate::restart::{bounded, shell_word};
+use crate::rust_lane::{LIMIT, led_by};
 use crate::scratch_support::scratch_root;
 use crate::stand_in::executable;
 
@@ -97,10 +97,44 @@ fn said(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// A start of the program `name` for a case. Its `TMPDIR` is a directory of the case's scratch, so
+/// what a script makes with `mktemp` stands under the case and goes with it, whatever the test
+/// process's own `TMPDIR` names. `BASH_ENV` is unset, so a `bash` of the case sources no file that
+/// the test process's environment names.
+fn program(name: &str, scratch: &Scratch) -> Command {
+    let tmp = scratch.0.join("tmp");
+    fs::create_dir_all(&tmp).expect("the case's temporary directory is made");
+    let mut command = Command::new(name);
+    command.env("TMPDIR", tmp).env_remove("BASH_ENV");
+    command
+}
+
+/// The machine as `uname -m` prints it, by which `install.sh` names the record it selects.
+fn machine(scratch: &Scratch) -> String {
+    let mut command = program("uname", scratch);
+    command.arg("-m");
+    let output = bounded(command, LIMIT);
+    assert!(output.status.success(), "uname -m fails: {}", said(&output));
+    let printed = String::from_utf8(output.stdout).expect("uname -m prints UTF-8");
+    printed.trim_end_matches('\n').to_owned()
+}
+
+/// An include root as the one word that an install's flags and a record's target line hold behind
+/// `-I`. A premise of the fixtures: the include root holds no white space, at which `pkg-config`'s
+/// answer and the target line are parted into words.
+fn include_word(root: &Path) -> &str {
+    let word = shown(root);
+    assert!(
+        !word.contains(char::is_whitespace),
+        "premise: the include root {word:?} holds no white space"
+    );
+    word
+}
+
 /// The digest that the checkout's `native/header-digest.sh` prints for the headers under `root`: of
 /// their raw bytes, or with `prefixes`, the install's and the record's, ahead of the include root.
-fn digest(root: &Path, prefixes: Option<(&Path, &Path)>) -> String {
-    let mut command = Command::new("bash");
+fn digest(scratch: &Scratch, root: &Path, prefixes: Option<(&Path, &Path)>) -> String {
+    let mut command = program("bash", scratch);
     command.arg(spdk_sys().join("native/header-digest.sh"));
     if let Some((install, record)) = prefixes {
         command.arg("--prefixes").arg(install).arg(record);
@@ -172,14 +206,14 @@ fn two_installs_that_differ_in_their_prefix_alone_have_one_header_digest() {
         let config = build_config(prefix, 128);
         headers(&prefix.join("include"), &[("rte_build_config.h", &config)]);
     }
-    let recorded = digest(&first.join("include"), None);
+    let recorded = digest(&scratch, &first.join("include"), None);
     assert_ne!(
-        digest(&second.join("include"), None),
+        digest(&scratch, &second.join("include"), None),
         recorded,
         "premise: the raw bytes of the two installs name two prefixes"
     );
     assert_eq!(
-        digest(&second.join("include"), Some((&second, &first))),
+        digest(&scratch, &second.join("include"), Some((&second, &first))),
         recorded
     );
 }
@@ -193,8 +227,8 @@ fn an_install_at_its_record_s_prefix_digests_as_in_the_call_without_prefixes() {
     let config = build_config(&first, 128);
     headers(&first.join("include"), &[("rte_build_config.h", &config)]);
     assert_eq!(
-        digest(&first.join("include"), Some((&first, &first))),
-        digest(&first.join("include"), None)
+        digest(&scratch, &first.join("include"), Some((&first, &first))),
+        digest(&scratch, &first.join("include"), None)
     );
 }
 
@@ -219,14 +253,14 @@ fn an_install_with_one_further_define_changed_digests_otherwise() {
         let config = build_config(prefix, lcores);
         headers(&install.join("include"), &[("rte_build_config.h", &config)]);
     }
-    let changed = digest(&twin.join("include"), None);
+    let changed = digest(&scratch, &twin.join("include"), None);
     assert_ne!(
         changed,
-        digest(&first.join("include"), None),
+        digest(&scratch, &first.join("include"), None),
         "the changed define gives the twin another digest than the first install's"
     );
     assert_eq!(
-        digest(&third.join("include"), Some((&third, &first))),
+        digest(&scratch, &third.join("include"), Some((&third, &first))),
         changed,
         "the third install, with its prefix replaced by the first's, digests as its twin does"
     );
@@ -250,12 +284,12 @@ fn a_prefix_that_holds_a_dot_and_a_plus_is_replaced_as_literal_bytes() {
         headers(&prefix.join("include"), &[("rte_build_config.h", &config)]);
     }
     assert_eq!(
-        digest(&dotted.join("include"), Some((&dotted, &plain))),
-        digest(&plain.join("include"), None)
+        digest(&scratch, &dotted.join("include"), Some((&dotted, &plain))),
+        digest(&scratch, &plain.join("include"), None)
     );
     assert_eq!(
-        digest(&plain.join("include"), Some((&plain, &dotted))),
-        digest(&dotted.join("include"), None)
+        digest(&scratch, &plain.join("include"), Some((&plain, &dotted))),
+        digest(&scratch, &dotted.join("include"), None)
     );
 }
 
@@ -292,9 +326,14 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
         );
     }
     let root = second.join("include");
-    let both = || (digest(&root, Some((&second, &first))), digest(&root, None));
+    let both = || {
+        (
+            digest(&scratch, &root, Some((&second, &first))),
+            digest(&scratch, &root, None),
+        )
+    };
     let (replaced, raw) = both();
-    assert_eq!(replaced, digest(&first.join("include"), None));
+    assert_eq!(replaced, digest(&scratch, &first.join("include"), None));
 
     let (config, share) = texts(&second);
     for (name, written, changed) in [
@@ -372,12 +411,13 @@ fn build_inputs() -> String {
 /// Writes the answers of the metadata of the install at `prefix`, one file for each query of
 /// [`PKG_CONFIG`]. They name `root` as the include root and the core `native` in the flags.
 fn metadata(prefix: &Path, root: &Path) {
+    let root = include_word(root);
     let answers = [
         (
             "cflags",
-            format!("-I{} -include rte_config.h -march=native", shown(root)),
+            format!("-I{root} -include rte_config.h -march=native"),
         ),
-        ("includedir", shown(root).to_owned()),
+        ("includedir", root.to_owned()),
         ("prefix", shown(prefix).to_owned()),
         ("libs", format!("-L{}/lib -lrte_eal", shown(prefix))),
     ];
@@ -428,6 +468,8 @@ struct Tree<'a> {
     spdk_sys: PathBuf,
     /// The `Source` line of a build record of the pinned install, which [`pinned_source`] gives.
     source: String,
+    /// The machine, which [`machine`] gives.
+    machine: String,
 }
 
 impl<'a> Tree<'a> {
@@ -437,9 +479,9 @@ impl<'a> Tree<'a> {
         fs::create_dir_all(spdk_sys.join("src/generated/installs"))
             .expect("the copy's record directory is made");
         let launcher = format!(
-            "#!/bin/bash\nexec '{}' '{}' \"$@\"\n",
-            env!("CARGO_BIN_EXE_kestrike-tools"),
-            shown(&top)
+            "#!/bin/bash\nexec {} {} \"$@\"\n",
+            shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
+            shell_word(&top)
         );
         for (directory, name, text) in [
             (top.join("scripts"), "tool.sh", launcher.as_str()),
@@ -458,7 +500,7 @@ impl<'a> Tree<'a> {
             &["cc", "-c", "stand_in.c"][..],
             &["ar", "rcs", "stand_in.a", "stand_in.o"][..],
         ] {
-            let mut command = Command::new(words[0]);
+            let mut command = program(words[0], scratch);
             command.args(&words[1..]).current_dir(&scratch.0);
             let output = bounded(command, LIMIT);
             assert!(
@@ -471,21 +513,17 @@ impl<'a> Tree<'a> {
             scratch,
             spdk_sys,
             source: pinned_source(),
+            machine: machine(scratch),
         }
     }
 
     /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`.
     fn install_sh(&self, args: &[&str]) -> Output {
-        let path = format!(
-            "{}:{}",
-            shown(&self.scratch.0.join("bin")),
-            std::env::var("PATH").expect("PATH is set and UTF-8")
-        );
-        let mut command = Command::new("bash");
+        let mut command = program("bash", self.scratch);
         command
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
-            .env("PATH", path);
+            .env("PATH", led_by(&self.scratch.0.join("bin")));
         bounded(command, LIMIT)
     }
 
@@ -533,7 +571,7 @@ impl<'a> Tree<'a> {
     fn record_file(&self) -> PathBuf {
         self.spdk_sys.join(format!(
             "src/generated/installs/{}-unknown-linux-gnu-native",
-            std::env::consts::ARCH
+            self.machine
         ))
     }
 
@@ -543,8 +581,8 @@ impl<'a> Tree<'a> {
         let text = format!(
             "Target: {}-unknown-linux-gnu. Flags: -I{} -include rte_config.h -march=native -Inative\n\
              Header digest: {digest}\nOutput: 0000000000000000\n",
-            std::env::consts::ARCH,
-            shown(root)
+            self.machine,
+            include_word(root)
         );
         write(&self.record_file(), &text);
         text
@@ -665,7 +703,7 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let tree = Tree::new(&scratch);
     let first = tree.install("first", 128);
     let second = tree.install("second", 128);
-    let recorded = digest(&first.join("include"), None);
+    let recorded = digest(&scratch, &first.join("include"), None);
 
     let stood = tree.write_record(&first.join("include"), &recorded);
     tree.record_takes(&first, &stood);
@@ -673,7 +711,7 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let stood = tree.write_record(&first.join("include"), &recorded);
     tree.record_takes(&second, &stood);
 
-    let raw = digest(&second.join("include"), None);
+    let raw = digest(&scratch, &second.join("include"), None);
     let stood = tree.write_record(&first.join("include"), &raw);
     tree.record_refuses(&second, &stood, &raw, &recorded);
 }
@@ -689,11 +727,11 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     let tree = Tree::new(&scratch);
     let first = tree.install("first", 128);
     let third = tree.install("third", 256);
-    let recorded = digest(&first.join("include"), None);
+    let recorded = digest(&scratch, &first.join("include"), None);
     let stood = tree.write_record(&first.join("include"), &recorded);
     let twin = scratch.0.join("twin");
     install_headers(&twin, &first, 256);
-    let changed = digest(&twin, None);
+    let changed = digest(&scratch, &twin, None);
 
     tree.record_refuses(&third, &stood, &recorded, &changed);
 }
@@ -716,7 +754,10 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
         .expect("the link to the install is made");
     let linked = scratch.0.join("link/include");
     metadata(&odd, &linked);
-    let (plain, raw) = (digest(&first.join("include"), None), digest(&linked, None));
+    let (plain, raw) = (
+        digest(&scratch, &first.join("include"), None),
+        digest(&scratch, &linked, None),
+    );
     assert_ne!(
         raw, plain,
         "premise: the install's prefix replaced by the record's gives another digest than its raw bytes"
