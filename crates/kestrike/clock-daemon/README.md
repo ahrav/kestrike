@@ -192,8 +192,8 @@ file as it finds it: the unit would read active, the record would stand and ever
 `Missing`. A daemon that ended between its write of the header and its write of the body leaves a header
 that the next daemon refuses. A whole file is kept, with its inode. Last, it asks chronyd for its own
 reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line
-that chronyd takes reads `maxclockerror 50`, the last `maxslewrate` line reads `maxslewrate 100` and chronyd
-takes no `refclock PHC` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
+that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line. The last `maxslewrate` line must
+read `maxslewrate 100`. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
 second, no record stands and a reader trusts nothing. Not kept today: on AArch64 a reader can go on with a trusted
 snapshot for less than 100 ms, with its checks. `chronyd -p` prints what chronyd's default files say, so the
 check does not see a chronyd that was started with `-f` and another file, with `-x` or with directives on its command
@@ -301,10 +301,11 @@ nothing to stop.
 3. Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names.
 4. Make the group `kestrike`, or the group the deployment names in the unit's `Group=`, and put the users
    of the owners' processes in it and nobody else.
-5. Write the two lines `maxclockerror 50` and `maxslewrate 100` to `/etc/chrony.d/90-kestrike-clock.conf` and run
-   `systemctl restart chronyd`, ahead of the unit's first start: a running chronyd keeps the values it
-   started with. The first value equals the unit's `--max-drift-rate`, and the second is the limit on corrections
-   that "The units" explains. The directory `/etc/chrony.d` counts only
+5. First add the line `maxslewrate 100` to `/etc/chrony.d/90-kestrike-clock.conf` and keep it there beside the next
+   one: it is the limit on corrections that "The units" explains.
+   Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run
+   `systemctl restart chronyd`, ahead of the unit's first start: a running chronyd keeps the value it
+   started with. The value equals the unit's `--max-drift-rate`. The directory `/etc/chrony.d` counts only
    where `/etc/chrony.conf` takes it: `chronyd -p` prints the configuration that chronyd takes, its last
    `maxclockerror` line reads `maxclockerror 50`, and its last `maxslewrate` line reads `maxslewrate 100`.
    The unit makes that read at its own start alone, and a daemon that runs stays up behind a chronyd that
@@ -361,17 +362,25 @@ nothing to stop.
 10. Ahead of the first start of an owner on this host, read `chronyc -n tracking` and `chronyc -n sources` twice, and
     see an update of chronyd come between the two reads. Make the first read behind the last of these events: a start
     of the daemon, which resets chronyd's sources, a restart of chronyd, a loss or change of the source, a loss of
-    chronyd's drift file and a step of the clock. The first read need not pass; write down its `Ref time (UTC)`. Then
-    repeat both commands every few seconds until they show an update that came behind the first read: `Ref time (UTC)`
-    is another one than in the first read, and `LastRx` of the source that `chronyc -n sources` marks with `*`, the time
-    since that source's last good sample, has begun again and reads lower than at the reading before. This is the second
-    read. It passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` names a
-    source of the network that the site's policy on leap seconds allows (`RB-activation` check 12.6), `chronyc -n sources`
-    marks that source with `*`, and `systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service`
-    prints behind it the same start of the daemon as ahead of the first read. Where it does not pass, wait for the next
-    update in the same way.
+    chronyd's drift file and a step of the clock. Ahead of the first read take the daemon's run by two commands:
+    `systemctl show -p InvocationID --value kestrike-clock.service` has to print a word and no empty line, and
+    `systemctl is-active kestrike-clock.service` has to print `active`. Write the word down, and beside it the start's
+    time, which `systemctl show --timestamp=utc -p ExecMainStartTimestamp kestrike-clock.service` prints. The word is
+    the sign and the time is not: each start of the daemon has a word of its own, and behind a clock that was turned
+    back a later start can print the same second. The first read need not pass; write down its `Ref time (UTC)`. Then
+    repeat both `chronyc` commands every few seconds until they show an update that came behind the first read:
+    `Ref time (UTC)` is another one than in the first read, and `LastRx` of the source that `chronyc -n sources` marks
+    with `*`, the time since that source's last good sample, has begun again and reads lower than at the reading
+    before. This is the second read. It passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`,
+    its `Reference ID` and the `*` of `chronyc -n sources` name one and the same source, that source is an approved
+    source of the network, one that the site's policy on leap seconds allows (`RB-activation` check 12.6), and behind
+    it the two commands of the daemon's run print `active` and the same word as ahead of the first read. A local
+    reference clock, which `chronyc -n sources` shows with `#`, can carry the `*` too and does not pass. Where the read
+    does not pass, wait for the next update in the same way.
     Begin again with the first read behind each new one of these events, also where it comes between the two reads or
-    between the second read and the start of the owner. Where you cannot show that order, keep the owner's starts off.
+    between the second read and the start of the owner. Directly ahead of the owner's start run the two commands of the
+    daemon's run once more: another word, an empty line or a unit that is not `active` begins the reads again, here and
+    behind the second read. Where you cannot show that order, keep the owner's starts off.
     What counts is the order of your own acts. Compare no `Ref time (UTC)` with the time of an event: the host's clock
     can be wrong and can be stepped, so the later of two times does not show the later update. Behind a loss of the
     source chronyd goes on with its last update, and its fields can still read well.
