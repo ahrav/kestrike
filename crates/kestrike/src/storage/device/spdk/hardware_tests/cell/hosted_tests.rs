@@ -967,7 +967,8 @@ const SCRIPTED: Words = Words {
 
 /// The exit and the RESULT of a check under the words `more`, whose reading of the provider is `at_ns`.
 fn judged(cycle: &mut Restart, more: &[(&str, &str)], at_ns: u64) -> (i32, Option<Value>) {
-    let checking = hosted::checking(&words(more), &cycle.saved.exercise, false).unwrap();
+    let var = words(more);
+    let checking = hosted::checking(&var, &cycle.saved.exercise, false).unwrap();
     assert!(checking.judges(), "{more:?}");
     let mem = &mut cycle.mem;
     let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
@@ -975,6 +976,7 @@ fn judged(cycle: &mut Restart, more: &[(&str, &str)], at_ns: u64) -> (i32, Optio
     let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
     let now = || Some((at_ns, at_ns + WIDTH_NS));
     let exit = hosted::checked(
+        &var,
         &checking,
         cycle.saved.exercise.clone(),
         (euid(), &seen("b1", true)),
@@ -1426,6 +1428,26 @@ fn the_restart_word_gives_no_pass_over_an_untrusted_warm_open_whose_keys_were_wr
     let (ok, code) = verdict(&result);
     assert_eq!((exit, ok), (0, false), "{code}");
     assert_eq!(code, "check:open-not-warm");
+}
+
+/// The wrong form this case turns down: a check under the restart word that judges the open it connects under
+/// and does not ask at that connection, as the cell's own check asks, whether the cycle holds a hold record by
+/// then. It would judge a cycle that a start holds at an instant as a cycle with none.
+#[test]
+fn the_restart_word_refuses_a_cycle_that_holds_a_hold_record_at_its_connection() {
+    let mut cycle = restarted(SEGMENT);
+    let asked = cycle.mem.asked;
+    // The check's words were read ahead of this record, as a check reads them ahead of its connection.
+    let hold = record_name("hold", 2);
+    state::publish(&cycle.saved.held(), &hold, b"{}\n").unwrap();
+    let (exit, result) = judged(&mut cycle, &RESTARTED, 0);
+    assert_eq!((exit, result), (2, None), "a hold record at the connection");
+    assert_eq!(cycle.mem.asked, asked, "no request behind the refusal");
+    let report = state::read(cycle.saved.dir(), &record_name("check", 2));
+    assert_eq!(report.unwrap(), None, "no report behind the refusal");
+    std::fs::remove_file(cycle.saved.held().join(&hold)).unwrap();
+    let (exit, result) = judged(&mut cycle, &RESTARTED, 0);
+    assert_eq!((exit, verdict(&result)), (0, (true, "Open")));
 }
 
 /// The wrong form this case turns down: a check of a restart that reads the keys alone, so that a load which

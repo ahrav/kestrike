@@ -78,7 +78,8 @@ The fixture owner's start, its owner, and fill and check behind a fixture owner'
                              the made clock exit 2. start hands its unit the word
   KESTRIKE_CELL_RESTART      unset, or host-clock: check judges the cycle as a restart under the host's own
                              clock, behind a fixture owner's and a gated owner's open record alike, with no
-                             event and no instant. Another word exits 2
+                             event and no instant. Another word exits 2, and so does a cycle that holds a
+                             hold record where the check connects
 Under either word of the clock the owner's open record holds four members more. clock and load have the form
 of the gated owner's record: clock is an object of provider, reading and reason, and load is null or, beside a
 warm open under segment, an object of installed and omitted, the counts of the warm load's report, and cause
@@ -1254,7 +1255,11 @@ fn judge(
 /// `checked` runs the cell's check with its report and its lines held back, judges the cycle behind the cell's
 /// verdict by the words of `checking`, publishes the report with the result it prints, under the ledger's lock,
 /// and then writes `RESULT` and `CLOCK` to `out`. `now` reads the provider around the lifetime key's read.
+/// At its connection it holds the open it judges as the cell's own check does ([`super::holds::plainly`]): a
+/// cycle that holds a hold record by then, and an open that asks for the held check, end it with exit 2 ahead
+/// of any request.
 pub(crate) fn checked<C: Call>(
+    var: Var<'_>,
     checking: &Checking,
     mut exercise: Exercise,
     (owner, seen): (u32, &Seen),
@@ -1293,7 +1298,8 @@ pub(crate) fn checked<C: Call>(
     let (faulted, noted) = (Cell::new(false), RefCell::new(None));
     let watch = RefCell::new(Watch::default());
     let watched = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-        let judged = held_to(checking.words.provider, opening)
+        let judged = super::holds::plainly(var, exercise, opening)
+            .and_then(|()| held_to(checking.words.provider, opening))
             .and_then(|()| Judged::read(checking, exercise, opening));
         let judged = judged.map_err(|reason| {
             faulted.set(true);

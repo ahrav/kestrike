@@ -3692,7 +3692,7 @@ pub(crate) fn check_with<'p, C: Call>(
         if checking.judges() {
             let now = hosted::provider_now();
             let clocks = (clock, &now as &dyn Fn() -> Option<(u64, u64)>);
-            return hosted::checked(&checking, exercise, held, seams, clocks, out);
+            return hosted::checked(var, &checking, exercise, held, seams, clocks, out);
         }
         let faulted = std::cell::Cell::new(false);
         let (listening, connect) = seams;
