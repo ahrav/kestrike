@@ -3699,8 +3699,10 @@ fn attach_refuses_a_warm_source_whose_slot_read_exceeds_the_recovery_io_share() 
 
 /// During warm attach, the first job's guard charge leaves the input budget one byte short of two read windows.
 /// From the tick of the 500-tick helper terminal stall at which the pool holds one window plus the guard charge, it
-/// holds them with two slot reads issued. Each reservation stays within the input bound, and the load's write count
-/// stays at zero. The `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
+/// holds them with two slot reads issued. Each reservation stays within the input bound. Behind the release the load
+/// opens with the writer's free units and three resident entries, and each of the three published keys serves its
+/// object's bytes, so the three residents are the published objects. The device accepts no write from the attach to
+/// the end of that load. The `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
 #[test]
 fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_entry() {
     let (store, entries, named, layout, _, writer) = checkpointed(3);
@@ -3773,9 +3775,23 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
                 "the stalled pool holds a window and the guard"
             );
             load(volume, control);
+            assert_eq!(
+                writes(control),
+                0,
+                "the device accepted no write to the end of the load"
+            );
             assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
             assert_eq!(units(storage), writer);
             assert_eq!(resident(storage), entries.len());
+            live(storage, volume);
+            let mut reader = storage.register().unwrap();
+            for n in 1..=3 {
+                assert_eq!(
+                    read_or_miss(&mut reader, volume, control, &key(n)),
+                    Some([&key(n)[..4], &[n; 40][..]].concat()),
+                    "key {n} serves the bytes its object published"
+                );
+            }
         });
     };
     stall(storage, &store);
