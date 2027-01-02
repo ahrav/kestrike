@@ -18140,6 +18140,86 @@ fn a_gone_write_under_another_shard_s_waiting_fence_asks_each_of_its_waits_for_i
     }
 }
 
+/// Behind a gone mark that left a lost host out, no takeover by that host passes on a listing that omits it.
+/// The scene is the third place of the end at a lost host: the volume's record names the shard after shard 7,
+/// whose owner `SPARE + 1` keeps its live, enrolled attach, so shard 7's fence alone waits, and shard 7's
+/// caller reads `SPARE + 2` lost. Shard 7's release writes its candidate's gone mark under a last listing that
+/// omits that host's row. Then the named shard names the host its standby and its owner's entry ends, so that
+/// shard's fence begins to wait, and its last write is the mark of its owner. `Reconciler::mark_deposed`
+/// takes its own last listing and no reading of a lost host: under one that omits the standby's instance it
+/// refuses `Stale` with no write and the fence does not read complete beside the standby, and under one that
+/// shows the instance it writes the mark. A mark that a lost standby's missing row lets through completes
+/// the fence of a standby that no listing showed.
+#[test]
+fn the_owner_s_mark_behind_a_gone_mark_that_left_a_lost_host_out_waits_for_that_host_s_row() {
+    use crate::failover::sim::instance_of_host;
+    let gate = &StandbyGate::qualified();
+    let active = record().active;
+    let other = another_shard().unwrap();
+    let (third, owner, lost) = (host(SPARE), host(SPARE + 1), host(SPARE + 2));
+    let row_of = |host: Host| instance_of_host(host).as_str().to_owned();
+    for (row, last, expected) in [
+        (
+            "the owner's mark under a last listing that omits the standby",
+            vec![],
+            (Err(ReconcileError::Stale), 0, false),
+        ),
+        (
+            "the owner's mark under a last listing that shows the standby",
+            vec![row_of(lost)],
+            (Ok(()), 1, true),
+        ),
+    ] {
+        let store = exit_beside(gate, false, &[SPARE + 2], &[]);
+        let (seq, instance) = (latest_seq(&store, SPARE), instance_of_host(third));
+        let witness = Detachable::forged(ZONE, active, third, seq, instance);
+        let both = vec![row_of(owner), row_of(lost)];
+        let timed = [400, 700].map(|at| Listing {
+            at,
+            instances: &both,
+        });
+        let asking = shard_held(&store);
+        let released = reconciler(&store).release_attach(
+            gate,
+            &asking,
+            asking.standby,
+            &[lost],
+            &witness,
+            &timed,
+            SETTLE,
+            &[],
+            &[],
+            || Ok(vec![row_of(owner)]),
+        );
+        assert_eq!(released, Ok(()), "{row}: the gone mark beside a lost host");
+        assert!(stored_volume(&store, active).fenced(third), "{row}");
+        let read = client(&store)
+            .read::<ShardRecord>(Key::Shard(other))
+            .unwrap();
+        let naming = ShardRecord {
+            standby: Some(lost),
+            ..*read.value()
+        };
+        crate::storage::store_tests::overwrite(&store, &read, &naming);
+        edit_volume(&store, active, |held| ended(held, SPARE + 1));
+        let target = Target::of(&naming);
+        let deposed = reconciler(&store).deposition(gate, other, target, lost, owner, &[], &[]);
+        let deposed = deposed.unwrap();
+        let shown = vec![row_of(lost)];
+        let settled = [400, 700].map(|at| Listing {
+            at,
+            instances: &shown,
+        });
+        let before = commits(&store, Key::Volume(active));
+        let marked =
+            reconciler(&store)
+                .mark_deposed(gate, &deposed, &[], &settled, &[], SETTLE, || Ok(last));
+        let wrote = commits(&store, Key::Volume(active)) - before;
+        let complete = stored_volume(&store, active).fenced_beside(lost).is_ok();
+        assert_eq!((marked, wrote, complete), expected, "{row}");
+    }
+}
+
 #[test]
 fn a_release_keeps_the_slot_of_a_host_whose_exit_under_another_shard_s_name_has_not_reached_its_gone_mark()
  {
