@@ -609,7 +609,13 @@ fn a_cause_that_cannot_be_written_fails_nothing_and_leaves_the_fence_of_the_star
         root = bench.root()
     );
     let err = String::from_utf8(err).expect("the error stream is UTF-8");
-    assert!(err.ends_with(&unwritten), "{err}");
+    // The error stream holds the receipt's line and that one line, once.
+    let noted: Vec<&str> = err.split_inclusive('\n').collect();
+    let [receipt, cause] = noted.as_slice() else {
+        panic!("the error stream holds two lines: {err}");
+    };
+    assert!(receipt.starts_with("receipt: "), "{err}");
+    assert_eq!(*cause, unwritten, "{err}");
 }
 
 /// The `custody` that the fence in the bench's custody directory holds.
@@ -1602,7 +1608,15 @@ fn a_withheld_kill_leaves_the_fence_behind_a_clean_close_whose_cause_cannot_be_w
 /// `survivor_refused` then ends the role through `finish` and ends the group, whose number
 /// the member keeps in use, through a guard bound to the member.
 pub(crate) fn survivor_refused(label: &str) -> Finished {
-    let bench = Bench::new(label, profile("{}", "{}"));
+    let mut bench = Bench::new(label, profile("{}", "{}"));
+    // A controller is configured that would write the file `asked` and acknowledge the
+    // case: the containment whose stop proof is refused does not start it.
+    let asked = bench.at("asked");
+    let contains = format!(
+        r#"/bin/sh -c 'echo asked > "$0"; printf "contained the::case"' '{}'"#,
+        asked.display()
+    );
+    bench.args.controller = Some(Text::from(contains));
     bench.set("out", "");
     let root = bench.root();
     let then = format!(
@@ -1679,7 +1693,7 @@ pub(crate) fn survivor_refused(label: &str) -> Finished {
         said: String::from_utf8(out).expect("the role's lines are UTF-8"),
         noted: String::from_utf8(err).expect("the error stream is UTF-8"),
         group,
-        asked: false,
+        asked: asked.exists(),
         bench,
     }
 }

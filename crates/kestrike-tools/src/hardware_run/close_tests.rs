@@ -133,9 +133,18 @@ fn unshown(why: &str) -> String {
 }
 
 /// `fence` returns the bytes of the lane's fence, `starting-<this process>.json`, as text, or
-/// none where the custody directory holds no entry of that name.
+/// none where the custody directory holds no entry of that name. An entry that stands there
+/// and does not read as text fails the case: a directory, a file that cannot be read and
+/// bytes that are no UTF-8 are no absence, and an admission holds the host for each.
 fn fence(place: &Place) -> Option<String> {
-    fs::read_to_string(place.custody.join(fence_name())).ok()
+    let path = place.custody.join(fence_name());
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => match fs::read_to_string(&path) {
+            Ok(text) => Some(text),
+            Err(error) => panic!("the entry at {} reads as text: {error}", path.display()),
+        },
+    }
 }
 
 /// The families of the recorded document: a close row is the case's whole entry, and a controller
@@ -1207,6 +1216,13 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         let unknown = grace_unknown(&format!(
             "the case's leader cannot be read or stopped: {gone}"
         ));
+        // The receipt's member says so at the close's return, as the fence does behind the
+        // ending step.
+        assert_eq!(
+            entry.get("device_stop"),
+            Some(&Value::String(Text::from(unknown.as_str()))),
+            "{name}"
+        );
         let custody = device_custody(&unknown);
         assert_eq!(fence(&place), Some(fence_of_the_start()), "{name}");
         assert!(lane.held().is_empty(), "{name}: {:?}", lane.held());
