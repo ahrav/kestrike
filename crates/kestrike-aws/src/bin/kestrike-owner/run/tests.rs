@@ -25,13 +25,15 @@
 //! are held by the code of their files, read as tokens, and the line under `fixture` also by each run of a
 //! case that passes its place.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -44,19 +46,25 @@ use kestrike::bind::{
     Seating,
 };
 use kestrike::failover::assignment::Content;
-use kestrike::failover::records::{CoveragePage, Layout, NamedCheckpoint, Namespace, VolumeId};
-use kestrike::failover::report::Ended as Label;
+use kestrike::failover::attachments::InstanceId;
+use kestrike::failover::poll::Holder;
+use kestrike::failover::records::{
+    CoveragePage, EventKind, Layout, NamedCheckpoint, Namespace, Record, ShardRecord, VolumeId,
+    VolumeRecord,
+};
+use kestrike::failover::report::{Ended as Label, Phase};
 use kestrike::failover::restart::Check;
 use kestrike::failover::retire::Target;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::cycle::CycleEnd;
 use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
 use kestrike::host::lab::LabStop;
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{Incarnation, Status};
 use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
-use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
+use kestrike::host::unattached::{Unattached, ahead};
+use kestrike::host::{BuiltHere, Exit, HostGate, LabQualification, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
@@ -65,12 +73,13 @@ use kestrike::native::{
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::portable::{Reading, Trust, Untrusted};
 use kestrike::storage::store::{
-    Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
+    Client, Item, Key, Store, StoreError, Unavailable, Version, Watermark, WatermarkLog,
 };
 use kestrike::storage::{
     BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
 };
 
+use super::ahead::Waiting;
 use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
@@ -81,7 +90,7 @@ use super::lines::{
 use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled,
+    left, mapped, on, over, permits_format, settled, unguarded,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -1569,14 +1578,16 @@ fn a_run_reads_the_mark_of_the_boot_under_the_owner_lock_ahead_of_the_bring_up()
 #[test]
 fn a_first_start_of_one_owner_makes_its_two_records_behind_the_admission_and_makes_no_lost_one_again()
  {
+    // The steps behind the store's client in the same source: the read ahead of the claim, and the lay.
+    a_start_reads_its_own_entry_behind_the_marks_admission_and_ahead_of_the_lay_and_of_its_stage();
     let start = tokens(include_str!("start.rs"));
     let at = |run: &str| {
         let run = tokens(run);
         let found = start.windows(run.len()).position(|held| *held == run);
         found.unwrap_or_else(|| panic!("{run:?} stands in the start"))
     };
-    let call = "if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) { return \
-                short(refused); } let (lock, client, (shard, serving, _)) = match lab_client(";
+    let call = "if let Err(refused) = first_records(&lock, &mappings, first, config.store_call_us) { return \
+                short(refused); } let (view, mut client, (shard, serving, _)) = match lab_client(";
     assert_eq!(stands(&start, call), 1);
     let (admitted, permitted) = (
         "lock.admitted_binding(host, metadata)",
@@ -1802,6 +1813,8 @@ fn the_process_s_own_run_reads_its_boot_by_the_binder_s_reader_and_removes_no_ma
 #[test]
 fn the_mark_stands_from_ahead_of_a_listed_bring_up_until_a_release_and_refuses_the_boot_s_next_start()
  {
+    // Ahead of the lay: the marks' admission that stands ahead of the store, over a directory of its own.
+    the_marks_admission_ahead_of_the_store_lays_no_mark_and_refuses_as_the_lay_s_guard_does();
     let _locks = locking();
     let (files, state, _) = lab_host("run-guarded", None);
     let mut lock = OwnerLock::acquire(&state).expect("the case's owner lock");
@@ -2330,6 +2343,7 @@ fn the_bring_up_s_end_or_its_unwind_is_read_into_a_kept_or_a_released_custody() 
         cycle: Cycle::Whole,
         install: None,
         late: None,
+        own: None,
     };
     assert_eq!(
         read(None),
@@ -2520,12 +2534,15 @@ fn an_exit_ends_the_run_by_its_label_and_a_park_by_its_own_end() {
 /// again with no reset, fails it; so does one that ends a standby's wait with the status of a stop.
 #[test]
 fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role() {
+    // A start that holds no device ends by the same rule: by its wait's exit or by its store cycle's end.
+    a_start_over_its_ended_entry_waits_with_its_starting_status_and_ends_stopped_rerun_or_with_its_cycle();
     let ended = |exit: Exit, left, cycle, install| Outcome::Ended {
         exit,
         left,
         cycle,
         install,
         late: None,
+        own: None,
     };
     let told = |outcome| {
         let (end, line) = closed(outcome);
@@ -2550,6 +2567,7 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
         cycle: Cycle::Whole,
         install: None,
         late: Some(late.to_owned()),
+        own: None,
     };
     assert_eq!(told(timed_out), (4, line));
 
@@ -4050,6 +4068,7 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             cycle,
             install: None,
             late: None,
+            own: None,
         })
     };
     let unread = Err(StartError::Environment(EnvError::Init(-1)));
@@ -4889,4 +4908,304 @@ fn a_missing_segment_leaves_both_clocks_its_readers_and_the_fixture_stands_in_fo
     let missing = Trust::Untrusted(Untrusted::Missing);
     assert_eq!((restart.trust, attachment.trust), (missing, missing));
     std::fs::remove_dir(&dir).expect("the case's directory holds no entry and is removed");
+}
+
+/// A store of a case whose records another hand rewrites while a client reads it: one map behind a shared
+/// handle, under the namespace its shard record names, and a word that makes each read answer with nothing.
+#[derive(Clone)]
+struct Shelf {
+    records: Rc<RefCell<BTreeMap<Key, Item>>>,
+    away: Rc<Cell<bool>>,
+    namespace: Namespace,
+}
+
+impl Store for Shelf {
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        match self.away.get() {
+            true => Err(Unavailable),
+            false => Ok(self.records.borrow().get(key).cloned()),
+        }
+    }
+
+    fn write(
+        &mut self,
+        _: &Key,
+        _: &kestrike::storage::store::Write,
+    ) -> kestrike::storage::store::Outcome {
+        kestrike::storage::store::Outcome::Unknown
+    }
+
+    fn namespace(&self) -> Namespace {
+        self.namespace
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        None
+    }
+}
+
+impl Shelf {
+    /// Writes the volume record of `volume` again as `edit` leaves it, at the next version, as a writer on
+    /// another host does.
+    fn rewrite(&self, volume: VolumeId, edit: impl FnOnce(&mut VolumeRecord)) {
+        let mut records = self.records.borrow_mut();
+        let item = records.get_mut(&Key::Volume(volume));
+        let item = item.expect("the volume's record");
+        let prior = VolumeRecord::decode(&item.value).expect("the record decodes");
+        let mut record = prior.clone();
+        edit(&mut record);
+        // The shelf takes what a store's client would take: a record that decodes and succeeds the one held.
+        assert_eq!(record.succeeds(&prior), Ok(()), "the successor rule");
+        let decoded = VolumeRecord::decode(&record.encode());
+        assert_eq!(decoded.as_ref(), Ok(&record), "the written record decodes");
+        let next = Version::new(item.version.get() + 1).expect("a version");
+        (item.version, item.value) = (next, record.encode());
+    }
+}
+
+/// The two records a first start of a lab host makes, on a shelf, with the shard and the holder they name: the
+/// host owner of its volume at no attempt, over its one live attach entry. The lab's own store made them,
+/// and the case's directories are removed behind the read.
+fn shelved(row: &str) -> (Shelf, Shard, Holder) {
+    let _locks = locking();
+    let (files, state, _) = lab_host(row, None);
+    let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let mappings = lock.mappings().expect("the mappings");
+    let nvme = mappings.nvme.clone().expect("the volume's binding");
+    let volume = VolumeId::new("vol-0123456789abcdef0").expect("the volume's name");
+    let layout = Layout {
+        units: 64,
+        slots: 3,
+        slot_units: 3,
+        entries: 64,
+    };
+    first_records(&lock, &mappings, (&volume, layout), 0).expect("the first records");
+    let opened = kestrike::host::lab::lab_client(&mut lock, &nvme, 0);
+    let (_, mut client, (shard, serving, _)) = opened.expect("the lab's client");
+    let held = client.read_volume(volume).expect("the volume's record");
+    let named = client.read::<ShardRecord>(Key::Shard(shard));
+    let named = named.expect("the shard's record");
+    let item = |value: Vec<u8>| Item {
+        version: Version::FIRST,
+        value,
+    };
+    let records = BTreeMap::from([
+        (Key::Volume(volume), item(held.value().encode())),
+        (Key::Shard(shard), item(named.value().encode())),
+    ]);
+    let shelf = Shelf {
+        records: Rc::new(RefCell::new(records)),
+        away: Rc::default(),
+        namespace: named.value().namespace,
+    };
+    let holder = Holder {
+        volume,
+        host: serving,
+        instance: InstanceId::new("i-0123456789abcdef0").expect("the instance's name"),
+    };
+    drop(client);
+    drop(lock);
+    removed([files, state]);
+    (shelf, shard, holder)
+}
+
+/// Ends the live attach entry of `host` on the shelf's volume record, as the zone's end write does.
+fn end_entry(shelf: &Shelf, holder: &Holder) {
+    shelf.rewrite(holder.volume, |record| {
+        let seq = record.live(holder.host).expect("the host's live attach");
+        let entry = record.events.iter_mut().find(|event| event.seq == seq);
+        entry.expect("the live attach's entry").kind = EventKind::Ended;
+    });
+}
+
+/// What one wait of a start that holds no device left: its status, its last line, the frames its status pipe
+/// holds and the slices it slept.
+struct Waited {
+    status: u8,
+    line: String,
+    frames: Vec<Status>,
+    slices: u32,
+}
+
+/// One wait over `shelf` for `holder`, whose `script` runs in each slice with the slice's number and the stop
+/// flag. The run is 4711 as incarnation 9, behind a last end labelled `rerun`.
+fn waited(
+    shelf: &Shelf,
+    (shard, holder): (Shard, &Holder),
+    script: impl Fn(u32, &AtomicBool),
+) -> (Waited, Status) {
+    let gate = HostGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
+    let mut client = Client::open(shelf.clone(), Marks).expect("the client opens");
+    let stop = AtomicBool::new(false);
+    let waiting = Waiting {
+        gate: &gate,
+        shard,
+        holder,
+        cause: ahead(&mut client, shard, holder).expect("the read ahead names a cause"),
+        run: (4711, Incarnation::new(9).expect("an incarnation")),
+        ended: Some(Label::Rerun),
+        stop: &stop,
+    };
+    let (reader, writer) = frames::pipe().expect("a status pipe");
+    let (reader, pipe) = (RefCell::new(reader), std::fs::File::from(writer));
+    // The case takes each frame as the supervisor's shell does, behind its write: a pipe in packet mode holds
+    // few frames.
+    let taken = RefCell::new(Vec::new());
+    let said = |status: &Status| {
+        let mut pipe = &pipe;
+        frames::write(status, &mut pipe).expect("the pipe takes the frame");
+        match frames::next(&mut reader.borrow_mut()) {
+            frames::Next::Frame(frame) => taken.borrow_mut().push(*frame.expect("a status")),
+            other => panic!("the pipe holds the frame: {other:?}"),
+        }
+    };
+    let slices = Cell::new(0_u32);
+    let sleep = |slice: Duration| {
+        assert!(slice <= Duration::from_millis(50), "{slice:?}");
+        slices.set(slices.get() + 1);
+        assert!(slices.get() < 1_000, "the wait never ended");
+        script(slices.get(), &stop);
+    };
+    let (end, line) = waiting.wait(&mut client, said, sleep);
+    let waited = Waited {
+        status: end.status(),
+        line,
+        frames: taken.take(),
+        slices: slices.get(),
+    };
+    (waited, waiting.status())
+}
+
+/// ENDED-HOLDS-NOTHING at a start, the wait and its three ends. Over its live entry the read ahead of the
+/// claim names no cause, the control, and over the ended entry it names it. The start then waits with no
+/// device: each view period of one second it offers its status pipe one frame, the incarnation's `Starting`
+/// status with the label it was given, no tenure and no entry, sleeps the period in twenty slices and reads
+/// its records. A stop request inside the third period ends the run stopped, status 0, ahead of that
+/// period's read. A new attach entry of the host, written inside the second period, ends it as a rerun,
+/// status 3, at that period's read, so the next start claims its device. A store that answers the first
+/// period's read with nothing ends it with the store cycle's status, 9. Each last line names the cause. A
+/// wait that published a parked status, that read no record, that stayed over the new entry or that went on
+/// behind its cycle's end fails its row.
+fn a_start_over_its_ended_entry_waits_with_its_starting_status_and_ends_stopped_rerun_or_with_its_cycle()
+ {
+    let (shelf, shard, holder) = shelved("run-ahead");
+    let mut first = Client::open(shelf.clone(), Marks).expect("the client opens");
+    assert_eq!(ahead(&mut first, shard, &holder), None, "a live entry");
+    end_entry(&shelf, &holder);
+    assert_eq!(ahead(&mut first, shard, &holder), Some(Unattached::Ended));
+    let own = "the process holds no device: its own attachment entry on the volume's record reads ended or gone";
+
+    let (stopped, status) = waited(&shelf, (shard, &holder), |slice, stop| {
+        stop.store(slice == 60, Ordering::Release);
+    });
+    assert_eq!(
+        (status.phase, status.ended, status.tenure, status.entry),
+        (Phase::Starting, Some(Label::Rerun), None, None)
+    );
+    assert_eq!(
+        (status.run(), status.served()),
+        ((4711, status.incarnation), false)
+    );
+    assert_eq!(
+        (stopped.status, stopped.line),
+        (0, format!("ended stopped: Stopped; {own}"))
+    );
+    assert_eq!((stopped.frames, stopped.slices), (vec![status; 3], 60));
+
+    let attached = shelf.clone();
+    let (again, _) = waited(&shelf, (shard, &holder), |slice, _| {
+        if slice == 30 {
+            attached.rewrite(holder.volume, |record| {
+                let era = record.events[0].era;
+                let attach = record.push(EventKind::Attach, holder.host, era);
+                attach.expect("a new attach entry");
+            });
+        }
+    });
+    let changed = format!("ended role-changed: Rerun(RoleChanged); {own}");
+    assert_eq!((again.status, again.line), (3, changed));
+    assert_eq!((again.frames, again.slices), (vec![status; 2], 40));
+
+    let (shelf, shard, holder) = shelved("run-ahead-away");
+    end_entry(&shelf, &holder);
+    let away = shelf.away.clone();
+    let (unanswered, _) = waited(&shelf, (shard, &holder), |slice, _| {
+        if slice == 10 {
+            away.set(true);
+        }
+    });
+    let cycle = format!(
+        "ended rerun: Rerun(Records); {own}; cycle: a store request failed as unavailable: the next start \
+         follows a reset"
+    );
+    assert_eq!((unanswered.status, unanswered.line), (9, cycle));
+    assert_eq!(unanswered.slices, 20);
+    let mut behind = Client::open(shelf, Marks).expect("the client opens");
+    assert_eq!(
+        ahead(&mut behind, shard, &holder),
+        None,
+        "a first read that the store does not answer names no cause, and the start goes on as it did"
+    );
+}
+
+/// The place of the read ahead of the claim in the start, by its source. The marks' admission stands ahead of
+/// the store's client, the read behind that client's open and behind the inputs that name the shard and the
+/// holder, the wait directly behind the read, and the lay of the mark with the stage and the bring-up behind
+/// both, so a start that waits lays no mark and claims no device. Each stands once. A start that read behind
+/// its lay, or that built its stage ahead of the read, fails an order here.
+fn a_start_reads_its_own_entry_behind_the_marks_admission_and_ahead_of_the_lay_and_of_its_stage() {
+    let start = tokens(include_str!("start.rs"));
+    let at = |run: &str| {
+        let run = tokens(run);
+        assert_eq!(stands(&start, &run.join(" ")), 1, "{run:?} stands once");
+        let found = start.windows(run.len()).position(|held| *held == run);
+        found.expect("the run stands in the start")
+    };
+    let order = [
+        "bind::admitted(&lock, boot, listed)",
+        "lab_client(&mut lock, &nvme, config.store_call_us)",
+        "plan.inputs(shard, holder, (storage, Some(mapped)))",
+        "unattached::ahead(&mut client, shard, &holder)",
+        "waiting.wait(&mut client, said, std::thread::sleep)",
+        "Stage::new(host, lock, &mappings, plan.spdk(), limits)",
+        "held_under(&mut view, boot, listed, pool, up)",
+    ];
+    let places: Vec<usize> = order.iter().map(|run| at(run)).collect();
+    assert!(places.is_sorted(), "{places:?}");
+}
+
+/// The marks' admission ahead of the store, on a host listed as one that may run without an IOMMU. It lays
+/// no mark, so a start that ends behind it and ahead of its lay, as one that waits with no device and is ended
+/// by a signal does, leaves none, and the next admission passes again. It refuses what the lay's guard
+/// refuses, with the guard's own end and words: a standing mark of this boot, which no step of the start
+/// lifts, and a boot id that does not read. An admission that laid the mark would leave it behind the killed
+/// wait, and the next start would be asked for a proof over a function that has left.
+fn the_marks_admission_ahead_of_the_store_lays_no_mark_and_refuses_as_the_lay_s_guard_does() {
+    let _locks = locking();
+    let (files, state, _) = lab_host("run-admitted", None);
+    let mut lock = OwnerLock::acquire(&state).expect("the case's owner lock");
+    let mark = state.join(MARK);
+    let admitted = |lock: &OwnerLock, boot| {
+        kestrike::bind::admitted(lock, boot, true).map_err(|refused| unguarded(&refused))
+    };
+    for _ in 0..2 {
+        assert_eq!(admitted(&lock, Some(BOOT)), Ok(()));
+        assert!(!mark.exists(), "the admission lays no mark");
+    }
+    let unread = admitted(&lock, None).expect_err("a boot id that does not read");
+    let laid = guarded(&mut lock, None, true, |_| Custody::Released(()));
+    assert_eq!(Some(unread), laid.err());
+
+    std::fs::write(&mark, BOOT).expect("a mark of the running boot");
+    let marked = admitted(&lock, Some(BOOT)).expect_err("a standing mark of this boot");
+    assert_eq!(marked.0, End::Marked);
+    let laid = guarded(&mut lock, Some(BOOT), true, |_| Custody::Released(()));
+    assert_eq!(Some(marked), laid.err());
+    assert_eq!(
+        std::fs::read_to_string(&mark).ok().as_deref(),
+        Some(BOOT),
+        "the refused admission leaves the mark"
+    );
+    drop(lock);
+    removed([files, state]);
 }

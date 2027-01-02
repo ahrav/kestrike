@@ -164,7 +164,9 @@ impl End {
     /// The end of an incarnation whose one exit is `exit` and whose park, where one ran, ended `left`. An
     /// exit that parks ends by its park's end. Where no park ran behind it, the incarnation lost its store
     /// client: by its label that is a rerun, and the run's reading of its cycle ends such a run with the
-    /// cycle's status (`tenure::Cycle`). The stop behind such an exit was proven, since a `run` whose stop
+    /// cycle's status (`tenure::Cycle`). No park runs either behind a sequence's refusal of the process's own
+    /// attachment entry that reads ended or gone (ENDED-HOLDS-NOTHING): that incarnation returns its client,
+    /// and its end is a rerun as well. The stop behind such an exit was proven, since a `run` whose stop
     /// stays unproven does not end.
     pub(crate) fn of(exit: &Exit, left: Option<&Exit>) -> Self {
         match (exit, left) {

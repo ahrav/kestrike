@@ -57,12 +57,19 @@
 //!   ends the run with `End::Failed` and the refusal in its line. An untrusted reading and a stop request
 //!   that ended the wait end no start: the start goes on with the providers it has, and the fixture stands in
 //!   for neither.
-//! - ORDER: under the mark's rule the start reads the mappings and the verified assignment with the binding
+//! - ORDER: behind the marks' admission and ahead of the lay of its own mark the start reads the mappings and
+//!   the verified assignment with the binding
 //!   its admission checks admit, ends short where that assignment gives no permission to format
 //!   (`permits_format`), builds the qualification and both lab gates from that assignment, opens the file
-//!   store's client, and only then brings the dataplane up, whose owner stage takes its bound claim ahead of
+//!   store's client, and reads its role and its own attachment entry through that client, once
+//!   (`unattached::ahead`). Where that read names a cause the start lays no mark, claims no device and waits
+//!   (ENDED-HOLDS-NOTHING, `ahead`). Behind a read that names none it lays its mark (`held_under`) and only
+//!   then brings the dataplane up, whose owner stage takes its bound claim ahead of
 //!   every acquisition and, behind a claim that held, attaches the volume's controller with the medium
-//!   withheld. The incarnation is the bring-up's body.
+//!   withheld. The incarnation is the bring-up's body. The steps ahead of the lay take no memory of the
+//!   dataplane and claim no device, so a start that ends in them, or that a signal ends inside its wait,
+//!   leaves no mark; the marks' admission stands ahead of them (`bind::admitted`), so a mark that it refuses
+//!   ends the start ahead of the mappings and of the store, with the words the lay's guard gives it.
 //! - DRAINED: the run's end offers its last line to the handoff in front of standard error and ends both
 //!   handoffs behind a bounded wait for their drain threads, standard output's first, so a line a handoff
 //!   took is written before the process ends, the open's line among them. The stop guard stands from behind
@@ -76,6 +83,7 @@
 //!   where standard error still takes a line, and by its status, but for the three ends that keep their
 //!   own (`lines::written`).
 
+use std::borrow::Borrow;
 use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::fmt::{self, Display};
@@ -102,12 +110,13 @@ use kestrike::failover::report::Ended as Label;
 use kestrike::host::config::{ClockSource, Config};
 use kestrike::host::keys::PrincipalKeys;
 use kestrike::host::lab::{LabRangesStore, LabStop, lab_client, lab_provision};
-use kestrike::host::link::Incarnation;
+use kestrike::host::link::{Incarnation, Status};
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::several::{self, Road, Unplanned};
 use kestrike::host::several_start::{Site, Unreadied, readied};
 use kestrike::host::time_namespace::{self, Source};
-use kestrike::host::{BuiltElsewhere, BuiltHere, HostGate, LabQualification};
+use kestrike::host::unattached;
+use kestrike::host::{BuiltElsewhere, BuiltHere, Exit, HostGate, LabQualification, Rerun};
 use kestrike::native::{DmaObserved, Ended, LEFT, MarkKeeper, bring_up, leave, short_pool};
 use kestrike::net::OwnerConfig;
 use kestrike::soak::recorded_layout;
@@ -115,10 +124,11 @@ use kestrike::storage::device::{MarkAhead, marked_ahead, quiet_boot};
 use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};
 use kestrike::storage::{CpuSet, EngineBudget, LinuxPlatform, Storage};
 
+use super::ahead::Waiting;
 use super::clock::clocks;
 use super::exits::{End, LABELS, TAKEOVERS, takeover_word, usage, word};
 use super::hold::{Parked, Unproven, in_reach};
-use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
+use super::lines::{Lines, kept_panic, kept_places, offered, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
 use super::tenure::{Cycle, Outcome, Parts, incarnation};
@@ -483,19 +493,23 @@ pub(crate) fn left(ends: bool, up: impl FnOnce() -> Ended<Outcome, String>) -> L
 ///
 /// With `up` not called: [`End::Marked`] with the admission's refusal; [`End::Failed`] for a listed host
 /// whose boot id does not read and for a lay that refused.
-pub(crate) fn guarded<T>(
-    lock: &mut OwnerLock,
+pub(crate) fn guarded<L: Borrow<OwnerLock>, T>(
+    lock: &mut L,
     boot: Option<&str>,
     listed: bool,
-    up: impl FnOnce(&mut OwnerLock) -> Custody<T>,
+    up: impl FnOnce(&mut L) -> Custody<T>,
 ) -> Result<(Custody<T>, Option<BootMarkRefusal>), (End, String)> {
-    bind::guarded(lock, boot, listed, up).map_err(|refused| {
-        let end = match refused {
-            Unguarded::Marked(_) => End::Marked,
-            Unguarded::Unlaid(_) => End::Failed,
-        };
-        (end, refused.to_string())
-    })
+    bind::guarded(lock, boot, listed, up).map_err(|refused| unguarded(&refused))
+}
+
+/// The end and the line of a start that the rule of the boot's mark refused, ahead of its steps under the mark
+/// or, by the marks' admission alone, ahead of its steps ahead of the lay (`bind::admitted`).
+pub(crate) fn unguarded(refused: &Unguarded) -> (End, String) {
+    let end = match refused {
+        Unguarded::Marked(_) => End::Marked,
+        Unguarded::Unlaid(_) => End::Failed,
+    };
+    (end, refused.to_string())
 }
 
 pub(crate) fn qualified(
@@ -513,15 +527,16 @@ pub(crate) fn qualified(
 /// The custody that a start's steps left, with its end, its line and whether its release was held.
 type Laid = Custody<((End, String), bool)>;
 
-pub(crate) fn held_under(
-    lock: &mut OwnerLock,
+pub(crate) fn held_under<L: Borrow<OwnerLock>>(
+    lock: &mut L,
     boot: Option<&str>,
     listed: bool,
     pool: &Path,
-    up: impl FnOnce(&mut OwnerLock, Option<Arc<HeldStart>>) -> Laid,
+    up: impl FnOnce(&mut L, Option<Arc<HeldStart>>) -> Laid,
 ) -> Result<(Laid, Option<BootMarkRefusal>), (End, String)> {
     guarded(lock, boot, listed, |lock| {
-        match listed.then(|| lock.held_start(pool)).transpose() {
+        let held: &OwnerLock = (*lock).borrow();
+        match listed.then(|| held.held_start(pool)).transpose() {
             Ok(files) => up(lock, files.map(Arc::new)),
             Err(error) => {
                 let line = format!(
@@ -1028,79 +1043,112 @@ impl Start<'_> {
             Err(refused) => return failed(format!("the clock's reader is refused: {refused:?}")),
         };
         let observed = (self.posture)();
-        // The steps under the mark and the bring-up with its release, to the custody they left.
-        let up = |lock: &mut OwnerLock, files: Option<Arc<HeldStart>>| {
+        let listed = observed.listed(dataplane.dma);
+        // ADMITTED-AHEAD-OF-THE-LAY (`bind::mark_guard`): the marks are admitted ahead of the steps that stand
+        // ahead of the lay, so a mark that the admission refuses ends the start here, with the words the lay's
+        // guard gives it.
+        if let Err(refused) = bind::admitted(&lock, boot, listed) {
+            let (end, line) = unguarded(&refused);
+            return (end, line, false);
+        }
+        // The steps ahead of the lay: they take no memory of the dataplane and claim no device.
+        let short = failed;
+        let mappings = match lock.mappings() {
+            Ok(mappings) => mappings,
+            Err(error) => return short(format!("the mappings: {error:?}")),
+        };
+        // The mappings are held to the pair the mark was judged against, ahead of every step below.
+        let unheld = match &identity {
+            Some((instance, boot)) => (mappings.check_current(instance, boot).err())
+                .map(|other| format!("the mappings are not this host's from this boot: {other:?}")),
+            None => Some(
+                "the host's instance and boot cannot be read, so the mappings are held to no boot"
+                    .to_owned(),
+            ),
+        };
+        if let Some(line) = unheld {
+            return short(line);
+        }
+        let Some(nvme) = mappings.nvme.clone() else {
+            return short("the mappings record no volume".to_owned());
+        };
+        if nvme != *mapped {
+            return short(format!(
+                "the mappings record another device entry under the owner lock than the plan was made \
+                 on: {} of kind {} against {} of kind {}",
+                nvme.bdf, nvme.kind, mapped.bdf, mapped.kind
+            ));
+        }
+        // The assignment verifies under the host key of the locked state directory, and its admission
+        // holds it to the running host's instance and to the mappings' volume: the qualification is of
+        // that assignment.
+        let (assignment, binding) = match lock.admitted_binding(host, metadata) {
+            Ok(admitted) => admitted,
+            Err(error) => return short(format!("the assignment: {error:?}")),
+        };
+        if let Err(refused) = permits_format(assignment.fields().content) {
+            return short(format!("the assignment: {refused}"));
+        }
+        let (qualification, gate, standby) = qualified(&assignment, here);
+        let named = (
+            VolumeId::new(qualification.volume()),
+            InstanceId::new(qualification.instance()),
+        );
+        let (Some(volume), Some(instance)) = named else {
+            let unnamed = "the assignment names a volume or an instance no record names";
+            return short(unnamed.to_owned());
+        };
+        let first = (&volume, plan.layout());
+        if let Err(refused) = first_records(&lock, &mappings, first, config.store_call_us) {
+            return short(refused);
+        }
+        let (view, mut client, (shard, serving, _)) =
+            match lab_client(&mut lock, &nvme, config.store_call_us) {
+                Ok(opened) => opened,
+                Err(refused) => return short(refused),
+            };
+        let holder = Holder {
+            volume,
+            host: serving,
+            instance,
+        };
+        let limits = config.limits;
+        let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
+            return short("the reservation limits and the bounds disagree".to_owned());
+        };
+        // ENDED-HOLDS-NOTHING: the start reads its role and its own entry ahead of the lay and of its claim.
+        // Where the read names a cause the start holds no device: it lays no mark, claims nothing and waits.
+        if let Some(cause) = unattached::ahead(&mut client, shard, &holder) {
+            let waiting = Waiting {
+                gate: &gate,
+                shard,
+                holder: &holder,
+                cause,
+                run: (std::process::id(), words.incarnation),
+                ended: words.ended,
+                stop: stop.flag(),
+            };
+            lines.say(waiting.begun());
+            let _ = offered(&lines.out, waiting.begun());
+            let said = |frame: &Status| {
+                if let Some(mut pipe) = status {
+                    let _ = frames::write(frame, &mut pipe);
+                }
+            };
+            let (end, line) = waiting.wait(&mut client, said, std::thread::sleep);
+            return (end, line, false);
+        }
+        let local = FreshRecords {
+            lock: view,
+            host,
+            metadata,
+            binding,
+            key: Key::attachment(assignment.fields().incarnation),
+        };
+        // The steps under the mark: the stage and the bring-up with its release, to the custody they left.
+        let up = |lock: &mut &OwnerLock, files: Option<Arc<HeldStart>>| {
+            let lock: &OwnerLock = lock;
             let short = |line: String| Custody::Released(((End::Failed, line), false));
-            let mappings = match lock.mappings() {
-                Ok(mappings) => mappings,
-                Err(error) => return short(format!("the mappings: {error:?}")),
-            };
-            // The mappings are held to the pair the mark was judged against, ahead of every step below.
-            let unheld = match &identity {
-                Some((instance, boot)) => (mappings.check_current(instance, boot).err())
-                    .map(|other| format!("the mappings are not this host's from this boot: {other:?}")),
-                None => Some(
-                    "the host's instance and boot cannot be read, so the mappings are held to no boot"
-                        .to_owned(),
-                ),
-            };
-            if let Some(line) = unheld {
-                return short(line);
-            }
-            let Some(nvme) = mappings.nvme.clone() else {
-                return short("the mappings record no volume".to_owned());
-            };
-            if nvme != *mapped {
-                return short(format!(
-                    "the mappings record another device entry under the owner lock than the plan was made \
-                     on: {} of kind {} against {} of kind {}",
-                    nvme.bdf, nvme.kind, mapped.bdf, mapped.kind
-                ));
-            }
-            // The assignment verifies under the host key of the locked state directory, and its admission
-            // holds it to the running host's instance and to the mappings' volume: the qualification is of
-            // that assignment.
-            let (assignment, binding) = match lock.admitted_binding(host, metadata) {
-                Ok(admitted) => admitted,
-                Err(error) => return short(format!("the assignment: {error:?}")),
-            };
-            if let Err(refused) = permits_format(assignment.fields().content) {
-                return short(format!("the assignment: {refused}"));
-            }
-            let (qualification, gate, standby) = qualified(&assignment, here);
-            let named = (
-                VolumeId::new(qualification.volume()),
-                InstanceId::new(qualification.instance()),
-            );
-            let (Some(volume), Some(instance)) = named else {
-                let unnamed = "the assignment names a volume or an instance no record names";
-                return short(unnamed.to_owned());
-            };
-            let first = (&volume, plan.layout());
-            if let Err(refused) = first_records(lock, &mappings, first, config.store_call_us) {
-                return short(refused);
-            }
-            let (lock, client, (shard, serving, _)) =
-                match lab_client(lock, &nvme, config.store_call_us) {
-                    Ok(opened) => opened,
-                    Err(refused) => return short(refused),
-                };
-            let holder = Holder {
-                volume,
-                host: serving,
-                instance,
-            };
-            let limits = config.limits;
-            let Some(inputs) = plan.inputs(shard, holder, (storage, Some(mapped))) else {
-                return short("the reservation limits and the bounds disagree".to_owned());
-            };
-            let local = FreshRecords {
-                lock,
-                host,
-                metadata,
-                binding,
-                key: Key::attachment(assignment.fields().incarnation),
-            };
             let mut stage = Stage::new(host, lock, &mappings, plan.spdk(), limits);
             let mut budget = EngineBudget::new(plan.allowance());
             let ahead = NodePages::read(host);
@@ -1202,8 +1250,8 @@ impl Start<'_> {
                 kept => kept,
             }
         };
-        let listed = observed.listed(dataplane.dma);
-        let ended = held_under(&mut lock, boot, listed, pool, up);
+        let mut view = view;
+        let ended = held_under(&mut view, boot, listed, pool, up);
         settled(ended, lock)
     }
 }
@@ -1237,16 +1285,26 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             cycle,
             install,
             late,
+            own,
         } => {
             let mut line = format!("ended {}: {exit:?}", word(Some(Label::from(&exit))));
             if let Some(left) = &left {
                 line.push_str(&format!("; its park ended {left:?}"));
+                // A park leaves so on a changed role and on its own entry ended or gone alike.
+                if matches!(left, Exit::Rerun(Rerun::RoleChanged | Rerun::RoleUnsettled)) {
+                    line.push_str(
+                        ": records or role changed; its own entry may read ended or gone",
+                    );
+                }
             }
             if let Some(install) = install {
                 line.push_str(&format!("; the connect's install is refused: {install}"));
             }
             if let Some(late) = late {
                 line.push_str(&format!("; a device command passed its deadline: {late}"));
+            }
+            if let Some(own) = own {
+                line.push_str(&format!("; the process holds no device: {own}"));
             }
             let ended = match cycle {
                 Cycle::Whole => return (End::of(&exit, left.as_ref()), line),

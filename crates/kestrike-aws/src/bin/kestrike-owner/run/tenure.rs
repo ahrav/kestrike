@@ -130,7 +130,8 @@ use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::record::LocalRecord;
 use kestrike::failover::records::{Host, ShardRecord, VolumeRecord};
 use kestrike::failover::report::{Ended as Label, RecoveryStatus};
-use kestrike::failover::restart::LocalSource;
+use kestrike::failover::restart::{Check, Local, LocalSource};
+use kestrike::failover::single_reach::SingleReachCheck;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
@@ -147,6 +148,7 @@ use kestrike::host::plan::{self, Hosted, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::serve::{Attachment, Endpoint};
 use kestrike::host::time_namespace::Source;
+use kestrike::host::unattached::Unattached;
 use kestrike::host::{Duties, Exit, HostGate, Inputs, Lane, Rerun, incarnate};
 use kestrike::native::{Burst, Dataplane, EnaPort, Handoff, Port, Returned};
 use kestrike::net::{Keys, Owner, OwnerConfig};
@@ -156,8 +158,8 @@ use kestrike::storage::device::{Exclusion, exclusion};
 use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
-    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk,
-    StatisticsHandle, Storage,
+    BootClock, CpuSet, DeviceNotes, LinuxPlatform, OpenReason, ServingClock, SpdkAttachError,
+    SpdkDisk, StatisticsHandle, Storage,
 };
 
 use super::clock::Clocks;
@@ -177,11 +179,11 @@ const PATIENCE_US: u64 = 30_000_000;
 /// one turn late.
 const CHECK_US: u64 = 10_000;
 /// The longest one sleep of a park, in microseconds, so a stop request ends a park's call within it.
-const SLICE_US: u64 = 50_000;
+pub(crate) const SLICE_US: u64 = 50_000;
 
 /// The period of a park's role reads, in microseconds. The configuration's view period has no reader on
 /// its type, so a park reads its role at this period of the word's own.
-const PARK_US: u64 = 1_000_000;
+pub(crate) const PARK_US: u64 = 1_000_000;
 
 /// What the start hands the body beside the dataplane: the gates, the plan and the configuration it was
 /// built from, the endpoint's caps the plan gave over the storage, the run and the label of the volume's
@@ -237,6 +239,11 @@ pub(crate) enum Outcome {
         install: Option<String>,
         /// The cause of a refused open whose fencer timed a command out at its step's deadline, as it prints.
         late: Option<String>,
+        /// The cause for which the process holds no device at this end (ENDED-HOLDS-NOTHING): its own
+        /// attachment entry reads ended or gone, where a sequence's own read refused over it and no park ran,
+        /// and the cause of a start that waited with no device (`ahead`). A park that left on changed records
+        /// carries none: its exit is the one of every changed record, and the run's last line says so.
+        own: Option<Unattached>,
     },
 }
 
@@ -656,6 +663,17 @@ where
     }
 }
 
+/// Whether `cause`, a refused open's, is a sequence's refusal of an own attachment entry that reads ended or
+/// gone (`Local::Ended`), under a deadline's name as well.
+fn ended_entry(cause: &Cause) -> bool {
+    match cause {
+        Cause::Restart(Check::Local(Local::Ended))
+        | Cause::Open(OpenReason::SingleReach(SingleReachCheck::Local(Local::Ended))) => true,
+        Cause::Late(cause) => ended_entry(cause),
+        _ => false,
+    }
+}
+
 fn connected<'l, D, T>(
     stage: &Stage<'l>,
     install: &Cell<Option<String>>,
@@ -754,6 +772,8 @@ where
             kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)
         };
     let late = Cell::new(None::<String>);
+    // Set where the incarnation ends over its own attachment entry ended or gone (ENDED-HOLDS-NOTHING).
+    let own = Cell::new(None::<Unattached>);
     // The statistics handle of a connect that held, which the page ask reads its driver through.
     let paged = Cell::new(None::<StatisticsHandle>);
     // A standby's wait reads neither: its first view period ends it (STANDBY-ENDS).
@@ -924,6 +944,11 @@ where
             if let Opening::Refused(cause @ Cause::Late(_)) = opening {
                 late.set(Some(cause.to_string()));
             }
+            if let Opening::Refused(cause) = opening
+                && ended_entry(cause)
+            {
+                own.set(Some(Unattached::Ended));
+            }
         };
         // This build keeps no restart's request to retire: the intake refuses, and the request comes back in the
         // incarnation's end.
@@ -1082,6 +1107,7 @@ where
             left,
             install,
             late,
+            own: own.get(),
         },
     };
     let returned = match (returned, stopped_port.take()) {

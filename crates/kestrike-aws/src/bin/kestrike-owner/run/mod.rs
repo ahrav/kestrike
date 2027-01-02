@@ -37,8 +37,16 @@
 //!    published under an untrusted reading takes an absent pair. Then the marks are admitted, at the mark's
 //!    name and at each name a removal set it aside to.
 //! 5. The verified assignment, the qualification and both lab gates and the file store's client follow. An
-//!    end here is status 1.
-//! 6. The dataplane comes up with the owner role's stage. The stage takes the bound claim of the mapped device
+//!    end here is status 1. Behind the client's open, and ahead of the lay of this start's own mark, the start
+//!    reads its role and its own attachment entry on the volume's record through that client, once
+//!    (`ahead`, ENDED-HOLDS-NOTHING of `kestrike::host::unattached`). Where the entry reads ended or gone,
+//!    or the records give the host no tenure and no live entry, the start holds no device: it lays no mark,
+//!    claims nothing and waits, with the incarnation's `Starting` status on its status pipe and one read of
+//!    its records each second, until a stop request ends it stopped, status 0, the records give it a live
+//!    entry or a tenure, status 3, or its store cycle ends, status 9. A read that the store does not answer
+//!    names no cause, and the start goes on.
+//! 6. Behind a read that names no cause the start lays its mark, and the dataplane comes up with the owner
+//!    role's stage. The stage takes the bound claim of the mapped device
 //!    entry before any dataplane acquisition. If the claim succeeds, the stage attaches the volume's controller with the medium
 //!    withheld, and the start's body calls the incarnation function over the Linux platform, the disk, the
 //!    dataplane's transport, the file store, the configured listing, the two clock providers and the boot
@@ -73,7 +81,9 @@
 //!   journal of the process's standard output holds one line for each open.
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
-//!   that says so; a host in no role the incarnation function runs ends with the same status.
+//!   that says so; a host in no role the incarnation function runs ends with the same status. That is the
+//!   end of such a host over a live attachment entry of its own: with none, or with one that reads ended or
+//!   gone, it claims no device and waits ahead of its stage (step 5).
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
@@ -99,6 +109,7 @@
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from
 //! this run's standard output, and reads this run's status against the table of `exits` (`exits::exited`).
 
+mod ahead;
 mod clock;
 mod exits;
 mod hold;
