@@ -5498,7 +5498,10 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
 /// took, so its driver ends the get cancelled with the mark of a take. With the record of the bytes armed, the bytes
 /// are a prefix of the upload and the get counts as refused with no
 /// failure. Under clients that arm no record of the bytes, the same get
-/// fails the rule on an incomplete GET that exposed none. Either way the
+/// fails the rule on an incomplete GET that exposed none, and so it does
+/// under a record that keeps the get's entry with no byte in it: an entry
+/// of no byte says as little of what the take handed out as no entry.
+/// Each way the
 /// get leaves the checker no exact read: the one it held from before
 /// stands for no later get. A judge that
 /// read a lost record as a read of no byte would count the refusal and
@@ -5511,8 +5514,9 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
         tx_slots: 1,
         ..crate::net::link::UNBOUNDED
     };
-    for armed in [true, false] {
+    for (armed, emptied) in [(true, false), (false, false), (true, true)] {
         let _unarmed = (!armed).then(super::clients::unarmed);
+        let _emptied = emptied.then(super::clients::emptied);
         let mut judged = false;
         super::partitioned(
             (&setups[..2], &draws, false),
@@ -5563,12 +5567,12 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
                 ));
                 assert_eq!(
                     (checker.first.get(), checker.reached.refused, checker.last),
-                    if armed {
+                    if armed && !emptied {
                         (None, 1, None)
                     } else {
                         (lost, 0, None)
                     },
-                    "armed {armed}: a cancelled get behind a take"
+                    "armed {armed}, emptied {emptied}: a cancelled get behind a take"
                 );
                 judged = true;
             },

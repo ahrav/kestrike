@@ -181,6 +181,11 @@ thread_local! {
     /// its place. For the partitions that is a driver that reports a get
     /// it ended behind an admission as one that no endpoint admitted.
     static UNADMITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case's planted defect: the record of a get's bytes that the
+    /// clients hand a partition holds its entry with no byte in it, while
+    /// the driver's mark still says that a step of the get took a
+    /// fragment.
+    static EMPTIED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// One terminal the clients handed a partition: its outcome and the
@@ -232,6 +237,23 @@ impl Drop for Naming {
 pub(super) fn naming(endpoint: Option<u32>) -> Naming {
     NAMING.set(Some(endpoint));
     Naming
+}
+
+/// The planted defect of [`emptied`], taken out again where this drops.
+pub(super) struct Emptied;
+
+impl Drop for Emptied {
+    fn drop(&mut self) {
+        EMPTIED.set(false);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, a record of the engines' fragments that keeps an entry
+/// for each get whose step took one and none of the entry's bytes.
+pub(super) fn emptied() -> Emptied {
+    EMPTIED.set(true);
+    Emptied
 }
 
 /// The planted defect of [`unadmitting`], taken out again where this drops.
@@ -412,7 +434,10 @@ impl<'m> Clients<'m> {
             terminal.outcome = Outcome::OwnerUnavailable;
         }
         let handed = driver::take_handed(&terminal);
-        let exposed = driver::take_exposed(&terminal);
+        let mut exposed = driver::take_exposed(&terminal);
+        if let Some(exposed) = exposed.as_mut().filter(|_| EMPTIED.get()) {
+            exposed.bytes.clear();
+        }
         Some(Decided {
             terminal,
             handed,

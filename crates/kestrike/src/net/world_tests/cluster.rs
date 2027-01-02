@@ -154,7 +154,8 @@
 //! checker judges have these two sources: a complete GET's are its
 //! terminal's, and every other GET's are the record of the fragments its
 //! steps took. Where the driver's mark says a step took a fragment of a
-//! GET that did not end complete and the record holds no entry of it, the
+//! GET that did not end complete and the record holds no entry of it, or
+//! an entry with no byte, the
 //! read fails as an incomplete GET that exposed none, or, where no
 //! endpoint admitted the GET, under the rule of an outcome that hands
 //! none out. A turn's
@@ -2712,7 +2713,8 @@ impl<'s, 'm> Part<'s, 'm> {
     /// not the record of the bytes was armed, lays out the turn's
     /// observation of a GET its driver ended alone and enters one
     /// judgment: a GET that did not end complete, whose mark says a step
-    /// took a fragment while the record holds no entry of it, fails as an
+    /// took a fragment while the record holds no entry of it, or an entry
+    /// with no byte, fails as an
     /// incomplete GET that exposed no bytes, and a GET that no endpoint
     /// admitted fails under such a mark as it does under a byte. The mark
     /// names no outcome and checks no prefix.
@@ -2784,12 +2786,15 @@ impl<'s, 'm> Part<'s, 'm> {
         }
         // A get that did not end complete is judged on the bytes its steps
         // took. Where the driver's mark says a step took a fragment and the
-        // record holds no entry of it, the evidence is lost, and the read
+        // record holds no entry of it, or an entry with no byte, the
+        // evidence is lost, and the read
         // fails as an incomplete GET that exposed none does, whatever ended
         // it but one: the mark alone names no outcome and checks no prefix.
         // Under a get that no endpoint admitted the mark is itself the
         // failure, as a byte is, since such a get took nothing.
-        let lost = !complete && handed && exposed.is_none();
+        let lost = !complete
+            && handed
+            && (exposed.as_ref()).is_none_or(|exposed| exposed.bytes.is_empty());
         let mut bytes = if complete {
             terminal.bytes().to_vec()
         } else {
