@@ -1,8 +1,10 @@
 //! Copy-only test lenses over a live storage: the index's bindings, every
-//! slot's facts, every held direct extent, and the verified key and payload
-//! a record on raw media holds. Each lens copies into a caller's buffer, so
-//! a warm window whose buffers keep their capacity allocates nothing, and
-//! none takes a gate, a lease, a clock sample or a budget charge. A lens
+//! slot's facts, every held direct extent, the device ranges that one key's
+//! record takes, and the verified key and payload a record on raw media
+//! holds. The lenses named `*_into` copy into a caller's buffer, so a warm
+//! window whose buffers keep their capacity allocates nothing;
+//! [`Storage::record_extent`] alone allocates at each call. None takes a
+//! gate, a lease, a clock sample or a budget charge. A lens
 //! that reads two fields of one slot sees one object's pair when every
 //! earlier change to that slot happens before the call and every change
 //! during the call runs on the calling thread. A lens
@@ -218,13 +220,19 @@ impl<P: Platform> Storage<P> {
         Some((route.shard().0, route.tag(), route.fingerprint()))
     }
 
+    /// The payload unit of the tail page that the object in `slot` joined, or `None` when its slot names none or the
+    /// storage is no longer live.
+    pub(crate) fn tail_page_unit(&self, slot: usize) -> Option<u64> {
+        Some(self.live_pool()?.tail_places().get(slot)?.unit())
+    }
+
     /// The device byte ranges that the record of `key`'s bound object takes, from the slot table alone: the extent of the
     /// one resident slot that stores the key's hash, then, for an object that joined a shared tail page, that page's unit.
     /// The storage writes a slot's key hash when it binds the slot's object, so the slot is the one the record took, and
     /// neither a write command nor a byte on the device sets a range.
     ///
-    /// `None` when the storage is no longer live, when no resident slot or more than one stores the hash, or when the
-    /// slot holds a sequence of extents.
+    /// `None` when the storage is no longer live, when no resident slot or more than one stores the hash, when the slot
+    /// holds a sequence of extents, or when the slot says that its record ends apart and names no page.
     pub(crate) fn record_extent(&self, key: &[u8; 32]) -> Option<Vec<std::ops::Range<u64>>> {
         let fingerprint = self.fingerprint_of(key)?.2;
         let pool = self.live_pool()?;
@@ -240,7 +248,12 @@ impl<P: Platform> Storage<P> {
         }
         let media = fact.media()?;
         let own = media.start as u64..media.end as u64;
-        let page = pool.tail_places().get(slot).map(|place| {
+        let places = pool.tail_places();
+        let place = places.get(slot);
+        if place.is_none() && places.ends_apart(slot) {
+            return None;
+        }
+        let page = place.map(|place| {
             let unit = pool.descriptor().geometry.metadata_units() + place.unit();
             unit * IO_UNIT as u64..(unit + 1) * IO_UNIT as u64
         });

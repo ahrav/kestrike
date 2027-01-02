@@ -32,10 +32,14 @@ const fn fail(obligation: Obligation, op: OpId, rule: RuleText) -> Violation {
 /// write succeeded; a completion carrying device-boundary evidence must name
 /// a delivered success terminal for every write command the device accepted
 /// for the attempt, covering at least the object's bytes. Where the completion
-/// states the record's extent, as the recorder of each real run does, those
-/// commands tile it to the end of its last unit. A completion that states no
-/// extent, as a scripted history writes it, is held to the length sum and the
-/// overlap test alone. An acknowledged close is a permanent cutoff: later
+/// states the record's extent, those commands tile it to the end of its last
+/// unit. `Recorder::owner_written` and `Recorder::published_written` take a
+/// device's commands and the extent as one `Written`, so each row of theirs
+/// that names commands states the extent. A row that names commands and states
+/// no extent is one that a test edited by hand, and is held to the length sum
+/// and the overlap test alone. A row that names no command is held to none of
+/// the three: a scripted history's, or one for an object whose writes lie
+/// outside the observed device. An acknowledged close is a permanent cutoff: later
 /// lookups of its tenure answer nothing informative and later publications
 /// of its tenure land nothing.
 fn judge_order(rows: &[&Row], log: &ActivationLog) -> Result<(), Violation> {

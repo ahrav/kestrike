@@ -124,8 +124,8 @@ use crate::native::{
 };
 use crate::oracle::MAX_KEYS;
 use crate::oracle::{
-    ActionKind, KeyId, Label, Obligation, Outcome as OracleOutcome, Owner as OracleOwner, Recorder,
-    Verdict, Written,
+    ActionKind, CommandEvidence, KeyId, Label, Obligation, Outcome as OracleOutcome,
+    Owner as OracleOwner, Recorder, Verdict, Written,
 };
 use crate::sim::round::{Act, Actor, round};
 use crate::storage::device::scripted_reserving;
@@ -1724,15 +1724,18 @@ impl Corpus {
     }
 
     /// The corpus for records the simulated owner's device wrote; `fills[n]` contains record `n`'s write commands and
-    /// their delivered terminals.
+    /// their delivered terminals, and `storage`'s slot table names its extent.
     ///
     /// # Panics
     ///
-    /// When `fills` holds other than one entry per record.
-    fn written(fills: Vec<Written>) -> Self {
+    /// When `fills` holds other than one entry per record, and as [`with_extent`] does.
+    fn written(storage: &Storage<TestPlatform>, fills: Vec<Vec<CommandEvidence>>) -> Self {
         assert_eq!(fills.len(), RECORDS.len(), "one fill per record");
         let mut fills = fills.into_iter();
-        Self::published(|_| fills.next())
+        Self::published(|n| {
+            let commands = fills.next()?;
+            Some(with_extent(storage, &key(n as u8 + 1), commands))
+        })
     }
 
     fn published(mut written: impl FnMut(usize) -> Option<Written>) -> Self {
@@ -1972,12 +1975,7 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
         .collect();
     let (client_end, owner_end, net) = network(64, 8400, SESSION, [Faults::default(); 2]);
     let (mut owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
-    let fills = fills_written(&owner, &control).into_iter().zip(&published);
-    let corpus = Corpus::written(
-        fills
-            .map(|(commands, (key, ..))| with_extent(&storage, key, commands))
-            .collect(),
-    );
+    let corpus = Corpus::written(&storage, fills_written(&owner, &control));
     let mut pump = Simulated {
         owner: &mut owner,
         control: &control,
@@ -2019,6 +2017,24 @@ fn the_client_scenario_passes_over_the_simulated_owner() {
     let id = get(&mut client, 2, pump.turn * TURN_US, SIM_WAIT_US).unwrap();
     let closed = fetch(&mut client, id, &mut pump).outcome;
     assert!(ended_by_stop(closed), "{closed:?}");
+}
+
+/// One fill more than the corpus has records stops the corpus ahead of the pairing of fills and records.
+#[test]
+#[should_panic(expected = "one fill per record")]
+fn a_fill_past_the_corpus_s_records_stops_the_corpus() {
+    let storage = heap_storage_on(SIM_PAYLOAD, BODY_CAP);
+    let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
+    let receive = pool();
+    let records: Vec<_> = (0..RECORDS.len()).map(record).collect();
+    let published: Vec<_> = (records.iter().enumerate())
+        .map(|(n, bytes)| (key(n as u8 + 1), RECORDS[n].1, bytes.as_slice()))
+        .collect();
+    let (_client_end, owner_end, _net) = network(64, 8400, SESSION, [Faults::default(); 2]);
+    let (owner, control) = start(&storage, &buffers, &receive, &published, vec![owner_end]);
+    let mut fills = fills_written(&owner, &control);
+    fills.push(fills[0].clone());
+    Corpus::written(&storage, fills);
 }
 
 /// A GET whose CANCEL never leaves fails [`fetch`] inside the module's patience. The GET is handed

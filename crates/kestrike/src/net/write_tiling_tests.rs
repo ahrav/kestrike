@@ -9,9 +9,10 @@
 //!   (`net::adapters::written`, the device capture through the volume's token bindings) tile the record's
 //!   extent. Sorted by start they begin at the extent's first byte, each begins where the one before it ends,
 //!   and they end at the extent's last byte, so no two overlap and none leaves a hole. The extent is the one
-//!   the storage's slot table (`Storage::record_extent`) gives the one slot that stores the hash of the
+//!   the storage's slot facts (`Storage::slot_facts_into`) give the one slot that stores the hash of the
 //!   uploaded key. The test reads it from the slot table alone, so neither a write command nor a byte on the
-//!   device sets it.
+//!   device sets it. The lens that gives a recorded row its extent (`Storage::record_extent`) names that range
+//!   and no other.
 //!
 //! The second test is the same history for an object of another length, one whose record takes more commands.
 //!
@@ -42,15 +43,24 @@ struct Seen {
     device: Vec<CommandEvidence>,
     /// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key.
     extent: Option<std::ops::Range<u64>>,
+    /// The device byte ranges that `Storage::record_extent` names for `NAME`'s key.
+    lens: Option<Vec<std::ops::Range<u64>>>,
 }
 
 /// The device byte range of the extent of the one slot that stores the hash of `NAME`'s key, or `None` when
-/// no slot or more than one stores it, or when the record takes more than one range.
+/// no slot or more than one stores it. The storage writes a slot's key hash when it binds the slot's object,
+/// so the slot is the one the upload's record took.
 fn extent_of(scene: &Scene<'_, '_>) -> Option<std::ops::Range<u64>> {
-    let [range] = &scene.media().storage().record_extent(&key(NAME))?[..] else {
-        return None;
-    };
-    Some(range.clone())
+    let storage = scene.media().storage();
+    let fingerprint = storage.fingerprint_of(&key(NAME))?.2;
+    let mut facts = Vec::new();
+    storage.slot_facts_into(&mut facts).ok()?;
+    let mut holding = facts.iter().filter(|fact| fact.fingerprint == fingerprint);
+    let range = holding.next()?.media()?;
+    holding
+        .next()
+        .is_none()
+        .then_some(range.start as u64..range.end as u64)
 }
 
 /// Uploads `len` bytes under `NAME` until the client decides the attempt, and returns what the oracle and the
@@ -69,6 +79,7 @@ fn upload(len: u64) -> Seen {
             .unwrap_or_default();
         device.sort_by_key(|command| command.start);
         let extent = extent_of(&scene);
+        let lens = scene.storage.record_extent(&key(NAME));
         let completions = rec
             .rows()
             .iter()
@@ -83,6 +94,7 @@ fn upload(len: u64) -> Seen {
             completions,
             device,
             extent,
+            lens,
         });
     });
     seen.expect("the scene ran its body")
@@ -118,6 +130,11 @@ fn judge(len: u64, least: usize) {
         extent.end - extent.start >= len
             && (extent.end - extent.start).is_multiple_of(IO_UNIT as u64),
         "premise: the record's extent {extent:?} holds the object's {len} bytes in whole I/O units"
+    );
+    assert_eq!(
+        seen.lens.as_deref(),
+        Some(&[extent.clone()][..]),
+        "the lens names the extent of the slot that stores the key's hash"
     );
     let mut end = extent.start;
     for command in device {

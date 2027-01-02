@@ -120,7 +120,6 @@ fn stopped_owner_beside_a_healthy_one(
         .zip([key(1), key(2)])
         .map(|(commands, key)| with_extent(&a_storage, &key, commands));
     rec.published_written(HELD, HELD_LABEL, 0, &held_object, ID, preloaded.next());
-    rec.published_written(SERVED, A, 0, &served_object, ID, preloaded.next());
     let mut client_a = client(0, &client_pool, &releases[0], a_client_end);
     let b_peer = usize::from(routed);
     let mut client_b = client(b_peer, &client_pool, &releases[1], b_client_end);
@@ -131,6 +130,13 @@ fn stopped_owner_beside_a_healthy_one(
         &[(key(2), 0, &served_object)],
         b_ends,
     );
+    // The recorded read of SERVED goes to the owner that `client_b` is routed to, so its row takes that owner's preload.
+    let served_written = if routed {
+        preloaded.next()
+    } else {
+        Some(last_written(&owner_b, &control_b, &key(2)))
+    };
+    rec.published_written(SERVED, A, 0, &served_object, ID, served_written);
     let a_nets = [a_net.clone()];
     let mut turn = open(&mut client_a, &mut owner_a, &control_a, &a_nets, 0);
     if routed {

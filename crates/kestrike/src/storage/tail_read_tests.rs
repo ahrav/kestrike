@@ -1,3 +1,4 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::Ordering;
 
 use super::allocation::AllocationId;
@@ -403,6 +404,33 @@ fn a_page_of_another_session_unit_or_allocation_never_answers_for_a_member() {
         let kept = storage.live_pool().unwrap().kept();
         assert_eq!(kept.len(member.id()), None, "{wrong}");
     }
+}
+
+/// A slot whose word says that its record ends apart and names no page leaves the record's last bytes without a range,
+/// so the lens names none of the record and a recorder that asks it stops. Once the word names the page, the lens names
+/// the slot's own units and the page's unit.
+#[test]
+fn a_record_that_ends_apart_has_no_device_ranges_until_its_slot_names_the_page() {
+    let storage = storage_sharing(8);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let member = member(&storage, &mut dev, 1, bytes(4_096, 1));
+    let unit = |at: usize| at as u64..(at + UNIT) as u64;
+    let own = unit(at(&storage, &member));
+    let recorded = || {
+        let evidence = || crate::net::with_extent(&storage, &key(1), Vec::new()).extent;
+        catch_unwind(AssertUnwindSafe(evidence)).ok()
+    };
+    assert_eq!(
+        recorded(),
+        Some(vec![own.clone()]),
+        "premise: a record of one unit in the slot's own extent"
+    );
+    let places = storage.live_pool().unwrap().tail_places();
+    places.begin(member.id().slot_index());
+    assert_eq!((storage.record_extent(&key(1)), recorded()), (None, None));
+    let page = paged(&storage, &dev, &[&member]);
+    assert_eq!(recorded(), Some(vec![own, unit(page.at(&storage))]));
 }
 
 #[test]

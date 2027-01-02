@@ -49,18 +49,21 @@ pub(crate) struct Written {
 }
 
 /// Whether `commands`, sorted by their start, tile `extent`: they begin where the record begins, each begins where the
-/// one before it ends, and they end where the record's last unit ends, in each range of a record that takes two.
+/// one before it ends, and they end where the record's last unit ends, in each range of a record that takes two. A
+/// command of length zero writes no byte and one whose end passes the last address names no range, so commands with
+/// either among them tile nothing.
 pub(super) fn tile(commands: &[CommandEvidence], extent: &[Range<u64>]) -> bool {
-    let ranges = commands
-        .iter()
-        .map(|command| command.start..command.start + u64::from(command.len));
-    joined(ranges) == joined(extent.iter().cloned())
+    let range = |command: &CommandEvidence| {
+        let end = command.start.checked_add(u64::from(command.len))?;
+        (command.len > 0).then_some(command.start..end)
+    };
+    let ranges: Option<Vec<_>> = commands.iter().map(range).collect();
+    ranges.is_some_and(|ranges| joined(ranges) == joined(extent.to_vec()))
 }
 
 /// `ranges` sorted by their start, with each one that begins where the one before it ends joined to it. A gap and an
 /// overlap both leave two entries.
-fn joined(ranges: impl Iterator<Item = Range<u64>>) -> Vec<Range<u64>> {
-    let mut ranges: Vec<_> = ranges.collect();
+fn joined(mut ranges: Vec<Range<u64>>) -> Vec<Range<u64>> {
     ranges.sort_by_key(|range| range.start);
     let mut joined: Vec<Range<u64>> = Vec::new();
     for range in ranges {

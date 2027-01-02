@@ -665,7 +665,7 @@ pub(crate) fn with_extent(
 ) -> Written {
     let extent = storage
         .record_extent(key)
-        .expect("one resident slot holds the key's object in one extent");
+        .expect("the slot table names every range of the key's one resident record");
     Written { commands, extent }
 }
 
