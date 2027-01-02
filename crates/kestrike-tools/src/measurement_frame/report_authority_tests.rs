@@ -4100,7 +4100,10 @@ fn a_tag_s_id_as_either_arm_of_an_earlier_policy_s_campaign_is_not_retained() {
 
 /// The report asks the check of the baseline's commit once, for the baseline alone, and takes its
 /// answer three ways. A refusal is a reason of the receipt with the baseline's tail, which the
-/// ticket holds and which leaves it undecided. A fault ends the report as that fault, which
+/// ticket holds and which leaves it undecided, while the ticket's hit-latency member reads the
+/// passing gate's own verdict and the gate's result in the receipt reads `inconclusive`: that
+/// rejects a ticket that reads the gate's result as the report demoted it for the refusal, and a
+/// demotion that adds its reason and leaves the gate's verdict. A fault ends the report as that fault, which
 /// rejects a fault read as a pass and a fault read as a reason. A class contrast and a campaign
 /// with no contrast, which name no baseline, never ask, and neither does a campaign that names a
 /// baseline and no policy, which reads `exploratory`: that rejects a check made ahead of that
@@ -4153,6 +4156,16 @@ fn the_baseline_s_check_is_asked_once_and_its_fault_is_the_report_s_own() {
             .unwrap_or_else(|refusal| panic!("it reports: {refusal}"));
         assert_eq!(reasons_of(&refused)[0], reason);
         assert_withheld(&refused, reason);
+        assert_eq!(
+            at(at(ticket_of(&refused), "members"), H),
+            &word(PASS),
+            "the ticket holds the passing gate's own verdict beside the baseline's reason"
+        );
+        assert_eq!(
+            at(at(&refused, "hit_gate"), "verdict"),
+            &word("inconclusive"),
+            "the receipt holds the gate's result as the baseline's refusal demotes it"
+        );
         let fault = Refusal::fault(Text::from("the check faults"));
         assert!(
             reported(Err(fault.clone())) == Err(fault),
