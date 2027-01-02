@@ -1803,7 +1803,9 @@ struct Held {
 /// Runs `body` against two made owners on the loopback, as the client at `peer` of each owner's two
 /// peers, of which the second alone holds the PUT grant. Each owner is the engine's, over a heap
 /// volume of its own, both announce one shard, and the second's tenure is two above the first's in
-/// the run of the thread's sessions, which the fixture holds: 1.2 and 1.4 in a thread's first call.
+/// a run of the thread's sessions that the fixture starts anew and holds: 1.2 and 1.4 in each call,
+/// whatever the thread drew ahead of it. Behind the call the thread's run goes on above every
+/// session drawn.
 /// The second's volume holds key 9 with one byte of metadata, which a GET that takes none ends at.
 /// The first owner serves until [`Held`] says the second does, and their sides send from the same
 /// eight source ports ([`Eight`]). The body gets that peer's principal and key, a client's memory,
@@ -1825,6 +1827,9 @@ fn made_of<T>(
     other: Option<(Shard, bool)>,
     body: impl for<'m> FnOnce(Who, Memory<'m>, Observer, &mut Looped<'_, '_, '_, '_>, &Held) -> T,
 ) -> T {
+    // The owners' sessions are the first of a run that starts anew here. The guard stands to behind
+    // the body's return, and its drop sets the thread's run above every session drawn.
+    let _sessions = crate::storage::restart_sessions();
     let storages =
         [(); 2].map(|()| heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA));
     let buffers = [(); 2].map(|()| arena_on(TestPlatform::heap(4096), 16, 8));
@@ -1900,6 +1905,29 @@ fn made_of<T>(
     let entry = entries()[peer];
     let who = (entry.principal, entry.key.try_into().unwrap());
     over_heap(|memory| body(who, memory, transport, &mut pump, &held))
+}
+
+/// The made owners' tenures on a thread that drew a session ahead of them, as a case that ran
+/// ahead on its thread leaves it: 1.2 and 1.4 with both owners on one shard, and 1.2 twice where
+/// the second owner announces another shard at the first's own tenure. A fixture that took its
+/// owners' sessions from where the thread's run stood would make them at 1.4 and 1.6, and would
+/// fail its own hold on the second owner's tenure where that owner starts the run once more. The
+/// thread's run goes on above every session drawn: the draw behind both calls lies above the one
+/// ahead of them and above the owners' 1.4.
+#[test]
+fn the_made_owners_tenures_start_the_thread_s_run_anew() {
+    let told =
+        |session: &crate::storage::Session| (session.generation().get(), session.epoch().get());
+    let ahead = told(&crate::storage::next_session());
+    let same = Some((Shard::new(70).expect("a shard"), true));
+    for (other, second) in [(None, (1, 4)), (same, (1, 2))] {
+        let tenures = made_of(1, &Cell::new(false), other, |_, _, _, pump, _| {
+            [0, 1].map(|owner| told(pump.owners[owner].tenure()))
+        });
+        assert_eq!(tenures, [(1, 2), second], "the owners under {other:?}");
+    }
+    let behind = told(&crate::storage::next_session());
+    assert!(behind > ahead.max((1, 4)), "the draw behind: {behind:?}");
 }
 
 /// OWNER'S-SOURCES. Four datagrams reach the socket, in this order: from the owner's base port, from
