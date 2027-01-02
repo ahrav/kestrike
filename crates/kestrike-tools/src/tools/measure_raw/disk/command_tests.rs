@@ -87,6 +87,10 @@ const STAT: &str = "9 0 72 1 9 0 72 1 0 1 1 9 0 72 1 0 0\n";
 pub(in crate::tools) const BOOT: &str = "0277bb5b-068b-4665-a6c7-dd39ec48f1cc\n";
 pub(in crate::tools) const PRODUCT: &str = "made.large\n";
 const COMMON: &str = "--cpus 0-1 --limit-s 600";
+/// The limit of a sweep whose case holds nothing of the limit. Such a sweep starts fio dozens of
+/// times, and well over a hundred where it runs to its end, and the limit counts each start, so
+/// it stands an hour off.
+const SWEEP_LIMIT_S: u64 = 3_600;
 
 pub(in crate::tools) struct Cell {
     scratch: Scratch,
@@ -1240,7 +1244,9 @@ fn a_sweep_climbs_every_load_and_size_to_its_plateau_in_the_condition_it_made() 
         "echo \"$2\" >> \"$dir/order\"\necho \"$*\" >> \"$dir/words\"\n",
     );
     let (drive, workload) = (cell.drive(0), workload());
-    let line = format!("{drive} --condition fresh --workload {workload} {COMMON}");
+    let line = format!(
+        "{drive} --condition fresh --workload {workload} --cpus 0-1 --limit-s {SWEEP_LIMIT_S}"
+    );
     cell.run(Word::Sweep, &line).expect("the sweep ends");
     let record = cell.record();
     let climbs = items(of(&record, "climbs"));
@@ -1356,7 +1362,10 @@ fn a_sweep_on_queues_of_one_half_goes_on_to_the_plateau_of_both() {
 #[test]
 fn an_unsettled_climb_names_what_ran_out_and_the_sweep_goes_on_to_exit_1() {
     let cell = Cell::new("measure-raw-unsettled");
-    let line = format!("{} --condition fresh --cpus 0 --limit-s 600", cell.drive(0));
+    let line = format!(
+        "{} --condition fresh --cpus 0 --limit-s {SWEEP_LIMIT_S}",
+        cell.drive(0)
+    );
     let refusal = cell
         .run(Word::Sweep, &line)
         .expect_err("one processor ends no climb");
@@ -1451,7 +1460,7 @@ fn swept_with_one_rising_climb(label: &str, also: &str) -> (Cell, Result<(), Str
     let rising = "[[ \"$*\" == *--rw=randread*--bs=4096\\ *numjobs=2\\ * || \"$*\" == *--rw=randread*numjobs=2\\ *--bs=4096\\ * ]] && cap=8\n";
     cell.write("behavior", &format!("{rising}{also}"));
     let line = format!(
-        "{} --condition fresh --span 2097152 --cpus 0-2 --limit-s 600",
+        "{} --condition fresh --span 2097152 --cpus 0-2 --limit-s {SWEEP_LIMIT_S}",
         cell.drive(0)
     );
     let ended = cell.run(Word::Sweep, &line);
@@ -1668,7 +1677,10 @@ fn a_workload_that_does_not_read_ends_the_command_at_its_limit_ahead_of_any_writ
 fn a_preconditioned_sweep_passes_over_the_drive_twice_and_once_alone() {
     let cell = Cell::new("measure-raw-preconditioned");
     cell.write("behavior", "echo \"$2\" >> \"$dir/order\"\n");
-    let line = format!("{} --condition preconditioned {COMMON}", cell.drive(0));
+    let line = format!(
+        "{} --condition preconditioned --cpus 0-1 --limit-s {SWEEP_LIMIT_S}",
+        cell.drive(0)
+    );
     cell.run(Word::Sweep, &line).expect("the sweep ends");
     let record = cell.record();
     let steps = items(of(&record, "condition.steps")).iter();
@@ -2058,7 +2070,7 @@ fn a_doubling_that_adds_no_device_queue_ends_no_climb() {
         "case \"$*\" in *--numjobs=1\\ *) cap=2 ;; *--numjobs=8\\ *) cap=8 ;; esac\n",
     );
     let line = format!(
-        "{} --condition fresh --cpus 0-7 --limit-s 600",
+        "{} --condition fresh --cpus 0-7 --limit-s {SWEEP_LIMIT_S}",
         cell.drive(0)
     );
     let refusal = cell
