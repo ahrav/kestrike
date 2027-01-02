@@ -186,7 +186,8 @@
         "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
         "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
         "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",
-        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives"
+        "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives",
+        "host::link::link_model::two_takes_beside_a_publisher_tell_each_start_once"
       ]
     },
     "lookup_model": {
@@ -4423,6 +4424,11 @@
             "host::agent::health_tests::a_replay_a_refused_sync_and_a_bumped_attempt_count_leave_a_turned_clock_turned",
             "host::agent::health_tests::a_second_start_past_the_grace_keeps_its_own_grace_and_a_third_turns_the_bit",
             "host::agent::health_tests::a_second_unserved_start_and_a_start_behind_a_held_end_seal_their_phase_and_label_from_the_agent_s_row",
+            "host::agent::health_tests::a_start_whose_status_the_next_start_replaced_in_the_cell_counts_toward_the_entry",
+            "host::agent::health_tests::a_start_whose_statuses_its_own_later_ones_replaced_counts_once",
+            "host::agent::health_tests::a_replaced_run_counts_only_where_the_agent_took_no_status_of_it",
+            "host::agent::health_tests::a_start_replaced_ahead_of_the_sync_that_gains_the_role_counts_in_no_ownership",
+            "host::agent::health_tests::a_start_replaced_in_the_cell_turns_no_silence_clock",
             "host::agent::health_tests::a_serving_status_of_a_volume_the_record_no_longer_names_active_leaves_the_active_volume_s_clock_running",
             "host::agent::health_tests::a_serving_status_replaced_in_the_cell_ahead_of_the_agent_s_take_leaves_the_clock_turned",
             "host::agent::health_tests::a_serving_status_that_names_no_tenure_leaves_the_clock_running",
