@@ -312,8 +312,8 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
 }
 
 /// The sets of `sets` that a fold of the command's blocks, cut in two windows at `edge`, reads otherwise than the rule's
-/// words give. Each stands with whether its entries, its tails or its damage differ: where none does, the fold is wrong in
-/// whether the load is installable alone.
+/// words give. The flag beside each tells a mismatch of the damage or of a tail, or of the entries where the rule gives a
+/// tail. Where it is false, the fold is wrong in whether the load is installable alone.
 fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<(u32, bool)> {
     let base = base();
     let changes = changes(&base, RUN + 1);

@@ -354,8 +354,8 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_f
 
 /// The read-back of a part of each unit: the passing host loss on root 1, in whose report s1's whole read-back, of two
 /// units, stands replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
-/// of the same units. The units are alike, since a read touches the whole unit it reads a part of, and the check
-/// fails on the bytes alone.
+/// of the same units. The unit numbers are the same, since a read counts for each unit that it touches, and the bytes
+/// are fewer: the check fails on the bytes alone.
 #[test]
 #[should_panic(
     expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 2: units [12, 13], 1024 bytes"
@@ -16784,7 +16784,8 @@ fn an_unnamed_period_whose_enrollment_write_is_lost_ends_beside_another_actor_s_
 /// the restart role and the period ends `Rerun(RoleUnsettled)`. The host's next period does not run under the
 /// child that ended: the supervisor reads that child's end there, under the label `Rerun` and with no final
 /// status, and the period takes a start of its own from the core, with a greater incarnation and that label.
-/// That period ends the same way, and the one behind it reads its child's end and starts a third.
+/// That period ends the same way, and the one behind it reads its child's end and starts a third. The case compares the
+/// label of each end, `Rerun`, and not the reason beside it.
 #[test]
 fn an_unnamed_host_s_period_that_ends_at_another_exit_than_stopped_ends_its_child_once_and_the_next_wait_starts_a_newer_one()
  {
@@ -17120,7 +17121,7 @@ fn a_bump_released_behind_a_mark_with_no_write_back_is_taken_over_at_the_mark_s_
 /// unenrolled from s0's volume record. Its first view period loses its enrollment write and ends `Stopped`:
 /// the wait stands, and the agent's turn publishes its `Standby` status under the period's child. The store
 /// then commits a version of s0's record that names host 3 owner, and the next period reads the restart role
-/// and ends `Rerun(RoleChanged)`. That exit ends the wait with the process: the agent's turn behind it builds
+/// and ends `Rerun(RoleUnsettled)`. That exit ends the wait with the process: the agent's turn behind it builds
 /// no `Standby` status of the volume, and the supervision log gains no entry. The supervisor reads the child's
 /// end where the host next runs the process, and not at a start taken to publish a wait that ended.
 #[test]

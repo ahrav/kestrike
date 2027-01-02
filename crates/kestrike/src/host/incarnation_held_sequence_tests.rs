@@ -968,9 +968,10 @@ fn a_restart_whose_local_record_is_retained_parks_silent_and_its_standby_is_nomi
     parks_silent(Local::Retained, Exit::Retire);
 }
 
-/// The restart beside its standby with no refusal, which is stopped at `serves_to_us`, or at its first serving turn where
-/// none is given: it bumps to attempt 5, opens warm at epoch 10 and turns its serving loop between the report of its open
-/// and its stop. Returns the world and the watcher, whose time stands at the end of the backoff behind the stop.
+/// The restart beside its standby with no refusal, which is stopped at its first serving turn that can report, or, where
+/// `serves_to_us` is given, at the first status period that reaches that time. It bumps to attempt 5, opens warm at epoch
+/// 10 and turns its serving loop between the report of its open and its stop. Returns the world and the watcher, whose
+/// time stands at the end of the backoff behind the stop.
 fn serves_beside_its_standby(serves_to_us: Option<u64>) -> (World, Watcher) {
     let (world, mut sequence) = beside_its_standby(None);
     sequence.serves_to_us = serves_to_us;
@@ -994,11 +995,11 @@ fn serves_beside_its_standby(serves_to_us: Option<u64>) -> (World, Watcher) {
 /// opens warm at epoch 10 and turns its serving loop between the report of its open and its stop. The fixture would answer
 /// the probes of C's agent with a failure in both of its runs:
 ///
-/// - Stopped at its first serving turn, with C's agent still on the record of attempt 4. In the second behind the stop
-///   the host reads healthy, and C's agent nominates nobody.
-/// - Served for 65 s, while both agents sync the bumped record, and its host's agent takes a serving status past the
-///   restart grace: the host reads healthy, and C's agent nominates nobody. Behind its stop the owner is silent, and C's
-///   agent nominates C for the tenure of attempt 5, so it took that target at a sync.
+/// - Stopped at its first serving turn that can report, with C's agent still on the record of attempt 4. In the second
+///   behind the stop the host reads healthy, and C's agent nominates nobody.
+/// - Served to the first status period that reaches 65 s, while both agents sync the bumped record, and its host's agent
+///   takes a serving status past the restart grace: the host reads healthy, and C's agent nominates nobody. Behind its
+///   stop the owner is silent, and C's agent nominates C for the tenure of attempt 5, so it took that target at a sync.
 #[test]
 fn a_restart_whose_local_record_reads_serves_and_its_standby_is_not_nominated() {
     let (_, stopped) = serves_beside_its_standby(None);
