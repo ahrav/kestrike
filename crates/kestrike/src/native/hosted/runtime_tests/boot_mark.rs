@@ -418,9 +418,17 @@ fn contained_over(root: PathBuf) {
         ..Scripted::new()
     };
     let refused = scene.public(ahead.config()).0.err();
-    assert!(
-        matches!(refused, Some(StartError::Stage(_))),
-        "control: a refusal ahead of the initialization returns: {refused:?}"
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("control: a refusal ahead of the initialization returns: {refused:?}");
+    };
+    let injected = bringup::StartError::Environment(EnvError::PreInit(-libc::ENOMEM));
+    assert_eq!(
+        (refusal.stage, &refusal.cause),
+        (
+            Stage::Dataplane(bringup::Stage::Environment),
+            &Failure::Dataplane(injected)
+        ),
+        "control: the refusal is the environment's stage's, with the error the stage was given"
     );
     let left = (scene.steps().clears(), ahead.held(), mark(&ahead));
     assert_eq!(
@@ -435,11 +443,20 @@ fn contained_over(root: PathBuf) {
         ..Scripted::new()
     };
     let refused = scene.public(reset.config()).0.err();
-    assert!(
-        matches!(refused, Some(StartError::Stage(_))),
-        "control: a stop with its reset read back returns: {refused:?}"
+    let Some(StartError::Stage(refusal)) = refused else {
+        panic!("control: a stop with its reset read back returns: {refused:?}");
+    };
+    assert_eq!(
+        refusal.stage,
+        Stage::Dataplane(bringup::Stage::PortAttach),
+        "control: the refusal is the port's attach's"
     );
     let steps = scene.steps();
+    assert_eq!(
+        steps.reset(),
+        Some((true, false)),
+        "control: the function's reset was read back, and the card writes no more behind it"
+    );
     let left = (steps.clears(), steps.function(), reset.held(), mark(&reset));
     assert_eq!(
         left,
@@ -463,6 +480,16 @@ fn contained_over(root: PathBuf) {
         steps.read(),
         (2, 1),
         "premise: the release is the arena's alone, and ran"
+    );
+    let memory = steps.memory();
+    assert_eq!(
+        (
+            memory.calls(crate::storage::test_platform::Op::Unmap).len(),
+            memory.live(),
+            steps.reset()
+        ),
+        (1, 0, None),
+        "premise: the arena was unmapped, no mapping stands, and no reset was made"
     );
     assert_eq!(
         (steps.clears(), steps.answered(), steps.behind_asking()),

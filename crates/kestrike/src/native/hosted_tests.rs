@@ -1483,6 +1483,8 @@ struct Parked {
     clears: usize,
     /// The release steps the scripted stages had recorded.
     released: usize,
+    /// The release steps the scripted stages had recorded where the start first asked them to show the function stopped; `None` where it asked nothing.
+    asked: Option<usize>,
     /// The scripted function's command register as the start's stages left it where they dropped, ahead of the park: the polling thread ends, and its stages with it, before the starter parks.
     command: Option<u16>,
     /// The notice the parking thread was given.
@@ -1562,6 +1564,7 @@ fn started_over(
                 stood: end.exists(),
                 clears: seen.clears(),
                 released: seen.steps().1,
+                asked: seen.asked(),
                 command: seen.left(),
                 notice: why.to_owned(),
                 creates: reached.iter().filter(|step| create(step)).count(),
@@ -2028,8 +2031,9 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
                 );
                 assert_eq!(parked.clears, 1, "{history}: one ask");
                 assert_eq!(
-                    parked.released, asked,
-                    "{history}: the release steps recorded at the park"
+                    (parked.asked, parked.released),
+                    (Some(asked), asked),
+                    "{history}: the release steps recorded where the start asked, and at the park"
                 );
                 let _ = std::fs::remove_dir_all(&state);
                 continue;
@@ -2178,6 +2182,28 @@ fn a_start_whose_environment_failed_behind_its_probe_parks_behind_its_end_record
             };
             let script = (Some(Stage::Environment), None);
             let counts = vec![free(10), free(9), free(9), free(10)];
+            // The record of a start that refuses ahead of the initialization's call, under the same counts, which returns: the entered start's record is held to it pair for pair, but for the run's own name and the stages' times.
+            let returned = scratch("probed-quiet-control");
+            let control = Scene {
+                refusal: Some(EnvError::PreInit(-libc::ENOMEM)),
+                ..Scene::default()
+            };
+            let ahead = (Some(Stage::Environment), None);
+            let shown = run_given(
+                control,
+                "start-fail",
+                &returned,
+                UNROUTED,
+                ahead,
+                &counts,
+                true,
+            );
+            assert!(
+                !shown.ok,
+                "{name}: premise: the control returns its refusal"
+            );
+            let expected = record(&returned, "end");
+            let _ = std::fs::remove_dir_all(&returned);
             let (mut read, write) = std::io::pipe().expect("a pipe");
             let ended = crate::exact_child::on_standard_error(write.as_fd(), || {
                 let step = "start-fail";
@@ -2203,7 +2229,47 @@ fn a_start_whose_environment_failed_behind_its_probe_parks_behind_its_end_record
                 "{name}: the register reads bus mastering off, as it stood"
             );
             assert_eq!(parked.clears, 1, "{name}: one ask");
-            assert_eq!(parked.released, 1, "{name}: the arena's release ran");
+            assert_eq!(
+                (parked.asked, parked.released),
+                (Some(1), 1),
+                "{name}: the ask stands behind the arena's release, which ran"
+            );
+            // The record whole, at the park: its pairs in the control's order, each pair that a run does not name by itself equal to the control's, and no ready.
+            let end = record(&state, "end");
+            let keys = |pairs: &[(String, String)]| -> Vec<String> {
+                pairs.iter().map(|(key, _)| key.clone()).collect()
+            };
+            assert_eq!(
+                keys(&end),
+                keys(&expected),
+                "{name}: the record's pairs in order"
+            );
+            let fixed = [
+                "format",
+                "word",
+                "ready",
+                "failed",
+                "held",
+                "page",
+                "backing",
+                "first",
+                "arena",
+                "environment",
+                "share",
+                "second",
+                "noview",
+                "third",
+                "stayed",
+                "ok",
+            ];
+            for key in fixed {
+                assert_eq!(value(&end, key), value(&expected, key), "{name}: {key}");
+            }
+            assert_eq!(
+                (value(&end, "ready").as_str(), parked.readied),
+                ("false", false),
+                "{name}: no ready"
+            );
             let _ = std::fs::remove_dir_all(&state);
         }
     });

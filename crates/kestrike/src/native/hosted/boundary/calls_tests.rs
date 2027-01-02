@@ -1393,7 +1393,7 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
                 hosted_start_observed(config, process_latch(), scripted, calls::observer)
             };
             let code = start_over(&valid.record, result.out(), start);
-            (code, result.written(), error.held())
+            (code, result.written(), result.untouched(), error.held())
         };
         // The stream is full while the first start runs, and its reader takes the fill, once, `UNREAD` behind this line: the kept log reaches the stream behind that drain alone, so a start that returned ahead of it has waited for nothing.
         let reader = error.drained_behind(UNREAD);
@@ -1405,12 +1405,12 @@ fn a_start_refused_at_its_environment_has_put_the_kept_native_log_on_the_error_s
         let number = |stage| abi::start_error(&refused_at(Stage::Dataplane(stage)));
         let held = KEPT.len();
         let arena = Some(contained_result(&UP[..1]));
-        assert_eq!(at_the_environment, (START_CONTAINED, arena, held));
+        assert_eq!(at_the_environment, (START_CONTAINED, arena, false, held));
         let later = number(bringup::Stage::PortStart);
         assert_eq!(
             behind_it,
-            (later, None, held),
-            "a later refusal echoes nothing"
+            (later, None, true, held),
+            "a later refusal echoes nothing and leaves every byte of its result as it stood"
         );
         let text = error.read_behind(0, |text| text.len() >= KEPT.len());
         assert_eq!(text, KEPT);

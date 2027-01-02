@@ -62,6 +62,7 @@ use crate::net::{
     Outgoing, PacketLease, PacketPool, PacketPoolError, Payload, PeerId, Received, Releases,
     SessionObserved, SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
+use crate::storage::test_platform::Op;
 use crate::storage::{
     ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError, OsCode,
     PoolKind, PoolSpec,
@@ -1630,6 +1631,12 @@ fn a_start_refused_behind_its_environment_s_probe_is_contained_though_its_functi
                 (2, 1),
                 "{name}: premise: the release ran to its end, the arena's"
             );
+            let memory = steps.memory();
+            assert_eq!(
+                (memory.calls(Op::Unmap).len(), memory.live(), steps.reset()),
+                (1, 0, None),
+                "{name}: premise: the arena was unmapped, no mapping stands, and no reset was made"
+            );
             assert_eq!(
                 (steps.clears(), steps.answered(), steps.behind_asking()),
                 (1, Some((true, true)), Some(QUIET)),
@@ -1686,9 +1693,21 @@ fn a_start_refused_ahead_of_its_environment_s_initialization_returns_its_refusal
             panic!("the environment's stage refuses the start: {refused:?}");
         };
         assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Environment));
+        let injected = bringup::StartError::Environment(EnvError::PreInit(-libc::ENOMEM));
+        assert_eq!(
+            refusal.cause,
+            Failure::Dataplane(injected),
+            "the refusal carries the error the stage was given"
+        );
         refusal.release.expect("the release ran to its end");
         let steps = scene.steps();
         assert_eq!(steps.read(), (2, 1), "the arena's release ran");
+        let memory = steps.memory();
+        assert_eq!(
+            (memory.calls(Op::Unmap).len(), memory.live()),
+            (1, 0),
+            "the arena was unmapped, and no mapping stands"
+        );
         assert_eq!(
             (steps.clears(), steps.answered()),
             (0, None),
@@ -1715,7 +1734,7 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
     use super::super::pin_tests::Event;
     use crate::native::dma::DmaPolicy;
     run_in_scratch(ENTERED, Duration::from_secs(120), || {
-        // Whether a range stands pinned where the journal ends, and whether the ring ended.
+        // The ranges that stand pinned where the journal ends, in order of address, and whether the ring ended.
         let standing = |events: &[Event]| {
             let (mut pinned, mut ended) = (Vec::new(), false);
             for event in events {
@@ -1729,11 +1748,17 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
                     Event::Frame(..) => {}
                 }
             }
-            (!pinned.is_empty(), ended)
+            pinned.sort_unstable();
+            (pinned, ended)
         };
+        // The ranges the journal shows pinned at any time, and how many of them are pages of the library.
         let pins = |events: &[Event]| {
             let pin = |event: &&Event| matches!(event, Event::Pin(..));
-            events.iter().filter(pin).count()
+            let page = |event: &&Event| matches!(event, Event::Pin(va, _) if bringup_tests::STARTED.contains(va));
+            (
+                events.iter().filter(pin).count(),
+                events.iter().filter(page).count(),
+            )
         };
         let start = |name: &str, refusal: EnvError| {
             let bound = Bound::new(name);
@@ -1763,7 +1788,11 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
         };
         assert_eq!(refusal.stage, Stage::Dataplane(bringup::Stage::Environment));
         let (steps, events) = (scene.steps(), made.journal.events());
-        assert!(pins(&events) > 1, "premise: pinned: {events:?}");
+        assert_eq!(
+            pins(&events),
+            (1, 0),
+            "premise: the control pinned its arena's range and no page of the library: {events:?}"
+        );
         let left = (
             steps.clears(),
             standing(&events),
@@ -1772,8 +1801,8 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
         );
         assert_eq!(
             left,
-            (0, (false, true), false, None),
-            "the control asks nothing, ends its ring, gives its lock back and lifts its mark"
+            (0, (Vec::new(), true), false, None),
+            "the control asks nothing, ends its ring with no range left, gives its lock back and lifts its mark"
         );
 
         let entered = entered_and_failed(-libc::ENOMEM);
@@ -1782,7 +1811,11 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
         let (bound, made, scene, ended, parked) = start("entered-silent", entered);
         let (steps, events) = (scene.steps(), made.journal.events());
         assert_eq!(steps.read(), (2, 1), "premise: the arena's release ran");
-        assert!(pins(&events) > 1, "premise: pinned: {events:?}");
+        assert_eq!(
+            pins(&events),
+            (3, 2),
+            "premise: the arena's range and the library's two pages were pinned: {events:?}"
+        );
         let left = (
             ended,
             (steps.clears(), steps.answered()),
@@ -1791,16 +1824,18 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
             boot_mark::mark(&bound),
         );
         let held = bringup_tests::UP[..1].to_vec();
+        // The library's two pages stand pinned and the arena's range does not: the release gave the arena back and did not end the ring.
+        let pages = bringup_tests::STARTED.map(|page| (page, bringup_tests::LIBRARY_PAGE));
         let contained = (
             Some(StartError::Contained { held }),
             (1, Some((true, true))),
-            (true, false),
+            (Vec::from(pages), false),
             true,
             boot_mark::laid(),
         );
         assert_eq!(
             left, contained,
-            "the start is contained behind one read and no write, with its ring, its lock and its mark"
+            "the start is contained behind one read and no write, with the library's pages pinned, its lock and its mark"
         );
         let notice = parked.recv_timeout(PROMPT);
         assert_eq!(

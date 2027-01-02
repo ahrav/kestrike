@@ -78,9 +78,9 @@ mod runner;
 pub(crate) mod several;
 
 /// The bytes of one page the made library takes.
-const LIBRARY_PAGE: usize = 2 << 20;
+pub(super) const LIBRARY_PAGE: usize = 2 << 20;
 /// The pages the made library takes inside the environment's initialization, at addresses no arena of a case holds.
-const STARTED: [usize; 2] = [0x7000_0000_0000, 0x7000_0000_0000 + LIBRARY_PAGE];
+pub(super) const STARTED: [usize; 2] = [0x7000_0000_0000, 0x7000_0000_0000 + LIBRARY_PAGE];
 
 /// The acquisition order.
 pub(super) const UP: [Stage; 16] = [
@@ -279,6 +279,8 @@ pub(super) struct Steps {
     asked: AtomicUsize,
     /// What the last asking of the stages showed, and whether the script's card could still write there: the low bit for a stop the stages showed, the next for a card that could write, beside [`LEFT`]; zero until a start asked.
     answered: AtomicU32,
+    /// What the last reset of the scripted function gave, and whether the script's card could still write behind it: the low bit for a reset that was read back, the next for a card that writes, beside [`LEFT`]; zero until the stages make a reset.
+    reset: AtomicU32,
     /// The scripted function's command register where the stages dropped, beside [`LEFT`]; zero until then.
     left: AtomicU32,
     /// The scripted function's command register behind the last asking of the stages that returned, beside [`LEFT`]; zero until then.
@@ -316,6 +318,12 @@ impl Steps {
     /// The registrations the release undid.
     pub(super) fn undone(&self) -> usize {
         self.undone.load(Ordering::SeqCst)
+    }
+
+    /// What the last reset of the scripted function gave: whether it was read back, and whether the script's card could still write behind it; `None` where the stages made no reset.
+    pub(super) fn reset(&self) -> Option<(bool, bool)> {
+        let reset = self.reset.load(Ordering::SeqCst);
+        (reset & LEFT != 0).then_some((reset & 1 != 0, reset & 2 != 0))
     }
 
     /// The platform log of the hosted start's arena: its maps and unmaps, and the mappings that stand.
@@ -804,6 +812,12 @@ impl Stages<TestPlatform> for Scripted {
         reservation
             .expect("the start holds its reservation")
             .spent();
+        // A refusal of the pre-init hook stands where the environment's own does: behind the spent latch and ahead of the native step, which alone takes the libraries' pages.
+        let ahead = matches!(*self.script.refusal.borrow(), Some(EnvError::PreInit(_)));
+        if refused && ahead {
+            let scripted = self.script.refusal.borrow().clone();
+            return Err(scripted.expect("the script holds the refusal it was read for"));
+        }
         // The native initialization maps the libraries' first pages, whatever it then returns.
         if let Some(made) = self.script.made.borrow().as_ref() {
             for page in STARTED {
@@ -1462,7 +1476,11 @@ impl Stages<TestPlatform> for Scripted {
 
     fn reset_function(&mut self) -> std::io::Result<()> {
         // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing.
-        self.custody.reset(|_| Ok(Rc::clone(&self.script.card)))
+        let reset = self.custody.reset(|_| Ok(Rc::clone(&self.script.card)));
+        let writes = u32::from(self.script.card.writes()) << 1;
+        let shown = LEFT | writes | u32::from(reset.is_ok());
+        self.script.counted.reset.store(shown, Ordering::SeqCst);
+        reset
     }
 }
 
@@ -2098,6 +2116,8 @@ pub(super) fn hosted_public_start(
     hosted::runtime::start_over(config, reserve, move |config| {
         let process = Process::under(latch);
         let platform = TestPlatform::heap(4096);
+        // The platform's log is kept for a case on another thread, as the scripted rig keeps it.
+        let _ = process.script.counted.memory.set(platform.log());
         let rig = hosted::runtime::public(config, process.stages, platform, process.supervisor)?;
         let between = prepare(&process.script, rig.wire);
         let supervisor = (process.script.supervisor.take()).unwrap_or(rig.supervisor);
