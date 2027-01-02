@@ -12850,6 +12850,7 @@
         "bind::release_same_key_tests::a_route_read_whose_link_listing_shows_another_device_under_the_eni_s_word_is_refused",
         "bind::release_same_key_tests::every_run_of_a_release_keeps_the_one_bound_of_a_tool_run",
         "bind::release_same_key_tests::a_rerun_behind_a_committed_append_and_a_refused_route_reads_again_and_appends_nothing",
+        "bind::release_same_key_tests::a_recorded_route_that_stands_under_a_host_s_name_of_its_protocol_gets_no_command",
         "bind::release_same_key_tests::a_route_that_stands_leaves_the_routes_behind_it_their_commands",
         "bind::release_same_key_tests::a_failed_bind_s_rollback_restores_beside_another_device_s_route",
         "bind::release_same_key_tests::a_release_holds_the_link_at_its_index_to_the_recorded_mac",
@@ -12858,7 +12859,7 @@
         "bind::release_replay_tests::a_recorded_word_ip_batch_cannot_pass_fails_the_network_step_with_nothing_replayed"
       ],
       "controls": [],
-      "reference": "the fake kernel's command log; the QEMU guest binder campaign runs the real-namespace bind::network_tests rows by exact ID, with independent ip -j snapshots"
+      "reference": "the fake kernel's command log; the QEMU guest binder campaign runs the real-namespace bind::network_tests rows by exact ID, with independent ip -j snapshots; the device's own listing has a second print, by numbers under -N and written in a record's spelling, which a release asks where the first print holds a route to a recorded destination with a value under a name of the host's names files (bind::release_same_key_tests::a_recorded_route_that_stands_under_a_host_s_name_of_its_protocol_gets_no_command)"
     },
     {
       "id": "eni-supported-network-round-trip-qemu",

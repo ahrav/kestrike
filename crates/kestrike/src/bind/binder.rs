@@ -65,8 +65,8 @@ use super::boot_mark::BootMarkRefusal;
 use super::checkpoint;
 use super::count::recount;
 use super::eni::{
-    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IpShows, Listings,
-    NetState, Sighting, one_station, replay_order, respells_tos,
+    ENA_DRIVER, ENA_PCI, Eni, EniClasses, EniError, HostRoutes, IP_SHOW, IP_SHOW_NUMBERS, IpShows,
+    Listings, NetState, Sighting, one_station, replay_order, respells_tos,
 };
 use super::group::GroupError;
 use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
@@ -2863,7 +2863,12 @@ impl<K: Kernel> Binder<K> {
     /// already stands behind that route, and would otherwise write over the
     /// first route there: the recorded route then gets no command where the device's own
     /// listing already holds it, and `route append` where it does not, which
-    /// adds it behind the other route. A failed read of the routes, a read
+    /// adds it behind the other route. Where that listing holds a route to
+    /// the recorded destination with a value under a name of the host's
+    /// names files, which a record never holds, the device's listing is
+    /// asked once more by numbers, in a settled listing run of
+    /// `ip IP_SHOW_NUMBERS`, and holds the recorded route or not
+    /// ([`HostRoutes::asks_numbers`]). A failed read of the routes, a read
     /// beside which `ip` wrote to its standard error among them, a
     /// line of either route listing the reader cannot read, and a link
     /// listing behind them that the first listing's rule refuses fail the step
@@ -2974,6 +2979,7 @@ impl<K: Kernel> Binder<K> {
         // nothing replayed. A route's verb is chosen behind the addresses, and no verb changes what passes.
         let ahead = inputs([set_mtu, link].into_iter().chain(addresses)).ok_or_else(unpassable)?;
         let shows = HostRoutes::shows(netdev).ok_or_else(unpassable)?;
+        let shows_own = HostRoutes::shows_own(netdev).ok_or_else(unpassable)?;
         if batch(ordered.iter().map(|route| route.split_whitespace())).is_none() {
             return Err(unpassable());
         }
@@ -2999,11 +3005,23 @@ impl<K: Kernel> Binder<K> {
         // addresses: it is held to the first listing's rule and to the recorded MAC ahead of every
         // route command, and gives the device's name as it then stands.
         let name = self.listed_eni(binding, index)?;
-        let host = HostRoutes::read(&shown, index, name.as_deref()).map_err(failed)?;
+        let mut host = HostRoutes::read(&shown, index, name.as_deref()).map_err(failed)?;
         // A record with no route runs no route command, so the judgment of the tables is not asked of
         // its listings. Its release still runs the route read, and fails where the read fails.
         if ordered.is_empty() {
             return Ok(());
+        }
+        // A record holds a route's values by number or by the name `ip` has built in, and the listing
+        // above holds them under the names of the host's files. Where a recorded route may stand on
+        // the device under such a name, beside another route of its key, the device's listing is
+        // asked once more by numbers, and a host that names no such value starts no further program.
+        if host.asks_numbers(&ordered) {
+            let numbers = (self
+                .kernel
+                .start_settled_listing("ip", &IP_SHOW_NUMBERS, None))
+            .and_then(|read| read.feed(&shows_own).finish())
+            .map_err(failed)?;
+            host.number(&numbers).map_err(failed)?;
         }
         // Each verb is chosen behind that judgment: listings of one table may have left out the route
         // a replace would write over.

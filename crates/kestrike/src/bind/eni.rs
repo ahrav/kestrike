@@ -295,7 +295,13 @@
 //! holds at the release gets no command where the device's own listing
 //! holds it in its recorded words, and `route append` where it does not,
 //! which adds it behind the other route; a record holds no order among the
-//! routes of one key. The read records nothing and admits no state of the
+//! routes of one key. A record holds a value by its number or by the name
+//! `ip` has built in, and that listing holds it under the name the host's
+//! names files give it: where the device's listing holds a route to the
+//! recorded destination under such a name, the release asks the device's
+//! listing once more by numbers (`IP_SHOW_NUMBERS`), and the recorded
+//! route gets no command where that listing holds it
+//! (`HostRoutes::asks_numbers`). The read records nothing and admits no state of the
 //! device. It refuses the states `HostRoutes` lists, whatever the record
 //! holds, and its release then fails at its `network` step: a record with
 //! no route is spared the judgment of the tables alone, and not the read. A
@@ -368,6 +374,13 @@ pub(crate) const ENA_DRIVER: &str = "ena";
 /// the listings in that order. Each listing has to itself the 1 MiB a
 /// tool's run may print.
 pub(crate) const IP_SHOW: [&str; 2] = ["-4", "-o"];
+/// `ip IP_SHOW_NUMBERS <command>` prints the listing of `ip IP_SHOW` with
+/// each protocol, scope, table and realm as its number and each type of
+/// service as `0x` and two hexadecimal digits, whatever name the host's
+/// names files give the value. A release runs it, fed
+/// [`HostRoutes::shows_own`], only where a recorded route may stand on
+/// the ENI under such a name ([`HostRoutes::asks_numbers`]).
+pub(crate) const IP_SHOW_NUMBERS: [&str; 3] = ["-4", "-o", "-N"];
 /// The command a capture feeds `ip IP_SHOW`: the host's IPv4 rules.
 const RULES: &str = "rule show\n";
 /// `ip IP_ROUTES4 <command>` prints the JSON array of each of the two
@@ -5022,6 +5035,15 @@ pub(crate) struct HostRoutes<'o> {
     /// The words of each route of the ENI's own listing that a strict read
     /// takes, as a capture records them.
     own: Vec<Vec<&'o str>>,
+    /// The destination of each route of the ENI's own listing that holds
+    /// a value under a name of the host's names files ([`names_a_value`]),
+    /// whether or not a strict read takes the line.
+    named: Vec<&'o str>,
+    /// The words of each route of the ENI's own listing by numbers, in
+    /// the spelling a capture writes for those numbers
+    /// ([`number`](Self::number)); none where the release did not ask for
+    /// that listing.
+    numbered: Vec<Vec<String>>,
     /// Each route of the complete listing that is not the ENI's: a route of
     /// another device, of a device-less type, with an `encap` block, with a
     /// next hop on another device or on none, or naming no device.
@@ -5056,6 +5078,86 @@ impl<'o> HostRoutes<'o> {
             .into_iter()
             .map(|command| command.iter().copied()),
         )
+    }
+
+    /// The input of the `ip IP_SHOW_NUMBERS` run whose output
+    /// [`number`](Self::number) takes, or `None` for a `device` [`batch`]
+    /// cannot pass: the routes in every table of the device `device`
+    /// names.
+    pub(crate) fn shows_own(device: &str) -> Option<String> {
+        batch([["route", "show", "table", "all", "dev", device]])
+    }
+
+    /// Whether the verb of one of `recorded`, a record's routes, rests on
+    /// the ENI's own listing by numbers. A record holds a protocol, a
+    /// scope, a type of service and a realm as a capture writes them, by
+    /// `ip`'s built-in name or by the number, and the listing a release
+    /// reads holds each under the name the host's names files give it. So
+    /// a recorded route can stand on the ENI in other words than its
+    /// recorded ones, behind a first run of a release that replayed it:
+    /// where another route holds its key, the ENI's own listing does not
+    /// hold its recorded words, and that listing holds a route to its
+    /// destination with a value under a host's name. A listing with no
+    /// such route starts no further program.
+    pub(crate) fn asks_numbers(&self, recorded: &[&str]) -> bool {
+        recorded.iter().any(|route| {
+            let words: Vec<&str> = route.split_whitespace().collect();
+            self.holds_key_of(&words)
+                && !self.own.contains(&words)
+                && RouteWords::read(&words, false)
+                    .is_some_and(|recorded| self.named.contains(&recorded.destination))
+        })
+    }
+
+    /// Whether a route of the read that is not the ENI's holds the key of
+    /// the recorded route `words` ([`RouteWords::holds_key_of`]).
+    fn holds_key_of(&self, words: &[&str]) -> bool {
+        RouteWords::read(words, false).is_some_and(|recorded| {
+            self.others
+                .iter()
+                .any(|other| other.holds_key_of(&recorded))
+        })
+    }
+
+    /// Takes `output`, what `ip IP_SHOW_NUMBERS` printed for
+    /// [`shows_own`](Self::shows_own) of the read's device: each route a
+    /// strict read takes, as the ENI's own listing is read, with a
+    /// protocol's and a scope's number under the name `ip` holds built in
+    /// for it ([`names::protocol`], [`names::scope`]), which is how a
+    /// capture writes them. The tool prints every other value of a route
+    /// under `-N` as a capture writes it.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidData` for a line an index leads, which no route command
+    /// prints.
+    pub(crate) fn number(&mut self, output: &str) -> io::Result<()> {
+        for line in lines(output) {
+            let listed: Vec<&str> = line.split_ascii_whitespace().collect();
+            if listed.first().is_some_and(|first| priority(first)) {
+                let shown: String = line.chars().take(240).collect();
+                let said = format!("the route read by numbers: a line an index leads: {shown:?}");
+                return Err(io::Error::new(io::ErrorKind::InvalidData, said));
+            }
+            let Some(route) = RouteWords::read(&listed, true) else {
+                continue;
+            };
+            let mut words: Vec<String> =
+                route.words.iter().map(|word| (*word).to_owned()).collect();
+            for at in 1..words.len() {
+                let number = words[at].parse::<u32>().ok();
+                let named = match words[at - 1].as_str() {
+                    "proto" => number.and_then(names::protocol),
+                    "scope" => number.and_then(names::scope),
+                    _ => None,
+                };
+                if let Some(name) = named {
+                    name.clone_into(&mut words[at]);
+                }
+            }
+            self.numbered.push(words);
+        }
+        Ok(())
     }
 
     /// Reads `output`, what `ip IP_SHOW` printed for
@@ -5106,7 +5208,7 @@ impl<'o> HostRoutes<'o> {
                 format!("the route read of interface index {index}: {what}: {shown:?}"),
             )
         };
-        let (mut own, mut listed_others) = (Vec::new(), Vec::new());
+        let (mut own, mut named, mut listed_others) = (Vec::new(), Vec::new(), Vec::new());
         let mut witnessed = false;
         let mut section = Section::Own;
         let mut listed: Vec<&str> = Vec::new();
@@ -5153,6 +5255,9 @@ impl<'o> HostRoutes<'o> {
             let device_less = route.kind.is_some_and(|kind| DEVICE_LESS.contains(&kind));
             let either = device_less || route.object || route.nexthops > 0;
             if section == Section::Own && !either {
+                if names_a_value(&listed) {
+                    named.push(route.destination);
+                }
                 // A line a strict read refuses is no route a capture records.
                 if let Some(route) = RouteWords::read(&listed, true) {
                     own.push(route.words);
@@ -5177,6 +5282,8 @@ impl<'o> HostRoutes<'o> {
         listed_others.retain(|route| !ours(route));
         Ok(Self {
             own,
+            named,
+            numbered: Vec::new(),
             others: listed_others,
             index,
             witnessed,
@@ -5217,6 +5324,27 @@ impl<'o> HostRoutes<'o> {
     }
 }
 
+/// Whether `listed`, the words of a printed route, hold a value under a
+/// name of the host's names files: a word behind `proto`, `scope`, `tos`,
+/// `realm` or `realms` that is none a capture writes for a value
+/// ([`written`]), no number in the capture's form and no name `ip` holds
+/// built in. A route that holds none prints under `-N` as it prints
+/// without.
+fn names_a_value(listed: &[&str]) -> bool {
+    let number = |word: &str| !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+    let named = |attribute: &str, word: &str| match attribute {
+        "proto" => !number(word) && (0..=255).all(|value| names::protocol(value) != Some(word)),
+        "scope" => !number(word) && (0..=255).all(|value| names::scope(value) != Some(word)),
+        "tos" => !word.strip_prefix("0x").is_some_and(|digits| {
+            digits.len() == 2 && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+        }),
+        "realm" => !number(word),
+        "realms" => !(word.split_once('/')).is_some_and(|(from, to)| number(from) && number(to)),
+        _ => false,
+    };
+    (1..listed.len()).any(|at| named(listed[at - 1], listed[at]))
+}
+
 /// The routes of a read whose listings are of every table
 /// ([`HostRoutes::of_every_table`]): the one place a recorded route's verb
 /// is chosen, so no verb is chosen among listings that may have left a
@@ -5232,14 +5360,23 @@ impl EveryTable<'_, '_> {
     /// the reader cannot read, which has no key. Where one stands: `None`
     /// when the ENI's own listing holds the route in its recorded words,
     /// and `append` when it does not.
+    ///
+    /// That is one question, whether the ENI's own listing holds the
+    /// recorded words, and it has two prints to answer from: the printed
+    /// listing first, and the listing by numbers, written in the spelling
+    /// of a record, where the first could not say because it holds a
+    /// value under a name of the host's files
+    /// ([`HostRoutes::asks_numbers`]).
     pub(crate) fn verb(&self, route: &str) -> Option<&'static str> {
         let words: Vec<&str> = route.split_whitespace().collect();
-        let held = RouteWords::read(&words, false).is_some_and(|recorded| {
-            (self.0.others.iter()).any(|other| other.holds_key_of(&recorded))
-        });
-        match held {
+        // Whether the ENI's own listing holds the recorded words, in either print.
+        let stands = || {
+            self.0.own.contains(&words)
+                || (self.0.numbered.iter()).any(|own| own.iter().eq(words.iter()))
+        };
+        match self.0.holds_key_of(&words) {
             false => Some("replace"),
-            true if self.0.own.contains(&words) => None,
+            true if stands() => None,
             true => Some("append"),
         }
     }

@@ -11,7 +11,9 @@
 //! therefore reads the host's routes between its addresses and its routes:
 //! a recorded route whose key a route that is not the ENI's holds gets no
 //! command where the ENI's own listing holds it, and `route append` where
-//! it does not.
+//! it does not. The listing holds a value under the name the host's files
+//! give it, which a record does not, so for a route under such a name the
+//! release asks the ENI's listing once more by numbers.
 //!
 //! Each release case binds the fixture's ENI alone over the fake kernel and
 //! then plants the host's routes as `ip` lists them at the release, since a
@@ -175,6 +177,17 @@ fn released_listing(
 /// Binds as [`released_after`] states, lets `script` change the fake
 /// kernel, and releases the ENI.
 fn released_through(captured: &str, script: impl FnOnce(&FakeKernel)) -> Released {
+    released_over(captured, None, script)
+}
+
+/// [`released_through`], with the routes of the record the bind wrote
+/// replaced by `recorded` where it is given: the record of an earlier
+/// build, which held a route in the words its host's listing printed.
+fn released_over(
+    captured: &str,
+    recorded: Option<&[&str]>,
+    script: impl FnOnce(&FakeKernel),
+) -> Released {
     let (fixture, metadata) = with_secondary();
     let binder = new_binder(&fixture);
     binder.kernel.outputs.borrow_mut().insert(
@@ -182,7 +195,12 @@ fn released_through(captured: &str, script: impl FnOnce(&FakeKernel)) -> Release
         Some(format!("{PREFIX_ROUTE} \n{captured}")),
     );
     super::fake_routes4::list(&binder.kernel);
-    bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+    let mut bound = bind_eni(&binder, None, &metadata).expect("premise: the bind succeeds");
+    if let Some(recorded) = recorded {
+        let net = &mut bound.eni.as_mut().expect("the ENI's binding").net;
+        net.routes = recorded.iter().map(|route| (*route).to_owned()).collect();
+        (bound.write(&mappings_path(&fixture.state_dir()))).expect("the record");
+    }
     script(&binder.kernel);
     binder.kernel.runs.borrow_mut().clear();
     binder.kernel.processes.borrow_mut().clear();
@@ -872,6 +890,279 @@ fn a_route_an_earlier_capture_recorded_stands_on_the_eni_in_its_recorded_words()
         let own = format!("{recorded} \n");
         assert_eq!(verbs(&own, OTHER_PREFIX, &[recorded]), [None], "{recorded}");
     }
+}
+
+/// The ENI's own routes at a release, listed by its interface index with
+/// each value as its number.
+const OWN_NUMBERS: &str = "ip -4 -o -N route show table all dev if6";
+/// A route of the ENI through the subnet's router as a capture records it
+/// under the protocol 231, which the fixture's host names `x` and `ip`
+/// holds no name for, and the route under that name as the host's own
+/// listing prints it.
+const NUMBERED_ROUTE: &str = "10.9.0.0/16 via 10.0.1.1 proto 231";
+const NAMED_ROUTE: &str = "10.9.0.0/16 via 10.0.1.1 proto x";
+
+/// A record holds a route's values as a capture writes them, a protocol
+/// under the number where `ip` holds no name for it, and the listing a
+/// release reads holds them under the names of the host's files. Behind
+/// a first run of a release that replayed the route, it stands on the ENI
+/// as `proto x` beside the record's `proto 231`, and the second interface
+/// holds a route under its key: the kernel refuses a replace and an
+/// append of the recorded route there. The release asks the ENI's
+/// listing once more, by numbers, finds the recorded route in it, runs no
+/// route command and removes the record. A release that held the recorded
+/// words against the printed listing alone would append the route that
+/// stands, and fail at its `network` step on each run while the other
+/// device's route stands.
+///
+/// The second row is the other side: the ENI's listing holds a route of
+/// that key under another name of the host, `a`, the protocol 230. By the
+/// numbers it is another route, and the release appends the recorded one,
+/// which the kernel takes.
+///
+/// The third row is a record of an earlier build, which holds the route
+/// as `proto x`, the word its host's listing printed. The ENI's printed
+/// listing holds those words, so the route gets no command by that
+/// listing, and the release asks for none by numbers.
+#[test]
+fn a_recorded_route_that_stands_under_a_host_s_name_of_its_protocol_gets_no_command() {
+    let other = "10.9.0.0/16 via 10.0.1.1 dev ens7 \n";
+    let numbers = |protocol: u32| {
+        format!(
+            "10.0.1.0/24 proto 2 scope 253 src 10.0.1.5 metric 1003 \n\
+             10.9.0.0/16 via 10.0.1.1 proto {protocol} \n\
+             local 10.0.1.5 table 255 proto 2 scope 254 src 10.0.1.5 \n\
+             broadcast 10.0.1.255 table 255 proto 2 scope 253 src 10.0.1.5 \n"
+        )
+    };
+    let released = |recorded: Option<&[&str]>, named: &str, protocol: u32, refused: &[String]| {
+        released_over(&format!("{NAMED_ROUTE} \n"), recorded, |kernel| {
+            let mut outputs = kernel.outputs.borrow_mut();
+            outputs.insert(
+                OWN_ROUTES.into(),
+                Some(format!("{PREFIX_ROUTE} \n{named} \n{OWN_LOCAL}")),
+            );
+            outputs.insert(
+                HOST_ROUTES.into(),
+                Some(format!(
+                    "{OTHER_PREFIX}{OWN_PREFIX}{other}10.9.0.0/16 via 10.0.1.1 dev ens6 proto x \n"
+                )),
+            );
+            outputs.insert(OWN_NUMBERS.into(), Some(numbers(protocol)));
+            for command in refused {
+                outputs.insert(command.clone(), None);
+            }
+        })
+    };
+    // The kernel refuses both verbs for the route that stands, in the record's spelling and in
+    // the host's.
+    let refused: Vec<String> = [NUMBERED_ROUTE, NAMED_ROUTE]
+        .iter()
+        .flat_map(|recorded| ["replace", "append"].map(|verb| route(verb, recorded)))
+        .collect();
+    let stands = released(None, NAMED_ROUTE, 231, &refused);
+    assert_eq!(
+        (
+            stands.answer.clone(),
+            stands.kept,
+            stands.route_commands(),
+            stands.ran(OWN_NUMBERS)
+        ),
+        (Ok(()), false, vec![], true),
+        "the recorded route stands under the host's name: {:?}",
+        stands.runs
+    );
+    let another = released(None, "10.9.0.0/16 via 10.0.1.1 proto a", 230, &[]);
+    let append = route("append", NUMBERED_ROUTE);
+    assert_eq!(
+        (
+            another.answer.clone(),
+            another.kept,
+            another.route_commands(),
+            another.ran(OWN_NUMBERS)
+        ),
+        (Ok(()), false, vec![append.as_str()], true),
+        "another route of the key stands under another name: {:?}",
+        another.runs
+    );
+    let earlier = released(
+        Some(&[PREFIX_ROUTE, NAMED_ROUTE]),
+        NAMED_ROUTE,
+        231,
+        &refused,
+    );
+    assert_eq!(
+        (
+            earlier.answer.clone(),
+            earlier.kept,
+            earlier.route_commands(),
+            earlier.ran(OWN_NUMBERS)
+        ),
+        (Ok(()), false, vec![], false),
+        "a record in the host's name beside the listing that prints it: {:?}",
+        earlier.runs
+    );
+}
+
+/// A release asks the ENI's listing by numbers only where it can change a
+/// verb: another device's route holds a recorded route's key, the ENI's
+/// own listing does not hold the recorded words, and it holds a route to
+/// the recorded destination with a value under a name of the host's
+/// files, behind `proto`, `scope`, `tos`, `realm` or `realms`, whether a
+/// strict read takes that line or not. A word there that a capture
+/// writes for a value, a number in its form or a name `ip` holds built
+/// in, is no host's name: such a line prints alike by numbers, and the
+/// listing is not asked. Neither is it for a name on a route to another
+/// destination, for the recorded words themselves, or where no other
+/// route holds the key. A release that asked wherever the recorded words
+/// are missing would start a program more on a host that names no value.
+#[test]
+fn the_listing_by_numbers_is_asked_only_for_a_host_s_name_of_a_recorded_value() {
+    let other = "10.9.0.0/16 via 10.0.1.1 dev ens7 \n";
+    let rows: [(&str, &str, &str, bool); 14] = [
+        (
+            NUMBERED_ROUTE,
+            "10.9.0.0/16 via 10.0.1.1 proto x dead linkdown",
+            other,
+            true,
+        ),
+        (NUMBERED_ROUTE, NAMED_ROUTE, other, true),
+        (
+            NUMBERED_ROUTE,
+            "10.9.0.0/16 via 10.0.1.1 proto static",
+            other,
+            false,
+        ),
+        (
+            NUMBERED_ROUTE,
+            "10.9.0.0/16 via 10.0.1.1 proto 99",
+            other,
+            false,
+        ),
+        (
+            NUMBERED_ROUTE,
+            "10.8.0.0/16 via 10.0.1.1 proto x",
+            other,
+            false,
+        ),
+        (NUMBERED_ROUTE, NUMBERED_ROUTE, other, false),
+        (NUMBERED_ROUTE, NAMED_ROUTE, "", false),
+        (
+            "10.9.0.0/16 via 10.0.1.1 scope 100",
+            "10.9.0.0/16 via 10.0.1.1 scope lan",
+            other,
+            true,
+        ),
+        (
+            "10.9.0.0/16 via 10.0.1.1 scope 100",
+            "10.9.0.0/16 via 10.0.1.1 scope site",
+            other,
+            false,
+        ),
+        (
+            "10.9.0.0/16 tos 0x28 via 10.0.1.1",
+            "10.9.0.0/16 tos AF11 via 10.0.1.1",
+            other,
+            true,
+        ),
+        (
+            "10.9.0.0/16 tos 0x28 via 10.0.1.1",
+            "10.9.0.0/16 tos 0x10 via 10.0.1.1",
+            other,
+            false,
+        ),
+        (
+            "10.9.0.0/16 via 10.0.1.1 realm 7",
+            "10.9.0.0/16 via 10.0.1.1 realm cosmos",
+            other,
+            true,
+        ),
+        (
+            "10.9.0.0/16 via 10.0.1.1 realms 5/6",
+            "10.9.0.0/16 via 10.0.1.1 realms inner/outer",
+            other,
+            true,
+        ),
+        (
+            "10.9.0.0/16 via 10.0.1.1 realms 5/6",
+            "10.9.0.0/16 via 10.0.1.1 realms 5/7",
+            other,
+            false,
+        ),
+    ];
+    for (recorded, own, complete, asked) in rows {
+        let routes = format!("{own} \n{complete}{OTHER_LOCAL}");
+        let host = read_beside(&routes, &first_links()).expect("the route read reads");
+        assert_eq!(
+            host.asks_numbers(&[recorded]),
+            asked,
+            "{recorded:?} beside {own:?} and {complete:?}"
+        );
+    }
+}
+
+/// The listing by numbers holds a recorded route where its line, read as
+/// the ENI's own listing is read, is the recorded words once a protocol's
+/// and a scope's number stand under the name `ip` holds built in: a
+/// capture writes `proto static` for 4 and `scope link` for 253, and a
+/// number for a value `ip` has no name for. Beside the other device's
+/// route under the key, the recorded route then gets no command, and
+/// `append` where the numbers name another route or the listing holds
+/// none. A read that kept the numbers as printed would append the route
+/// of the third row, which stands. A line an index leads is no route
+/// command's, and fails the read.
+#[test]
+fn a_recorded_route_stands_on_the_eni_by_its_numbers_in_the_capture_s_spelling() {
+    let other = "10.9.0.0/16 via 10.0.1.1 dev ens7 \n";
+    let verb = |recorded: &str, own: &str, numbers: &str| {
+        let routes = format!("{own} \n{other}{OTHER_LOCAL}");
+        let mut host = read_beside(&routes, &first_links()).expect("the route read reads");
+        host.number(numbers)
+            .map(|()| verb_of(&host, recorded))
+            .map_err(|error| error.kind())
+    };
+    let built_in = "10.9.0.0/16 via 10.0.1.1 proto static scope link realm 7";
+    let named = "10.9.0.0/16 via 10.0.1.1 proto static scope link realm cosmos";
+    assert_eq!(
+        [
+            verb(
+                NUMBERED_ROUTE,
+                NAMED_ROUTE,
+                "10.9.0.0/16 via 10.0.1.1 proto 231 dead linkdown \n"
+            ),
+            verb(
+                NUMBERED_ROUTE,
+                NAMED_ROUTE,
+                "10.9.0.0/16 via 10.0.1.1 proto 230 \n"
+            ),
+            verb(
+                built_in,
+                named,
+                "10.9.0.0/16 via 10.0.1.1 proto 4 scope 253 realm 7 \n"
+            ),
+            verb(
+                built_in,
+                named,
+                "10.9.0.0/16 via 10.0.1.1 proto 4 scope 254 realm 7 \n"
+            ),
+            verb(NUMBERED_ROUTE, NAMED_ROUTE, ""),
+            verb(
+                NUMBERED_ROUTE,
+                NAMED_ROUTE,
+                "0: 10.9.0.0/16 via 10.0.1.1 proto 231 \n"
+            ),
+        ],
+        [
+            Ok(None),
+            Ok(Some("append")),
+            Ok(None),
+            Ok(Some("append")),
+            Ok(Some("append")),
+            Err(std::io::ErrorKind::InvalidData),
+        ],
+        "the verb of the recorded route beside the ENI's listing by numbers: the route, another \
+         protocol, built-in names for two numbers, another scope, no route, a line an index leads"
+    );
 }
 
 /// The key another route holds is the capture's: the destination, the type
