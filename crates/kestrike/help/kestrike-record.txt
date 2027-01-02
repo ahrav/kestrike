@@ -263,7 +263,7 @@ of five things, tried in this order: the value decodes without a last line
 feed; it is base64 text whose bytes open with a record's magic, on one line
 or in the lines of 76 columns that `base64` writes by itself; it is
 hexadecimal text whose bytes open with a record's magic, on one line or in
-the lines of 60 digits that `xxd -p` writes by itself; it opens with the
+the lines of 60 columns that `xxd -p` writes by itself; it opens with the
 magic of another kind than the key's; or it opens with the kind's magic,
 holds its format field and was refused as Length or Version, where the
 cause gives the format the value carries. Every other refusal prints its

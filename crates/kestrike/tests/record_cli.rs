@@ -365,6 +365,15 @@ fn based(bytes: &[u8]) -> Vec<u8> {
     text
 }
 
+/// `wrapped` cuts `flat` into lines of `widths`, which hold the whole text, with a line feed between two lines.
+fn wrapped(flat: &[u8], widths: &[usize]) -> Vec<u8> {
+    let mut rest = flat;
+    let cut = widths.iter().map(|&width| rest.split_off(..width).unwrap());
+    let text = cut.collect::<Vec<_>>().join(&b'\n');
+    assert!(rest.is_empty(), "premise: the lines hold the whole text");
+    text
+}
+
 #[test]
 fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     let record = shard_record().encode();
@@ -406,32 +415,33 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
 }
 
 /// The remedy of base64 text stands for the lines that `base64` writes by itself: 76 symbols in each but the last,
-/// and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other widths.
+/// and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other widths,
+/// a byte that is no line feed at a line's end, an empty last line, a last line it does not read, or padding at the
+/// end of an inner line.
 #[test]
 fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     let record = shard_record().encode();
-    let lines = |bytes: &[u8], widths: &[usize]| {
-        let flat = based(bytes);
-        let mut rest = flat.as_slice();
-        let cut = widths.iter().map(|&width| rest.split_off(..width).unwrap());
-        let text = cut.collect::<Vec<_>>().join(&b'\n');
-        assert!(rest.is_empty(), "premise: the lines hold the whole text");
-        text
-    };
+    let lines = |bytes: &[u8], widths: &[usize]| wrapped(&based(bytes), widths);
     let written = lines(&record, &[76, 76, 76, 76, 44]);
     let ended = [&written[..], b"\n"].concat();
     let emptied = [&ended[..], b"\n"].concat();
     let mut broken = written.clone();
     broken[77] = b'!';
+    let mut unfed = written.clone();
+    unfed[76] = b'!';
+    let full = lines(&record[..228], &[76; 4]);
+    let full_ended = [&full[..], b"\n"].concat();
+    let full_emptied = [&full_ended[..], b"\n"].concat();
+    let first = &written[..76];
+    let unread = [first, b"\nAAA!"].concat();
+    let padded = [&first[..72], b"QQ==\nAAAA"].concat();
     let remedy = [BASED_SHARD, DECODE_IT].concat();
     let cases = [
         ("lines of 76", written, &remedy[..]),
         ("a last line feed", ended, &remedy),
-        (
-            "a last line of 76",
-            lines(&record[..228], &[76; 4]),
-            &remedy,
-        ),
+        ("a last line of 76", full, &remedy),
+        ("a last line of 76 and a line feed", full_ended, &remedy),
+        ("two line feeds behind a last line of 76", full_emptied, ""),
         ("an empty line behind the text", emptied, ""),
         ("a last line of 120", lines(&record, &[76, 76, 76, 120]), ""),
         ("lines of 72", lines(&record, &[72, 72, 72, 72, 60]), ""),
@@ -445,6 +455,13 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
             broken,
             "",
         ),
+        (
+            "a symbol outside the alphabet in the first line feed's place",
+            unfed,
+            "",
+        ),
+        ("a symbol outside the alphabet in the last line", unread, ""),
+        ("padding at the end of an inner line", padded, ""),
     ];
     for (case, value, hint) in cases {
         let refusal = format!(
@@ -455,56 +472,100 @@ fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
     }
 }
 
-/// The remedy of hexadecimal text stands for one line and for the lines that `xxd -p` writes by itself, 60 digits in
-/// each but the last. It rejects a hint that reads one line alone, and one that takes lines of another width.
+fn hexed(bytes: &[u8], upper: bool) -> Vec<u8> {
+    bytes
+        .iter()
+        .flat_map(|byte| match upper {
+            true => format!("{byte:02X}").into_bytes(),
+            false => format!("{byte:02x}").into_bytes(),
+        })
+        .collect()
+}
+
+/// The cause and the remedy behind the refusal of hexadecimal text whose bytes open with the magic of `spelled`.
+fn undump(spelled: &str) -> String {
+    format!(
+        "kestrike-record: cause: standard input holds hexadecimal text, whose bytes open with the magic of \
+         {spelled}\nkestrike-record: remedy: give standard input the bytes that base64 -d writes from the item's \
+         val, with no hexadecimal dump between them and the command, as the example of kestrike-record --help \
+         does\n"
+    )
+}
+
 #[test]
 fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     let record = shard_record().encode();
     let volume = volume_record().encode();
-    let hex = |bytes: &[u8], upper: bool| -> Vec<u8> {
-        bytes
-            .iter()
-            .flat_map(|byte| match upper {
-                true => format!("{byte:02X}").into_bytes(),
-                false => format!("{byte:02x}").into_bytes(),
-            })
-            .collect()
-    };
     let length = |len: usize| {
         format!("kestrike-record: the {len} bytes do not decode as the record of shard#7: Length\n")
     };
-    let remedy = "kestrike-record: remedy: give standard input the bytes that base64 -d writes from the item's val, \
-                  with no hexadecimal dump between them and the command, as the example of kestrike-record --help \
-                  does\n";
-    let mut upper_line = hex(&record, true);
+    let mut upper_line = hexed(&record, true);
     upper_line.push(b'\n');
-    let wrapped = |columns: usize| {
-        let digits = hex(&record, false);
-        let lines: Vec<&[u8]> = digits.chunks(columns).collect();
-        [&lines.join(&b'\n')[..], b"\n"].concat()
-    };
     let cases = [
-        (hex(&record, false), "a shard record"),
+        (hexed(&record, false), "a shard record"),
         (upper_line, "a shard record"),
-        (wrapped(60), "a shard record"),
-        (hex(&volume, false), "a volume record"),
+        (hexed(&volume, false), "a volume record"),
     ];
     for (value, spelled) in cases {
-        let expected = format!(
-            "{}kestrike-record: cause: standard input holds hexadecimal text, whose bytes open with the magic of \
-             {spelled}\n{remedy}",
-            length(value.len())
-        );
+        let expected = format!("{}{}", length(value.len()), undump(spelled));
         assert_refused("shard#7", &decode(&["shard#7"], &value), &expected);
     }
-    let plain = hex(&[0; 30], false);
-    let odd = &hex(&record, false)[..9];
-    for value in [plain.as_slice(), odd, &wrapped(64)] {
+    let plain = hexed(&[0; 30], false);
+    let odd = &hexed(&record, false)[..9];
+    for value in [plain.as_slice(), odd] {
         assert_refused(
             "shard#7",
             &decode(&["shard#7"], value),
             &length(value.len()),
         );
+    }
+}
+
+/// The remedy of hexadecimal text stands for the lines that `xxd -p` writes by itself: 60 digits in each but the
+/// last, and no more in the last. It rejects a hint that reads one line alone, and one that takes lines of other
+/// widths.
+#[test]
+fn a_record_in_hexadecimal_lines_of_60_columns_keeps_the_remedy_of_one_line() {
+    let record = shard_record().encode();
+    let lines = |bytes: &[u8], widths: &[usize]| wrapped(&hexed(bytes, false), widths);
+    let written = lines(&record, &[60, 60, 60, 60, 60, 60, 60, 60, 38]);
+    let ended = [&written[..], b"\n"].concat();
+    let emptied = [&ended[..], b"\n"].concat();
+    let mut broken = written.clone();
+    broken[61] = b'g';
+    let remedy = undump("a shard record");
+    let cases = [
+        ("lines of 60", written, &remedy[..]),
+        ("a last line feed", ended, &remedy),
+        (
+            "a last line of 60",
+            lines(&record[..240], &[60; 8]),
+            &remedy,
+        ),
+        ("an empty line behind the text", emptied, ""),
+        (
+            "a last line of 98",
+            lines(&record, &[60, 60, 60, 60, 60, 60, 60, 98]),
+            "",
+        ),
+        (
+            "lines of 76",
+            lines(&record, &[76, 76, 76, 76, 76, 76, 62]),
+            "",
+        ),
+        (
+            "lines of 58 behind the first",
+            lines(&record, &[60, 58, 58, 58, 58, 58, 58, 58, 52]),
+            "",
+        ),
+        ("a symbol outside the digits in the second line", broken, ""),
+    ];
+    for (case, value, hint) in cases {
+        let refusal = format!(
+            "kestrike-record: the {} bytes do not decode as the record of shard#7: Length\n{hint}",
+            value.len()
+        );
+        assert_refused(case, &decode(&["shard#7"], &value), &refusal);
     }
 }
 
@@ -1701,18 +1762,41 @@ fn store_read_section(readme: &str) -> &str {
 
 /// The item's request names its table by the name alone, and its reply holds no `TableId`. It rejects a text that
 /// gives the reply to the table of the `instance:` line, in the help and in each of the README's two places, and one
-/// that calls that line the proof of the place.
+/// that calls that line the proof of the place. The README's rule for a miss is read to the end of its rule for the
+/// `instance:` line, and holds what that check does not see and the stop beside known work on the table.
 #[test]
 fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it() {
     let readme = runbooks_readme();
     let readme = store_read_section(&readme);
     let miss = "and the key the read asked for";
+    let named = "no table instance";
+    let unseen = "This check does not see a table that was deleted";
+    let stop = "Where somebody is at such work, or was since the reconciler wrote its line, take the reply as a \
+                record that cannot be read";
     let places = [
-        ("the help on a miss", HELP, miss, "`item unreadable`"),
-        ("README on a miss", readme, miss, "hold the"),
-        ("README on the line", readme, "journal). Equal,", "Another"),
+        (
+            "the help on a miss",
+            HELP,
+            miss,
+            "`item unreadable`",
+            &[named][..],
+        ),
+        (
+            "README on a miss",
+            readme,
+            miss,
+            "A decoded record proves",
+            &[named, unseen, stop][..],
+        ),
+        (
+            "README on the line",
+            readme,
+            "journal). Equal,",
+            "Another",
+            &[named][..],
+        ),
     ];
-    for (place, page, from, to) in places {
+    for (place, page, from, to, held) in places {
         let words: Vec<&str> = page.split_whitespace().collect();
         let page = words.join(" ").replace("`TableId`", "TableId");
         let (_, behind) = page.split_once(from).expect(place);
@@ -1727,10 +1811,9 @@ fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it(
                 "{place} gives the reply to the table described: {given}"
             );
         }
-        assert!(
-            said.contains("no table instance"),
-            "{place} leaves out that the reply names no table: {said}"
-        );
+        for words in held {
+            assert!(said.contains(words), "{place} leaves out `{words}`: {said}");
+        }
     }
 }
 
