@@ -4198,7 +4198,9 @@ fn keyed_get(plant: Option<Plant>) -> Keyed {
 ///
 /// Two bounds of the host's clock stand over the get, and neither is the other's. The submission's bound is [`FAR_US`]: the get's deadline stands that far behind the read of the clock that forms it, and a host that stalls longer between that read and the table's taking of the get has the get refused `Invalid`, which fails the case at the submit. The progress bound is [`PROMPT`]: a wait on the polling thread that passes it, for a pass, for a refused report or for the stop, fails the case there, and so does the waiter's return below.
 ///
-/// With no report to refuse, the get is waited for to the driver's terminal, and the waiter's return is held to [`PROMPT`] by a reading of the host's clock of its own: a terminal whose publication woke no waiter is read at the get's deadline, past that bound. Behind the completion's drop the entry is free again inside the same bound, with the runtime still serving: the polling side reported the retirement and the table took it, which the stop's discharge would hide. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there, on the clock the gate holds, and turns the polling thread four times behind that deadline. The counts are read behind four passes that follow the get's end, so a report the polling side makes behind that end stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken or whose deadline has passed, which a right polling side does not make.
+/// With no report to refuse, the get is waited for to the driver's terminal, and the waiter's return is held to [`PROMPT`] by a reading of the host's clock of its own: a terminal whose publication woke no waiter is read at the get's deadline, past that bound. Behind the completion's drop the entry is free again inside the same bound, with the runtime still serving: the polling side reported the retirement and the table took it, which the stop's discharge would hide. With one or more, the get can end at its deadline alone, and [`expired_behind`] reads it there, on the clock the gate holds.
+///
+/// THE DROP, THEN FOUR TURNS, THEN THE COUNTS: the get's completion goes back to the table first, with the clock still held where the gate holds it; the polling thread then makes four turns, behind the deadline where the get ended there, each at a later reading ([`Held::turn`]); and the counts are read behind those. So a report the polling side makes behind the get's end, or behind the return of its completion, stands in them: the retirement that follows the driver's terminal, which a right table takes, and a report of a get whose ticket is taken, whose completion is returned or whose deadline has passed, which a right polling side does not make.
 fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
     let gate: Arc<Gate> = Arc::default();
     let runtime = link_start(link_config(), plant, &gate, Custody::Lent).expect("the link starts");
@@ -4225,7 +4227,13 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
             (outcome, None)
         } else {
             let (expired, held) = expired_behind(runtime, &gate, ticket, deadline_us, refusals);
-            (expired.outcome(), Some(held))
+            let outcome = expired.outcome();
+            // THE DROP, THEN THE TURNS: the completion goes back to the table with the clock still held, and the four turns follow that return.
+            drop(expired);
+            for _ in 0..4 {
+                held.turn();
+            }
+            (outcome, Some(held))
         };
         Keyed {
             ticket,
@@ -4242,7 +4250,7 @@ fn keyed_get_until(plant: Option<Plant>, refusals: u64) -> Keyed {
 ///
 /// The polling side's reports come first, on the host's clock: the wait ends on the count of the refused ones. Behind four further passes the ticket still reads `Pending`, which a take answers from its entry's mark. The gate then holds the clock one microsecond past the deadline, with the polling thread at the shut gate ([`Gate::held`]), and one take reads the expiry there. The call takes and does not wait, so a table that does not end the get there fails the case by name. The expiry's stamp is the held reading, so that take wrote it: a get that a refused report had ended under a mark left standing reads `Pending` above and carries an earlier stamp here.
 ///
-/// FOUR TURNS BEHIND THE DEADLINE: the polling thread then makes four turns on the held clock, each at a later reading past the deadline ([`Held::turn`]), so what a polling side does with a refused report where its request's deadline comes stands in the counts its caller reads. The clock stays the gate's through the stop.
+/// The completion comes back in the caller's hand with the polling thread still at the gate: no turn stands between the take and the caller's drop of it. The clock stays the gate's through the stop.
 fn expired_behind<'g>(
     runtime: &Runtime,
     gate: &'g Gate,
@@ -4269,9 +4277,6 @@ fn expired_behind<'g>(
         deadline_us + 1,
         "the take at the held reading wrote the expiry and stamped it with that reading: {expired:?}"
     );
-    for _ in 0..4 {
-        held.turn();
-    }
     (expired, held)
 }
 
@@ -4325,6 +4330,10 @@ fn a_refused_report_costs_its_request_its_answer_and_its_entry_and_the_runtime_s
         assert_eq!(expired.outcome(), Outcome::Expired);
         assert_eq!(expired.decided_us(), expired.end_us());
         drop(expired);
+        // The four turns behind the deadline follow the completion's return, and the counts follow them.
+        for _ in 0..4 {
+            held.turn();
+        }
         assert_eq!(runtime.refused_reports(), 1);
         assert_eq!(
             handle.counters().entries_in_use,
