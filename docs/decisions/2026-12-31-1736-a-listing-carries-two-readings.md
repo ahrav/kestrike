@@ -23,7 +23,12 @@ the reconciler would refuse later.
 
 This adds to the entry of 2026-12-29 under "Recovery" in
 [Decisions](../DECISIONS.md), the entry that opens "A loss flip's fence
-dates its first clean listing by the next survey". That entry stays as
-it is: the fence still gives its first clean listing the time of the
-next survey, and it now keeps that listing's own survey's time beside
-it.
+dates its first clean listing by the next survey". The next survey's date
+and the wait measured from it are unchanged. That entry's first sentence
+reads: "`ZoneLoop::fence` keeps the first clean listing of the displaced
+volume with no time, the start of the loop's next survey gives it that
+survey's time (`Fencing::stamp`), and the fence settles at a clean step
+whose survey's time is `detach_settle_us` or more behind it." [NOT KEPT,
+"with no time" alone: the loop keeps the keeping survey's start beside the
+listing until the next survey gives the date; the case is
+`flip_to_refuses_a_first_listing_started_inside_the_settle_time_under_a_late_upper_bound`.]
