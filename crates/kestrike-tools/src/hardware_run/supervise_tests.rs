@@ -4593,10 +4593,10 @@ fn a_transcript_past_the_budget_withholds_the_kill_as_an_output_that_cannot_be_r
         let opened = File::open(stream);
         opened.expect("the stream's file opens")
     });
-    assert_eq!(super::withheld(&start, Some(&made)), None);
+    assert_eq!(super::withheld([start.stdout, start.stderr], Some(&made)), None);
     let past = u64::try_from(crate::hardware_host::TRANSCRIPT_BYTES).expect("the budget fits") + 1;
     let hole = fs::File::options().write(true).open(place.stdout());
     crate::hit_gate::test_support::sparse(&hole.expect("the stream opens"), past);
     let unread = "kill withheld: the case's output cannot be read";
-    assert_eq!(super::withheld(&start, Some(&made)), Some(unread));
+    assert_eq!(super::withheld([start.stdout, start.stderr], Some(&made)), Some(unread));
 }

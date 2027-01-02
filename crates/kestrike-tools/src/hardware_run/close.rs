@@ -44,6 +44,11 @@ const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with
 /// ahead of its SIGTERM: the exit is no answer to the signal.
 const AHEAD: &str = "the ready case had ended ahead of the close's SIGTERM";
 
+/// The end of the cause for which that stop is unproven where the close read the case clean
+/// and its read of the case's output then found a custody notice, or no text: the words
+/// follow what the read found.
+const NOTICED: &str = " behind the ready case's exit 0 inside its grace";
+
 /// Why that stop is unproven where a close read clean, the leader's exit 0 inside its grace with
 /// no other member read in its group, and the ending step then returned an error or held the
 /// group.
@@ -162,7 +167,18 @@ impl<C: Clocks> Lane<'_, C> {
         let closed = self.closed(case, entry, supervised, child, controller, seconds);
         match &closed {
             Ok(Closed::Clean) if withheld.is_none() && unsent.is_none() => {
-                supervised.show(Shown::Clean);
+                // A custody notice says that the case keeps its memory until the host is
+                // contained, whatever its process then does. The watch reads the case's
+                // output for one at a kill point alone, so a case that a deadline or a lane
+                // signal stopped comes here unread. The close reads the output once behind
+                // the leader's exit: a notice that stands there, and an output that cannot be
+                // read, make the close no clean one.
+                let read =
+                    super::supervise::withheld(supervised.streams(), self.transcripts.as_ref());
+                match read.and_then(|read| read.strip_prefix("kill withheld: ")) {
+                    None => supervised.show(Shown::Clean),
+                    Some(read) => supervised.leave(|| format!("{read}{NOTICED}")),
+                }
             }
             Ok(Closed::Contained(true)) => supervised.keep_in_custody(),
             Ok(Closed::Clean) => {

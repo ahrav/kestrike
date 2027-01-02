@@ -141,6 +141,9 @@ pub struct Supervised {
     /// and the step's hold of the group took no row. The member was there once: no later
     /// read that misses it shows that it ended, so the fence and the group's marker stay.
     seen: bool,
+    /// The names of the two transcripts that the lane made for the case, standard output's
+    /// first, by which the close reads the case's output for a custody notice.
+    streams: [PathBuf; 2],
     lane: u64,
 }
 
@@ -232,6 +235,11 @@ impl Supervised {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The names of the case's two transcripts, standard output's first.
+    pub(super) fn streams(&self) -> [&Path; 2] {
+        [&self.streams[0], &self.streams[1]]
     }
 
     /// A road of the lane that finds the stop of the case's device functions not shown calls
@@ -472,6 +480,7 @@ impl<C: Clocks> Lane<'_, C> {
             ending: Ending::Open,
             in_custody: false,
             seen: false,
+            streams: [start.stdout.to_owned(), start.stderr.to_owned()],
             lane: self.id,
         })
     }
@@ -766,7 +775,8 @@ impl<C: Clocks> Lane<'_, C> {
                 // A parked case keeps the memory its device may still reach, and SIGKILL would free
                 // it with no containment asked. An output that gives no text shows nothing of a
                 // park. The caller closes either case in the kill's place.
-                if let Some(withheld) = withheld(start, self.transcripts.as_ref()) {
+                let streams = [start.stdout, start.stderr];
+                if let Some(withheld) = withheld(streams, self.transcripts.as_ref()) {
                     let withheld = Text::from(withheld);
                     self.fail(text!(&case.id, ": ", &withheld));
                     entry.insert("stop", Value::String(withheld.clone()));
@@ -1345,9 +1355,12 @@ fn panicked(payload: Box<dyn Any + Send>) -> Error {
 /// write. A notice written behind it does not withhold the kill, and neither does a notice that
 /// the case's stream refused, which is in no file. The lane reads no other sign, so a case that
 /// has met a fault and has not yet written its notice is killed.
-fn withheld(start: &Start<'_>, made: Option<&[File; 2]>) -> Option<&'static str> {
+///
+/// [`Lane::close`] asks the same read once more behind a close that read the case clean, with
+/// the handles that the lane still holds of the two transcripts: a sentence there makes the
+/// close no clean one.
+pub(super) fn withheld(streams: [&Path; 2], made: Option<&[File; 2]>) -> Option<&'static str> {
     let end = Text::from(NOTICE_END);
-    let streams = [start.stdout, start.stderr];
     let read = |at: usize| {
         let made = &made?[at];
         read_made(streams[at], made, TRANSCRIPT_BYTES)

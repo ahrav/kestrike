@@ -1658,3 +1658,66 @@ fn a_leader_that_had_ended_ahead_of_the_close_s_sigterm_is_no_clean_close() {
     let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
     crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
 }
+
+/// A custody notice that stands in the output of a case at its clean close is no clean
+/// close. The case is ready, closes on SIGTERM and has written a custody notice to its
+/// standard error: a line that ends with `custody stays held until the host is contained`,
+/// as a thread of the case writes it that parks for good with the case's memory. The role
+/// has no kill point, so the watch reads no output for a notice. A lane signal stops the
+/// watch, the close sends SIGTERM, and the leader exits 0 inside its grace and leaves no
+/// member. The close then reads the case's output, finds the notice and shows no clean
+/// close. The ending step passes, and the fence stays with the notice as its cause. A sweep
+/// of another episode that then asks admission is refused for the fence.
+///
+/// The case rejects a close that reads the output of a case for a notice at a kill point
+/// alone: a case that a deadline or a lane signal stops then closes clean over its own
+/// notice, and the ending step lifts its fence.
+#[test]
+fn a_custody_notice_in_the_output_of_a_case_that_closes_clean_leaves_the_host_held() {
+    let place = Place::new("kill-noticed-clean");
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let host = place.host(place.observer.as_os_str());
+    let ready = role("owner", r#"{"ready": "READY"}"#);
+    let mut lane = match Lane::new(&host, ready, &interrupt, System) {
+        Ok(lane) => lane,
+        Err(error) => panic!("the lane is made over the live table: {error}"),
+    };
+    let case = closing_case();
+    let mut entry = entry();
+    let script = "trap 'exit 0' TERM; \
+                  echo 'kestrike: the stop of the port is not shown; custody stays held until \
+                  the host is contained' >&2; \
+                  echo READY; while :; do /usr/bin/sleep 0.05; done";
+    let (argv, environ) = (shell(script), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let log = place.observer.join("e1.jsonl");
+    let supervised = thread::scope(|scope| {
+        scope.spawn(|| {
+            until("the lane records the readiness", || {
+                fs::read_to_string(&log).is_ok_and(|log| log.contains("\"ready\""))
+            });
+            interrupt.record(libc::SIGTERM);
+        });
+        lane.supervise(&case, &mut entry, &start)
+    });
+    let mut supervised = supervised.unwrap_or_else(|error| panic!("the case starts: {error}"));
+    let _group = Group::new(supervised.pid());
+    assert!(matches!(supervised.ended(), Ok(Ended::Stopped(_))));
+    let closed = lane.close(&case, &mut entry, &supervised, None, 30.0);
+    assert!(closed.is_ok(), "{closed:?}");
+    assert_eq!(member(&entry, "grace"), text("exited within grace"));
+    let ended = lane.end(&mut supervised, &mut entry);
+    assert!(ended.is_ok(), "{ended:?}");
+    let why = "the case's output holds a custody notice behind the ready case's exit 0 inside \
+               its grace";
+    assert_eq!(lane.held(), [fenced(why)]);
+    let root = place.scratch.0.to_str().expect("the scratch path is UTF-8");
+    crate::hardware_run::sweep::tests::fenced_at(root, Some(why));
+}
