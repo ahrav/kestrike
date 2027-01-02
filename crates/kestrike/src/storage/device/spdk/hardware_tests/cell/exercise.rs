@@ -536,6 +536,10 @@ revokes nothing here, and a medium and line rolled back together, or a line rest
 the claim.
 start exits 0 for a warm or cold open it reports successfully, 1 for a refused open or a unit that ended
 with no open record, 2 if a unit of the cycle is still active or the state directory's lifecycle lock is held.
+start asks the service manager's version as its first call to it, ahead of its first listing of the units and
+of the lifecycle lock, and again under that lock. Under a systemd older than 250, which lists no unit whose
+stop it gave up, start exits 2; where the version does not read or opens with no number, start exits 1. Each
+reason names the version that start needs and what it read.
 One rule holds the lifecycle lock for fill and check. fill, behind its connect, and a check that finds no
 ledger take that lock without waiting, count their reserve again under it and hold it through the writes that
 add their entries: fill's ledger and pattern record, check's ledger. A check over a standing ledger takes no
@@ -671,6 +675,11 @@ its reason, makes its release where the state directory's identity admits one, a
 a stop over its own state directory, or by its name through the service manager. stop's read of a unit and its
 stop request are two calls: a unit that ends between them, and whose name a start over another state
 directory takes in that interval, receives the request.
+A unit that the service manager lists as ended, with no job, while it still shows a control group for it is a
+unit whose stop the manager gave up. A command that lists the cycle's units reads that in one systemctl show
+of the unit's state, its control group and its job, and takes the unit for one that may run: start exits 2 and
+names it, and stop sends it no request, names it and exits 1. A show that fails, or that states one of the
+three in no one line, fails the command and never reads as a unit that is gone.
 stop waits one limit for standard output to take its RELEASE line, and start does so for the RELEASE line of
 a release ahead of its unit's launch: a line that standard output has not taken at that limit is a failed
 write, and the command exits 1.

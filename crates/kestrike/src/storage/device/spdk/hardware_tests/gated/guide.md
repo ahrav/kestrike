@@ -87,7 +87,9 @@ the cache's own owner.
   that is turned down, a staging file that its taking swept is gone and no line of the wipe names it. A
   record that came back refuses the wipe as a mappings record where no unit of the cycle is active: the look
   at the units stands ahead of the wipe's looks at both names, and beside an active unit the wipe names the
-  unit.
+  unit. A unit that the service manager lists as ended while it still shows a control group for it is an
+  active unit to the wipe and to each other command that lists the cycle's units, as the cell's usage text
+  states.
   Every other entry at `cell-discard`, a record that does not decode, a link and a directory among them,
   stays where it stands and refuses the wipe by a sentence of the wipe's own, which opens
   `an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed back`. The
@@ -2351,6 +2353,8 @@ record ahead of its connection and once more under the ledger's lock behind it, 
 another fill wrote meanwhile. The second `fill` of a returned host alone is sent over a standing record, as
 "The zone loop's cases" states it.
 `kill` is started to end the owner's unit by SIGKILL and to release the device as the cell's stop does.
+It meets a unit that the service manager lists as ended while it still shows the unit's control group as it
+meets any listed unit: it reads the unit's launch, sends its signal and waits for the unit to leave the listing.
 On a host with no IOMMU a killed tenure stands under the stop mark of its boot, and the release then leaves
 the device bound: `kill` prints `CUSTODY` with both facts, exits 0 behind a signalled unit that ended, and
 the next bind waits for the host's next boot.
