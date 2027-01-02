@@ -94,9 +94,6 @@ struct Turns {
     span_first: u64,
     /// The longest turn of the span, in microseconds, among its turns that returned; zero in a span of which none has.
     longest_us: u64,
-    /// Each report that stood in a turn's list behind its publication, which a right table leaves holding the reports it handed back and no other, in the list's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch.
-    #[cfg(test)]
-    refused_as: Vec<(&'static str, table::Started)>,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
@@ -109,6 +106,9 @@ struct Turns {
     /// The bytes the start's one budget held as used where the body told its starter, behind the last charge of the start.
     #[cfg(test)]
     charged: usize,
+    /// Each report that stood in a turn's list behind its publication, which a right table leaves holding the reports it handed back and no other, in the list's order: its kind by its variant's name, and the whole key it was made under, the entry, the generation and the number of the dispatch. The last of the members aligned to eight bytes, ahead of the two narrower ones.
+    #[cfg(test)]
+    refused_as: Vec<(&'static str, table::Started)>,
     /// What the polling side's body left behind its return, once it returned.
     #[cfg(test)]
     left_behind: Option<LeftBehind>,
