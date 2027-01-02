@@ -32,6 +32,10 @@ const ARENA: u64 = 3 * (2 << 20) - 1;
 fn host(meminfo: &str) -> (Fixture, PathBuf) {
     let fixture = Fixture::new(512);
     fs::write(fixture.host.proc.join("meminfo"), meminfo).unwrap();
+    // The cases judge a host on which VFIO runs with an IOMMU, where a start lays no list of its pages. The case of the
+    // pool's sum sets the other mode itself.
+    let mode = "module/vfio/parameters/enable_unsafe_noiommu_mode";
+    fs::write(fixture.host.sys.join(mode), "N\n").unwrap();
     let locks = fixture.device_locks();
     (fixture, locks)
 }
@@ -1139,6 +1143,60 @@ fn an_ended_owner_s_entry_whose_directory_does_not_read_counts() {
     assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK, "unread"]);
 }
 
+/// Another drive's start reads the table. It would take the ended owner's memory for free ever after, had it removed
+/// the entry whose line it could not read.
+#[test]
+fn an_ended_owner_s_entry_whose_line_does_not_read_refuses_the_start_and_keeps_its_charge() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let scratch = super::ScratchStart::new("budgets-unread");
+    let a = enter(&fixture.host, &locks, A, 5_000).expect("the first owner");
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let dir = start.directory().unwrap();
+    dir.mapped("arena", 4096, |_| Ok(())).unwrap();
+    drop(a);
+    let table = format!("the host's table of owner budgets in {}", locks.display());
+    let refused = |cause: &str| {
+        let unread = enter(&fixture.host, &locks, B, 5_000).expect_err("the charge is not known");
+        let line = unread.to_string();
+        let named = format!("{table}, entry budgets.0: ");
+        assert!(line.starts_with(&named) && line.contains(cause), "{line}");
+        assert_eq!(names(&locks), ["budgets.0", "budgets.0.held", TABLE_LOCK]);
+    };
+    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
+    refused("os error 5");
+    let entry = locks.join("budgets.0");
+    let line = fs::read(&entry).unwrap();
+    let other = "the ended entry holds another text than one line";
+    for (text, cause) in [
+        (vec![0xff; 8], "invalid utf-8"),
+        (vec![b'7'; 5_000], other),
+        (b"many \"3\" a\n".to_vec(), other),
+    ] {
+        fs::write(&entry, text).unwrap();
+        refused(cause);
+    }
+    fs::write(&entry, line).unwrap();
+    let over = enter(&fixture.host, &locks, B, 5_000).expect_err("the entry counts once it reads");
+    assert!(matches!(over, BudgetsRefusal::Over { .. }), "{over}");
+
+    dir.clear_released().unwrap();
+    fs::write(&entry, [0xff; 8]).unwrap();
+    enter(&fixture.host, &locks, B, 5_000).expect("no file stands, so the entry charges nothing");
+}
+
+/// The entry charges nothing whatever it holds, so a bad block of the table bars no other start.
+#[test]
+fn an_ended_owner_s_entry_with_no_file_beside_it_is_removed_with_no_read_of_it() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    drop(enter(&fixture.host, &locks, A, 5_000).expect("the first owner"));
+    super::owner_budgets::UNREAD_ENTRY.set(Some(libc::EIO));
+    let next = enter(&fixture.host, &locks, B, 8_192);
+    let unread = super::owner_budgets::UNREAD_ENTRY.take();
+    let _b = next.expect("nothing of the ended owner stands");
+    assert_eq!(unread, Some(libc::EIO), "the entry was not read");
+    assert_eq!(names(&locks), ["budgets.0", TABLE_LOCK]);
+}
+
 /// Standalone-entry builds recognize `budgets.<n>` when `n` is a canonical decimal `u32`.
 fn earlier_number(name: &[u8]) -> Option<u32> {
     super::canonical_number(name.strip_prefix(b"budgets.")?)
@@ -1803,6 +1861,23 @@ fn a_process_is_judged_on_the_pages_of_its_arenas_its_drive_s_holder_and_the_env
             )
         );
     }
+    // With VFIO in its no-IOMMU mode and no IOMMU unit a start keeps its memory in named files, and its list takes
+    // one page beside the five of one owner above.
+    let mode = host
+        .sys
+        .join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+    fs::write(&mode, "Y\n").unwrap();
+    pages(host, 0, "6");
+    OwnerBudgets::admits(host, &locks, 1, 1, &every).expect("every page asked is free");
+    pages(host, 0, "5");
+    let short = OwnerBudgets::admits(host, &locks, 1, 1, &every)
+        .expect_err("the page of the start's list is missing");
+    assert_eq!(
+        short.to_string(),
+        "this start's 1 owners ask 6 free 2 MiB hugepages of the host, 3 for their arenas, and 2 for the 2596224 \
+         bytes of the native environment's heap, 1974208 for its probe and 622016 for each owner's port, 1 for \
+         the list of a start that keeps its memory in named files, and the host's nodes report 5"
+    );
 }
 
 #[test]
@@ -1825,6 +1900,28 @@ fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_beside_the_are
          hugepages of node 0, which reports 6: each owner's arena stands whole on one node, and no node \
          with a free processor holds the pages of one arena more"
     );
+}
+
+/// Every permitted processor stands on node 1, which holds each arena and the heap.
+#[test]
+fn the_page_of_the_thread_that_holds_the_drive_is_asked_of_node_0_where_no_owner_sits_there() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    let ten: Vec<u32> = (0..10).collect();
+    topology(host, &[(1, &ten)]);
+    let every = process(&ten);
+    pages(host, 1, "100");
+    pages(host, 0, "0");
+    let short = OwnerBudgets::admits(host, &locks, 2, 1, &every)
+        .expect_err("the host's sum covers the holder's page, and node 0 has none");
+    assert_eq!(
+        short.to_string(),
+        "the page of the thread that holds the drive asks 1 free 2 MiB hugepage of node 0, which reports 0: \
+         that page stands on this node wherever the owners' arenas stand"
+    );
+    OwnerBudgets::admits(host, &locks, 1, 1, &every).expect("one owner maps no page for a holder");
+    pages(host, 0, "1");
+    OwnerBudgets::admits(host, &locks, 2, 1, &every).expect("node 0 holds the page");
 }
 
 #[test]
@@ -2302,13 +2399,14 @@ fn a_locked_check_file_reads_by_its_first_line_and_one_of_another_first_line_ref
     }
 }
 
-/// A volume of 4,194,304,000 stated bytes a second asks one body-check thread whatever operations it states,
-/// so two owners of ordinary such volumes can stand under one permitted set.
+/// A volume of the least operations that ask a body-check thread and of 4,194,304,000 stated bytes a second asks
+/// one, and two owners of such volumes can stand under one permitted set.
 #[test]
 fn two_owners_of_fast_ebs_volumes_under_one_permitted_set_check_on_processors_apart_or_the_second_runs_no_thread()
  {
-    let asked =
-        crate::storage::AttachShape::body_checkers(super::DeviceKind::Ebs, Some(4_194_304_000));
+    use crate::storage::AttachShape;
+    let least = Some(AttachShape::BODY_CHECK_OPERATIONS);
+    let asked = AttachShape::body_checkers(super::DeviceKind::Ebs, least, Some(4_194_304_000));
     assert_eq!(asked, 1);
     let (fixture, locks) = host("MemTotal: 8 kB\n");
     let host = &fixture.host;

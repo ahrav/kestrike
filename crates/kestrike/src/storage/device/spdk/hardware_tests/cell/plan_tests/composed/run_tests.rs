@@ -4,11 +4,12 @@ use serde_json::Value;
 
 use super::cell::clocked::Clocks;
 use super::cell::ops::{Class, Pool, SHARDS};
-use super::cell::owner::{Cut, ENGINE_BUDGET, Opened, Shape};
-use super::cell::owner_tests::Scratch;
+use super::cell::owner::{self, Authorization, Cut, ENGINE_BUDGET, Opened, OwnerFile, Shape};
+use super::cell::owner_tests::{Scratch, owned};
 use super::cell::phases::{self, End, PHASES, Plan, REFILL_OPENS, SERVE_OPENS};
 use super::cell::phases_tests::{FIRST_US, WARM_TAPE, planned};
 use super::cell::sim::Sim;
+use super::cell::state;
 use super::cell::tape::Tape;
 use super::cell::tools::sha256_of;
 use super::input::{Composed, Fills, Member};
@@ -27,9 +28,18 @@ fn plain_run(plan: &Plan) -> (Ran, u64) {
 }
 
 fn plain_run_under(plan: &Plan, clocks: Option<&Clocks>) -> (Ran, u64) {
+    plain_run_with(plan, clocks, |_, _| {})
+}
+
+fn plain_run_with(
+    plan: &Plan,
+    clocks: Option<&Clocks>,
+    ahead: impl FnOnce(&mut Sim<'_>, &std::path::Path),
+) -> (Ran, u64) {
     let (scratch, tape) = (Scratch::new(), Taped::read(WARM_TAPE, None).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
+    ahead(&mut rig, scratch.path());
     let now = Cell::new(FIRST_US);
     let given = Given {
         plan,
@@ -49,15 +59,67 @@ fn plain_run_under(plan: &Plan, clocks: Option<&Clocks>) -> (Ran, u64) {
 }
 
 fn cell_run(plan: &Plan) -> (phases::Ran, u64) {
+    cell_run_with(plan, |_, _| {})
+}
+
+fn cell_run_with(
+    plan: &Plan,
+    ahead: impl FnOnce(&mut Sim<'_>, &std::path::Path),
+) -> (phases::Ran, u64) {
     let (scratch, tape) = (Scratch::new(), Tape::parse(WARM_TAPE).unwrap());
     let arena = plan.shape.cell_arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &plan.shape);
+    ahead(&mut rig, scratch.path());
     let now = Cell::new(FIRST_US);
     let ran = phases::five_phases(&mut rig, scratch.path(), plan, &tape, || {
         now.set(now.get() + STEP_US);
         Some(now.get())
     });
     (ran, now.get())
+}
+
+/// `restated` has `rig` rewrite the owner line of the serve's clean stop in `dir` as the start form writes one, without its format ID, with the scope and the device's authorization of that line. The rig does so as the stop's driver leaves, ahead of the restart.
+fn restated(rig: &mut Sim<'_>, dir: &std::path::Path) {
+    let (dir, device, bytes) = (dir.to_owned(), rig.device_path.clone(), rig.bytes);
+    rig.watch = Some(Box::new(move |control| {
+        let line = state::read(&dir, state::OWNER).unwrap();
+        let file = line.as_deref().and_then(OwnerFile::parse);
+        let Some(file) = file.filter(|_| control.is_none()) else {
+            return;
+        };
+        let earlier = OwnerFile {
+            format: None,
+            ..file
+        };
+        let line = earlier.line();
+        let entry = Authorization {
+            serial: earlier.serial.clone(),
+            owner_sha256: sha256_of(line.as_bytes()),
+        };
+        let name = owner::entry(&earlier.serial);
+        state::publish(&device, &name, entry.line().as_bytes()).unwrap();
+        owned(&dir, line, bytes);
+    }));
+}
+
+/// Rejects a gate of either measure that takes an owner line without a format ID.
+#[test]
+fn neither_measure_s_restart_takes_an_owner_line_without_a_format_id() {
+    let plan = planned(200_000);
+    let (mine, _) = plain_run_with(&plan, None, restated);
+    let (cell, _) = cell_run_with(&plan, restated);
+    for (what, opens) in [("composed", &mine.cell.opens), ("cell", &cell.opens)] {
+        let restart = &opens[1];
+        let read = (
+            restart.open,
+            restart.reason_code.as_str(),
+            restart.owner_file,
+        );
+        let taken = (Opened::Warm, "Open", true);
+        let refused = (Opened::Cold, "Unauthorized", true);
+        let compared = super::cell::binding::FORMAT_IDS;
+        assert_eq!(read, if compared { refused } else { taken }, "{what}");
+    }
 }
 
 #[test]

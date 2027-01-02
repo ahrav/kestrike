@@ -54,7 +54,7 @@ impl Drop for Projected {
 }
 
 fn laid_then_evicting(load: &Load) -> Laid {
-    let _memory = super::holding_mib(960);
+    let _memory = super::holding_mib(530);
     let config = Config {
         endpoint: OWNER.endpoint,
         volume_bytes: 1 << 30,
@@ -119,6 +119,7 @@ fn laid_then_evicting(load: &Load) -> Laid {
             published.push((now, cut, free));
         }
         let began = *from.get_or_insert(now);
+        volume.blank_behind(&plan.layout(), now);
         while fills < (now - began) * load.fills_a_second / 1_000_000 {
             fills += 1;
             match round.storage.probe_fill(now * 1_000) {

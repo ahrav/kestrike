@@ -388,8 +388,8 @@ directory. The words KESTRIKE_CELL_SHAPE, ENDS, FILLS_IN_FLIGHT, GETS_IN_FLIGHT,
 KESTRIKE_CELL_, are the cell's own owner's and are refused beside product. KESTRIKE_CELL_VOLUME_IOPS and
 KESTRIKE_CELL_VOLUME_BYTES_PER_SEC reach the configuration of the product's owner.
 KESTRIKE_CELL_COMPARE takes the same two words here and reads edges where it is unset: the peer compares the first and
-the last 64 bytes of each hit and every byte of one hit in 64. Under whole it compares every byte of every hit. The
-words of a run under product:
+the last 64 bytes of each hit and every byte of one hit in 64. Under whole it compares every byte of every hit. Beside
+PLAYS=sealed:<gets> it reads whole where it is unset, and edges is refused. The words of a run under product:
     KESTRIKE_CELL_SINCE_TRIM_BYTES  required: the bytes written to the device since its last trim
     KESTRIKE_CELL_STORE_MS          the store's time for a call in milliseconds, 20 where unset
     KESTRIKE_CELL_LISTING_MS        the time of the listing of the volume's attachments in milliseconds, 0 to 1000 and
@@ -406,11 +406,17 @@ words of a run under product:
                                     tape:<gets> or flood:<gets> plays the tape's three sections in one life, with
                                     the raw program's hits a second as gets. The fill of a new key begins
                                     behind its get's miss, and a tape whose open section asks no laid key plays
-                                    its fills alone; the record counts those gets as gets_left_out
+                                    its fills alone; the record counts those gets as gets_left_out.
+                                    sealed:<gets> plays the sealed order in three lives and states the measures of
+                                    the file that KESTRIKE_CELL_TARGETS names, with the gets a second that its
+                                    saturation plans as gets. It requires that word and KESTRIKE_CELL_KEYS_ABOVE
     KESTRIKE_CELL_YOUNG_KEYS        the gets of each owner ask the last so many keys laid, every laid key where unset
     KESTRIKE_CELL_CHANGED_BYTE      1, where one fill of each paced phase carries one changed byte in the body laid
                                     ahead of it. Each phase states how the owner dropped it and is no row
-    KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset
+    KESTRIKE_CELL_KEYS_ABOVE        the keys that the plan holds above the population, 0 where unset. PLAYS=sealed
+                                    requires it
+    KESTRIKE_CELL_TTL_S             the life of each object that the peers put, in seconds, 1 to 4294967 and 3600 where
+                                    unset. A run that reads its keys for longer names a longer one
     KESTRIKE_CELL_ENGINE_BYTES      the owner's engine memory, 268435456 where unset
     KESTRIKE_CELL_PEER              ahead, which an unset variable reads, where the peer lays each body ahead of
                                     its fill, or client, where it runs the product's client
@@ -434,9 +440,9 @@ The kinds' measure command moves its thread to the processor that KESTRIKE_CELL_
 the input check, and the owner turns there. A processor that the thread may not run on is refused. Beside it
 every other processor that a run of one owner may use lies on the turn's memory node, or the check refuses the word.
 Each life ends in one line cell-shipped and its record, printed behind the release of the device, and cell-record
-holds those records, one a line. No RECORD line is printed and no judge starts. A record's exit is 1 where a
-phase failed or the life was cut, and the command exits 1 where one record's exit is 1. A refused release, a
-failed teardown and the command's limit stand as the last life's cut. A run that ends ahead of its first life
+holds those records, one a line. No RECORD line is printed, and a judge starts under PLAYS=sealed alone. A record's
+exit is 1 where a phase failed or the life was cut, and the command exits 1 where one record's exit is 1. A refused
+release, a failed teardown and the command's limit stand as the last life's cut. A run that ends ahead of its first life
 prints the RECORD of a run that was cut.
 Optional: KESTRIKE_CELL_COMPARE, the source of a fill's body and the compare of a hit's bytes: whole or edges,
 and whole where the variable is unset. Another word, an empty one included, is refused at the input check.
@@ -883,11 +889,16 @@ RECORD counts under payload_writes, for each of the five phases, the payload wri
 in the phase's timed loop and the segments they carried, as commands and members; a phase that did not run reads
 0 for both.
 RECORD states under drive_seconds, for each of the five phases, one list for each second of the phase's timed
-loop, counted from the loop's reading ahead of its first poll of the driver. A second's list holds four members:
+loop, counted from the loop's reading ahead of its first poll of the driver. A second's list holds nine members:
 the least count of write commands outstanding at the driver when a poll of the second began; the median time,
 in microseconds, of the write commands whose end a poll of the second saw; the sum, in microseconds, of the
-gaps between two polls that end in the second and are longer than half the phase's median of those times; and
-the bytes of the write commands that the driver ended whole. null stands for a member the second lacks. A phase
+gaps between two polls that end in the second and are longer than half the phase's median of those times;
+the bytes of the write commands that the driver ended whole; the payload write commands that the driver took
+under 131072 bytes, those from there to under 258048 bytes, and those of 258048 bytes and more; the write
+commands that begin below the payload, which are the journal's, a checkpoint's and the roots'; and the reads and
+writes that begin elsewhere than where the command that the driver took before them ended. One write of the
+journal between two adjoining payload commands counts once in the eighth member and twice in the ninth. The
+ninth member is null on a drive whose reads carry no time. null stands for a member the second lacks. A phase
 that did not run, or whose loop sent no write command, reads an empty list. measure-composed spells reads the
 member.
 Exit 0: every phase ran, generator is of the probe's form, the samples file was published, and the judge

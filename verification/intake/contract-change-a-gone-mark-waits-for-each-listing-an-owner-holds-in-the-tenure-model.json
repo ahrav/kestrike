@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-gone-mark-waits-for-each-listing-an-owner-holds-in-the-tenure-model",
+  "kind": "contract-change",
+  "changed": "The tenure model lets an owner hold two listings: its lister adopts a newer listing while a view is out with the last one, and the next view takes the held listing. The gone mark of an ended attach asks both. The record tenure-gone-waits-for-each-held-listing-model states EndedAttachNeverRetires over a listing schedule with those steps. Every other schedule starts each poll by its own listing read and holds no listing beside it, so EndedAttachNeverRetires held in those schedules for an owner that holds one listing at a time.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-gone-waits-for-each-held-listing-model",
+    "reason": "The listing schedule's search, one directed run and one reach case hold the property beside two held listings, and one control breaks it."
+  }
+}

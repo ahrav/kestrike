@@ -27,8 +27,11 @@ builds allows both lints, including simulation doubles such as
 `storage::device::sim`. Each integration-test root checks both lists unless it
 opts out. Give each exception a reason naming the seam or explaining why the use
 lies outside simulation. For a listed use in simulated code with no confirmed
-seam, [classify the finding](#classify-every-result) and obtain owner approval
-before recording the open point in an exception. Fresh-process replay checks
+seam, [classify the finding](#classify-every-result) and obtain the approval
+of a reviewer of another model family than the author's before recording the
+open point in an exception. A new or changed exception also changes its line in
+`chaos/project.yaml`, a frozen path, by the route that [the chaos guide](chaos.md)
+names. Fresh-process replay checks
 determinism on the paths the worker runs with recovery helpers inline, and
 with a store lane inline when a path starts one under the worker's flag.
 Thread timing needs separate evidence.
@@ -40,8 +43,8 @@ Thread timing needs separate evidence.
 | Safety bug | The cache serves or publishes bytes other than the object's, loses an object it published or an upload whose publication it acknowledged, admits one wire identity twice, releases custody a device still holds, or crosses a session or owner isolation boundary. | Critical |
 | Correctness bug | The cache breaks any other agreed property: an assertion in cache code fails, a frame states something false, a state machine reaches a state its invariant excludes, or a model invariant fails. | Critical |
 | Minor bug | An agreed property breaks and the effect stays in a report counter, a diagnostic, a status more conservative than the contract states, a document or comment that misstates a contract the code keeps, or the test harness. | Normal; fix it |
-| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | Owner decides |
-| Design question | The cache does what its agreed contract says, and you propose a different contract. | Owner decides |
+| Availability or performance observation | Every agreed property holds, and the cache refuses, delays or spends more than it could: a typed refusal or a timeout inside the request's deadline, latency, memory, or repeated work. | The lead of the ticket decides |
+| Design question | The cache does what its agreed contract says, and you propose a different contract. | The lead of the ticket decides |
 | Harness result | The run ended `unsuccessful` or `inconclusive`, or the scenario's own goal or generator stopped it. | Fix when it costs coverage |
 
 Classify a violation by the effect its replay shows. When the effects with
@@ -102,13 +105,19 @@ merged pull request or a module's documentation that states the behavior you
 observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
-A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the owner adopts the bound as a
-property. When two sources disagree, such as a comment and a merged pull
-request's notes, or a merged pull request's disclosure and an obligation
-record, report the disagreement, classify the finding against the source
-that forbids the behavior, and ask the owner which one holds. Correct the
-other text after the owner answers; that correction is a minor bug fix.
+A bound, deadline or expectation you introduce is a hypothesis; exceeding it
+is, by itself, an observation. The ticket lead can adopt the bound as a
+property in one of the six places above and record the reason in a
+[decision entry](../DECISIONS.md). Apply the adopted property only to later
+findings; adoption does not change the class of earlier findings.
+
+When two sources disagree, such as a comment and a merged pull request's
+notes, or a merged pull request's disclosure and an obligation record, report
+the disagreement and classify the finding against the source that forbids the
+behavior. The lead of the ticket decides which one holds, behind one read by
+a reviewer of another model family, and records the decision with its reason
+in the member `holds` of the disagreement's [intake row](ci.md#intake).
+Correct the other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -203,7 +212,8 @@ control's run can end with no effect with every check working, as on a
 member of one owner, so a few such runs alone show no defect. A
 `cluster-order-` control is caught only on a root whose run forms its
 premise, about one run in 23 at depth 3 (13 of the roots 1 to 300 at
-generator version 5 and the default counts), so give its run count and
+generator version 5 and the default counts; about one in a hundred, 3 of
+those roots, at generator version 4), so give its run count and
 report none caught as a candidate minor bug in the harness only from
 about 1,000 finished runs at the default counts, a working value. Count
 the no-effect endings the supervisor lists as uncredited, leave out runs
@@ -360,8 +370,9 @@ contract run. When a defect escaped simulation because the two devices
 differ, add a row and a pin for each side in the fix's pull request. The
 guard `every_listed_difference_is_pinned` checks each pin against the
 obligation catalog, the test inventory and the hardware manifest, and names
-what is missing. The owner approves, in that pull request, each new
-or changed row whose treatment is `Outside`.
+what is missing. A reviewer of another model family than the author's
+approves, in that pull request, each new or changed row whose treatment is
+`Outside`.
 
 ### Replay a control run
 
@@ -626,7 +637,7 @@ Before you add a plant, show that its `proof` exits 0 on the head and 1 on the
 plant, with a Cargo target directory of each tree's own:
 
 ```sh
-bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
+CARGO_PROFILE_DEV_OPT_LEVEL=1 bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF --attempts 1
 ```
 
 `PROOF` is the plant's `proof`. A proof that builds in another test target of
@@ -635,7 +646,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 39 modules a lane names in the library's target, which define their own,
+the 42 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -643,8 +654,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client`,
-`owner` and `takeover_history_tests::preserve_replay`, which define
+`net/mod.rs` declares above its `unit_test!` and those of `body_check`,
+`client`, `owner`, `takeover_history_tests::preserve_replay` and its sibling
+`join_replay`, which define
 their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -654,7 +666,10 @@ target its proof builds in. On the plant it must exit 1 through the
 regression's own assertion: name that assertion from the planted attempt's
 output, since a fixture panic or an earlier guard also exits 1. The runner
 reruns that command at the scored head, on the head and on each plant that
-applies, before it builds the plant's archive. Both reruns start the
+applies, before it builds the plant's archive. It sets the command's
+`CARGO_PROFILE_DEV_OPT_LEVEL=1` over any level its caller sets: at the dev
+profile's own level 0 a test program of `kestrike` holds more code than one
+aarch64 call reaches. Both reruns start the
 runner's own image as that tool, which a patch of the tree leaves as it is,
 and the runner reads the verdict by its own texts. The tool gives Cargo
 `--locked`, so a rerun in a tree that holds the run's `Cargo.lock`, where
@@ -786,7 +801,7 @@ not executed with Reservation Conflict. The controls that let such a write land
 clear the script. A command that the device executed ahead of the preempt keeps
 its bytes. Where a test goes on stepping a tenure behind a preempt, it first
 asserts that no command waits on that tenure's device; the Quint guide's section
-names the one exception and the premise that the script supplies there. The
+names the two exceptions and the premise that the script supplies there. The
 held-write histories (`held_write`) kill an owner and never step it again. In
 their held arms a write whose completion has not been posted ends with the drop
 of the owner's device, and the script plays no part in it. Their obligation
@@ -859,9 +874,11 @@ scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line, situations line, digest rows and digests line from the row: the situations line with each name
-counted once for each run whose scenario names it, and one digest row for each
-scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
+run lines, count line, situations line, digest rows and digests line from the row: a run line with the
+names its scenario's list holds, the situations line with each name
+counted once for each run line that names it, and one digest row for each
+scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes.
+Its sample run files each line under the test that prints it. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -877,16 +894,34 @@ names for its scenario and reaches each, it names
 the verdicts that table holds for its scenario, in their order, each with
 its word, and the first verdict it fails reads its credit; a credit that
 names a failure needs such a verdict on the line.
+A member line names the situations its run reached, in brackets behind its
+two counts and in the order `hosts::situations` gives them, as
+`situations 2 of 2 [final-status-handed-over, supervised-restart-served]`,
+and a run that reached none prints `[]` (`catalog::line`). The judge credits
+a line only when it names as many situations as it counts reached and each
+name is one that the row's table names for its scenario, none more often
+than the table names it. Two runs that exchange what they reached at equal
+counts therefore block the row, each by the names its scenario does not
+require. The judge holds no order of the names. A line that holds its
+counts and no bracketed field is outside the form
+the judge reads; a line otherwise in the form whose brackets hold fewer names than it counts
+reached is in the form and is refused on that count. A run of the lane that a worker printed before its lines
+carried the bracketed field holds lines without it alone, and the judge reads that run
+as not judged: each member line counts as a scenario line outside the form,
+no run line stands behind the count line or the situations line, and the row
+is blocked. A stored output of such a run earns no credit under this judge,
+and no stored record is rewritten for it.
 `judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
 passing legal run. Each of these two judges credits a closing line only
 when it stands once and its totals agree with the run lines. The situations
-line of the `fleet-scenarios` row is judged name by name: a run requires the
-situations its scenario names in the row's tables, and the line holds each of
-those names once, with the count of the runs that require it, and no other
+line of the `fleet-scenarios` row is judged name by name from the run lines:
+the line holds each name that a run line names once, with the count of the
+places in which the run lines name it, and no other
 name, so a count moved from one name to another at an unchanged sum blocks
-the row. The inventory's schema rule refuses a row whose table holds a count
+the row; a run line that names one situation twice adds two.
+The inventory's schema rule refuses a row whose table holds a count
 or another value in the place of a scenario's names. The digests line
 credits nothing by itself: where it stands, the judge requires, on the root
 the line names, one digest row for each scenario the row's members name and
@@ -896,7 +931,18 @@ fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
 prints under the labels `process 1` and `process 2`. Each fresh process's row
 holds the value of the lane's own and the line counts one process's rows, so
 a row that is missing, repeated or changed, a row under another label, of
-another scenario or root, or outside the form blocks the row. A digest row
+another scenario or root, or outside the form blocks the row. The judge
+reads each line from the test that printed it. The run lines, the count
+line, the situations line, the rows under a label and the digests line count
+from `fleet::every_scenario_passes_on_roots_1_to_16` alone, and the rows
+with no label from `fleet::every_scenario_reports_its_root_1_digest` alone.
+A line of one of those kinds in the output of another test that the row
+lists counts for no other rule of this judge, and the judge gives one
+reason for each pair of such a test and the test whose lines it printed,
+with their count, which blocks the row. Both tests may pass in such a
+run, and the row's witnesses and member expression, which search the joined
+lines of the row's tests, still hold: a digests line in the digest case's
+output meets its witness, and the judge reads no digests line. A digest row
 holds its form to its end: its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three
@@ -929,6 +975,7 @@ after a zone's return: its loops run a detach settle time of 21 rounds, and
 the zone loop's own tests judge the gone mark under the floor of 120 s. The
 `long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
 to 16, replays each run from its identity and tape to an equal report,
+prints on each run's line the names of the situations it reached,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
 drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which
@@ -1211,10 +1258,13 @@ report it as a candidate.
    the defect fails the test or history again.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
-   verdicts. A verdict that depends on the owner's intent makes it a design
-   question. When that intent is which of two disagreeing sources holds, the
-   finding keeps the class that disagreement gives it until the owner
-   answers.
+   verdicts. A verdict that depends on what is intended makes it a design
+   question, which the lead of the ticket decides, with the decision and its
+   reason in the finding's ticket. When the question is which of two
+   disagreeing sources holds, the decision and its reason stand in the `holds`
+   of the intake row instead, as [An agreed property](#an-agreed-property)
+   states, and the finding keeps the class that disagreement gives it until
+   that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1227,8 +1277,8 @@ requires.
 ## Act on each class
 
 - **Safety, correctness and minor bugs.** Preview a ticket with the class,
-  the property, the trigger, the effect and the evidence, and open it after
-  approval of the exact preview, as [the tracker guide](issue-tracker.md)
+  the property, the trigger, the effect and the evidence, and open it from
+  the checked preview, as [the tracker guide](issue-tracker.md)
   directs. Land the fix and its regression in one pull request that names the
   invariant.
   When the ticket opens ahead of its fix and a scripted history can reach
@@ -1253,14 +1303,17 @@ requires.
   same pull request; the protocol contract case fails while a row's pin
   declares no violation. Delete a row when its issue closes for any reason.
 - **Observations and design questions.** Report the finding under its class
-  and state the current contract. A pull request may pin the current behavior
-  with tests and correct documentation.
+  and state the current contract. If a ticket's run gave the finding, its
+  lead decides; otherwise, if a ticket's change gave it, that ticket's lead
+  decides. Where no ticket did, preview and open one for the finding as for a
+  bug, and its lead decides. A pull request may pin the current behavior with
+  tests and correct documentation.
 - **Improvements.** A pull request that improves availability or performance
   proceeds when it preserves every agreed property. Title and describe it as
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
-  model-checking time. A large cost goes to the owner for a decision before
-  the change continues.
+  model-checking time. The lead of the ticket decides on a large cost before
+  the change continues, and records the reason in the pull request.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
@@ -1303,7 +1356,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 39 modules that define their own
+`storage_unit`, but for those of the 42 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1312,11 +1365,8 @@ under `crates/kestrike/src/storage/`, run
 `cargo test -p kestrike --test storage_unit -- storage::` and then
 `cargo test -p kestrike --lib -- storage::` as two commands. A frame of a
 test of `storage_unit` reads `storage_unit::storage::`. The workspace lane
-builds the target in its step `build-storage`, with a deadline of 15
-minutes, the least whole minute that holds 1.8 times the step's 484 s in
-the lane's record of 2026-12-28, the rule
-[the CI guide](ci.md) states for each build step; the
-lane's deadlines sum to 361 minutes, 58 above the workflow's 303-minute step. In
+builds the target in its step `build-storage`, whose deadline follows the rule
+[the CI guide](ci.md) states for each build step. In
 the cycle that made the move, on an aarch64 host in a cgroup of 12 GiB with
 no swap and four CPUs, on two Cargo jobs, the library's test compiler read
 9,673 MiB behind the move, against 12,014 MiB before it, and
@@ -1329,11 +1379,11 @@ under one of the three trees, run
 `cargo test -p kestrike --test cell_unit -- storage::device::spdk::hardware_tests::`;
 after a change under `crates/kestrike/src/host/`, run
 `cargo test -p kestrike --test failover_unit -- host::`. A frame of a test
-of `cell_unit` reads `cell_unit::storage::`. The 52 ignored commands of
+of `cell_unit` reads `cell_unit::storage::`. The 65 ignored commands of
 those trees build in both the library's test executable, which a cell and
 its recipe run, and `cell_unit`, where the trees' cases start them in a
 child of their own executable. The workspace lane builds the target in its
-step `build-cell`, with a deadline of 18 minutes.
+step `build-cell`.
 
 After a change to `KNOWN` or to a history a row pins, also run the
 protocol contract case. It compiles only under its own cfg, so build it in
@@ -1354,12 +1404,15 @@ A row's state is `reached` with the named run's
 count at the sites the tool can count (a lower bound; see the limits
 below), `unreached` with how far the run came (`measured`) and a reason row,
 `unplaced` when the mapping rules cannot place it, or `unmeasured` for a
-variant declared after the named run. The header names the run and keeps
+variant declared after the named run, and for one whose later site needs
+nothing that a profile lacks. The header names the run and keeps
 the live count of `unplaced` rows. The tool under `verification/reach/tool/`
-writes the register; `oracle::reach_guard_tests` in the workspace suite
-fails when register and source disagree or a row stands out of the order
-`sync` writes, and the case `reach_paths` of the tools' test target fails on
-each path the tool refuses.
+writes the register. `oracle::reach_guard_tests` in the workspace suite
+fails when the listed variants and the rows disagree or a row stands out of
+the order `sync` writes, and it reads the form alone of a row's `sites`. The
+cases `reach_paths` of the tools' test target compare them with the source
+through the tool's own parser, and fail on each row whose `sites` a `sync`
+would change and on each path the tool refuses.
 
 Each reason row that an `unreached` row names carries `kind` and
 `missing`. `kind` is `step` (a workload step no profile takes), `fault` (a
@@ -1406,8 +1459,8 @@ that module that holds no second enum of the name, as
 `crate::net::driver::Refusal::Busy`, or import the enum by such a path.
 
 When the guard reports a variant without a row, a row without a variant or
-a row out of order,
-run the command it prints for the family that failed and commit the
+a row out of order, or `reach_paths` reports a row that differs from the
+source, run this command for the family that failed and commit the
 register. The command parses the source alone and takes seconds:
 
 ```sh
@@ -1418,6 +1471,14 @@ cargo run --locked --release --manifest-path verification/reach/tool/Cargo.toml 
 each deleted one, and writes the source's `sites` into every other row. That
 row's state, count, `measured`, reason and cause stay those of the named run,
 so its `sites` can name a function that the run's commit did not hold. `sync`
+prints each row whose `sites` it changed as `moved`, with the sites that went
+and came and the row's reason. Read that reason against the new sites before
+you commit. Where its `missing` no longer says why each site is absent from
+the run, change `missing` on every reason row of the key, or point the row
+at a reason row of the same `measured` value that does; bring a function
+group's `functions` to its rows' sites. Where a new site needs nothing that
+a profile lacks, no `missing` holds: give the row the state `unmeasured`
+without its `count`, `measured` and `reason`. `sync`
 also keeps every reason row, so delete a reason row that no row names before
 you commit. `sync --status`
 prints the number of `unmeasured` rows and the rows. This line reads the
@@ -1427,8 +1488,8 @@ date of the oldest `unmeasured` row of any family on `main`:
 for family in storage net failover; do git blame --first-parent --line-porcelain origin/main -- "verification/reach/$family.json" | awk '/^committer-time / { t = $2 } /^\t.*"state":"unmeasured"/ { print t }'; done | sort -n | head -1 | xargs -r -I{} date -u -d @{} +%F
 ```
 
-The register's maintainer, whom the owner names, measures again when a row
-stays `unmeasured` for more than seven days. The pull-request tier checks
+When a row stays `unmeasured` for more than seven days, open a ticket for the
+measurement; its lead measures again. The pull-request tier checks
 neither the number nor the age of `unmeasured` rows. To measure, run this
 on an aarch64 worker from a clean checkout, inside the delegated cgroup of
 the supervisor's [host requirements](../../crates/campaign-supervisor/README.md#host-requirements),
@@ -1547,7 +1608,8 @@ stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
 positive integer) and of 1800 seconds for each start of the tool
-`reach-measure` (`TOOL_SECONDS`) are working values for the owner's adoption.
+`reach-measure` (`TOOL_SECONDS`) are working values until the lead of a ticket
+adopts them as [a bound](#an-agreed-property).
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:

@@ -62,6 +62,7 @@ use super::super::cell::state;
 use super::clock::{self, Provider, Source};
 use super::endings;
 use super::ops::{Memory, Wire};
+use super::pass::{Loaded, Named};
 use super::relay::Relayed;
 use super::replayed::Replayed;
 use super::sizing::{self, INTERVALS, Pattern, Sized, Wide};
@@ -135,7 +136,7 @@ const PACED_UNIT_NS: u64 = 100_000;
 /// whose limits fall below that minimum returns a `bounds` refusal before writing to the store.
 pub(crate) const DEADLINE_FLOOR_US: u64 = 100_000;
 
-const CAPTURE: CaptureConfig = CaptureConfig {
+pub(super) const CAPTURE: CaptureConfig = CaptureConfig {
     n_max: sizing::CAPTURE_SLOTS,
     slot_bound: sizing::CAPTURE_SLOTS,
     byte_trigger: u64::MAX,
@@ -306,7 +307,8 @@ impl Direct {
 
 pub(crate) fn limits() -> Result<ReservationLimits, Refused> {
     let timeout = DEADLINE_FLOOR_US.saturating_mul(10);
-    ReservationLimits::new(2, 2, timeout, timeout).map_err(|_| Refused::new("limits"))
+    ReservationLimits::new(2, 2, timeout, timeout)
+        .map_err(|error| Refused::because("limits", format!("{error:?}")))
 }
 
 impl<'a, 'l> Inside<'a, Spdk<'a, 'l>> for Direct {
@@ -868,6 +870,18 @@ impl Scope<'_> {
             .map_err(|error| format!("successor record {:?}", error.kind()))
     }
 
+    /// Writes the record of the checkpoint that the start's warm load was given, ahead of the open record: an
+    /// accepted open stands beside it. An entry that stands at its name stays, and no open is accepted beside it.
+    fn loaded(&self, open: Opened, checkpoint: Option<Named>) -> Result<(), String> {
+        if open == Opened::Warm && checkpoint.is_none() {
+            return Err("loaded record: a warm open names no checkpoint".to_owned());
+        }
+        let of = (self.run.as_str(), self.cycle, self.ordinal);
+        let (name, line) = Loaded::of(of, checkpoint);
+        (self.written(&name, line.as_bytes(), Put::First))
+            .map_err(|error| format!("loaded record {:?}", error.kind()))
+    }
+
     fn line(
         &self,
         open: Opened,
@@ -1289,6 +1303,10 @@ fn joined(first: Option<String>, then: Option<String>) -> Option<String> {
 /// An accepted open as the tenure's writer records it: warm or cold, whether a first acquisition opened it, and the
 /// generation and session it serves at.
 type Accepted = (Opened, bool, (u64, u64));
+
+/// What the serving turn that read the tenure's first Publish hands the writer: its reading of the turn clock, the
+/// accepted open, the successor's line, the clock's members and the checkpoint that the warm load was given.
+type Submitted = (u64, Accepted, Option<String>, clock::Stated, Option<Named>);
 
 /// What a start's record states of its tenure's first Publish: a cause word and the turn that read it committed.
 /// The word classes the start by `named`, whether its store named a checkpoint as the start began, and observes
@@ -1781,7 +1799,8 @@ const RECEIVE_RESERVE: u32 = 8;
 pub(super) fn endpoint(shape: &Wide<'_>, arena: &BufferArena<TestPlatform>) -> OwnerConfig {
     let values = shape.values();
     let response = arena.config().pool(PoolKind::ReadResponse).count;
-    let backed = crate::net::read_backed(values.read_ops, response, values.read_ahead);
+    let held = crate::net::buffers_a_read(values.read_ahead, u32::MAX);
+    let backed = crate::net::read_backed(values.read_ops, response, held);
     let puts = sizing::put_cap(shape);
     let slots = puts.saturating_add(backed);
     let share = |count: u32| count / super::cut::peers();
@@ -2151,9 +2170,9 @@ where
             )),
             roll: None,
             spaced: false,
-            requests: None,
+            requests: super::handoff::requests(),
             status_us: Some(STATUS_US),
-            next_start: None,
+            next_start: super::handoff::next_start(),
         },
         stop: &halt,
         // A standby's wait here ends at its first view period, since the park stores `halt`: no detector window
@@ -2244,9 +2263,9 @@ where
         };
         dutied.set(true);
         accepted.set(match open {
-            Opening::Warm(g, a) => Some((Opened::Warm, false, session(g, a))),
-            Opening::Cold(g, a) => Some((Opened::Cold, false, session(g, a))),
-            Opening::Fresh(g, a) => Some((Opened::Cold, true, session(g, a))),
+            Opening::Warm(g, a, ..) => Some((Opened::Warm, false, session(g, a))),
+            Opening::Cold(g, a, ..) => Some((Opened::Cold, false, session(g, a))),
+            Opening::Fresh(g, a, ..) => Some((Opened::Cold, true, session(g, a))),
             Opening::Refused(cause) => {
                 *refused_for.borrow_mut() = Some(cause.clone());
                 halt.store(true, Ordering::Release);
@@ -2259,6 +2278,8 @@ where
     let serving: RefCell<Option<Result<Serving<'_, '_>, String>>> = RefCell::new(None);
     let release = |held: Held<'_, '_, '_, TestPlatform, Relayed<W::Inner>, _>| {
         halt.store(true, Ordering::Release);
+        // The lane's thread is joined behind this stop: by the duties' end, or by their drop where the stop unwinds.
+        super::instants::lane_ends();
         // The operations' wire and server end here, with the driver's stop and ahead of the store lane's end.
         let serving = serving.borrow_mut().take();
         let serving = serving.as_ref().and_then(|serving| serving.as_ref().ok());
@@ -2320,17 +2341,19 @@ where
     let latest = Cell::new(None);
     let (incarnated, write) = std::thread::scope(|threads| {
         let waiting = Cell::new(gated.successor.is_some_and(Taking::waits));
-        let (submit, submitted) = mpsc::channel::<(u64, Accepted, Option<String>, clock::Stated)>();
+        let (submit, submitted) = mpsc::channel::<Submitted>();
         let (report, reported) = mpsc::channel::<Result<(), String>>();
         let seeded_here = &seeded;
         let writer = move || {
-            let Ok((turn_us, (open, fresh, session), succeeded, stated)) = submitted.recv() else {
+            let Ok((turn_us, accepted, succeeded, stated, loaded)) = submitted.recv() else {
                 return;
             };
+            let (open, fresh, session) = accepted;
             let code = open_code(open, fresh);
             let written = crate::storage::contain(|| {
                 (scope.start(named, seeded_here, Some(Some(turn_us))))
                     .and_then(|()| scope.succeeded(succeeded.as_deref()))
+                    .and_then(|()| scope.loaded(open, loaded))
                     .and_then(|()| scope.accepted(open, &code, session, &stated))
             });
             let panicked = || "open record writer panicked".to_owned();
@@ -2432,6 +2455,16 @@ where
                     let _ = state.send(status);
                 }
                 super::takeover::turned();
+                super::handoff::turned(|| super::handoff::Turn {
+                    now_us: now,
+                    views: duties.views(),
+                    exits: duties.roll_active(),
+                    transfer: owner.transfer(),
+                    session: accepted.get().map(|(_, _, (_, session))| session),
+                    lock,
+                    inputs: &inputs,
+                    link: &link,
+                });
                 installed.set(owner.recovery_report().warm.installed);
                 let mut serving = serving.borrow_mut();
                 let mut write = write.borrow_mut();
@@ -2468,6 +2501,7 @@ where
                         };
                         let _ = scope.recovered.set(recovery);
                     }
+                    let refused = || owner.authority_report().refusal.is_some();
                     if let Err(why) = serving.turn(&gated, storage, now) {
                         return Some(Exit::Fault(why));
                     }
@@ -2482,8 +2516,10 @@ where
                             capture_lost: (reported.lane_lost, reported.capture_lost),
                             storage,
                             session: session.1,
+                            held_invalidations: owner.held_invalidations(),
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
+                            refused: &refused,
                             dir: &scope.dir,
                             publish: &published,
                         }
@@ -2513,7 +2549,11 @@ where
                                     &owner.volume_report().clock,
                                     &owner.recovery_report(),
                                 );
-                                let accepted = (now, (open, fresh, session), line, stated);
+                                let of = (open, fresh, session);
+                                let loaded =
+                                    (open == Opened::Warm).then(|| duties.loaded_from(owner));
+                                let loaded = loaded.flatten().map(Named::from);
+                                let accepted = (now, of, line, stated, loaded);
                                 *write = match submit.send(accepted) {
                                     Ok(()) => Write::Running,
                                     Err(_) => Write::Done(Err("open record writer".to_owned())),
@@ -2578,6 +2618,7 @@ where
         refusal: class,
         unreceived: _,
         counted: _,
+        passes: _,
     } = incarnated;
     let waited = matches!(
         (&exit, &outcome),
@@ -2840,7 +2881,7 @@ impl Serving<'_, '_> {
             (Some(cut), _) => Some(cut.clone()),
             (None, Some(drain)) if self.drained => drain.closed(now).err(),
             (None, Some(_)) => Some("the serving loop ended ahead of the drain".to_owned()),
-            (None, None) if self.server.is_some() => {
+            (None, None) if self.server.is_some() && !super::handoff::withdrew() => {
                 Some("the serving loop ended with no drain".to_owned())
             }
             (None, None) => None,

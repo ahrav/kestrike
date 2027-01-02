@@ -2,11 +2,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
+use super::device::Rest;
 use super::recovery::{LSN_SHIFT, reusable};
 
 pub(super) const BLOCKS: usize = 4096;
 
 const ROUND_LEAST_US: u64 = 1_000;
+
+/// The least time over which [`Fills`] reads a rate.
+pub(super) const FILLS_READ_US: u64 = 20_000;
 
 #[derive(Debug)]
 pub(super) struct RunWords {
@@ -15,6 +19,9 @@ pub(super) struct RunWords {
     pub(super) refused_run: AtomicU64,
     pub(super) pressed: AtomicBool,
     pub(super) taken: AtomicU64,
+    pub(super) large_places: AtomicU32,
+    /// The cap of [`Ahead::slots`].
+    pub(super) slots_most: AtomicU64,
 }
 
 impl RunWords {
@@ -25,6 +32,8 @@ impl RunWords {
             refused_run: AtomicU64::new(0),
             pressed: AtomicBool::new(false),
             taken: AtomicU64::new(0),
+            large_places: AtomicU32::new(u32::MAX),
+            slots_most: AtomicU64::new(0),
         }
     }
 }
@@ -92,7 +101,11 @@ pub(super) struct Reading {
     pub(super) loose: u64,
     pub(super) waiting: u64,
     pub(super) most: u64,
+    pub(super) large_places: u64,
     pub(super) now_us: u64,
+    /// The insertion clock, which each publication raises by one.
+    pub(super) filled: u64,
+    pub(super) slots_most: u64,
 }
 
 #[derive(Debug)]
@@ -106,7 +119,7 @@ struct Goal {
     quiet_us: u64,
     taken: u64,
     seen: u64,
-    asked: bool,
+    asked: u64,
     dry: bool,
 }
 
@@ -116,7 +129,9 @@ impl Goal {
             (self.kept, self.runs) = (at.kept, 0);
             (self.taken, self.seen) = (at.taken, at.taken);
         }
-        self.asked |= at.waiting > 0 && at.free == 0;
+        if at.free == 0 {
+            self.asked = self.asked.max(at.waiting);
+        }
         self.dry |= at.free == 0;
         if at.waiting > 0 || at.taken != self.seen {
             (self.quiet_us, self.seen) = (at.now_us, at.taken);
@@ -140,8 +155,9 @@ impl Goal {
     fn turn(&mut self, at: &Reading) {
         let used = at.taken.wrapping_sub(self.taken);
         let again = self.runs == 0 || used > 1 || at.waiting > 0;
-        if self.asked && again {
-            self.runs = (2 * self.runs).max(1);
+        if self.asked > 0 && again {
+            let start = self.asked.min(at.large_places).max(1);
+            self.runs = (2 * self.runs).max(start);
         } else if !self.dry {
             let half = self.runs / 2;
             self.runs = match half > 1 {
@@ -151,13 +167,36 @@ impl Goal {
         }
         self.length_us = at.now_us.saturating_sub(self.began_us);
         (self.from, self.end, self.taken) = (at.tail, 0, at.taken);
-        (self.asked, self.dry) = (false, false);
+        (self.asked, self.dry) = (0, false);
+    }
+}
+
+#[derive(Debug)]
+struct Fills {
+    from_us: u64,
+    from: u64,
+    kept: u64,
+}
+
+impl Fills {
+    fn read(&mut self, at: &Reading) {
+        let span_us = at.now_us.saturating_sub(self.from_us);
+        if span_us < FILLS_READ_US {
+            return;
+        }
+        let filled = at.filled.saturating_sub(self.from);
+        self.kept = match self.from_us {
+            0 => 0,
+            _ => filled.saturating_mul(1_000 * Rest::CALLS_WAIT_MS) / span_us,
+        };
+        (self.from_us, self.from) = (at.now_us, at.filled);
     }
 }
 
 #[derive(Debug)]
 pub(super) struct Ahead {
     goal: Goal,
+    fills: Fills,
     flying: Flying,
     lacks: u64,
     /// `base` starts at zero and records [`Reading::loose`] from the latest reading with `wanted == 1` or
@@ -184,8 +223,13 @@ impl Ahead {
                 quiet_us: 0,
                 taken: 0,
                 seen: 0,
-                asked: false,
+                asked: 0,
                 dry: false,
+            },
+            fills: Fills {
+                from_us: 0,
+                from: 0,
+                kept: 0,
             },
             flying: Flying {
                 blocks: [0; BLOCKS],
@@ -205,6 +249,10 @@ impl Ahead {
         (self.flying.runs, wanted)
     }
 
+    pub(super) fn slots(&self, at: &Reading) -> u64 {
+        self.fills.kept.min(at.slots_most)
+    }
+
     pub(super) fn credit(&self, at: &Reading) -> u64 {
         at.loose.saturating_sub(self.base)
     }
@@ -212,6 +260,7 @@ impl Ahead {
     pub(super) fn read(&mut self, at: &Reading) -> (u64, u64) {
         self.flying.land(at.under);
         self.goal.read(at);
+        self.fills.read(at);
         self.free = at.free;
         let (out, wanted) = self.stand(at);
         let missing = wanted.saturating_sub(at.free + out);

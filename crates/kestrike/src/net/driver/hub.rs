@@ -157,6 +157,11 @@ impl<'m, D: Datagrams<'m>> Hub<'m, D> {
         }
     }
 
+    /// Datagrams the transport handed over so far.
+    pub(in crate::net) fn received(&self) -> u64 {
+        self.transport.rx_drawn()
+    }
+
     /// Datagrams dropped at the receive as of no configured endpoint.
     pub(in crate::net) fn strangers(&self) -> u64 {
         self.filing.strangers

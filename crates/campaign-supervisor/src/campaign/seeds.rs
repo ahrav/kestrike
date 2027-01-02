@@ -957,15 +957,25 @@ const ERRORS_WAIT: Duration = Duration::from_secs(1);
 /// thread, and nothing would order that detach ahead of the thread's end.
 fn error_line(reader: std::thread::JoinHandle<String>) -> String {
     const POLL: Duration = Duration::from_millis(1);
-    let deadline = Instant::now() + ERRORS_WAIT;
+    let begun = Instant::now();
+    let deadline = begun + ERRORS_WAIT;
     while !reader.is_finished() {
         if Instant::now() >= deadline {
+            #[cfg(test)]
+            KEPT_BEHIND.set(Some(begun.elapsed()));
             keep_late(reader);
             return String::new();
         }
         std::thread::sleep(POLL);
     }
     reader.join().unwrap_or_default()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How long this thread's last [`error_line`] had waited when it kept its
+    /// reader; none where it joined each.
+    static KEPT_BEHIND: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
 }
 
 /// The readers of standard error that were still in their read when their

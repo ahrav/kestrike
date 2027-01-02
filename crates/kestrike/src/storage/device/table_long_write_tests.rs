@@ -74,6 +74,22 @@ fn polled<'a>(table: &mut CommandTable<'a, SimDisk>) -> Vec<Terminal<'a>> {
     out
 }
 
+/// `Some(n)` reports how many device queue entries `poll_arrived` took; `None` identifies an ordinary poll.
+fn polled_through<'a>(
+    table: &mut CommandTable<'a, SimDisk>,
+    reaping: bool,
+) -> (Vec<Terminal<'a>>, Option<usize>) {
+    let mut out = Vec::with_capacity(4);
+    let taken = match reaping {
+        true => Some(table.poll_arrived(&mut out).1),
+        false => {
+            table.poll(&mut out);
+            None
+        }
+    };
+    (out, taken)
+}
+
 /// The byte each part's range holds on the medium, where every byte of the range is that byte.
 fn medium(control: &SimControl) -> Vec<Option<u8>> {
     (0..PARTS)
@@ -291,32 +307,142 @@ fn end(control: &SimControl, part: CommandToken) {
     control.post(part);
 }
 
+/// Each part completion posts one device queue entry, and the last entry ends the read. Under either poll, the
+/// first three polls deliver zero terminals and the fourth delivers the whole read. The reaping pick's count is
+/// 1 at every poll.
 #[test]
 fn a_read_of_four_parts_comes_back_whole_only_behind_its_last_end_in_every_order_of_ends() {
     for order in orders() {
+        for reaping in [false, true] {
+            let arena = arena();
+            let (mut table, control) = parted(&arena);
+            let token = read(&mut table, &arena).unwrap();
+            let parts = control.parts(token);
+            assert_eq!(parts.len(), 4, "premise: one pending record a part");
+            let one = reaping.then_some(1);
+            for &part in &order[..3] {
+                end(&control, parts[part]);
+                let (ended, taken) = polled_through(&mut table, reaping);
+                assert_eq!(ended.len(), 0, "{order:?} {reaping}: a part is out");
+                assert_eq!(
+                    taken, one,
+                    "{order:?}: the pick took the one posted entry; a driver that counted the completions it pushed answers 0"
+                );
+                let free = arena.report(PoolKind::ReadResponse).free;
+                assert_eq!(free, 1, "{order:?}: the buffer stays with the command");
+            }
+            end(&control, parts[order[3]]);
+            let (ended, taken) = polled_through(&mut table, reaping);
+            let [
+                Terminal::Read {
+                    token: named, done, ..
+                },
+            ] = &ended[..]
+            else {
+                panic!("{order:?} {reaping}: {ended:?}");
+            };
+            assert_eq!(*named, token);
+            assert_eq!(done.bytes(), patterned(), "{order:?}: each part's bytes");
+            assert_eq!(taken, one, "{order:?}: the pick took the last entry");
+        }
+    }
+}
+
+/// `poll_arrived` counts device queue entries it takes. Two reads of four parts post eight entries, the first
+/// read's four first, and the output has one place. The pick takes seven entries and pushes the first read's
+/// completion; the second read's last entry stays posted because the sink is full. The next poll takes that
+/// entry, for a count of 1, and delivers the second read.
+#[test]
+fn a_reaping_pick_counts_the_ends_it_takes_and_not_the_end_a_full_sink_leaves_posted() {
+    let arena = arena();
+    let (mut table, control) = parted(&arena);
+    let tokens = [(); 2].map(|()| read(&mut table, &arena).unwrap());
+    for token in tokens {
+        let parts = control.parts(token);
+        assert_eq!(parts.len(), 4, "premise: one pending record a part");
+        for part in parts {
+            end(&control, part);
+        }
+    }
+    let named = |out: &[Terminal<'_>]| -> Vec<CommandToken> {
+        (out.iter())
+            .map(|terminal| match terminal {
+                Terminal::Read { token, .. } => *token,
+                other => panic!("another terminal: {other:?}"),
+            })
+            .collect()
+    };
+    let mut first = Vec::with_capacity(1);
+    let (report, taken) = table.poll_arrived(&mut first);
+    assert!(!report.drained, "premise: the pick left an entry posted");
+    assert_eq!(
+        (named(&first), taken),
+        (vec![tokens[0]], 7),
+        "(the terminals, the entries the pick took): a driver that counted the completions it pushed answers 1, and one that counted the entries posted at the pick's start answers 8"
+    );
+    let mut second = Vec::with_capacity(1);
+    let (report, taken) = table.poll_arrived(&mut second);
+    assert_eq!(
+        (named(&second), taken, report.drained),
+        (vec![tokens[1]], 1, true),
+        "(the terminals, the entries the pick took, drained): the one entry the pick before left posted"
+    );
+}
+
+#[test]
+fn a_reaping_pick_counts_each_part_of_a_read_it_takes_and_hands_over_the_read_with_the_last() {
+    let arena = arena();
+    let (mut table, control) = parted(&arena);
+    let token = read(&mut table, &arena).unwrap();
+    let parts = control.parts(token);
+    assert_eq!(parts.len(), 4, "premise: one pending record a part");
+    let mut seen = Vec::new();
+    for posted in [&parts[..1], &parts[1..3], &[], &parts[3..]] {
+        for &part in posted {
+            end(&control, part);
+        }
+        let mut out = Vec::with_capacity(4);
+        let (report, taken) = table.poll_arrived(&mut out);
+        seen.push((taken, report.delivered, out.len()));
+    }
+    assert_eq!(
+        seen,
+        [(1, 0, 0), (2, 0, 0), (0, 0, 0), (1, 1, 1)],
+        "(the entries each pick took, the terminals it delivered, the terminals handed over)"
+    );
+}
+
+#[test]
+fn a_read_whose_one_part_never_ends_keeps_its_buffer_and_its_slot_until_the_stop_is_proven() {
+    for silent in 0..4 {
         let arena = arena();
         let (mut table, control) = parted(&arena);
         let token = read(&mut table, &arena).unwrap();
         let parts = control.parts(token);
-        assert_eq!(parts.len(), 4, "premise: one pending record a part");
-        for &part in &order[..3] {
+        for part in (0..4).filter(|part| *part != silent) {
             end(&control, parts[part]);
-            assert_eq!(polled(&mut table).len(), 0, "{order:?}: a part is out");
-            let free = arena.report(PoolKind::ReadResponse).free;
-            assert_eq!(free, 1, "{order:?}: the buffer stays with the command");
         }
-        end(&control, parts[order[3]]);
-        let ended = polled(&mut table);
-        let [
-            Terminal::Read {
-                token: named, done, ..
-            },
-        ] = &ended[..]
-        else {
-            panic!("{order:?}: {ended:?}");
+        let held = |table: &CommandTable<'_, SimDisk>| {
+            let free = arena.report(PoolKind::ReadResponse).free;
+            (free, table.report().pending)
         };
-        assert_eq!(*named, token);
-        assert_eq!(done.bytes(), patterned(), "{order:?}: each part's bytes");
+        for _ in 0..64 {
+            assert_eq!(polled(&mut table).len(), 0, "part {silent} is out");
+            assert_eq!(
+                held(&table),
+                (1, 1),
+                "part {silent}: (buffers free, slots held)"
+            );
+        }
+        control.set_quiesce(QuiesceMode::Reset);
+        let mut out = Vec::with_capacity(4);
+        table.quiesce(&mut out);
+        assert!(
+            matches!(&out[..], [Terminal::Quiesced { token: named, .. }] if *named == token),
+            "part {silent}: {out:?}"
+        );
+        drop(out);
+        assert_eq!(held(&table), (2, 0), "part {silent}: behind the stop");
     }
 }
 

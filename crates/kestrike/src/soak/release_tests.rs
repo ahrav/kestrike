@@ -7,7 +7,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_READ_BACK, FillCause, SMOKE, SoakFailure};
+use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -116,6 +116,7 @@ fn ran(case: Case) -> Ran {
     let arena = arena_with(
         TestPlatform::heap(4096),
         Some(pool),
+        EBS.maintenance_pool(DeviceKind::Ebs),
         &EBS,
         case.files.as_ref(),
     )
@@ -532,12 +533,45 @@ fn a_volume_of_single_reach_takes_no_command() {
 
 const PARK_ACT: &str = "kestrike-soak: remedy: this process is parked and still holds the device's commands: send it no signal, start no run, release, bind or zeroing on this host, keep the receipt as it stands, and escalate with these lines and the receipt";
 
+struct Parked {
+    why: String,
+    /// The registrant table at the park.
+    rows: Vec<(Pair, bool)>,
+    printed: String,
+}
+
+/// Runs `run` on a thread of its own until it parks, with standard error in a file from ahead of the run to the park.
+fn parked(name: &str, run: impl FnOnce() + Send + 'static) -> Parked {
+    use std::os::fd::{AsFd, AsRawFd};
+    let dir = super::store::tests::state(name);
+    let log = dir.join("standard-error");
+    let file = std::fs::File::create(&log).unwrap();
+    let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
+    // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2 in the
+    // child process.
+    assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
+    let (parked, park) = std::sync::mpsc::channel();
+    let run = std::thread::spawn(move || {
+        connect::HELD.set(Some(Box::new(move |why: &str| {
+            let _ = parked.send((why.to_owned(), rows_of(&scripted_reservations().1)));
+        })));
+        run();
+    });
+    let held = park.recv_timeout(Duration::from_secs(60));
+    // SAFETY: `saved` is a live descriptor this function owns, and `dup2` repoints descriptor 2 at it.
+    assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
+    let (why, rows) = held.expect("premise: the run parks");
+    assert!(!run.is_finished(), "premise: the run parked");
+    let printed = std::fs::read_to_string(&log).unwrap();
+    super::store::tests::remove(&dir);
+    Parked { why, rows, printed }
+}
+
 #[test]
 fn a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park_s_act() {
     in_a_child(
         "a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park_s_act",
         || {
-            use std::os::fd::{AsFd, AsRawFd};
             let silent = |address, patience| Case {
                 limits: Some(limits(20_000_000, 30_000)),
                 unanswered: Some(Call::Register),
@@ -555,40 +589,28 @@ fn a_release_whose_table_stays_unquiesced_parks_behind_its_own_line_and_the_park
                 Err(kept.clone()),
                 "premise: the same release, given its patience, returns this line"
             );
+            assert_eq!(
+                connect::ahead_of_a_park(None),
+                Some(format!("kestrike-soak: {kept}\n{PARK_ACT}")),
+                "premise: the release that returned left the lines of a later park, and the parked one starts with \
+                 none"
+            );
             let place = Place::new();
             for (address, filed, act) in [
                 ("scripted:soak-release-park", false, PARK_ACT),
                 ("scripted:soak-release-park-files", true, HELD_ACT),
             ] {
-                let dir = super::store::tests::state("release-park-lines");
-                let log = dir.join("standard-error");
-                let file = std::fs::File::create(&log).unwrap();
-                let saved = std::io::stderr().as_fd().try_clone_to_owned().unwrap();
-                // SAFETY: `file` keeps the source descriptor open during `dup2`; the redirection affects descriptor 2
-                // in the child process.
-                assert_eq!(unsafe { libc::dup2(file.as_raw_fd(), 2) }, 2);
                 let files = filed.then(|| place.files());
-                let (parked, park) = std::sync::mpsc::channel();
-                let run = std::thread::spawn(move || {
-                    connect::HELD.set(Some(Box::new(move |why: &str| {
-                        let _ = parked.send(why.to_owned());
-                    })));
+                let Parked { why, printed, .. } = parked("release-park-lines", move || {
                     let _ = ran(Case {
                         files,
                         ..silent(address, Duration::from_nanos(1))
                     });
                 });
-                let held = park.recv_timeout(Duration::from_secs(60));
-                // SAFETY: `saved` is a live descriptor this case owns, and `dup2` repoints descriptor 2 at it.
-                assert_eq!(unsafe { libc::dup2(saved.as_raw_fd(), 2) }, 2);
                 assert_eq!(
-                    held,
-                    Ok("the release's table stayed unquiesced".to_owned()),
+                    why, "the release's table stayed unquiesced",
                     "premise: the release parks where its table stays unquiesced"
                 );
-                assert!(!run.is_finished(), "premise: the release parked");
-                let printed = std::fs::read_to_string(&log).unwrap();
-                super::store::tests::remove(&dir);
                 assert_eq!(
                     printed,
                     format!(
@@ -773,13 +795,17 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
 const REPORT_US: u64 = 1_000_000;
 const PERIOD: Duration = Duration::from_millis(100);
 const LATE_POLLS: usize = 500;
+/// The count of polls of a Report that the device never answers.
+const NEVER: usize = usize::MAX;
 
 struct Soaked {
     address: &'static str,
     device_applies_commands: bool,
-    /// The completion polls that each Report waits from the close's first read-back poll on.
+    /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
     refuses_stop: bool,
+    /// Whether the controller's stop outlasts its patience, which then ends at the disconnect. The run keeps its own.
+    outlasted: bool,
 }
 
 struct Ended {
@@ -793,9 +819,21 @@ struct Ended {
 }
 
 fn soaked(soak: &Soaked) -> Ended {
-    let bounds = limits(REPORT_US, 20_000_000);
+    // The deadline of a Report passes in the one case whose device never answers it.
+    let report_us = match soak.late {
+        Some(NEVER) => REPORT_US,
+        _ => 20_000_000,
+    };
+    let bounds = limits(report_us, 20_000_000);
     let env = Environment::detached();
-    let arena = arena_with(TestPlatform::heap(4096), Some(bounds), &EBS, None).unwrap();
+    let arena = arena_with(
+        TestPlatform::heap(4096),
+        Some(bounds),
+        EBS.maintenance_pool(DeviceKind::Ebs),
+        &EBS,
+        None,
+    )
+    .unwrap();
     let mut storage = super::bound_tests::smoke_storage();
     let mut registration = registration_tests::registered(&env, &arena);
     let grant = (SPDK.queue_depth, 256, EBS.buffer_bytes);
@@ -805,22 +843,36 @@ fn soaked(soak: &Soaked) -> Ended {
     let _second = (soak.refuses_stop).then(|| registration.device_attached());
     scripted_registers(false);
     scripted_medium();
+    if soak.outlasted {
+        Scripted::on_disconnect(Box::new(|| connect::STOP_EXPIRED.set(true)));
+    }
     let own = disk.own();
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
     scripted_registrants(host, encode_report(2, &[row(own, true)]));
-    let mut late = soak.late;
-    AT_READ_BACK.set(Some(Box::new(move || {
-        if let Some(polls) = late.take() {
+    let (mut begun, mut late) = (false, soak.late);
+    SERVED.set(false);
+    AT_FLUSH.set(Some(Box::new(move || {
+        // The run's first line waits in its receipt until a poll has seen the volume serve.
+        if !SERVED.get() {
+            return true;
+        }
+        // One flush lets the first line go. The next is the first of the close's cut, since the loop's one step
+        // cuts no window.
+        if std::mem::replace(&mut begun, true)
+            && let Some(polls) = late.take()
+        {
             // The next poll finds the period past and sends a Report.
             std::thread::sleep(PERIOD);
             scripted_answers(&[], Some((Call::Report, polls)));
+            return true;
         }
+        false
     })));
     let period = u64::try_from(PERIOD.as_micros()).unwrap();
-    let serving = Bounds::new(3, 1, 100_000_000, REPORT_US, period, 0).unwrap();
+    let serving = Bounds::new(3, 1, 100_000_000, report_us, period, 0).unwrap();
     let bound = BoundConfig {
-        run: Duration::from_millis(200),
+        run: Duration::ZERO,
         clock_wait: Duration::ZERO,
         ..SMOKE_BOUND
     };
@@ -842,7 +894,7 @@ fn soaked(soak: &Soaked) -> Ended {
         );
         driven.and_then(|(outcome, _watchdog)| outcome)
     });
-    AT_READ_BACK.take();
+    AT_FLUSH.take();
     let (sent, report) = scripted_reservations();
     let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
     let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));
@@ -863,6 +915,7 @@ const CLEAN: Soaked = Soaked {
     device_applies_commands: true,
     late: None,
     refuses_stop: false,
+    outlasted: false,
 };
 const HEAD: &str =
     "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"concluded\": ";
@@ -963,7 +1016,7 @@ fn a_clean_end_whose_renewal_report_has_no_answer_stops_the_controller_and_exits
         || {
             let ended = soaked(&Soaked {
                 address: "scripted:soak-run-silent",
-                late: Some(usize::MAX),
+                late: Some(NEVER),
                 ..CLEAN
             });
             let stopped = line(ended.own, UNSENT, STOPPED);
@@ -993,6 +1046,38 @@ fn a_stop_refused_behind_the_release_exits_2_and_says_that_the_registration_is_r
             assert!(line.ends_with(said), "{line}");
             assert_eq!(ended.rows, []);
             assert!(!ended.detached, "the refused stop keeps the controller");
+        },
+    );
+}
+
+#[test]
+fn a_park_of_the_stop_behind_a_completed_release_says_that_a_report_showed_the_registration_removed()
+ {
+    in_a_child(
+        "a_park_of_the_stop_behind_a_completed_release_says_that_a_report_showed_the_registration_removed",
+        || {
+            let Parked { why, rows, printed } = parked("stop-park-lines", || {
+                let _ = soaked(&Soaked {
+                    address: "scripted:soak-run-parked",
+                    outlasted: true,
+                    ..CLEAN
+                });
+            });
+            assert_eq!(
+                (why.as_str(), rows),
+                ("the controller's stop stayed unproven", vec![]),
+                "premise: the park of the stop, behind a release that ended the run's row"
+            );
+            assert_eq!(
+                printed,
+                format!(
+                    "kestrike-soak: the soak recorded no failure ahead of this park, and a Report showed the run's registration removed\n\
+                     {PARK_ACT}\n\
+                     kestrike: the controller's stop stayed unproven; custody stays held until the host is contained\n\
+                     kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
+                ),
+                "what the run recorded and what its release showed, the park's act, then the park's notice"
+            );
         },
     );
 }

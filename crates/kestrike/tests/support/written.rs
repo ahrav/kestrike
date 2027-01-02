@@ -278,6 +278,7 @@ pub fn page() -> CoveragePage {
         fence: 9,
         saturated: false,
         entries: (0..40).collect(),
+        ..CoveragePage::default()
     }
 }
 

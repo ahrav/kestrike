@@ -25,7 +25,7 @@ const PATHSPEC_MODES: [&str; 4] = [
 
 /// Before `git worktree add`, the wrapper logs the resolved path and the mode of the tool's worktree
 /// directory to `STUB_LOG.where`.
-pub const WHERE: &str = r#"if [ "$1" = worktree ] && [ "$2" = add ]; then (cd "$5" && pwd -P && ls -ld . | cut -c1-10) >> "$STUB_LOG.where"; fi"#;
+pub const WHERE: &str = r#"if [ "$3" = worktree ] && [ "$4" = add ]; then (cd "$7" && pwd -P && ls -ld . | cut -c1-10) >> "$STUB_LOG.where"; fi"#;
 
 fn reporting(fx: &Fixture) -> String {
     fx.wrap_git_around(WHERE);
@@ -675,7 +675,7 @@ fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
         &format!(
             "#!/bin/sh
 \
-             if [ \"$1 $2\" = 'worktree add' ]; then \"{git}\" \"$@\" || exit; printf '\\377'; exit 0; fi\n\
+             if [ \"$3 $4\" = 'worktree add' ]; then \"{git}\" \"$@\" || exit; printf '\\377'; exit 0; fi\n\
              exec \"{git}\" \"$@\"\n",
             git = git.display()
         ),
@@ -688,7 +688,7 @@ fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
         .last()
         .expect("the tool prints the refusal");
     assert!(
-        last.starts_with("pre-push: git worktree add"),
+        last.starts_with("pre-push: git -c core.sparseCheckout=false worktree add"),
         "{}",
         run.stderr
     );
@@ -702,7 +702,7 @@ fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
     let fx = Fixture::checking();
     let head = fx.commit(&SELECTED);
     fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree add' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
+        "if [ \"$3 $4\" = 'worktree add' ]; then echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
     );
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(2), "{}", run.stderr);
@@ -712,7 +712,7 @@ fn a_failed_worktree_add_exits_2_after_the_directory_is_removed() {
         .last()
         .expect("the tool prints the failure");
     assert!(
-        last.starts_with("pre-push: git worktree add")
+        last.starts_with("pre-push: git -c core.sparseCheckout=false worktree add")
             && last.ends_with("fatal: refused by the stand-in"),
         "{}",
         run.stderr
@@ -976,12 +976,18 @@ fn a_git_that_cannot_start_for_the_base_checkout_exits_1_and_names_the_tip_s_wor
     unremoved(&fx, &run);
 }
 
-/// `git merge-base --is-ancestor` is the next Git command after the tip's checkout. When its
+/// `git merge-base --is-ancestor` is the first Git command behind the tip's check, ahead of which the
+/// tool's comparison of the worktree with its commit lists the commit's tree. When its
 /// start fails, the tool names the tip's worktree, then the failed start.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_git_that_cannot_start_for_the_history_read_exits_1_and_names_the_tip_s_worktree() {
-    let (fx, mut run) = pushed_past_git("if [ \"$1 $2\" = 'worktree add' ]; then rm -f \"$0\"; fi");
+    let (fx, mut run) = pushed_past_git(
+        "case \" $* \" in\n\
+         *' worktree add '*) : > \"$0.added\" ;;\n\
+         *' ls-tree -r '*) if [ -e \"$0.added\" ]; then rm -f \"$0\"; fi ;;\n\
+         esac",
+    );
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
     let fault = "pre-push-checks: git: No such file or directory (os error 2)\n";
     assert!(run.stderr.ends_with(fault), "{}", run.stderr);
@@ -1000,7 +1006,7 @@ fn a_half_linked_locked_worktree_stays_registered_after_a_failed_add() {
     executable(
         &fx.bin.join("git"),
         &format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = 'worktree add' ]; then\n  shift 2\n  \"{git}\" worktree add --lock \"$@\" || exit\n  rm -f \"$3/.git\"\n  exit 128\nfi\nexec \"{git}\" \"$@\"\n",
+            "#!/bin/sh\nif [ \"$3 $4\" = 'worktree add' ]; then\n  shift 4\n  \"{git}\" worktree add --lock \"$@\" || exit\n  rm -f \"$3/.git\"\n  exit 128\nfi\nexec \"{git}\" \"$@\"\n",
             git = which("git").display()
         ),
     );
@@ -1040,8 +1046,8 @@ fn a_locked_only_entry_left_by_a_failed_add_stays_and_is_not_listed() {
     executable(
         &fx.bin.join("git"),
         &format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = 'worktree add' ]; then\n\
-             \x20 entry=\"$(\"{git}\" rev-parse --git-common-dir)/worktrees/$(basename \"$5\")\"\n\
+            "#!/bin/sh\nif [ \"$3 $4\" = 'worktree add' ]; then\n\
+             \x20 entry=\"$(\"{git}\" rev-parse --git-common-dir)/worktrees/$(basename \"$7\")\"\n\
              \x20 mkdir -p \"$entry\" && : > \"$entry/locked\" || exit\n\
              \x20 printf '%s\\n' \"$entry\" > \"$STUB_LOG.entry\"\n\
              \x20 exit 128\n\
@@ -1158,7 +1164,7 @@ fn a_scratch_path_through_an_absent_directory_ends_the_push_and_makes_no_directo
     let trace = fx.temp.join("trace");
     fx.set("GIT_TRACE", trace.clone());
     fx.wrap_git_around(&format!(
-        "{WHERE}\nif [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi"
+        "{WHERE}\nif [ \"$3 $4\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi"
     ));
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -1368,7 +1374,7 @@ fn a_scratch_parent_opened_to_others_during_the_plan_is_refused_before_the_workt
     let fx = Fixture::checking();
     let head = reporting(&fx);
     let log_adds =
-        "if [ \"$1 $2\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi";
+        "if [ \"$3 $4\" = 'worktree add' ]; then printf 'add\\n' >> \"$STUB_LOG.git\"; fi";
     fx.wrap_git_around(log_adds);
     let run = fx.push(&[(&head, &fx.base)]);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -1619,7 +1625,7 @@ fn a_relative_tmpdir_is_read_against_the_working_directory() {
     let started = fs::canonicalize(&started).expect("the working directory resolves");
     fx.set("TMPDIR", "../../relative");
     fx.wrap_git_around(&format!(
-        "{WHERE}\nif [ \"$1 $2\" = 'worktree add' ]; then printf '%s\\n' \"$5\" >> \"$STUB_LOG.git\"; fi"
+        "{WHERE}\nif [ \"$3 $4\" = 'worktree add' ]; then printf '%s\\n' \"$7\" >> \"$STUB_LOG.git\"; fi"
     ));
     let run = finished(fx.start_in(&started, &Fixture::input(&[(&head, &fx.base)]), &[]));
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -1738,7 +1744,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
     directory(&tools, 0o755);
     symlink(which("rm"), tools.join("rm")).expect("the link is made");
     fx.wrap_git_around(
-        "if [ \"$1 $2\" = 'worktree add' ]; then rm -f \"$0\"; echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
+        "if [ \"$3 $4\" = 'worktree add' ]; then rm -f \"$0\"; echo 'fatal: refused by the stand-in' >&2; exit 128; fi",
     );
     let mut searched = fx.bin.clone().into_os_string();
     searched.push(":");
@@ -1763,7 +1769,7 @@ fn a_failed_add_beside_a_removal_whose_git_cannot_start_exits_1() {
         run.stderr
     );
     assert!(
-        add.starts_with("pre-push: git worktree add")
+        add.starts_with("pre-push: git -c core.sparseCheckout=false worktree add")
             && add.ends_with("fatal: refused by the stand-in"),
         "{}",
         run.stderr

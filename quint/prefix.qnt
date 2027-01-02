@@ -15,7 +15,10 @@
 /// lands no later, which is COMPLETED-LANDS-NO-LATER, an assumption about the device. In a tenure whose flag is down
 /// a capture's unit is taken for one whose command may have ended so. Recovery reads the named slot and starts warm
 /// only when the slot holds the named capture's units.
-/// One `capture` step runs from placement to the Publish's submission, so the invariants hold for an implementation that processes no other placement and no success between a capture's placement and its Publish's submission.
+/// A capture is three steps: `place` reserves its slot, `writeUnits` puts its units there and `publish` submits its
+/// Publish, which takes the next own write's number and enters the slot into the set. Every other step is free
+/// between them, the success of an own write among them. One stage stands at a time. `capture` is the three with no
+/// step between.
 module prefix {
   const BOUND: int
   pure val SLOTS = 3
@@ -45,6 +48,9 @@ module prefix {
   var reuses: bool
   /// The units whose command ended in another way than a posted success: an attempt of each may still land.
   var loose: Set[(int, int, int)]
+  /// The stage of a capture between its placement and its Publish: its slot, its entries, its capture and whether
+  /// its units are written. `slot` is -1 while no stage stands.
+  var stage: { slot: int, entries: int, capture: int, wrote: bool }
   /// Publishes the host awaits a reply to, Publishes the store has yet to apply or refuse, the Publishes the store
   /// committed, and the Publishes the host learned succeeded.
   var pending: Set[Pub]
@@ -67,12 +73,13 @@ module prefix {
   /// The ids of every Publish submitted so far.
   val submitted = 1.to(nextId - 1)
 
+  pure val NO_STAGE = { slot: -1, entries: 0, capture: 0, wrote: false }
   pure def free(possible: Set[int]): Set[int] = 0.to(SLOTS - 1).filter(s => not(possible.contains(s)))
   pure def lowest(slots: Set[int]): int = slots.fold(SLOTS, (low, s) => if (s < low) s else low)
 
   action init = all {
     named' = 0, namedId' = 0, ver' = 0, known' = 0, knownNamed' = 0, knownId' = 0, recovered' = "none", possible' = Set(0),
-    quar' = Set(), reuses' = false, loose' = Set(),
+    quar' = Set(), reuses' = false, loose' = Set(), stage' = NO_STAGE,
     pending' = Set(), inflight' = Set(),
     committed' = Set(), succeeded' = Set(), nextId' = 1,
     content' = 0.to(SLOTS - 1).mapBy(s => 0), written' = Set(), prior' = Set(), submits' = 0, priorSubmits' = 0,
@@ -87,11 +94,11 @@ module prefix {
     succeeded' = succeeded, nextId' = nextId, content' = content, written' = written, submits' = submits,
   }
 
-  action sameUse = all { reuses' = reuses, loose' = loose }
+  action sameUse = all { reuses' = reuses, loose' = loose, stage' = stage }
   /// The host builds the tenure's set to take a quarantined slot again, ahead of the tenure's first write.
   action drain: bool = all {
     nextId == 1, not(reuses), tick("drain"), unchangedStore, known' = known, unchangedHost,
-    reuses' = true, loose' = loose,
+    reuses' = true, loose' = loose, stage.slot < 0, stage' = stage,
   }
   /// Every unit of a capture of `entries` entries into `slot`, and the Publish of it.
   action staged(slot: int, entries: int): bool = {
@@ -116,13 +123,50 @@ module prefix {
     val slot = if (again.size() > 0) lowest(again) else lowest(open)
     val stages = bounded and slot < SLOTS
     all {
-      nextId <= CAPTURES, unchangedStore, known' = known,
+      nextId <= CAPTURES, unchangedStore, known' = known, stage.slot < 0, stage' = stage,
       reuses' = if (stages and strays) false else reuses,
       loose' = if (stages and strays) loose.union(Set((slot, entries, nextId))) else loose,
       if (not(bounded)) all { tick("refusedEntries"), unchangedHost }
       else if (again.size() > 0) staged(slot, entries)
       else if (open.size() == 0) all { tick("refusedSlot"), unchangedHost }
       else staged(slot, entries),
+    }
+  }
+  /// The placement of a capture of `entries` entries reserves the slot that `placed` takes, and the stage takes its
+  /// capture. The set and the next own write's number stand: the Publish enters its slot into the set and takes its
+  /// number at its submission. A refused placement is the one of `placed`.
+  action place(entries: int): bool = {
+    val slot = lowest(if (reuses and free(possible).size() > 0) free(possible) else free(possible.union(quar)))
+    all {
+      stage.slot < 0, nextId <= CAPTURES, entries <= NMAX, slot < SLOTS, tick("place"), unchangedStore, known' = known,
+      knownNamed' = knownNamed, knownId' = knownId, quar' = quar, pending' = pending, inflight' = inflight,
+      succeeded' = succeeded, content' = content, written' = written, submits' = submits,
+      nextId' = nextId, possible' = possible,
+      reuses' = reuses, loose' = loose, stage' = { slot: slot, entries: entries, capture: nextId, wrote: false },
+    }
+  }
+  /// Every unit of the stage goes into its slot. Where `strays`, a unit command of the stage ended in another way
+  /// than a posted success ahead of the one that gave the unit, as in `placed`.
+  action writeUnits(strays: bool): bool = {
+    val unit = (stage.slot, stage.entries, stage.capture)
+    all {
+      stage.slot >= 0, not(stage.wrote), tick("writeUnits"), unchangedStore, known' = known,
+      knownNamed' = knownNamed, knownId' = knownId, possible' = possible, quar' = quar, pending' = pending,
+      inflight' = inflight, succeeded' = succeeded, nextId' = nextId,
+      written' = written.union(Set(unit)), submits' = submits + 1, content' = content.set(stage.slot, stage.capture),
+      reuses' = if (strays) false else reuses, loose' = if (strays) loose.union(Set(unit)) else loose,
+      stage' = { ...stage, wrote: true },
+    }
+  }
+  /// The stage's Publish is submitted at the version the host knows now, and the stage ends.
+  action publish: bool = {
+    val p = { id: nextId, slot: stage.slot, capture: stage.capture, at: known }
+    all {
+      stage.wrote, tick("publish"), unchangedStore, known' = known, knownNamed' = knownNamed, knownId' = knownId,
+      possible' = possible.union(Set(stage.slot)), nextId' = nextId + 1,
+      quar' = quar, pending' = pending.union(Set(p)), inflight' = inflight.union(Set(p)), succeeded' = succeeded,
+      content' = content, written' = written, submits' = submits,
+      reuses' = reuses, loose' = loose, stage' = NO_STAGE,
     }
   }
   /// A capture. While `reuses` stands, its unit commands each end in a posted success or one of them ends in another
@@ -229,6 +273,11 @@ module prefix {
     drain,
     nondet entries = 0.to(NMAX + 1).oneOf()
     capture(entries),
+    nondet entries = 0.to(NMAX).oneOf()
+    place(entries),
+    nondet strays = (if (reuses) Set(true, false) else Set(true)).oneOf()
+    writeUnits(strays),
+    publish,
     nondet p = inflight.union(Set({ id: 0, slot: 0, capture: 0, at: 0 })).oneOf()
     apply(p),
     nondet q = pending.union(Set({ id: 0, slot: 0, capture: 0, at: 0 })).oneOf()
@@ -259,4 +308,6 @@ module prefix {
   val witnessReused = ev == "capture" and written.exclude(prior).exists(w => quar.contains(w._1))
   /// A capture stages its units though one of its unit commands ended in another way than a posted success.
   val witnessStrayed = ev == "capture" and written.exclude(prior).exists(w => loose.contains(w))
+  /// The success of an own write settles the set while a stage's units stand in its slot, ahead of its Publish.
+  val witnessSettledUnderAStage = ev == "succeed" and stage.wrote and possible.size() == 1
 }

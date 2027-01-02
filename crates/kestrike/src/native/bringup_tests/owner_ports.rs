@@ -6,13 +6,13 @@ use std::time::Instant;
 
 use super::*;
 use crate::host::plan::Hosted;
-use crate::host::several::{Ported, Ports, Serial, ported};
+use crate::host::several::{Lends, Ported, Ports, Serial, ported};
 use crate::native::bringup::{OwnerPorts, PortOf, PortRefused, Raised, Shared, Why};
-use crate::native::mock::MockPort;
+use crate::native::mock::{Far, MockPort};
 use crate::native::registration::DeviceStopped;
 use crate::net::{Outgoing, PacketLease, Payload, PeerId, Received};
-use crate::storage::BootClock;
 use crate::storage::portable::scripted::ScriptedClock;
+use crate::storage::{BootClock, PacketLayout};
 
 const OWN_UP: [Stage; 8] = [
     Stage::PortAttach,
@@ -32,12 +32,14 @@ const OWN_DOWN: [ReleaseStage; 5] = [
     ReleaseStage::PayloadPool,
 ];
 
-fn record(slot: u8, owner: u8) -> Mappings {
+pub(crate) fn record(slot: u8, owner: u8) -> Mappings {
     let mut record = mappings(false);
-    let eni = &mut record.eni.as_mut().unwrap().eni;
+    let binding = record.eni.as_mut().unwrap();
+    let eni = &mut binding.eni;
     eni.bdf = format!("0000:{slot:02x}:0{owner}.0");
     eni.mac = [0x0a, 0x11, 0x22, 0x33, slot, owner];
     eni.ipv4 = Ipv4Addr::new(10, 0, 1, 5 + owner);
+    binding.net.addresses = vec![format!("{}/24", eni.ipv4)];
     record
 }
 
@@ -51,7 +53,7 @@ struct Told {
     lcore: bool,
 }
 
-struct Rigged<'e> {
+pub(crate) struct Rigged<'e> {
     shared: Shared<'e>,
     records: &'e [Mappings],
     config: DataplaneConfig<'e>,
@@ -59,7 +61,10 @@ struct Rigged<'e> {
     acts: Arc<Mutex<Vec<Act>>>,
     pause: Arc<dyn Fn(Act) + Send + Sync>,
     contained: Arc<Recorder>,
+    calls: Option<Calls<'e>>,
 }
+
+pub(crate) type Calls<'e> = &'e (dyn Fn(usize, &StartupReport, PacketLayout) -> Far + Sync);
 
 impl<'e> Rigged<'e> {
     fn new(env: &'e Registrations, records: &'e [Mappings]) -> Self {
@@ -77,6 +82,7 @@ impl<'e> Rigged<'e> {
             acts: Arc::default(),
             pause: Arc::new(|_| {}),
             contained,
+            calls: None,
         }
     }
 
@@ -91,7 +97,8 @@ impl<'e> Rigged<'e> {
     }
 }
 
-struct Up<'e, 't> {
+pub(crate) struct Up<'e, 't> {
+    owner: usize,
     raised: Raised<'e, 't, Scripted>,
     wire: Rc<RefCell<MockPort>>,
 }
@@ -116,6 +123,13 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
         script
             .sized
             .set(Some((self.config.receive, self.config.reserve)));
+        let DataplaneConfig {
+            descriptors,
+            batch,
+            recovery,
+            ..
+        } = self.config;
+        script.lending.set(Some((descriptors, batch, recovery)));
         let wire = Rc::new(RefCell::new(MockPort::open()));
         *script.wire.borrow_mut() = Some(Rc::clone(&wire));
         let (acts, pause) = (Arc::clone(&self.acts), Arc::clone(&self.pause));
@@ -128,7 +142,11 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
             mappings: &self.records[owner],
         };
         let raised = Raised::raise(stages, owner, of, &self.shared, arena, registration, budget)?;
-        Ok(Up { raised, wire })
+        Ok(Up {
+            owner,
+            raised,
+            wire,
+        })
     }
 
     fn down<'t>(&self, _: usize, up: Up<'e, 't>, registration: &mut ArenaRegistration<'t>) -> bool {
@@ -136,7 +154,60 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
     }
 }
 
-fn registered<'a>(
+impl<'e> Lends<'e, TestPlatform> for Rigged<'e> {
+    fn lend<'t, X, R>(
+        &self,
+        up: &mut Up<'e, 't>,
+        places: (&BufferArena<TestPlatform>, &ArenaRegistration<'t>),
+        budget: &mut EngineBudget,
+        beside: &mut X,
+        body: impl for<'b> FnOnce(
+            Dataplane<'b, 'e, TestPlatform>,
+            &'b mut X,
+        ) -> (Option<Returned<'b, 'e>>, R),
+    ) -> Result<R, PortRefused> {
+        let Up {
+            owner,
+            raised,
+            wire,
+        } = up;
+        raised.lend(places, budget, beside, |dataplane, beside| {
+            if let Some(calls) = self.calls {
+                let far = calls(*owner, &dataplane.startup, dataplane.view.layout());
+                wire.borrow_mut().far = Some(far);
+            }
+            body(dataplane, beside)
+        })
+    }
+}
+
+impl Rigged<'_> {
+    pub(crate) fn deafen(&self, owner: usize) {
+        let deaf = true;
+        self.tell(
+            owner,
+            Told {
+                deaf,
+                ..Told::default()
+            },
+        );
+    }
+}
+
+pub(crate) fn cards<'e>(
+    env: &'e Registrations,
+    records: &'e [Mappings],
+    config: DataplaneConfig<'e>,
+    calls: Option<Calls<'e>>,
+) -> Rigged<'e> {
+    Rigged {
+        config,
+        calls,
+        ..Rigged::new(env, records)
+    }
+}
+
+pub(crate) fn registered<'a>(
     env: &'a Registrations,
     arena: &'a BufferArena<TestPlatform>,
 ) -> ArenaRegistration<'a> {
@@ -235,12 +306,15 @@ fn tenure<'t>(
         serial,
         |up: &mut Up<'_, 't>, registration, budget| {
             let wire = Rc::clone(&up.wire);
-            let lent = up
-                .raised
-                .lend(arena, registration, budget, |mut dataplane| {
+            let lent = up.raised.lend(
+                (arena, registration),
+                budget,
+                &mut (),
+                |mut dataplane, ()| {
                     serve(&mut |word| exchanged(record, &mut dataplane, &wire, word));
-                    (Returned::Transport(dataplane.transport), ())
-                });
+                    (Some(Returned::Transport(dataplane.transport)), ())
+                },
+            );
             lent.expect("a raised port lends its transport");
         },
     )
@@ -316,9 +390,10 @@ fn counted<'t>(
         serial,
         |up: &mut Up<'_, 't>, registration, budget| {
             up.wire.borrow_mut().egress = Some(Arc::new(move || Some(100 + owner as u64)));
+            let places = (arena, &*registration);
             let lent = up
                 .raised
-                .lend(arena, registration, budget, |mut dataplane| {
+                .lend(places, budget, &mut (), |mut dataplane, ()| {
                     let hosted = Hosted::read_at_once(
                         ScriptedClock::trusted(),
                         TestPlatform::heap(4096),
@@ -338,7 +413,8 @@ fn counted<'t>(
                     };
                     beside.wait();
                     drop(hosted);
-                    (Returned::Transport(dataplane.transport), (count, reads))
+                    let returned = Returned::Transport(dataplane.transport);
+                    (Some(returned), (count, reads))
                 });
             let (count, reads) = lent.expect("a raised port lends its transport");
             reads
@@ -685,6 +761,60 @@ fn a_body_that_unwinds_leaves_its_port_stopped_its_proof_given_and_its_owner_fre
     assert_eq!(again, Ok(PROVEN));
     assert_eq!(rigged.contained.requests(), 0);
     assert_eq!(env.registrations().lost_port(), None);
+}
+
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_body_that_hands_no_port_back_ends_on_the_proof_that_the_dropped_port_left_or_on_none() {
+    for (slot, deaf) in [(0x6a, false), (0x6b, true)] {
+        let env = Environment::detached();
+        let records = [record(slot, 0), record(slot, 1)];
+        let rigged = Rigged::new(env.registrations(), &records);
+        rigged.tell(
+            0,
+            Told {
+                deaf,
+                ..Told::default()
+            },
+        );
+        let serial = Serial::default();
+        let arena = new_arena_of_config();
+        let mut registration = registered(env.registrations(), &arena);
+        let mut budget = EngineBudget::unlimited();
+        let ran = ported(
+            &rigged,
+            0,
+            &arena,
+            &mut registration,
+            &mut budget,
+            &serial,
+            |up: &mut Up<'_, '_>, registration, budget| {
+                let mut lend = || {
+                    let places = (&arena, &*registration);
+                    up.raised.lend(places, budget, &mut (), |dataplane, ()| {
+                        drop(dataplane.transport);
+                        (None, ())
+                    })
+                };
+                (lend(), lend().map_err(|refused| refused.why))
+            },
+        );
+        let served = Some((Ok(()), Err(Why::Down)));
+        let proven = !deaf;
+        assert_eq!(ran, Ok(Ported { served, proven }), "deaf: {deaf}");
+        assert_eq!(
+            (
+                registration.devices(),
+                env.registrations().lost_port().is_some()
+            ),
+            (u32::from(deaf), deaf),
+            "a port that showed no reset stays counted"
+        );
+        std::mem::forget(registration);
+    }
 }
 
 #[cfg_attr(
@@ -1138,4 +1268,19 @@ fn an_attach_that_unwinds_gives_its_thread_s_lcore_back() {
         });
         assert_eq!(left, u32::MAX, "the thread ends with no lcore of its own");
     });
+}
+
+#[test]
+fn the_line_of_a_card_that_one_of_several_owners_lost_leaves_the_act_to_that_owner_s_own_line() {
+    for contained in [true, false] {
+        let kept = Kept::default();
+        let lines = Handoff::over(kept.clone(), "one-of-several", 16, 4096).unwrap();
+        let why = "the function at 0000:00:06.0: no reset is shown";
+        crate::native::ena::unstopped(&lines, why, &crate::native::Asked::default(), contained);
+        assert_eq!(lines.finish(DEADLINE), tally(1, 0, 1, 0));
+        let line = "no stop is shown of the function at 0000:00:06.0: no reset is shown; one owner of several in \
+                    this process keeps the memory that the function can write, and that owner's own line behind \
+                    this one states the act\n";
+        assert_eq!(kept.text(), line, "contained: {contained}");
+    }
 }

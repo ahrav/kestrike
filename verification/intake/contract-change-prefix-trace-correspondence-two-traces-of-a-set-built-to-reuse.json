@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-prefix-trace-correspondence-two-traces-of-a-set-built-to-reuse",
+  "kind": "contract-change",
+  "changed": "The replay of the prefix model's traces against PossiblyNamed held eight traces, each of a set built without drained, so no replay tied the model's second use of a slot to the code's. prefix-trace-correspondence now holds ten traces, 78 steps and 88 states. The two new ones, reusedBehindSuccess and strayedKeepsTheQuarantine, open with drain, at which the driver builds the set again by PossiblyNamed::drained; placed(n,true) is an accepted capture with PossiblyNamed::stray behind its stage. The invariant gains: at every state the set takes a quarantined slot again exactly where the model's reuses says so, and behind drain the constructor places a stage into the slot that an earlier capture's success quarantined where the model does, and leaves it where a unit command's bad end cleared the flag. Its counts follow: 78 steps, 56 states outside a publish or confirm call, 17 compared variables.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "prefix-trace-correspondence",
+    "reason": "That record holds the replay of the prefix traces against the checkpoint's set. The case an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes gains a row: state 1 of reusedBehindSuccess edited to a flag that is down fails on reuses."
+  }
+}

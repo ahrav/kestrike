@@ -14,12 +14,13 @@ use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, PLAN_BYTES, Pages, Plan, Request, Rig,
-    Settled, Shape, Stamp, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, admitted, arena, concluded,
-    created, durable, hexadecimal, identity, length, loaded, named, opened, part, part_rows,
-    patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256, stopped,
-    tape_bytes, timed, vacant, write_start,
+    Rising, Settled, Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal,
+    identity, length, loaded, named, opened, part, part_rows, patch_sets, placed, placed_below,
+    queue, read_start, request, reserved, run, sha256, stopped, tape_bytes, timed, vacant,
+    write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
+use crate::net::host_pair_tests::{TAPE_LINES_BYTES, TAPE_ROW_BYTES};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
@@ -1244,8 +1245,9 @@ fn scripted_queued(
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
 /// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
 /// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
-/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
-/// can put another entry on the way to one of those paths.
+/// sticky and root's, and a directory directly below a sticky one that its group or others can write stands on
+/// that one's mount, by the two mount IDs that `statx` reports. A case writes, changes modes and removes by path,
+/// and below such a base no other account can put another entry on the way to one of those paths.
 ///
 /// # Panics
 ///
@@ -1269,7 +1271,9 @@ fn scratch(prefix: &str) -> std::path::PathBuf {
 
 /// A base that another account can write and that is not sticky is refused before any entry is made below it,
 /// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
-/// which no other user can enter.
+/// which no other user can enter. Where the case's own directory stands directly below a sticky directory that
+/// its group or others can write, the check takes the closed base only where `statx` reports the mount IDs of
+/// those two and they name one mount.
 #[test]
 fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
     use std::os::unix::fs::PermissionsExt;
@@ -2301,14 +2305,66 @@ impl std::io::Write for Counted<'_> {
     }
 }
 
+/// The samples text that a run of the fixture's tape by the fixture's plan had written at its `flushes`-th
+/// flush, and no text at none, over the scripted driver named for `case` and under a clock of which no read
+/// falls: read `n` returns `from_us` and `n` milliseconds. A case whose clock falls behind that flush reads
+/// the same clock up to it, so its run had written these bytes there. [`parts`] and [`readings`] parse this
+/// reference text where it is cut at the second flush, and its names are held here to words written out in
+/// this function, apart from the byte comparison with the run whose clock falls: one part, named `open`,
+/// and two readings, that part's `open` and its `close`. A writer that named the open part otherwise, or
+/// left its lines out and kept its flush, writes the same bytes in both runs and fails on this check. One
+/// that left the lines and the flush out moves the second flush to the part `read-1`: a case whose run
+/// names the part of its fall fails ahead of its call of this function, on that name, and a case whose run
+/// ends by an unwind, which names no part, fails on this check. No such writer passes.
+fn written(case: &str, flushes: usize, from_us: u64) -> String {
+    /// A sink that notes the length of its text at each flush.
+    struct Marked {
+        text: Vec<u8>,
+        ends: Vec<usize>,
+    }
+    impl std::io::Write for Marked {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.text.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.ends.push(self.text.len());
+            Ok(())
+        }
+    }
+    let (arena, mut disk) = scripted(case, 256 << 10);
+    let reads = Cell::new(0_u64);
+    let clock = || from_us + 1000 * reads.replace(reads.get() + 1);
+    let mut out = Marked {
+        text: Vec::new(),
+        ends: vec![0],
+    };
+    ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
+    out.text.truncate(out.ends[flushes]);
+    let text = String::from_utf8(out.text).unwrap();
+    if flushes == 2 {
+        let named: Vec<String> = parts(&text).into_iter().map(|part| part.name).collect();
+        let read: Vec<serde_json::Value> = readings(&text)
+            .iter()
+            .map(|page| page["page"].clone())
+            .collect();
+        assert_eq!(named, ["open"], "the parts at the second flush");
+        assert_eq!(read, ["open", "close"], "the readings at the second flush");
+    }
+    text
+}
+
 /// Runs the fixture's tape by the fixture's plan over the scripted driver named for `case`, under a clock that
 /// rises a millisecond a read and stands at zero for the three reads behind the first submit that follows the
-/// run's `after`-th flush: the header's is the first, behind the prefill, and the open part's the second. Returns
-/// the run's end, the flushes it made and the names of the parts it wrote, with no command outstanding.
-fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, Vec<String>) {
+/// run's `after`-th flush, or for as many of them as the run still makes: the header's is the first, behind
+/// the prefill, and the open part's the second. Returns the run's end, the flushes it made, the samples it
+/// wrote, and two counts from the first of those reads on: the reads that stood at zero and the reads the
+/// run made, with no command outstanding.
+fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, String, [u64; 2]) {
     let (arena, mut disk) = scripted(case, 256 << 10);
     let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
-    let (stood, low) = (Cell::new(None), Cell::new(0));
+    let (stood, low, behind) = (Cell::new(None), Cell::new(0), Cell::new(0));
     let clock = || {
         let submits = SCRIPT.with_borrow(|script| script.submits.len());
         // The submits that stand at the first read behind that flush are those of what the run wrote and
@@ -2317,7 +2373,11 @@ fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, Vec<String>) 
             stood.set(Some(submits));
         }
         let read = 1000 * reads.replace(reads.get() + 1);
-        if stood.get().is_some_and(|stood| submits > stood) && low.get() < 3 {
+        if !stood.get().is_some_and(|stood| submits > stood) {
+            return read;
+        }
+        behind.set(behind.get() + 1);
+        if low.get() < 3 {
             low.set(low.get() + 1);
             return 0;
         }
@@ -2328,42 +2388,541 @@ fn fallen(case: &str, after: usize) -> (Result<(), String>, usize, Vec<String>) 
         flushes: &flushes,
     };
     let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
-    assert_eq!(low.get(), 3, "three reads fell");
     assert!(idle(), "no command is outstanding");
     let text = String::from_utf8(out.text).unwrap();
-    let written = parts(&text).into_iter().map(|part| part.name).collect();
-    (ended, flushes.get(), written)
+    (ended, flushes.get(), text, [low.get(), behind.get()])
 }
 
 /// SPAN: the run holds each clock read to the read before it. The clock rises a millisecond a read through the
-/// prefill, the open part and the begin of the part `read-1`. The three reads behind the first submit of that
-/// part stand at zero, below the part's begin, and the clock rises again behind them. The part runs to its end
-/// by reads that never fall, with no command left outstanding, and the run ends with that part's name: the
-/// samples hold the open part and no line of `read-1`. A rig that took the pick's read below the row's start,
-/// or a turn's read below the part's begin, would count a span or the part's time from the later read to the
-/// earlier one.
+/// prefill, the open part and the begin of the part `read-1`. The reads behind the first submit of that
+/// part stand at zero, below the part's begin, three of them before the clock would rise again. The part
+/// ends at the first of them, the read behind the pick of its one object: it starts no further object and
+/// returns with no command left outstanding, and the run ends with that part's name. The run reads its
+/// clock three times from that read on, each at zero: behind the pick, at the part's next turn and at its
+/// end. The samples are, byte for byte, what a run had written at the open part's flush: the header and the
+/// open part with its two readings, and no line of `read-1`. A rig that took the pick's read below the
+/// row's start, or a turn's read below the part's begin, would count a span or the part's time from the
+/// later read to the earlier one, and would read its clock on, above the three.
 #[test]
 fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
-    let (ended, flushes, written) = fallen("fallen", 2);
+    let (ended, flushes, text, behind) = fallen("fallen", 2);
     assert_eq!(
         ended.unwrap_err(),
         "a clock read stood below the read before it, at the part read-1 or ahead of it"
     );
-    assert_eq!((flushes, written), (2, vec!["open".to_owned()]));
+    assert_eq!(behind, [3, 3], "the reads at zero, and the reads in all");
+    assert_eq!(flushes, 2);
+    assert_eq!(text, written("fallen-whole", 2, 0));
 }
 
 /// SPAN: a clock read that falls in the open part ends the run with that part's name and none of its rows
-/// written. The three reads behind the open part's first submit stand at zero. The part runs to its end, and
-/// the run ends there: the samples hold the header alone. A run that held the rate parts to the guard and not
-/// the open part would write the open part's lines and end at the part `read-1`.
+/// written. The reads behind the open part's first submit stand at zero. The part ends at the first of
+/// them, the read behind the pick of its first row, with its later rows unstarted, and the run ends there:
+/// it reads its clock twice from that read on, each at zero, behind the pick and at the part's end, and the
+/// samples are the header's line and no byte more. A run that held the rate parts to the guard and not the
+/// open part would write the open part's lines and end at the part `read-1`.
 #[test]
 fn a_clock_read_below_the_read_before_it_in_the_open_part_ends_the_run_with_no_part_written() {
-    let (ended, flushes, written) = fallen("fallen-open", 1);
+    let (ended, flushes, text, behind) = fallen("fallen-open", 1);
     assert_eq!(
         ended.unwrap_err(),
         "a clock read stood below the read before it, at the part open or ahead of it"
     );
-    assert_eq!((flushes, written), (1, Vec::<String>::new()));
+    assert_eq!(behind, [2, 2], "the reads at zero, and the reads in all");
+    assert_eq!(flushes, 1);
+    let header = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text, header + "\n");
+}
+
+/// The clock reads a run makes at the most from a read that fell on, in the cases of a clock that stays
+/// below its old mark.
+const SUNK_READS: u64 = 64;
+
+/// How a run under a clock that fell ended: by its return, or by an unwind, with the panic's words.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    Returned(Result<(), String>),
+    Unwound(String),
+}
+
+/// The end of a run that returned the fall's sentence at the part `name`.
+fn fell_at(name: &str) -> Ended {
+    Ended::Returned(Err(format!(
+        "a clock read stood below the read before it, at the part {name} or ahead of it"
+    )))
+}
+
+/// Runs the fixture's tape by the fixture's plan over the scripted driver named for `case`, under a clock that
+/// rises a millisecond a read, from one millisecond, up to the first submit that follows the run's `after`-th
+/// flush and, from its first read behind that submit on, ticks a microsecond a read from one: it falls and
+/// goes on far below its old mark for the rest of the run. The pick behind that submit returns nothing, so
+/// the submit's command is outstanding at the read that falls; where `stuck` is set, the driver finishes
+/// that command only behind 2,048 further picks that return nothing, twice the count at which a part
+/// behind a fall ends the case, so a run that kept no count of its picks would come to the completion and
+/// return. Returns how the run ended, the flushes it made, the samples it wrote, and the clock reads and
+/// the picks it made from the read that fell on.
+///
+/// # Panics
+///
+/// When the run submits a command behind the read that fell. A run that reads its clock [`SUNK_READS`]
+/// times from that read on, as one does that goes on by a value the fall froze, is unwound there and
+/// returned as such, with those words.
+fn sunk(case: &str, after: usize, stuck: bool) -> (Ended, usize, String, [u64; 2]) {
+    let (arena, mut disk) = scripted(case, 256 << 10);
+    let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
+    // The submits and the picks that stood at the first read behind that flush, and at the read that fell.
+    let (stood, fell) = (Cell::new(None), Cell::new(None));
+    let low = Cell::new(0_u64);
+    let taken = || SCRIPT.with_borrow(|script| (script.submits.len(), script.poll_returns.len()));
+    let clock = || {
+        let (submits, picks) = taken();
+        if flushes.get() == after && stood.get().is_none() {
+            stood.set(Some(submits));
+            SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+        }
+        if !stood.get().is_some_and(|stood| submits > stood) {
+            return 1000 * (1 + reads.replace(reads.get() + 1));
+        }
+        if fell.get().is_none() {
+            if stuck {
+                let quiet = std::iter::repeat_n(0, 2048);
+                SCRIPT.with_borrow_mut(|script| script.finished.extend(quiet));
+            }
+            fell.set(Some((submits, picks)));
+        }
+        low.set(low.get() + 1);
+        assert!(
+            low.get() < SUNK_READS,
+            "the run read its clock {SUNK_READS} times from the read that fell on"
+        );
+        low.get()
+    };
+    let mut out = Counted {
+        text: Vec::new(),
+        flushes: &flushes,
+    };
+    let run = || ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    let ended = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
+        Ok(returned) => Ended::Returned(returned),
+        Err(panic) => {
+            let words = panic.downcast_ref::<String>().cloned();
+            let words = words.or_else(|| {
+                panic
+                    .downcast_ref::<&str>()
+                    .map(|words| (*words).to_owned())
+            });
+            Ended::Unwound(words.expect("a panic of the run holds its words"))
+        }
+    };
+    let (submits, picks) = taken();
+    let (submitted, picked) = fell.get().expect("a read fell");
+    assert_eq!(submits, submitted, "no submit behind the read that fell");
+    // The command a stuck run left outstanding leaves the scripted queue ahead of the driver's drop.
+    if stuck {
+        SCRIPT.with_borrow_mut(|script| script.queued.clear());
+    }
+    let text = String::from_utf8(out.text).unwrap();
+    let behind = [low.get(), (picks - picked) as u64];
+    (ended, flushes.get(), text, behind)
+}
+
+/// SPAN: a rate part in which a clock read fell starts nothing more, whatever is left of its time, and ends
+/// by the completions of what it issued. The clock falls at the second turn of the part `read-1`, with the
+/// part's one object outstanding, and ticks on far below its old mark: by the value the run holds its reads
+/// to, the part's second never passes. The part starts no further object and picks the object's completion
+/// by no clock, and the run ends with the fall's sentence and that part's name, two clock reads and one pick
+/// from the read that fell: the turn's read and the part's end. Every command the driver accepted was
+/// delivered, and the samples are, byte for byte, what a run had written at the open part's flush: the
+/// header and the open part with its two readings, and no line of `read-1`. A part that went on by the held
+/// reads would start its next object behind the pick, and fill its rows.
+#[test]
+fn a_rate_part_in_which_the_clock_fell_and_stays_below_its_mark_starts_nothing_more_and_ends() {
+    let (ended, flushes, text, behind) = sunk("sunk", 2, false);
+    assert_eq!(ended, fell_at("read-1"));
+    assert!(idle(), "no command is outstanding");
+    assert_eq!(behind, [2, 1], "the reads and the picks from the fall on");
+    assert_eq!(flushes, 2);
+    assert_eq!(text, written("sunk-whole", 2, 1000));
+}
+
+/// SPAN: an open part in which a clock read fell starts none of the rows still to come. The clock falls at
+/// the part's second turn, with its first row outstanding and seven rows due at later offsets, and ticks on
+/// far below its old mark: by the value the run holds its reads to, no further row ever comes due. The part
+/// picks the first row's completion by no clock and ends, and the run ends with the fall's sentence at the
+/// part `open`, two clock reads and one pick from the read that fell: the turn's read and the part's end.
+/// The samples are the header's line and no byte more. A part that waited for its next row's time would
+/// take turns without end.
+#[test]
+fn an_open_part_in_which_the_clock_fell_and_stays_below_its_mark_leaves_its_later_rows_unstarted() {
+    let (ended, flushes, text, behind) = sunk("sunk-open", 1, false);
+    assert_eq!(ended, fell_at("open"));
+    assert!(idle(), "no command is outstanding");
+    assert_eq!(behind, [2, 1], "the reads and the picks from the fall on");
+    assert_eq!(flushes, 1);
+    let header = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(text, header + "\n");
+}
+
+/// SPAN: behind a clock read that fell, a part's patience for a command that does not complete is a count
+/// of picks. The clock falls at the second turn of the part `read-1` and ticks on far below its old mark,
+/// and the part's one object completes only behind 2,048 picks that return nothing: the minute, judged at
+/// the held reads, would never pass. The part submits nothing, reads its clock no more and ends the case
+/// by an unwind at the 1,024th pick in a row that returned no completion, with the fall's words, as it
+/// ends it at the minute under a clock that rises: one clock read and 1,024 picks from the read that fell,
+/// and the samples as they stood at the open part's flush. A part that returned a refusal with those
+/// words, or one that unwound at an earlier pick, ends otherwise; a part that kept to the minute alone
+/// would take turns until the case's clock unwinds it at its 64th read from the fall on, with other words;
+/// and a part that kept no count would pick on to the object's completion and return.
+#[test]
+fn a_command_that_does_not_complete_behind_a_fallen_clock_ends_the_case_at_a_count_of_picks() {
+    let (ended, flushes, text, behind) = sunk("sunk-stuck", 2, true);
+    let words = "a clock read stood below the read before it, and 1024 picks in a row returned no \
+                 completion with a command outstanding";
+    assert_eq!(ended, Ended::Unwound(words.to_owned()));
+    assert_eq!(
+        behind,
+        [1, 1024],
+        "the reads and the picks from the fall on"
+    );
+    assert_eq!(flushes, 2);
+    assert_eq!(text, written("sunk-stuck-whole", 2, 1000));
+}
+
+/// SPAN: the count of picks behind a fall starts anew at each pick that returns a completion, and the drain
+/// reads no clock. Two reads start on a rate part's first turn, and the clock falls at its second, far
+/// below its old mark. The first read completes behind 600 picks of the drain that return nothing and the
+/// second behind 600 more: 1,200 in all, above the 1,024 in a row at which the part ends the case, and no
+/// 1,024 of them in a row. The part ends with both complete, 1,203 picks behind its begin. Of them 1,201
+/// returned nothing: one ahead of the fall, the pick of the first turn's ordinary poll, which makes no
+/// park, and the 1,200 behind it, each with a park. The part read its clock six times: at its begin, at
+/// its first turn, at the two starts, at the turn that fell and at its end. A drain that counted every
+/// pick that returned nothing would end the case at the 1,024th of them.
+#[test]
+fn the_count_of_picks_behind_a_fallen_clock_starts_anew_at_each_completion() {
+    let (arena, mut disk) = scripted("sunk-anew", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| {
+        script.finished.extend(std::iter::repeat_n(0, 601));
+        script.finished.push_back(1);
+        script.finished.extend(std::iter::repeat_n(0, 600));
+    });
+    let reads = Cell::new(0_u64);
+    let ticks = || match reads.replace(reads.get() + 1) {
+        read @ 0..=3 => 1000 * (read + 1),
+        read => {
+            assert!(read < SUNK_READS, "the part reads its clock on");
+            read
+        }
+    };
+    let clock = Rising {
+        clock: &ticks,
+        last_us: Cell::new(0),
+        fell: Cell::new(false),
+    };
+    let picks = || SCRIPT.with_borrow(|script| script.poll_returns.len());
+    let before = picks();
+    let section = [row(0, 0, 0), row(0, 3, 0)];
+    let span = rig.closed(&section, false, 2, 1_000_000, &clock).unwrap();
+    assert_eq!(span, (1000, 4000), "the begin, and an end at the held read");
+    assert!(idle() && rig.live == 0, "no command is outstanding");
+    assert_eq!((picks() - before, reads.get()), (1203, 6));
+    assert_eq!(
+        rig.parks, 1200,
+        "a park behind each pick that returned nothing"
+    );
+}
+
+/// SPAN: a prefill in which a clock read fell writes no further queue. The clock falls behind the prefill's
+/// first submit, at the read of its second, and ticks on far below its old mark. The prefill submits
+/// nothing more, picks its one write by no clock, at the second pick behind the fall, and the run ends with
+/// the fall's sentence at the part `open`, ahead of the samples header: one clock read from the fall on,
+/// no flush and no byte of the samples. A prefill that went on would submit the rest of its queue behind
+/// that read.
+#[test]
+fn a_prefill_in_which_the_clock_fell_writes_no_further_queue_and_the_run_ends_ahead_of_its_header()
+{
+    let (ended, flushes, text, behind) = sunk("sunk-prefill", 0, false);
+    assert_eq!(ended, fell_at("open"));
+    assert!(idle(), "no command is outstanding");
+    assert_eq!(behind, [1, 2], "the reads and the picks from the fall on");
+    assert_eq!((flushes, text.as_str()), (0, ""));
+}
+
+/// SPAN and PAGE: a reading's wait ends at a clock read that fell, and the run ends there. The driver holds
+/// the page command of the open part's open reading unanswered, and the clock falls at the first read of
+/// that reading's wait and ticks on far below its old mark: by the value the run holds its reads to, the
+/// wait's second never passes. The run ends with the fall's sentence at the part `open`, one clock read
+/// from the fall on, with no command of the part submitted, and the samples are the header's line and no
+/// byte more: no line of the reading stands behind it. A wait that went on by the held reads would make
+/// service calls without end.
+#[test]
+fn a_reading_s_wait_ends_at_a_clock_read_that_fell_and_the_run_ends_there() {
+    let (arena, mut disk) = scripted("sunk-page", 256 << 10);
+    let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
+    // The reads behind the header's flush, of which the first is the reading's request and the second the
+    // first of its wait, the reads from that one on, and the submits that stood at the request.
+    let (asked, low, stood) = (Cell::new(0_u64), Cell::new(0_u64), Cell::new(0));
+    let submits = || SCRIPT.with_borrow(|script| script.submits.len());
+    let clock = || {
+        if flushes.get() == 1 {
+            if asked.get() == 0 {
+                SCRIPT.with_borrow_mut(|script| script.log_page_held = true);
+                stood.set(submits());
+            }
+            asked.set(asked.get() + 1);
+        }
+        if asked.get() < 2 {
+            return 1000 * reads.replace(reads.get() + 1);
+        }
+        assert_eq!(
+            submits(),
+            stood.get(),
+            "the run submitted a command behind the read that fell"
+        );
+        low.set(low.get() + 1);
+        assert!(
+            low.get() < SUNK_READS,
+            "the run read its clock {SUNK_READS} times from the read that fell on"
+        );
+        low.get()
+    };
+    let mut out = Counted {
+        text: Vec::new(),
+        flushes: &flushes,
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!((low.get(), submits()), (1, stood.get()));
+    let header = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(String::from_utf8(out.text).unwrap(), header + "\n");
+    assert_eq!(flushes.get(), 1);
+}
+
+/// HELD and SPAN: the held read is submitted no more behind a clock read that fell. The part holds a read
+/// and one row, and the clock falls at the part's second turn, with both outstanding, far below its old
+/// mark. The drain's pick returns both completions, and the part ends with no command outstanding and no
+/// park: the driver took the two submits of the part's first turn and no third, and the held read counts
+/// its one completion at its submit's read, since the drain reads no clock. The part read its clock six
+/// times: at the held read's submit, at its begin, at its first turn, at the row's start, at the turn that
+/// fell and at its end. A part that kept its read in flight behind the fall would submit it again.
+#[test]
+fn a_held_read_is_submitted_no_more_behind_a_fallen_clock() {
+    let (arena, mut disk) = scripted("sunk-held", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+    let reads = Cell::new(0_u64);
+    let ticks = || match reads.replace(reads.get() + 1) {
+        read @ 0..=3 => 1000 * (read + 1),
+        read => {
+            assert!(read < SUNK_READS, "the part reads its clock on");
+            read
+        }
+    };
+    let clock = Rising {
+        clock: &ticks,
+        last_us: Cell::new(0),
+        fell: Cell::new(false),
+    };
+    let before = submitted().len();
+    let span = rig.open(4, &[row(0, 0, 0)], &clock).unwrap();
+    assert_eq!(span, (2000, 4000), "the begin, and an end at the held read");
+    assert_eq!(submitted().len() - before, 2, "the held read and the row");
+    assert!(idle() && rig.live == 0, "no command is outstanding");
+    let counted = Held {
+        flying: false,
+        heard_us: 1000,
+        ok: 1,
+        failed: 0,
+    };
+    assert_eq!((rig.held, reads.get(), rig.parks), (Some(counted), 6, 0));
+}
+
+/// SPAN: a turn of the wait for a part's last completions whose own clock read fell picks by no clock. The
+/// part holds a read and no row, so its loop ends at once with the held read outstanding, and the read of
+/// the first turn that waits for it falls, far below its old mark. That turn makes no pick of its own: the
+/// drain picks the held read's completion, which counts at the read's submit and no later, and the part
+/// read its clock four times: at the held read's submit, at its begin, at its end and at the turn that
+/// fell. A wait that judged the fall ahead of its turn's read alone would pick by that turn and read the
+/// clock a fifth time, behind the pick. The completion would still count at the read's submit, since a
+/// pick whose own read fell ends what it returned untimed: it would count at the held value of that fifth
+/// read only where the pick's own guard were gone as well.
+#[test]
+fn a_wait_whose_turn_s_read_fell_picks_by_no_clock() {
+    let (arena, mut disk) = scripted("sunk-settle", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    let reads = Cell::new(0_u64);
+    let ticks = || match reads.replace(reads.get() + 1) {
+        read @ 0..=2 => 1000 * (read + 1),
+        read => {
+            assert!(read < SUNK_READS, "the part reads its clock on");
+            read
+        }
+    };
+    let clock = Rising {
+        clock: &ticks,
+        last_us: Cell::new(0),
+        fell: Cell::new(false),
+    };
+    let span = rig.open(4, &[], &clock).unwrap();
+    assert_eq!(span, (2000, 3000));
+    assert!(idle(), "no command is outstanding");
+    let counted = Held {
+        flying: false,
+        heard_us: 1000,
+        ok: 1,
+        failed: 0,
+    };
+    assert_eq!((rig.held, reads.get()), (Some(counted), 4));
+}
+
+/// SPAN: a pick whose own clock read fell ends what it returned untimed. The part holds a read and two
+/// rows, both started at its first turn, and that turn's pick returns the three completions. The read
+/// behind the pick falls, far below its old mark. Each row is complete with no span, the held read counts
+/// its completion at its submit's read and no later, and the part ends with no command outstanding, seven
+/// clock reads in: at the held read's submit, at its begin, at its turn, at the two starts, behind the
+/// pick and at its end. A pick that ended its completions at the held value of that read would give the
+/// first row a span of a millisecond, up to the second row's start, and the held read that mark.
+#[test]
+fn a_pick_whose_own_read_fell_ends_what_it_returned_untimed() {
+    let (arena, mut disk) = scripted("sunk-pick", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    rig.held = Some(Held::default());
+    let reads = Cell::new(0_u64);
+    let ticks = || match reads.replace(reads.get() + 1) {
+        read @ 0..=4 => 1000 * (read + 1),
+        read => {
+            assert!(read < SUNK_READS, "the part reads its clock on");
+            read
+        }
+    };
+    let clock = Rising {
+        clock: &ticks,
+        last_us: Cell::new(0),
+        fell: Cell::new(false),
+    };
+    let rows = [row(0, 0, 0), row(0, 1, 0)];
+    let span = rig.open(4, &rows, &clock).unwrap();
+    assert_eq!(span, (2000, 5000), "the begin, and an end at the held read");
+    assert!(idle() && rig.live == 0, "no command is outstanding");
+    let spans: Vec<_> = rig
+        .rows
+        .iter()
+        .map(|row| (row.start_us, row.span_us))
+        .collect();
+    assert_eq!(spans, [(4000, 0), (5000, 0)]);
+    let counted = Held {
+        flying: false,
+        heard_us: 1000,
+        ok: 1,
+        failed: 0,
+    };
+    assert_eq!((rig.held, reads.get(), rig.parks), (Some(counted), 7, 0));
+}
+
+/// SPAN: the fall is told ahead of a failed write of the prefill. The prefill's first write fails, and the
+/// clock falls at the read of the prefill's second submit, far below its old mark. The prefill submits no
+/// second write, picks the failed one by no clock and returns its own refusal of a failed write. The run
+/// ends with the fall's sentence at the part `open`, ahead of the samples header, with the failed status
+/// taken and two clock reads made: a step that met a read that fell is judged by the fall. A run that told
+/// the step's result first would end with the refusal of the failed write.
+#[test]
+fn a_fall_is_told_ahead_of_a_failed_write_of_the_prefill() {
+    let (arena, mut disk) = scripted("sunk-failed", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.status.push_back(0x0006u16 << 1));
+    let reads = Cell::new(0_u64);
+    let clock = || match reads.replace(reads.get() + 1) {
+        0 => 1000,
+        read => {
+            assert!(read < SUNK_READS, "the run reads its clock on");
+            read
+        }
+    };
+    let mut out = Vec::new();
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert!(
+        out.is_empty() && idle(),
+        "no header and no command outstanding"
+    );
+    assert!(SCRIPT.with_borrow(|script| script.status.is_empty()));
+    assert_eq!((submitted().len(), reads.get()), (1, 2));
+}
+
+/// SPAN and PAGE: the fall is told ahead of a device lost at a reading. The driver's first poll of the
+/// admin queue for the open part's open reading fails. The first service call of that reading's wait
+/// submits the page command with no poll of that queue, so the driver loses its device inside the second service
+/// call, and the clock read behind that call falls, far below its old mark. The wait ends at that read
+/// and the reading finds the device lost. The run ends with the fall's sentence at the part `open`, one
+/// clock read from the fall on, with the failed poll taken, the prefill's writes submitted and no other
+/// data command, and the samples are the header's line and no byte more. A run that told the reading's
+/// result first would end with the refusal of a device lost behind that reading.
+#[test]
+fn a_fall_is_told_ahead_of_a_device_lost_at_a_reading() {
+    let (arena, mut disk) = scripted("sunk-lost", 256 << 10);
+    SCRIPT.with_borrow_mut(|script| script.admin_rc.push_back(-libc::ENXIO));
+    let (reads, flushes) = (Cell::new(0_u64), Cell::new(0_usize));
+    // The polls of the admin queue that stood at the first read behind the header's flush, the reading's
+    // request, and the reads from the first one behind a further poll on.
+    let (stood, low) = (Cell::new(None), Cell::new(0_u64));
+    let polls = || calls().iter().filter(|call| **call == Call::Admin).count();
+    let clock = || {
+        if flushes.get() == 1 && stood.get().is_none() {
+            stood.set(Some(polls()));
+        }
+        if !stood.get().is_some_and(|stood| polls() > stood) {
+            return 1000 * (1 + reads.replace(reads.get() + 1));
+        }
+        low.set(low.get() + 1);
+        assert!(
+            low.get() < SUNK_READS,
+            "the run read its clock {SUNK_READS} times from the read that fell on"
+        );
+        low.get()
+    };
+    let mut out = Counted {
+        text: Vec::new(),
+        flushes: &flushes,
+    };
+    let ended = ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!(low.get(), 1, "the reads from the fall on");
+    assert!(SCRIPT.with_borrow(|script| script.admin_rc.is_empty()));
+    assert_eq!(submitted().len(), 4096, "the prefill's writes and no row");
+    assert!(idle(), "no command is outstanding");
+    let header = header(256 << 10, 1, PLAN_SHA256, TAPE_SHA256);
+    assert_eq!(String::from_utf8(out.text).unwrap(), header + "\n");
+    assert_eq!(flushes.get(), 1);
+}
+
+/// SPAN: the count of picks stands behind a fall alone, and the drain's park with it. Under a clock of
+/// which no read fell, a part whose one read completes behind 30,000 picks that return nothing, far above
+/// the 1,024 at which a part behind a fall ends the case, runs to its end with the row complete, 30,001
+/// milliseconds behind its start by its clock and inside its minute, and the drain made no park: the rig
+/// counts the parks of its drain, and the count stands at none. A park made anywhere else, in the
+/// ordinary poll among them, is none the case sees.
+#[test]
+fn a_part_of_whose_clock_no_read_fell_counts_no_pick_and_the_drain_makes_no_park() {
+    let (arena, mut disk) = scripted("unparked", 256 << 10);
+    let mut rig = rigged(&mut disk, &arena, 8);
+    SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 30_000)));
+    rig.open(4, &[row(0, 0, 0)], &stepped()).unwrap();
+    let row = rig.rows[0];
+    assert_eq!(
+        (row.start_us, row.span_us, row.failed),
+        (2000, 30_001_000, false)
+    );
+    assert_eq!(rig.parks, 0, "the rig parked behind a pick");
 }
 
 /// The header's `facts` hold, ahead of the tape's digest that ends them, the SHA-256 of the plan's text as the
@@ -3522,7 +4081,8 @@ fn the_rig_adds_no_allocation_to_a_rate_part_of_reads_or_of_writes() {
     }
 }
 
-/// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take.
+/// INPUTS: the tape's bound is stated from the plan's population at the widest lines the case's readers take
+/// of a plan's classes.
 /// A header of a kind of 32 bytes and a seed of 20 digits is read, and so is each section's opening with
 /// counts of 20 digits: 166, 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each
 /// section with a key and an offset of 20 digits and the class 254, the last of a plan's 255, is read: 41, 56
@@ -3958,8 +4518,10 @@ fn outer_uses(text: &str) -> Vec<String> {
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
 /// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
-/// and patience, the private-directory check, the arena's registration, the seeded generator and the driver's
-/// own types: no type of the cache's volume,
+/// and patience, the private-directory check, the arena's registration, the bound of a tape's file, which
+/// the raw wire case's file declares for both raw cases, the seeded generator, the driver's
+/// own types and the writers of a reading's lines with their bound, which stand in the driver's module of the
+/// page's reading: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
 /// the file names `libc` in place, for the effective user and the open flag that follows no link, and the binding
 /// crate's two constants of a patch set, which the header states; the case reads
@@ -3969,11 +4531,13 @@ fn the_case_s_file_names_no_type_of_the_cache() {
     let text = include_str!("raw_volume.rs");
     let named = "use sha2::{Digest, Sha256};
 use super::super::connect;
+use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
+use crate::net::host_pair_tests::tape_bytes;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EbsStatistics, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsError, StatisticsFailure, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
+use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
 ";
     assert_eq!(outer_uses(text), outer_uses(named));
     // An item of the file's top level opens its line; an indented `use` is read as code.

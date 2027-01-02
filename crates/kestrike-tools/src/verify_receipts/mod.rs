@@ -141,7 +141,7 @@ pub use contract::{
 pub use controls::{control_gaps, control_runs};
 #[cfg(target_os = "linux")]
 pub use credit::{
-    CheckerAnswers, Lane, Refused, UnheldGap, Workspace, blocked_lines, credit, credited_modules,
+    CasesGap, CheckerAnswers, Lane, Refused, Workspace, blocked_lines, credit, credited_modules,
 };
 #[cfg(target_os = "linux")]
 pub use domains::{Domain, LaneKey, lane_domains};
@@ -168,6 +168,8 @@ pub use lane_listings::{LaneJudge, libtest_roots};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::{peak_gap, run_gap};
+#[cfg(target_os = "linux")]
+pub(crate) use pointer_sides::{Departure, Stands, departure};
 pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
@@ -195,10 +197,12 @@ pub use shared::{
     Crash, Link, PINS_BYTES, PINS_LINES, QUOTED, READ_DEPTH, READ_LIMIT, Unread, bounded_read, cut,
     cut_note, dict_of, nonblank, open_nowait, pin_lines, positive, read_json, same_json,
 };
-pub use source::{SOURCE_BYTES, Source, bounded_text, crate_source};
+pub use source::{Source, bounded_text, crate_source};
 #[cfg(target_os = "linux")]
 pub use starts::{Ended, Limit, REJUDGE, SLACK, Starts, Variable};
-pub use unheld::{LANE_SCRIPT, case_lines, mount_cases, passed_once, repeated, stands_once};
+pub use unheld::{
+    LANE_SCRIPT, MOUNT_CASE, case_lines, listed_cases, passed_once, repeated, stands_once,
+};
 pub use views::{Views, rust_views};
 pub use witnesses::{LibtestRoot, compiled_ignores, libtest_root, witness_sources};
 pub use workspace::{GATE, Job, bound_bytes, contract_passed, raw_gaps, structure_gaps};

@@ -1449,8 +1449,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 replaced,
             });
         }
-        self.unplanned_barriers(gate, &tick, &mut budget);
-        let unheld = self.held_barriers(gate, &tick);
+        let mut unheld = self.unplanned_barriers(gate, &tick, &mut budget);
+        unheld.extend(self.held_barriers(gate, &tick));
         // `ZoneLoop::leftovers` can spend calls reserved for `Replace` to detach a retired displaced volume's
         // attachments.
         budget.kept = 0;

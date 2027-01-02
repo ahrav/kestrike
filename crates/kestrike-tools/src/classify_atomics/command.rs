@@ -12,11 +12,12 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::judge::{Census, UNREAD_JOBS, Witness};
+use super::judge::{Census, Lane, UNREAD_JOBS, Witness};
 use super::{End, Store};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, any, unrecognized};
 use crate::json::{self, Object, Value};
 use crate::paths::pure_bytes;
+use crate::selector::{self, REGISTRY};
 use crate::stream::Unbuffered;
 use crate::text::Text;
 
@@ -128,8 +129,11 @@ fn judged(
 ) -> Result<(String, bool), End> {
     let judge = Census::new(catalog, inventory)?;
     let mut store = Store::new(top);
-    let mut source = |test: &Value, job: Option<&Value>| witness(top, test, job);
-    let judgment = judge.judge(&mut store, census, &mut source)?;
+    let declared = declared(top, catalog, inventory)?;
+    let judgment = cited(top, catalog, &declared, |cited| {
+        let mut source = |test: &Value, lane: Option<Lane<'_>>| witness(cited, test, lane);
+        judge.judge(&mut store, census, &mut source)
+    })??;
     let refused = !judgment.refusals.is_empty();
     let credited = !refused && judgment.reported.is_empty();
     let mut dispositions = Object::new();
@@ -146,7 +150,64 @@ fn judged(
     Ok((format!("{text}\n"), refused))
 }
 
-pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<Witness, End> {
+/// The committed `inventory` of the checkout at `top` as the selector declares it over the
+/// registry and `catalog`: a test that a record alone lists stands in its job's holder there, and
+/// a placement asks the holders. An inventory that the selector's schema refuses, as one with two
+/// holders of a job, ends the check with that reason: a declaration takes a checked one.
+pub(super) fn declared(top: &Path, catalog: &Value, inventory: &Value) -> Result<Value, End> {
+    let failed = |error: selector::Error| End::Witness(error.to_string());
+    if let Some(problem) = selector::check_inventory(inventory).map_err(failed)? {
+        return Err(End::Witness(format!("malformed inventory: {problem}")));
+    }
+    let baseline = match inventory {
+        Value::Object(inventory) => match inventory.get("baseline") {
+            Some(Value::String(baseline)) => baseline.to_str(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let baseline = baseline.unwrap_or_default();
+    let registry = selector::load_registry(&top.join(REGISTRY), baseline).map_err(failed)?;
+    selector::declare(inventory, &registry, catalog).map_err(failed)
+}
+
+/// The reader of a witness's text by its test, the job and the module of the record that cites it.
+/// An error holds the words of the read's fault.
+pub type Cited<'r> = dyn FnMut(&Text, &Text, Option<&Text>) -> Result<String, String> + 'r;
+
+/// `read` over the receipt verifier's reader of the tests that `catalog` cites.
+#[cfg(target_os = "linux")]
+pub(super) fn cited<T>(
+    top: &Path,
+    catalog: &Value,
+    inventory: &Value,
+    read: impl FnOnce(&mut Cited<'_>) -> T,
+) -> Result<T, End> {
+    let ended = Witness::cited(top, catalog, inventory, read);
+    ended.map_err(|fault| End::Witness(fault.to_string()))
+}
+
+/// The receipt verifier's catalog is compiled for Linux alone, so a run elsewhere has no reader.
+#[cfg(not(target_os = "linux"))]
+pub(super) fn cited<T>(
+    _: &Path,
+    _: &Value,
+    _: &Value,
+    read: impl FnOnce(&mut Cited<'_>) -> T,
+) -> Result<T, End> {
+    Ok(read(&mut |_, _, _| {
+        Err("a witness is read on Linux alone".to_owned())
+    }))
+}
+
+/// The text of the witness `test` as `cited` reads it for the job and the module of `lane`, its
+/// check's record. A test that a check names with no record is read as the workspace lane builds it.
+pub(super) fn witness(
+    cited: &mut Cited<'_>,
+    test: &Value,
+    lane: Option<Lane<'_>>,
+) -> Result<Witness, End> {
+    let job = lane.map(|lane| lane.job);
     // A record's job keys the reader's lookup beside the test, so a list or an object ends the check.
     if let Some(Value::Array(_) | Value::Object(_)) = job {
         let job = job.map(crate::python::repr).unwrap_or_default();
@@ -165,13 +226,18 @@ pub(super) fn witness(top: &Path, test: &Value, job: Option<&Value>) -> Result<W
             crate::python::repr(test)
         )));
     };
-    // A name that holds a lone surrogate is the name of no item of a UTF-8 source.
-    let Some(test) = test.to_str() else {
-        return Ok(Witness::Text(String::new()));
+    let job = match job {
+        None => &Text::from(selector::WORKSPACE),
+        Some(Value::String(job)) => job,
+        // A job that is no text names no lane, so nothing places the test.
+        Some(_) => return Ok(Witness::Text(String::new())),
     };
-    crate::control_text::control_text(top, test, OsStr::new("*"))
-        .map(Witness::Text)
-        .map_err(|error| End::Witness(error.to_string()))
+    let module = match lane.and_then(|lane| lane.module) {
+        Some(Value::String(module)) => Some(module),
+        _ => None,
+    };
+    let text = cited(test, job, module);
+    text.map(Witness::Text).map_err(End::Witness)
 }
 
 fn read_json(path: &Path, shown: &Text) -> Result<Value, Text> {

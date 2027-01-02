@@ -27,20 +27,32 @@
 //!   a typed [`LinkError`].
 //! - BOUNDED: every message has a fixed length or a length bounded by [`REQUEST_MAX`]. The inbox holds at most
 //!   [`INBOX`] messages in storage reserved at construction.
-//! - TRY-LOCK-ONLY: the owner thread and the link side both take the cell and the inbox with `try_lock`, so each
-//!   call returns at once. A contended publication returns `false` and keeps what the cell holds, and a contended
-//!   drain keeps the messages queued.
-//! - OCCUPANCY-FLAG: the cell and the inbox each keep an atomic flag that only the side holding the lock writes:
-//!   set before the lock is released over a status or a message, cleared by the take that leaves the cell empty
-//!   and by the drain that passed its last message. The flag is true whenever a status or a message waits. After a
-//!   drain whose callback unwinds on the last message it stays true over an empty queue until the next drain.
-//!   [`StatusCell::take`] and [`Inbox::drain`] load the flag first and a call that loads false returns without the
-//!   lock, so the owner's turn with nothing delivered costs one load. A false load is a missed poll, as a contended
-//!   `try_lock` is, and a later call takes what waits. The flag gates the `try_lock`: the lock orders every read
-//!   and write of the statuses and the queue, so the flag's loads and stores are relaxed. [`StatusCell::waiting`]
-//!   also loads the cell's flag; it orders no data, so a relaxed load gives it the occupancy the last store left,
-//!   and a publisher that reads it after its own accepted publication learns whether a take has followed that
-//!   publication: a publication into the first slot leaves no status of an earlier incarnation in the second.
+//! - TRY-LOCK-ONLY: the owner thread and the link side both take each slot of the cell and the inbox with
+//!   `try_lock`, so each call returns at once. The cell's two slots have a lock each, so a call on one slot is not
+//!   refused because the other side holds the other. A contended publication returns `false` and keeps what its
+//!   slot holds, a take leaves what waits in a slot whose lock it does not get, and a contended drain keeps the
+//!   messages queued.
+//! - OCCUPANCY-FLAG: each slot of the cell and the inbox keep an atomic flag that only the side holding its lock
+//!   writes: set before the lock is released over a status or a message, cleared by the take or the publication
+//!   that empties the slot and by the drain that passed its last message. The flag is true whenever a status or a
+//!   message waits. After a drain whose callback unwinds on the last message it stays true over an empty queue
+//!   until the next drain, and the second slot's stays true over a superseded final status until a take drops it.
+//!   [`StatusCell::take`] and [`Inbox::drain`] load a flag ahead of its lock and try no lock whose flag reads
+//!   false, so the owner's turn with nothing delivered costs one load and a take of an empty cell costs two. The
+//!   lock orders every read and write of its status or of the queue, so a load that only skips its own lock may be
+//!   relaxed: where it reads false too long it is a missed poll, as a contended `try_lock` is, and a later call
+//!   takes what waits.
+//!   [`StatusCell::waiting`] is a poll as well: it loads the second slot's flag only where the first slot's reads
+//!   false, and gives no picture of both at one time. The one publisher of a cell that reads it `false` behind its
+//!   own accepted publication learns that a take has followed that publication.
+//! - CROSS-SLOT-LOADS: two loads of a flag decide what a call does with the other slot. Both rest on the order of a
+//!   cell's publications, which stand one behind another by one thread, a join or a spawn. A take that holds the
+//!   second slot gives the final status where the first slot's flag reads false and that status is not below the
+//!   superseded incarnation. Its hold orders the load of the flag behind the first-slot publications ahead of the
+//!   final status it found. Where the load reads the clear of another call's take, the incarnation that the taken
+//!   status superseded has to be read as well, so a take clears that flag with `Release` and loads it with
+//!   `Acquire`. A publication into the first slot supersedes a final status only where the second slot's flag reads
+//!   true: it reads the last final status's store, or a later one made under the second lock.
 //! - LINK-CARRIES-VALUES: a nomination starts the takeover sequence, and that sequence's step 1 and its
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
@@ -48,23 +60,34 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, PoisonError, TryLockError};
+#[cfg(not(all(test, loom)))]
+use std::sync::{Mutex, MutexGuard};
+
+#[cfg(all(test, loom))]
+use link_model::Flag as AtomicBool;
+#[cfg(all(test, loom))]
+use loom::sync::{Mutex, MutexGuard};
 
 use super::agent::Agent;
 use super::exit::{Exit, Rerun};
+use super::gone::Gone;
 use crate::failover::detect::host::Revalidated;
 use crate::failover::records::{Execution, Host, VOLUME, VolumeId};
 use crate::failover::report::{
-    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_LEN, Ended, Phase,
+    ENTRY_9, ENTRY_10, ENTRY_11, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_16, ENTRY_LEN, Ended, Phase,
     ReportError, Tables, VolumeEntry, tables,
 };
 use crate::failover::retire::Target;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
 
-pub const VERSION: u16 = 15;
-const _: () = assert!(crate::failover::report::SCHEMA == 14 && ENTRY_LEN == 611 && VERSION == 15);
+pub const VERSION: u16 = 17;
+const _: () = assert!(crate::failover::report::SCHEMA == 16 && ENTRY_LEN == 725 && VERSION == 17);
 pub const REQUEST_MAX: usize = 128;
+pub const UNSTARTED: u32 = 3;
 pub const INBOX: usize = 8;
 
 const HEADER: usize = 3;
@@ -78,7 +101,7 @@ const PRESENT: u8 = TENURE | TARGET | REPORT_AGE | READ_AGE | ENTRY | SAMPLED;
 
 const TARGET_LEN: usize = 8 + 8 + 4;
 pub const STATUS_LEN: usize = status_len(VERSION);
-pub const READS: (u16, u16) = (10, 16);
+pub const READS: (u16, u16) = (10, 17);
 pub const STATUS_MOST: usize = status_len(READS.1);
 
 /// Reads a status's entry under the label tables of the report schema that the status's version carries.
@@ -94,6 +117,7 @@ const fn status_form(version: u16) -> Option<(usize, u16, EntryDecoder, bool)> {
         14 => Some((ENTRY_13, 13, entry::<ENTRY_13>, true)),
         15 => Some((ENTRY_13, 14, entry::<ENTRY_13>, true)),
         16 => Some((ENTRY_15, 15, entry::<ENTRY_15>, true)),
+        17 => Some((ENTRY_16, 16, entry::<ENTRY_16>, true)),
         _ => None,
     }
 }
@@ -728,6 +752,12 @@ fn entry<const N: usize>(
     }
 }
 
+/// The word of [`Slots::superseded`]. Under Loom it is Loom's atomic, so the model's schedules hold its stale loads.
+#[cfg(not(all(test, loom)))]
+type Word = AtomicU64;
+#[cfg(all(test, loom))]
+type Word = loom::sync::atomic::AtomicU64;
+
 /// `mutex`'s guard when no other thread holds it, after a panic of its last holder included.
 fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     match mutex.try_lock() {
@@ -738,50 +768,98 @@ fn try_hold<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
 }
 
 /// The owner's untaken statuses: the owner thread writes them and the link side takes them. The cell holds two
-/// slots under one lock. A final status that follows its incarnation's statuses ([`Agent::follows`]) waits in the
-/// second: that of a restart refused at a named check or in its lineage arm, and that of a bring-up held on a warm
-/// load that ended `collided` or `metadata-failed`. Publishing to the second slot preserves any untaken status in
-/// the first slot. Every other status waits in the first slot, where a publication replaces an untaken one. A take
-/// gives the first slot's status ahead of the second's, so two takes in one turn give the agent a status of the
-/// incarnation and then its final status. Publishing to the first slot discards an earlier incarnation's pending
-/// final status from the second slot because the agent drops that final status if it arrives after the later
-/// status (INCARNATION-ORDER in [`agent`](super::agent)).
+/// slots, each under a lock of its own. A final status that follows its incarnation's statuses
+/// ([`Agent::follows`]) waits in the second: that of a restart refused at a named check or in its lineage arm, and
+/// that of a bring-up held on a warm load that ended `collided` or `metadata-failed`. Publishing to the second slot
+/// preserves any untaken status in the first slot. Every other status waits in the first slot, where a publication
+/// replaces an untaken one.
+///
+/// Two rules read both slots. A take gives the first slot's status ahead of the second's, so two takes give a status
+/// of an incarnation and then its final status; [`StatusCell::take`] says when both come in one turn. A status
+/// published to the first slot supersedes an earlier incarnation's pending final status, because the agent drops
+/// that final status if it arrives after the later status (INCARNATION-ORDER in [`agent`](super::agent)): no take
+/// that follows the publication gives it. A final status published behind a later incarnation's status is not
+/// superseded: it waits for its take, and the agent drops it where it has received a status of a later incarnation
+/// of the volume.
+///
+/// A take follows a publication only where something orders the two. Where nothing does, a take beside a publication
+/// can give what it would have given ahead of it.
 #[derive(Debug, Default, Clone)]
 pub struct StatusCell(Arc<Slots>);
 
 #[derive(Debug, Default)]
 struct Slots {
-    /// True while a slot holds an untaken status. Each side writes it while it holds `slots`.
+    /// True while `first` holds an untaken status. Each side writes it while it holds `first`.
     full: AtomicBool,
-    slots: Mutex<[Option<Status>; 2]>,
+    first: Mutex<Option<Status>>,
+    /// True while `second` holds a final status. Each side writes it while it holds `second`.
+    second_full: AtomicBool,
+    second: Mutex<Option<Status>>,
+    /// The incarnation below which the final status in `second` is superseded, 0 for none. A publication into the
+    /// first slot that reads `second_full` true raises it while it holds `first`, whether or not it then gets
+    /// `second`; one that reads it false has no final status to supersede. A publication of a final status clears it
+    /// while it holds `second`. A call that looks at a held `second` drops a status below it there.
+    ///
+    /// The loads and stores are relaxed. The lock of `first`, or the clear of `full` that a take reads in its place
+    /// (CROSS-SLOT-LOADS), orders a raise ahead of a take's load. A take that reads a value from before a raise
+    /// without either is one that nothing orders behind the raising publication. It gives the final status where the
+    /// first slot gave it none, as a take ahead of that publication does.
+    superseded: Word,
     other_version: AtomicU64,
+    gone: Mutex<Option<Gone>>,
+    unsent: AtomicU32,
+}
+
+impl Slots {
+    /// Drops the final status in the held `second` where a publication into the first slot superseded it.
+    fn drop_superseded(&self, second: &mut Option<Status>) {
+        let by = self.superseded.load(Ordering::Relaxed);
+        second.take_if(|last| last.incarnation.get() < by);
+        self.second_full.store(second.is_some(), Ordering::Relaxed);
+    }
 }
 
 impl StatusCell {
-    /// `publish` returns `false` while the link side holds the cell. Otherwise it stores `status`, replacing any
-    /// untaken status of its slot, and returns `true`. The slot is chosen ahead of the lock, so the lock is held
-    /// for one copy of a status.
+    /// `publish` returns `false` while the other side holds the slot of `status`. Otherwise it stores `status`,
+    /// replacing any untaken status of that slot, and returns `true`. The slot is chosen ahead of its lock. A
+    /// publication into the first slot supersedes an earlier incarnation's final status in the second, and is
+    /// accepted also where a take holds the second.
     pub fn publish(&self, status: Status) -> bool {
-        let last = Agent::follows(&status);
-        let Some(mut slots) = try_hold(&self.0.slots) else {
+        let slots = &*self.0;
+        if Agent::follows(&status) {
+            let Some(mut second) = try_hold(&slots.second) else {
+                return false;
+            };
+            *second = Some(status);
+            slots.superseded.store(0, Ordering::Relaxed);
+            slots.second_full.store(true, Ordering::Relaxed);
+            return true;
+        }
+        let Some(mut first) = try_hold(&slots.first) else {
             return false;
         };
-        let [first, second] = &mut *slots;
-        if last {
-            *second = Some(status);
-        } else {
-            second.take_if(|waiting| waiting.incarnation < status.incarnation);
-            *first = Some(status);
+        *first = Some(status);
+        slots.full.store(true, Ordering::Relaxed);
+        #[cfg(test)]
+        tests::between(tests::Between::FirstStored);
+        if slots.second_full.load(Ordering::Relaxed) {
+            let by = status.incarnation.get();
+            slots.superseded.fetch_max(by, Ordering::Relaxed);
+            #[cfg(test)]
+            tests::between(tests::Between::Raised);
+            if let Some(mut second) = try_hold(&slots.second) {
+                slots.drop_superseded(&mut second);
+            }
         }
-        self.0.full.store(true, Ordering::Relaxed);
         true
     }
 
-    /// Whether a published status waits for its take. Read by the sole publisher of the cell after its own accepted
-    /// publication, `false` shows that the agent's caller has taken that status; the agent receives it at the start of
-    /// the turn it was taken for, before that turn seals a report.
+    /// Whether a slot holds a status, as a poll. Read by the sole publisher of the cell after its own accepted
+    /// publication, `false` shows that a take has followed that publication. Where the agent's caller took it, the
+    /// agent receives it at the start of that turn, before the turn seals a report; a relay can take it and lose its
+    /// frame. `true` can stand over a superseded final status, for which the next take gives nothing.
     pub fn waiting(&self) -> bool {
-        self.0.full.load(Ordering::Relaxed)
+        self.0.full.load(Ordering::Relaxed) || self.0.second_full.load(Ordering::Relaxed)
     }
 
     /// Each call records one other-version status frame in the cell's count, which saturates at `u64::MAX`.
@@ -795,35 +873,95 @@ impl StatusCell {
         self.0.other_version.swap(0, Ordering::Relaxed)
     }
 
+    pub fn leave(&self, gone: Option<Gone>) {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner) = gone;
+    }
+
+    pub fn gone(&self) -> Option<Gone> {
+        *self.0.gone.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn start_sent(&self) {
+        self.0.unsent.store(0, Ordering::Relaxed);
+    }
+
+    pub fn start_ended_unsent(&self) {
+        let add = |count: u32| Some(count.saturating_add(1));
+        let _ = (self.0.unsent).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    }
+
+    pub fn starts_rest(&self) {
+        self.0.unsent.store(UNSTARTED, Ordering::Relaxed);
+    }
+
+    /// `unstarted` returns true after [`UNSTARTED`] consecutive starts end without sending a status. `starts_rest` sets
+    /// the count directly to that threshold.
+    pub fn unstarted(&self) -> bool {
+        self.0.unsent.load(Ordering::Relaxed) >= UNSTARTED
+    }
+
     /// `take` returns one status written since the last take that left the cell empty, the first slot's ahead of
-    /// the second's, and `None` when the cell is empty or the owner thread holds it. A call that loads a false flag
-    /// returns without the lock, and the flag clears only on a take that leaves both slots empty. The agent's
-    /// caller takes twice in a turn and stops at the first `None`, so both slots reach the agent in that turn; a
-    /// caller that takes once passes the final status at its next take, unless a successor's publication discards
-    /// it first.
+    /// the second's. It returns `None` when the cell is empty or holds a superseded final status alone, when another
+    /// call holds the slot that the status waits in, and when another call holds the first slot while a final status
+    /// waits in the second. A call that loads two false flags returns without a lock, and a slot's flag clears on
+    /// the take that empties the slot.
+    ///
+    /// The agent's caller takes twice in a turn and stops at the first `None`. Where both slots wait at the first
+    /// take, the final status reaches the agent in that turn, behind the first slot's status, if it is still pending
+    /// at the second take, no publication into the first slot came between the two, and neither take is refused a
+    /// slot or misses a flag. Otherwise it may wait for a later take, as it may for a caller that takes once, unless
+    /// another call takes it, a later final status replaces it or a successor's publication supersedes it first.
+    ///
+    /// The take tries the second slot where its flag reads true, and holds it to the end, ahead of its look at the
+    /// first. A take that looked at the first slot ahead of that hold could find it empty, and then give the final
+    /// status of an incarnation whose earlier status entered the first slot in between. A publication can hold the
+    /// second slot against the take, and so can a take on the publisher's own thread, by which a park retracts its
+    /// parked status: the take then gives the first slot's status, or nothing.
+    ///
+    /// A take that reads the first slot's flag false holds no lock of that slot, so a `Starting` publication beside
+    /// it is accepted. One that read the flag true can find the slot emptied by a take on the publisher's thread. It
+    /// refuses a publication for the length of its look, as every take of the first slot does.
     pub fn take(&self) -> Option<Status> {
-        if !self.0.full.load(Ordering::Relaxed) {
-            return None;
+        let slots = &*self.0;
+        let waits = slots.second_full.load(Ordering::Relaxed);
+        let mut second = waits.then(|| try_hold(&slots.second)).flatten();
+        #[cfg(test)]
+        tests::between(tests::Between::SecondTried);
+        let full = slots.full.load(Ordering::Acquire);
+        #[cfg(test)]
+        tests::between(tests::Between::FullRead);
+        let mut taken = None;
+        if full {
+            let mut first = try_hold(&slots.first)?;
+            taken = first.take();
+            // A take that reads this clear in place of the lock also reads the raises of `superseded` ahead of it.
+            slots.full.store(false, Ordering::Release);
         }
-        let mut slots = try_hold(&self.0.slots)?;
-        let [status, last] = &mut *slots;
-        let taken = status.take().or_else(|| last.take());
-        self.0.full.store(last.is_some(), Ordering::Relaxed);
+        #[cfg(test)]
+        tests::between(tests::Between::FirstLeft);
+        let Some(second) = &mut second else {
+            return taken;
+        };
+        slots.drop_superseded(second);
+        if taken.is_none() {
+            taken = second.take();
+            slots.second_full.store(false, Ordering::Relaxed);
+        }
         taken
     }
 
-    /// Holds the cell as the other side would and shows the status its next take gives; a test places a status
-    /// through `publish`.
+    /// Holds both slots as the other side would and shows the first slot's status, or where it has none the second's,
+    /// a superseded one included; a test places a status through `publish`.
     #[cfg(test)]
     pub(crate) fn hold(&self) -> impl std::ops::Deref<Target = Option<Status>> + '_ {
-        struct Held<'a>(MutexGuard<'a, [Option<Status>; 2]>);
+        struct Held<'a>([MutexGuard<'a, Option<Status>>; 2]);
         impl std::ops::Deref for Held<'_> {
             type Target = Option<Status>;
             fn deref(&self) -> &Option<Status> {
                 &self.0[usize::from(self.0[0].is_none())]
             }
         }
-        Held(self.0.slots.lock().unwrap())
+        Held([&self.0.first, &self.0.second].map(|slot| slot.lock().unwrap()))
     }
 }
 
@@ -908,6 +1046,9 @@ pub struct Link {
     pub inbox: Inbox,
 }
 
+#[cfg(all(test, loom))]
+#[path = "link_model.rs"]
+mod link_model;
 #[cfg(test)]
 #[path = "link_tests.rs"]
 pub(crate) mod tests;

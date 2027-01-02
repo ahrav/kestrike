@@ -46,7 +46,8 @@ fn on_checkout_lock(modes: &[&str]) -> Vec<(String, String)> {
 /// rerun runs in the proof's worktree with its target, the run's lockfile and a session of its own.
 /// For each rerun, the `cargo metadata` stand-in reads its parent's command line: `/proc/self/exe`, the
 /// tree, `reproduce-test` and the option words. `cargo metadata` and the build each take `--locked`,
-/// and after the run `<work>/proof` lists the artifacts and the rerun logs.
+/// and after the run `<work>/proof` lists the artifacts and the rerun logs. The caller names no
+/// optimization level, and each Cargo call of a rerun gets level 1.
 #[test]
 fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
     let mut fx = Fixture::new();
@@ -96,6 +97,7 @@ fn a_plant_whose_proof_passes_on_the_plant_is_not_live_and_leaves_n() {
         r#"["test","-p","kestrike","--lib","--locked","--no-run","--message-format=json"]"#,
     ];
     assert_eq!(fx.lines("cargo-calls"), locked.repeat(3));
+    assert_eq!(fx.lines("opt-levels"), ["1"; 6]);
     let started: Vec<String> = ["head-0", "plant-p-miss", "plant-p-notlive"]
         .iter()
         .map(|label| {
@@ -816,20 +818,26 @@ fn a_rerun_that_removes_the_run_s_lockfile_leaves_no_verdict() {
     assert!(fx.calls(&["sim", "archive"]).is_empty());
 }
 
-/// The proof reruns resolve from the tree's lockfile whatever lockfile path the caller sets.
+/// The proof reruns resolve from the tree's lockfile whatever lockfile path the caller sets, and build
+/// at optimization level 1 whatever level the caller sets.
 #[test]
-fn the_proof_reruns_pin_the_tree_s_lockfile_over_the_caller_s_path() {
+fn the_proof_reruns_pin_the_tree_s_lockfile_and_level_1_over_the_caller_s() {
     let mut fx = Fixture::new();
     let elsewhere = fx.scratch.join("elsewhere.lock").display().to_string();
     let done = fx.run(
         &["p-miss"],
-        &[("CARGO_RESOLVER_LOCKFILE_PATH", &elsewhere), (TRACES, "1")],
+        &[
+            ("CARGO_RESOLVER_LOCKFILE_PATH", &elsewhere),
+            ("CARGO_PROFILE_DEV_OPT_LEVEL", "0"),
+            (TRACES, "1"),
+        ],
     );
     assert_eq!(done.code, 0, "{}", done.stderr);
     fx.verdict("p-miss", "missed", "each expected profile reached 300 runs");
     assert_eq!(fx.proof_log().len(), 2);
     let tree_lock = fx.work.join("proof/tree/Cargo.lock").display().to_string();
     assert_eq!(fx.lines("lockfile-paths"), vec![tree_lock; 4]);
+    assert_eq!(fx.lines("opt-levels"), ["1"; 4]);
 }
 
 fn rewrite(fx: &Fixture, text: &str) -> String {

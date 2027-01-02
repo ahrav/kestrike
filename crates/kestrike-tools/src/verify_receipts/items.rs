@@ -50,11 +50,14 @@ pub(super) fn unbuilt(lines: &str) -> bool {
     found.any(|attribute| outermost(&groups, attribute.start()))
 }
 
+/// A blank between the tokens of an attribute, as the compiler's lexer reads one.
+const BLANK: &str = r"[\s\x1c-\x1f\x{200e}\x{200f}]";
+
 /// One inner attribute at the start of the text, with the blank ahead of it; group 1 is its
 /// bracket.
 static INNER_ATTRIBUTE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\A{SPACE}*#{SPACE}*!{SPACE}*({})",
+        r"\A{BLANK}*#{BLANK}*!{BLANK}*({})",
         &ATTRIBUTE[1..]
     ))
 });
@@ -272,24 +275,21 @@ impl Items {
     }
 
     /// The bracket of each inner attribute that opens `scope`, in order. Reading starts at the
-    /// scope's start, after an opening `{`, or after a shebang line when the scope starts at
-    /// offset 0. It ends at the first text other than an inner attribute or at the scope's end.
+    /// scope's start, or after an opening `{`. It ends at the first text other than an inner
+    /// attribute or at the scope's end. The interpreter line of a file is blank in its text.
     /// The result is empty for a start past the scope's end and for a scope edge inside a
     /// character.
     pub fn scope_opening(&self, scope: &Range<usize>) -> Vec<Range<usize>> {
         let masked = self.masked.as_str();
         let mut at = scope.start + usize::from(masked.as_bytes().get(scope.start) == Some(&b'{'));
-        if at == 0
-            && let Some(end) = shebang_end(masked)
-        {
-            at = end;
-        }
         let end = scope.end.min(masked.len());
         let mut brackets = Vec::new();
         // The pattern runs only where a `#` stands behind the blanks: its search costs time in
         // the blank lines that a masked comment leaves at a scope's start.
         while let Some(ahead) = masked.get(at..end) {
-            let marked = ahead.trim_start_matches(|c: char| is_space(u32::from(c)));
+            let marked = ahead.trim_start_matches(|c: char| {
+                is_space(u32::from(c)) || matches!(c, '\u{200e}' | '\u{200f}')
+            });
             if !marked.starts_with('#') {
                 break;
             }
@@ -375,18 +375,4 @@ impl Items {
             })
             .collect()
     }
-}
-
-/// `shebang_end` returns the end of the first line for a leading shebang: the offset of the
-/// first line feed, or the code's length. It returns `None` when `#!` precedes optional white
-/// space and `[`, which make the line an inner attribute.
-fn shebang_end(masked: &str) -> Option<usize> {
-    let rest = masked.strip_prefix("#!")?;
-    if rest
-        .trim_start_matches(|c: char| is_space(u32::from(c)))
-        .starts_with('[')
-    {
-        return None;
-    }
-    Some(masked.find('\n').unwrap_or(masked.len()))
 }

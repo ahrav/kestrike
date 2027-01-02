@@ -1,6 +1,7 @@
 //! Creation cases check safety, run the reconciler's creation replay test, and check the reach cases, one
 //! `creation-beside-<witness>` case for each row of the beside table, three directed runs and one
-//! mutant for each listed invariant.
+//! mutant for each listed invariant. The cases of a first creation follow: the search of `firstSafety` under the
+//! model's action `first`, its reach cases, one directed run and three mutants.
 
 use std::iter::repeat_n;
 use std::sync::LazyLock;
@@ -111,6 +112,102 @@ fn witnesses() -> Vec<(&'static str, String)> {
             ),
         ),
     ]
+}
+
+/// Each witness of a first creation holds its name and the predicate of the state it names. The search steps
+/// under the model's action `first`.
+fn first_witnesses() -> Vec<(&'static str, String)> {
+    let recorded = ends("write", "createFirst", "volume", "recorded");
+    vec![
+        (
+            "FirstCreated",
+            ends("write", "createFirst", "shard", "created"),
+        ),
+        (
+            "SecondShardCreated",
+            ends("write", "createFirst", "twin", "created"),
+        ),
+        (
+            "FirstFoundAtTheFirstRead",
+            format!(
+                "{} and {PROC}.pc == 0",
+                ends("read", "createFirst", "shard", "found")
+            ),
+        ),
+        (
+            "SecondShardRefusedBesideTheFirst",
+            format!("{recorded} and st.ev.arg == 2 and st.shard.exists"),
+        ),
+        (
+            "RetryMeetsItsOwnVolume",
+            format!("{recorded} and st.vol.shard == st.ev.arg"),
+        ),
+        (
+            "AttachReplayedOverAFirstVolume",
+            format!(
+                "{} and st.vol.shard != 0",
+                ends("read", "attach", "volume", "recorded")
+            ),
+        ),
+    ]
+}
+
+/// The cases of a first creation, which step under the model's action `first` for `BOUND` steps: the search of
+/// `firstSafety`, a reach case for each row of [`first_witnesses`], the run of two shards over the one volume
+/// with its reach twin, and three mutants, each with the invariant it breaks at its recipe's last action.
+fn first_cases() -> Result<Vec<Case>, Refusal> {
+    let bound: usize = BOUND
+        .parse()
+        .map_err(|_| Refusal(format!("{FAMILY_NAME}: BOUND is no count of steps")))?;
+    let free: Vec<String> = repeat_n("first".to_owned(), bound).collect();
+    let mut safety = forms::safety(FAMILY_NAME)?.fields().clone();
+    safety.name = format!("{FAMILY_NAME}-first-safety");
+    safety.invariant = Some("firstSafety".into());
+    safety.recipe = free.clone();
+    let mut cases = vec![Case::try_from(safety)?];
+    for (witness, predicate) in first_witnesses() {
+        let mut f = forms::reach(FAMILY_NAME, witness)?.fields().clone();
+        f.name = format!("{FAMILY_NAME}-first-reach-{witness}");
+        f.extra = format!("  val unreached = not({predicate})\n");
+        f.recipe = free.clone();
+        cases.push(Case::try_from(f)?);
+    }
+    let whole = op(0, "createFirst", 1, 6);
+    let two = [whole.clone(), op(1, "createFirst", 2, 2)].concat();
+    let outcome = concat!(
+        r#"st.ev.res == "recorded" and st.ev.arg == 2 and st.shard.exists and not(st.twin.exists) and "#,
+        "st.vol.shard == 1 and st.vol.host == 1",
+    );
+    let name = format!("{FAMILY_NAME}-first-run-two-shards-one-volume");
+    let [run, reached] = forms::directed(FAMILY_NAME, &name, &steps(&two), outcome)?;
+    let mut run = run.fields().clone();
+    run.extra = run.extra.replacen("= safety and", "= firstSafety and", 1);
+    cases.extend([Case::try_from(run)?, reached]);
+    #[rustfmt::skip]
+    let mutants: [(&str, &str, Vec<String>, forms::Mutation); 3] = [
+        ("refused-volume-create-judged-as-a-replay", "OneShardPerVolume",
+            [whole.clone(), op(1, "createFirst", 2, 6)].concat(),
+            (r#"(if (p.pc == 1) ended(p, "recorded") else {...p, pc: p.pc + 1})"#, "{...p, pc: p.pc + 1}")),
+        ("shard-creation-ahead-of-its-volume", "ShardNamesItsVolume", op(0, "createFirst", 1, 4),
+            ("(if (shardOf(s, p.arg).exists) replayedFirst(s, p) else {...p, pc: 1})",
+             "(if (shardOf(s, p.arg).exists) replayedFirst(s, p) else {...p, pc: 3})")),
+        ("first-volume-provisioning", "ShardNamesItsVolume", whole,
+            ("{...s, vol: {state: FRESH, host: w.arg, ver: 1, shard: w.arg}, hosts: s.hosts.union(Set(w.arg))}",
+             "{...s, vol: {state: PROVISIONING, host: 0, ver: 1, shard: w.arg}}")),
+    ];
+    for (name, invariant, recipe, mutation) in mutants {
+        let name = format!("{FAMILY_NAME}-first-mutant-{name}");
+        let recipe = steps(&recipe);
+        cases.push(forms::mutant(
+            FAMILY_NAME,
+            name,
+            invariant,
+            &[&recipe],
+            mutation,
+            None,
+        )?);
+    }
+    Ok(cases)
 }
 
 fn row<'t, T>(table: &'t [(&str, T)], name: &str) -> Result<&'t T, Refusal> {
@@ -244,6 +341,7 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
             None,
         )?);
     }
+    cases.extend(first_cases()?);
     Ok(cases)
 }
 

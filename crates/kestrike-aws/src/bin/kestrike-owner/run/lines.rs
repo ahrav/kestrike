@@ -23,7 +23,7 @@ use std::os::fd::AsFd;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use kestrike::host::duties::NamedVersion;
+use kestrike::host::duties::{NamedVersion, PassEnd};
 use kestrike::native::{Handoff, Tally};
 use kestrike::storage::RunBounds;
 
@@ -59,10 +59,12 @@ impl Lines {
     pub(crate) fn over(
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
+        writers: usize,
     ) -> io::Result<Self> {
+        let lines = LINES.saturating_mul(writers);
         Ok(Self {
-            out: Handoff::over(out, "owner-open-lines", LINES, LINE_BYTES)?,
-            err: Handoff::over(err, "owner-lines", LINES, LINE_BYTES)?,
+            out: Handoff::over(out, "owner-open-lines", lines, LINE_BYTES)?,
+            err: Handoff::over(err, "owner-lines", lines, LINE_BYTES)?,
             drain: DRAIN,
         })
     }
@@ -76,10 +78,10 @@ impl Lines {
     /// # Errors
     ///
     /// The error of a descriptor that could not be duplicated, or of a drain thread that could not start.
-    pub(crate) fn standard() -> io::Result<Self> {
+    pub(crate) fn standard(writers: usize) -> io::Result<Self> {
         let out = io::stdout().as_fd().try_clone_to_owned()?;
         let err = io::stderr().as_fd().try_clone_to_owned()?;
-        Self::over(File::from(out), File::from(err))
+        Self::over(File::from(out), File::from(err), writers)
     }
 
     /// Offers `line` to the handoff in front of standard error as one of the run's own lines. A line the
@@ -205,6 +207,17 @@ pub(crate) struct Last {
     pub(crate) undated_fills: u64,
     /// The times a PUT waited for the journal's room, ahead of its payload or ahead of its publication.
     pub(crate) journal_waits: u64,
+    pub(crate) page_waits: u64,
+}
+
+pub(crate) fn kept_places((places, slots): (usize, usize), every: u64) -> String {
+    let least = match places < slots {
+        true => format!(", and an engine_bytes of {every} holds them for each"),
+        false => String::new(),
+    };
+    format!(
+        "the engine budget holds the last bytes of a record for {places} of the storage's {slots} slots{least}"
+    )
 }
 
 impl Counted {
@@ -221,13 +234,14 @@ impl std::fmt::Display for Counted {
         let last = |count: fn(Last) -> u64| said(self.last.map(count));
         write!(
             f,
-            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={}",
+            "tenure: views={} view_age_most_us={} following_reads={} kept_reads={} undated_fills={} journal_waits={} page_waits={}",
             self.views,
             said(self.view_age_us),
             last(|last| last.following_reads),
             last(|last| last.kept_reads),
             last(|last| last.undated_fills),
-            last(|last| last.journal_waits)
+            last(|last| last.journal_waits),
+            last(|last| last.page_waits)
         )
     }
 }
@@ -239,6 +253,21 @@ pub(crate) fn tell(out: &Handoff, told: &mut Option<NamedVersion>, named: Option
         && offered(out, named)
     {
         *told = Some(named);
+    }
+}
+
+/// Offers each of `ends` that ended behind the pass `told` as one of the run's own lines, once. `told` is the `capture`
+/// of the last one offered.
+pub(crate) fn tell_passes(
+    err: &Handoff,
+    told: &mut Option<u32>,
+    ends: impl IntoIterator<Item = PassEnd>,
+) {
+    for end in ends {
+        if told.is_none_or(|told| told < end.capture) {
+            *told = Some(end.capture);
+            said(err, end);
+        }
     }
 }
 

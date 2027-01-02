@@ -10,7 +10,7 @@
 //! rules hold, which test targets of the kernel package keep a unit test.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -22,11 +22,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::command::{
     STREAM_FAILED, TOOL, UNKNOWN_DAY, answered, day_of, load_documents, local_day, written,
@@ -38,6 +39,7 @@ use super::samples::text_list;
 use super::{Day, Error, READ_BYTES, Registry, cited_tests, policy_gaps};
 use crate::args::{Kind, Opt, Prefixes, Reader};
 use crate::classes::{SPACE, WORD, compiled};
+use crate::control_text::cfg_value;
 use crate::json::{self, Value};
 use crate::python;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
@@ -148,7 +150,13 @@ pub(super) fn findings(top: &Path, day: Option<Day>) -> (Vec<Text>, Vec<Text>) {
     for rule in RULES {
         match rule(&loaded) {
             Ok(found) => problems.extend(found),
-            Err(error) => problems.push(problem_of(&error)),
+            Err(error) => {
+                // Four rules read the placement sources, and each returns the fault of a failed read.
+                let fault = problem_of(&error);
+                if !problems.contains(&fault) {
+                    problems.push(fault);
+                }
+            }
         }
     }
     let gaps = gaps(&loaded.registry, day, &mut problems);
@@ -2078,7 +2086,10 @@ const MACRO_MOD: &str =
 const BODY_MOD: &str = " holds a mod in a body or a block, a module this check does not read";
 const OTHER_WRAPPER: &str =
     " names test_module! other than to define it or to call it in the form this check reads";
-const BORDER: &str = " holds a #[path] that leads into net from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory";
+const BORDER: [&str; 2] = [
+    " holds a #[path] that leads into ",
+    " from outside it or into src itself, a way to a keeper that this check does not walk: declare the module by its name, or put its file into a directory",
+];
 const ROOT_MACRO: &str = " defines a root macro in a form this check does not read, or gives one another name, so a module that test_module! hands on can stand under a #[path]";
 const ROOT_NAME: &str = " names unit_test!, which the crate's mod.rs and its trees alone define, so a module that test_module! hands on can stand under a #[path]";
 
@@ -2118,24 +2129,36 @@ fn stray(tokens: &Tokens, text: &str, lines: &[Line]) -> Option<&'static str> {
     })
 }
 
-/// `crosses` is true where a `path` value in `file` of the crate's sources, whose items are `lines`, leads into
-/// `net` from outside it, or into the sources' own directory, where a `mod net` reads from `net`; the crate's
-/// `lib.rs` alone names `mod.rs` there, in no build. Where it is false for each source, each file of `net` that
-/// a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain `mod` leads further
-/// down alone.
-fn crosses(source: &Path, file: &str, lines: &[Line]) -> Result<bool, Error> {
-    let within = |file: &str| Path::new(file).starts_with("net");
-    let leads = |line: &Line, joins: &str| {
-        let values = line.paths.iter().flatten();
-        let mut targets = values.filter_map(|value| resolved(joins, value));
-        targets.any(|target| {
-            let top = if line.file { beside(&target) } else { &target }.is_empty();
-            let root = file == "lib.rs" && line.attributes == ["cfg(any())", "path=\"mod.rs\""];
-            within(&target) && !within(file) || top && !root
-        })
-    };
-    let mut scopes = scopes_in(source, file, true, lines)?.into_iter();
-    Ok(scopes.any(|(_, lines, joins, _)| lines.iter().any(|line| leads(line, &joins))))
+/// `tree_of` gives the directory of the innermost tree that holds `file`, a path below the crate's sources: one
+/// of [`CENSUSED`], or a tree of `cell_unit`, which stands in `storage`.
+fn tree_of(file: &str) -> Option<String> {
+    let inner = CELL_UNIT.iter().map(|tree| tree.directory());
+    let mut trees = inner.chain(CENSUSED.map(str::to_owned));
+    trees.find(|tree| Path::new(file).starts_with(tree))
+}
+
+/// `crosses` gives each tree of [`tree_of`] into which a `path` value in `file` of the crate's sources, whose
+/// items are `lines`, leads from outside it, and `net` for a value that leads into the sources' own directory,
+/// where a `mod net` reads from `net`; the crate's `lib.rs` alone names `mod.rs` there, in no build. A test's
+/// name opens with the tree that declares its module, and the lists give the test's target by that name, so a
+/// file mounted from another tree would be judged by the lists of the wrong one. Where no source crosses, each
+/// file of `net` that a `path` loads stands on a way from `net/mod.rs`: from every other directory a plain
+/// `mod` leads further down alone.
+fn crosses(source: &Path, file: &str, lines: &[Line]) -> Result<BTreeSet<String>, Error> {
+    let own = tree_of(file);
+    let mut found = BTreeSet::new();
+    for (_, lines, joins, _) in scopes_in(source, file, true, lines)? {
+        for line in lines {
+            let values = line.paths.iter().flatten();
+            for target in values.filter_map(|value| resolved(&joins, value)) {
+                let top = if line.file { beside(&target) } else { &target }.is_empty();
+                let root = file == "lib.rs" && line.attributes == ["cfg(any())", "path=\"mod.rs\""];
+                let entered = tree_of(&target).filter(|tree| own.as_ref() != Some(tree));
+                found.extend(entered.or_else(|| (top && !root).then(|| "net".to_owned())));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `unwalked` returns the refusal of the first source below `source` that takes the crate past the walk of
@@ -2224,8 +2247,49 @@ fn other_unit_test(path: &Path, text: &str, lines: &[Line]) -> Result<Option<Tex
     })
 }
 
+/// `PerSource` holds what one step reads from the tokens of a source, for each source that the process gives the
+/// step, so a process that checks one tree many times reads each source's tokens once. The step's result follows
+/// from the source's text and its path below the sources, which are the key: the text by its SHA-256. The count of
+/// distinct sources that the process reads bounds the size.
+struct PerSource<T>(LazyLock<Mutex<Results<T>>>);
+
+type Results<T> = HashMap<([u8; 32], PathBuf), Arc<OnceLock<Option<T>>>>;
+
+impl<T: Clone> PerSource<T> {
+    const fn new() -> Self {
+        Self(LazyLock::new(Mutex::default))
+    }
+
+    /// `of` returns the result of `read` for the source `text` at `file`. The first caller for a source runs `read`,
+    /// and a caller that asks for the same source meanwhile waits for it. A fault is not kept: it names the file by
+    /// the caller's own path.
+    fn of(&self, text: &str, file: &Path, read: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+        let key = (Sha256::digest(text.as_bytes()).into(), file.to_path_buf());
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = Arc::clone(held.entry(key).or_default());
+        drop(held);
+        match result.get_or_init(|| read().ok()) {
+            Some(found) => Ok(found.clone()),
+            None => read(),
+        }
+    }
+}
+
+/// What [`unread_modules`] finds in each source, [`other_unit_test`]'s refusal left out. The trees that
+/// [`crosses`] names follow from the source's text and its path below the sources alone, the key.
+static UNREAD: PerSource<Vec<Text>> = PerSource::new();
+
+/// What [`ended`] finds in each source.
+static ENDED: PerSource<Ended> = PerSource::new();
+
+/// What [`path_names`] gives for each source.
+static MOUNTED: PerSource<Vec<String>> = PerSource::new();
+
+/// What [`items`] gives for each source, without the wraps and with them.
+static ITEMS: [PerSource<Arc<Items>>; 2] = [PerSource::new(), PerSource::new()];
+
 /// `unread_modules` returns a problem for each source of the cache crate that declares a module where the check
-/// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of `net`, or through a
+/// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of a tree, or through a
 /// `unit_test!` or a root macro of another form ([`other_unit_test`], [`other_root_macro`]). As [`unwalked`]
 /// does, it judges a tree that holds [`WRAPPER`]'s one definition.
 fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
@@ -2241,19 +2305,26 @@ fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 if !DECLARING.is_match(&text) {
                     continue;
                 }
-                let tokens = tokens_of(&path, &text)?;
-                let lines = lines(&tokens, &text, None, true);
-                let file = path.strip_prefix(&source).unwrap_or(&path);
-                let file = file.to_string_lossy();
-                let border = crosses(&source, &file, &lines)?.then_some(BORDER);
-                let root = ROOTS.split(' ').find(|root| *root == file);
-                let root = root.and_then(|_| other_root_macro(&tokens, &text));
+                let below = path.strip_prefix(&source).unwrap_or(&path);
+                let file = below.to_string_lossy();
+                let words = UNREAD.of(&text, below, || {
+                    let tokens = tokens_of(&path, &text)?;
+                    let lines = lines(&tokens, &text, None, true);
+                    let [ahead, behind] = BORDER;
+                    let border = crosses(&source, &file, &lines)?.into_iter();
+                    let border = border.map(|tree| text!(ahead, tree, behind));
+                    let root = ROOTS.split(' ').find(|root| *root == file);
+                    let root = root.and_then(|_| other_root_macro(&tokens, &text));
+                    let words = stray(&tokens, &text, &lines).into_iter().chain(root);
+                    Ok(words.map(Text::from).chain(border).collect())
+                })?;
+                let words = words.into_iter();
+                found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
                 if file == "mod.rs" {
+                    let tokens = tokens_of(&path, &text)?;
+                    let lines = lines(&tokens, &text, None, true);
                     found.extend(other_unit_test(&path, &text, &lines)?);
                 }
-                let others = border.into_iter().chain(root);
-                let words = stray(&tokens, &text, &lines).into_iter().chain(others);
-                found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
             }
         }
     }
@@ -2386,6 +2457,7 @@ fn calls_outside(all: &[Entry], text: &str, body: usize) -> bool {
         })
 }
 
+#[derive(Clone)]
 struct Ended {
     every: bool,
     names: Vec<&'static str>,
@@ -2513,11 +2585,21 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     } else {
         text
     };
-    let Ok(tokens) = tokens_of(path, &text) else {
-        return Ok(every);
+    let below = path.strip_prefix(source).unwrap_or(path);
+    ENDED.of(&text, below, || Ok(ended_in(source, path, &text)))
+}
+
+/// [`ended`] of `text`, which stands at `path` and ends each line in `\n`. It reads no file.
+fn ended_in(source: &Path, path: &Path, text: &str) -> Ended {
+    let every = Ended {
+        every: true,
+        names: Vec::new(),
+    };
+    let Ok(tokens) = tokens_of(path, text) else {
+        return every;
     };
     let all = tokens.entries();
-    let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
+    let is = |at: usize, expected: &str| unraw(word(text, &all[at])) == expected;
     let shown = path
         .strip_prefix(source)
         .map(|below| Path::new(SOURCE).join(below));
@@ -2528,36 +2610,36 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     };
     let below = path.strip_prefix(source).ok().and_then(Path::parent);
     let base = below.map(Path::to_string_lossy).unwrap_or_default();
-    if !loads_walked(&tokens, &text, &base) {
-        return Ok(every);
+    if !loads_walked(&tokens, text, &base) {
+        return every;
     }
     let mut names = Vec::new();
     for at in 0..all.len() {
         if is(at, "macro_rules") {
-            let Some((named, body)) = definition(all, at, &text) else {
-                return Ok(every);
+            let Some((named, body)) = definition(all, at, text) else {
+                return every;
             };
-            let held = holder(all, at, &text);
+            let held = holder(all, at, text);
             if held == Holder::Arguments || BODY_CALLS.iter().any(|call| is(named, call)) {
-                return Ok(every);
+                return every;
             }
             for (name, files) in ITEM_MACROS {
                 let unquiet = !cites(files)
                     || held == Holder::Body
-                    || holds_mod(all, &text, body)
-                    || calls_outside(all, &text, body);
+                    || holds_mod(all, text, body)
+                    || calls_outside(all, text, body);
                 if is(named, name) && unquiet {
                     names.push(name);
                 }
             }
-        } else if word(&text, &all[at]) == "as" {
+        } else if word(text, &all[at]) == "as" {
             let next = all
                 .get(at + 1)
                 .filter(|next| next.group() == all[at].group());
-            match next.map(|next| (next.kind(), word(&text, next))) {
+            match next.map(|next| (next.kind(), word(text, next))) {
                 Some((Token::Ident { .. }, _)) => {
                     if BODY_CALLS.iter().any(|call| is(at + 1, call)) {
-                        return Ok(every);
+                        return every;
                     }
                     let renamed = ITEM_MACROS.iter().map(|(name, _)| *name);
                     names.extend(renamed.filter(|name| is(at + 1, name)));
@@ -2565,14 +2647,14 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                 Some((Token::Group { .. }, _)) => {}
                 Some((_, sign))
                     if sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::") => {}
-                _ => return Ok(every),
+                _ => return every,
             }
         }
     }
-    Ok(Ended {
+    Ended {
         every: false,
         names,
-    })
+    }
 }
 
 const READERS: usize = 16;
@@ -3057,7 +3139,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 41] = [
+const STORAGE_LIBRARY: [(&str, &str); 42] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -3092,6 +3174,7 @@ const STORAGE_LIBRARY: [(&str, &str); 41] = [
     ("gate.rs", "storage::gate::tests::"),
     ("grace_model.rs", "storage::grace_model::"),
     ("init.rs", "storage::init::tests::"),
+    ("join_replay_tests.rs", "storage::join_replay_tests::"),
     ("keyops_replay_tests.rs", "storage::keyops_replay_tests::"),
     ("lease.rs", "storage::lease::tests::"),
     ("litmus_tests.rs", "storage::litmus_tests::"),
@@ -3157,12 +3240,13 @@ const FAILOVER: Split = Split {
 };
 
 /// `HOST` is the second tree of `failover_unit`: `crates/kestrike/src/host/mod.rs` hands the tests of
-/// `host` to that target, and no module of `host` keeps its tests in the library's target.
+/// `host` to that target, and the one module of `host` that keeps its tests in the library's target is one that the
+/// Loom build alone compiles.
 const HOST: Split = Split {
     module: "host",
     target: "failover_unit",
-    library: &[],
-    loom: &[],
+    library: &[("link_model.rs", "host::link::link_model::")],
+    loom: &["link_model.rs"],
     inner: &[],
     commands: false,
 };
@@ -3195,6 +3279,16 @@ const STORAGE: Split = Split {
     commands: false,
 };
 
+/// `split_of` is the tree whose lists judge `name`, a name of the lane script or the keyops driver:
+/// [`HOST`] for a name below `host`, and [`STORAGE`] for every other.
+fn split_of(name: &Text) -> &'static Split {
+    if name.starts_with(&HOST.prefixes().module) {
+        &HOST
+    } else {
+        &STORAGE
+    }
+}
+
 const CELL_LIBRARY: [(&str, &str); 5] = [
     (
         "binding/kinds.rs",
@@ -3218,7 +3312,7 @@ const CELL_LIBRARY: [(&str, &str); 5] = [
     ),
 ];
 
-const GATED_LIBRARY: [(&str, &str); 2] = [
+const GATED_LIBRARY: [(&str, &str); 3] = [
     (
         "commands.rs",
         "storage::device::spdk::hardware_tests::gated::commands::",
@@ -3226,6 +3320,10 @@ const GATED_LIBRARY: [(&str, &str); 2] = [
     (
         "crash.rs",
         "storage::device::spdk::hardware_tests::gated::crash::",
+    ),
+    (
+        "late_completion/mod.rs",
+        "storage::device::spdk::hardware_tests::gated::late_completion::",
     ),
 ];
 
@@ -3436,7 +3534,7 @@ struct Items {
 #[derive(Default)]
 struct Parents {
     wraps: bool,
-    files: BTreeMap<PathBuf, Items>,
+    files: BTreeMap<PathBuf, Arc<Items>>,
 }
 
 impl Parents {
@@ -3479,24 +3577,31 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
         std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
         std::collections::btree_map::Entry::Vacant(place) => {
             let text = rust_source(place.key())?;
-            let tokens = tokens_of(place.key(), &text)?;
-            let lines = lines(&tokens, &text, None, wraps);
-            plain_names(place.key(), &text, &lines)?;
-            let top = siblings(&tokens, None);
-            let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(&text, &top)
-                .into_iter()
-                .map(|group| siblings(&tokens, Some(group)))
-                .collect();
-            place.insert(Items {
-                inner_gate: inner_gate(&tokens, &text, &top),
-                inner_path: inner
-                    .iter()
-                    .any(|attribute| !path_values(&tokens, &text, attribute).is_empty()),
-                call: unlisted_call(&tokens, &text, &top, wraps),
-                listed: listed_calls(&tokens, &text, &top),
-                lines,
-            })
+            let read = || items(place.key(), &text, wraps).map(Arc::new);
+            let items = ITEMS[usize::from(wraps)].of(&text, file, read)?;
+            place.insert(items)
         }
+    })
+}
+
+/// The [`Items`] of `text`, which stands at `path`. It reads no file.
+fn items(path: &Path, text: &str, wraps: bool) -> Result<Items, Error> {
+    let tokens = tokens_of(path, text)?;
+    let lines = lines(&tokens, text, None, wraps);
+    plain_names(path, text, &lines)?;
+    let top = siblings(&tokens, None);
+    let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(text, &top)
+        .into_iter()
+        .map(|group| siblings(&tokens, Some(group)))
+        .collect();
+    Ok(Items {
+        inner_gate: inner_gate(&tokens, text, &top),
+        inner_path: inner
+            .iter()
+            .any(|attribute| !path_values(&tokens, text, attribute).is_empty()),
+        call: unlisted_call(&tokens, text, &top, wraps),
+        listed: listed_calls(&tokens, text, &top),
+        lines,
     })
 }
 
@@ -4108,7 +4213,7 @@ impl Loaded<'_> {
                 {
                     // A `#[path]` whose value ends otherwise mounts no file that [`unwalked`] passes.
                     if ["path", ".rs\""].iter().all(|word| text.contains(word)) {
-                        mounted.extend(mounted_names(&path, &text));
+                        mounted.extend(mounted_names(&path, &text)?);
                     }
                     if text.contains(WRAPPER) {
                         let file = path.strip_prefix(&source).unwrap_or(&path);
@@ -4308,6 +4413,16 @@ impl Split {
         }
     }
 
+    /// The prefixes of the tree with the keepers alone that the ordinary build compiles.
+    fn ordinary(&self) -> TestPrefixes {
+        let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
+        let keepers = self.library.iter().filter(compiled);
+        TestPrefixes {
+            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
+            ..self.prefixes()
+        }
+    }
+
     /// `held` names the tests of the split's module in its target: the target alone where the
     /// module gives the target its name, as `failover` gives `failover_unit` its name, and the
     /// module with the target for a further tree of that target.
@@ -4343,19 +4458,19 @@ impl Split {
     /// keeper's, and a name one segment below a file of commands counts as a command of that
     /// file, also where it is a module that the file declares. A filter in that place is placed
     /// in the library's target and kept by no keeper: it stands merely above whatever opens with
-    /// it, and the lists show no command among that.
+    /// it, and the lists show no command among that. [`opened`] asks the sources what these
+    /// readings leave open. A filter that is an inner tree's module whole is that tree's: each
+    /// test it opens stands there.
     fn built(&self, name: &Text, exact: bool) -> Built {
-        let holds = |tree: &&&Split| name.starts_with(&tree.prefixes().module);
+        let holds = |tree: &&&Split| {
+            let prefixes = tree.prefixes();
+            name.starts_with(&prefixes.module) || (!exact && prefixes.names_tree(name))
+        };
         if let Some(tree) = self.inner.iter().find(holds) {
             return tree.built(name, exact);
         }
         let every = self.prefixes();
-        let compiled = |(file, _): &&(&str, &str)| self.counted(file) == Build::Ordinary;
-        let keepers = self.library.iter().filter(compiled);
-        let ordinary = TestPrefixes {
-            library: keepers.map(|(_, prefix)| Text::from(*prefix)).collect(),
-            ..self.prefixes()
-        };
+        let ordinary = self.ordinary();
         let above = |keeper: &Text| !exact && keeper.starts_with(name);
         let module = text!(name, "::");
         let whole = !exact && every.library.contains(&module);
@@ -4377,6 +4492,18 @@ impl Split {
             kept,
             targets,
         }
+    }
+
+    /// `loom_alone` is true where `name` stands below this tree's module and [`Self::built`] gives no target
+    /// that builds it in a lane outside Loom: the Loom build alone compiles the test `name` or, where
+    /// `exact` is false, each test below the module `name`. It is false for the tree's own module, which
+    /// holds tests of the tree's own target.
+    fn loom_alone(&self, name: &Text, exact: bool) -> bool {
+        if !name.starts_with(&self.prefixes().module) {
+            return false;
+        }
+        let built = self.built(name, exact);
+        !built.library && built.targets.is_empty()
     }
 
     /// [`chain`] checks `mod` declarations starting at the split's `mod.rs`. `chained` passes
@@ -4462,8 +4589,9 @@ impl Split {
     ///   before all module declarations.
     /// - The files that define a `unit_test!` of their own are the `library` files, each in a
     ///   form this check reads.
-    /// - A test in `placed.named` under a keeper that the Loom build alone compiles is one that a
-    ///   `loom` entry of the kernel library names and no source outside Loom places.
+    /// - A test in `placed.named` under a keeper that the Loom build alone compiles, or that keeper's
+    ///   module whole without its closing `::`, is one that a `loom` entry of the kernel library names
+    ///   and no source outside Loom places.
     fn forms(&self, loaded: &Loaded, placed: &Placed) -> Result<Result<Vec<Text>, Text>, Error> {
         let (named, loom, outside) = (&placed.named, &placed.loom, &placed.outside);
         let directory = loaded
@@ -4561,7 +4689,8 @@ impl Split {
             if counted == Build::Loom {
                 let prefix = Text::from(*prefix);
                 let refused = |test: &&Text| {
-                    test.starts_with(&prefix) && (!loom.contains(*test) || outside.contains(*test))
+                    text!(test, "::").starts_with(&prefix)
+                        && (!loom.contains(*test) || outside.contains(*test))
                 };
                 for test in named.iter().filter(refused) {
                     problems.push(text!(
@@ -4604,7 +4733,16 @@ impl Split {
             .filter(|test| test.starts_with(&routing.prefixes.module))
             .collect();
         let mut problems = Vec::new();
-        for test in named.iter().filter(|test| routing.builds(test)) {
+        // [`Self::forms`] judges the module of a keeper that the Loom build alone compiles, which no
+        // target of another build holds.
+        let loom_module = |test: &Text| {
+            let module = text!(test, "::");
+            self.library
+                .iter()
+                .any(|(file, prefix)| self.counted(file) == Build::Loom && module == *prefix)
+        };
+        let moved = |test: &&&Text| routing.builds(test) && !loom_module(test);
+        for test in named.iter().filter(moved) {
             problems.push(text!(
                 "the test ",
                 *test,
@@ -4718,10 +4856,16 @@ fn read_line(directory: &Path, line: &Line) -> Result<bool, Error> {
 /// `mounted_names` gives the last component of each value that a `path` attribute among the tokens of `text`
 /// installs, as [`path_values`] reads it. A text in which [`may_load`] finds nothing to read gives none, and
 /// neither does one that does not lex.
-fn mounted_names(path: &Path, text: &str) -> Vec<String> {
+fn mounted_names(path: &Path, text: &str) -> Result<Vec<String>, Error> {
     if !may_load(text) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    // The names follow from the text alone, so no path stands in the key.
+    MOUNTED.of(text, Path::new(""), || Ok(path_names(path, text)))
+}
+
+/// [`mounted_names`] of a text that it reads.
+fn path_names(path: &Path, text: &str) -> Vec<String> {
     let Ok(tokens) = tokens_of(path, text) else {
         return Vec::new();
     };
@@ -4792,7 +4936,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let (mut parents, mut chains) = (Parents::of(loaded)?, BTreeMap::new());
     let mut unreached = Vec::new();
     let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let mut paths = mounted_names(&root, &text);
+    let mut paths = mounted_names(&root, &text)?;
     let mut files = vec!["mod.rs".to_owned()];
     let tree = Tree {
         directory: &directory,
@@ -4804,7 +4948,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let Census { mut own, unread } = own_unit_tests(&directory, |file| {
         let path = directory.join(file);
         if let Ok(text) = read(&path) {
-            paths.extend(mounted_names(&path, &text));
+            paths.extend(mounted_names(&path, &text)?);
         }
         files.push(file.to_owned());
         if !may_keep(&path) {
@@ -5107,8 +5251,8 @@ fn failover_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     let entry = entry_problems(FAILOVER.target, &routing, |test| {
         routing.builds(test) || host.builds(test)
     });
-    let bound = bound_rows(loaded, FAILOVER.target, tree);
-    let listed = library_lists(loaded, FAILOVER.target, tree);
+    let bound = bound_rows(loaded, &FAILOVER, tree);
+    let listed = library_lists(loaded, &FAILOVER, tree);
     Ok([routing.problems, uncited, entry, bound, listed].concat())
 }
 
@@ -5170,9 +5314,10 @@ fn entry_problems(target: &str, routing: &Routing, builds: impl Fn(&Text) -> boo
 }
 
 /// [`Split::routing`] holds `host`, the second tree of `failover_unit`, to that target as it holds
-/// `failover` to it, with no keeper: `host/mod.rs` hands its tests to `failover_unit_test!` by one
-/// `unit_test!` ahead of its module declarations, no file of `host` defines a `unit_test!` of its
-/// own, and `failover_unit`'s entry of the committed inventory lists each test of `host` that a
+/// `failover` to it: `host/mod.rs` hands its tests to `failover_unit_test!` by one
+/// `unit_test!` ahead of its module declarations, the one file of `host` that defines a `unit_test!` of its
+/// own is a model that the Loom build alone compiles, and `failover_unit`'s entry of the committed
+/// inventory lists each test of `host` that a
 /// record of the workspace job cites. The rule refuses a test of `host` among the names of
 /// [`library_placed`], in a registry row that binds it to the library's target and in the
 /// library's lists of the inventory. [`failover_unit_cited`] holds the entry's names to the two
@@ -5186,8 +5331,8 @@ fn host_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     };
     let tree = std::slice::from_ref(&routing);
     let uncited: Vec<Text> = uncited(&HOST.held(), tree).into_iter().collect();
-    let bound = bound_rows(loaded, HOST.target, tree);
-    let listed = library_lists(loaded, HOST.target, tree);
+    let bound = bound_rows(loaded, &HOST, tree);
+    let listed = library_lists(loaded, &HOST, tree);
     Ok([routing.problems, uncited, bound, listed].concat())
 }
 
@@ -5411,55 +5556,154 @@ static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `DOC_WORD` matches a word `--doc` or `--` in the code of a lane script's line, at the line's
-/// start or behind a blank, and ahead of a blank.
-static DOC_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?:^|[ \t])--(?:doc)?[ \t]"));
+/// `placed_tests` returns the paths that [`PLACED_TEST`] captures in `text`.
+fn placed_tests(text: &str) -> impl Iterator<Item = regex::Match<'_>> {
+    let paths = PLACED_TEST.captures_iter(text);
+    paths.filter_map(|found| found.get(1))
+}
 
-/// `DOC_NAME` matches the code ahead of a path where it ends in the head of rustdoc's name of a
-/// documentation case: a file's path that ends in an identifier's character and `.rs`, then ` - `.
+/// `DOC_NAME` matches the text of a one-word line ahead of a path where the line can be an entry of
+/// a list of documentation cases: the list's name and `=(` where the line opens the list, one
+/// opening quote, and the head of rustdoc's name of such a case, which is a file's path that ends
+/// in an identifier's character and `.rs`, then ` - `.
 static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
     let word = continuing();
-    compiled(&format!(r"[{word}]\.rs - $"))
+    compiled(&format!(
+        r#"^(?:[0-9A-Za-z_]+=\()?(?:'[^']*|"[^"]*)[{word}]\.rs - $"#
+    ))
 });
 
-/// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
-/// script's line, names a documentation case, which rustdoc builds from the library's sources and
-/// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
-/// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
-/// outside quotes, and plain words alone stand between it and the path, each character a blank,
-/// a letter, a digit or one of `_:-.=/+,@`. The word stands in a `test` command written plainly:
-/// ahead of it stand plain words and double-quoted expansions alone, each character plain or one
-/// of `"${}[]`, and the last run of plain characters holds the word `test`. This place holds what
-/// the line's words say and no more: it knows no option of a command that takes the next word as
-/// its value and follows no expansion, so the path of a line whose wrapper or expansion consumes
-/// the word `--doc` is not read. The other is an entry of the lane's list of such
-/// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
-/// closing quote behind it. Both places err toward reading the path: a line that is refused
-/// wrongly is seen by its author, and one that passes wrongly by nobody. Neither place holds on a
-/// line whose code holds the text `--lib`, since a command that names the library's target runs
-/// no documentation case alone, whatever stands between the word and the path.
-fn documented(code: &str, path: &regex::Match<'_>) -> bool {
+/// `DOC_COUNT` matches the text behind the path of such an entry: a colon, a count in digits, the
+/// closing quote, and the list's `)` where the line closes the list.
+static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?$"#));
+
+/// `CARGO_LIST` matches the text between the parentheses of an array that holds a Cargo command up to
+/// its word `cargo`. Group 1 is an `env` that opens it, and group 2 the operands ahead of the
+/// command's word: any options `-u NAME`, words `"$NAME"` and assignments of a name or of `"$NAME"`.
+/// At the end stands `cargo`, `cargo` with a
+/// toolchain word of the form `"+$NAME"`, or `"${NAME[@]}"`, whose name is group 3.
+static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
+    let name = "[0-9A-Za-z_]+";
+    compiled(&format!(
+        r#"^\s*(env\s+)?((?:(?:-u\s+{name}|"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*)(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
+    ))
+});
+
+/// `assignment` is the pattern of an assignment to a variable of `names`, one name or several with `|`
+/// between them, or to an element of it, at a line's start or behind a blank or an operator. Group 1
+/// is the name, and group 2 the `+` of an addition. An element's subscript is read with one pair of
+/// brackets inside it, as in `NAME[${#NAME[@]}]=`. A `[` behind the name that opens no such subscript
+/// ahead of the `=` matches as well, with no `+`: what the pattern cannot read counts as an
+/// assignment with `=`.
+fn assignment(names: &str) -> String {
+    format!(r"(?:^|[\s;&|(])({names})(?:\[(?:[^\[\]]|\[[^\]]*\])*\])?(\+?)(?:=|\[)")
+}
+
+/// `ASSIGNED` matches an assignment to a variable of [`DECLARED`], by [`assignment`].
+static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
+    let names = DECLARED.map(|row| row.0);
+    compiled(&assignment(&names.join("|")))
+});
+
+/// `holds_cargo` is true where the array `name` of `script`, the code of the lane script's lines, holds
+/// a Cargo command up to its word `cargo`, so that each word behind the array is one of Cargo's own. The
+/// script assigns the array once, by a list that [`CARGO_LIST`] matches, and so each array that such a
+/// list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
+/// or of a list that ends in it, since Bash takes an expanded `NAME=VALUE` that opens a command for the
+/// command's name. A variable that a list names is not followed, and no command that fills an array
+/// otherwise, as `read -a`, is seen.
+fn holds_cargo(script: &str, name: &str) -> bool {
+    let (mut name, mut seen, mut env) = (name, BTreeSet::new(), false);
+    while seen.insert(name) {
+        let assigned = compiled(&format!(r"{}(?:\(([^()]*)\))?", assignment(name)));
+        let mut places = assigned.captures_iter(script);
+        let (Some(place), None) = (places.next(), places.next()) else {
+            return false;
+        };
+        let list = place.get(3).map(|list| list.as_str());
+        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list)) else {
+            return false;
+        };
+        env |= list.get(1).is_some();
+        if !env && !list[2].is_empty() {
+            return false;
+        }
+        let Some(inner) = list.get(3) else {
+            return true;
+        };
+        name = inner.as_str();
+    }
+    false
+}
+
+/// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a line of
+/// `script`, the code of the lane script's lines, that [`shell_words`] splits into `words`, names a
+/// documentation case, which
+/// rustdoc builds from the library's sources and none of the package's unit and integration test
+/// targets holds. It holds the whole line to one of two forms, takes each word by its bytes in the
+/// code, its quotes among them, and is false on every other line, where [`script_names`] judges
+/// the path as any other.
+/// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
+///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
+///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
+///   array of the form `"${lab_rustdoc[@]}"` that [`holds_cargo`]; `test`; any plain words; `--doc`,
+///   ahead of which no
+///   word of the line is `--` or `--doc`; and words to the line's end, the path in one of them.
+///   Each word but the array and the toolchain word is plain: every character of it is a letter, a
+///   digit or one of `_:-.=/+,@`. The form does not ask which option takes the path, as
+///   `--target-dir` behind `--doc` takes a directory: `--doc` is Cargo's own option there, so Cargo
+///   hands no word of the command to the package's unit and integration test targets, and no name
+///   that a lane runs there is left unread.
+/// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
+///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
+///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
+///   [`shell_words`] marks but those parentheses, so a bare `$` in double quotes, which expands
+///   nothing, takes the form from it as an expansion does.
+///
+/// A line with the text `--lib` in its code has neither form: Cargo runs no command that takes
+/// `--doc` beside that option. Both forms err toward reading the path: the author of a line that
+/// is refused wrongly sees it, and nobody sees one that passes wrongly. But for the array in a
+/// step's command the function judges a line by its text alone, so two limits stand:
+/// - It sees nothing that passes between two lines through a variable, an array or a function:
+///   neither what another line puts into one that this line uses, nor what a later line takes from
+///   this one, as by `$_` behind a step or by a cut of an entry's text.
+/// - A command continued over two physical lines is two lines to it, and so is a list, a quote or
+///   a here-document that an earlier line opens: a line inside one is judged as if it stood alone.
+fn documented(script: &str, code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     if code.contains("--lib") {
         return false;
     }
-    let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
-    let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
-    let filter = DOC_WORD.find(ahead).is_some_and(|word| {
-        let command = &ahead[..word.start()];
-        let plainly = |character: char| plain(character) || "\"${}[]".contains(character);
-        let run = command.rsplit(|character: char| !plain(character)).next();
-        word.as_str().trim() == "--doc"
-            && run.is_some_and(|run| run.split([' ', '\t']).any(|part| part == "test"))
-            && command.chars().all(plainly)
-            && shell_scan(command).1.is_none()
-            && ahead[word.end()..].chars().all(plain)
-    });
-    let counted = |quote: char| {
-        let count = behind.strip_prefix(':').unwrap_or_default();
-        let closing = count.trim_start_matches(|digit: char| digit.is_ascii_digit());
-        closing.len() < count.len() && closing.starts_with(quote)
+    if let [entry] = words {
+        return DOC_NAME.is_match(&code[entry.range.start..path.start()])
+            && DOC_COUNT.is_match(&code[path.end()..entry.range.end])
+            && entry.shell.trim_matches(['(', ')']).is_empty();
+    }
+    let written: Vec<&str> = (words.iter().map(|word| &code[word.range.clone()])).collect();
+    let Some(doc) = (written.iter()).position(|word| matches!(*word, "--" | "--doc")) else {
+        return false;
     };
-    filter || (DOC_NAME.is_match(ahead) && shell_scan(ahead).1.is_some_and(counted))
+    let (["step", name, "deadline", limit, command @ ..], ["--doc", filters @ ..]) =
+        written.split_at(doc)
+    else {
+        return false;
+    };
+    fn named<'a>(word: &'a str, opening: &str, closing: &str) -> Option<&'a str> {
+        let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing))?;
+        let letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        (!name.is_empty() && name.chars().all(letter)).then_some(name)
+    }
+    let toolchain = |word: &str| named(word, "\"+$", "\"").is_some();
+    let array =
+        |word: &str| named(word, "\"${", "[@]}\"").is_some_and(|name| holds_cargo(script, name));
+    let options = match command {
+        ["cargo", "test", options @ ..] => options,
+        ["cargo", word, "test", options @ ..] if toolchain(word) => options,
+        [word, "test", options @ ..] if array(word) => options,
+        _ => return false,
+    };
+    let plain = |character: char| character.is_alphanumeric() || "_:-.=/+,@".contains(character);
+    let mut plainly = [name, limit].into_iter().chain(options).chain(filters);
+    words[doc].range.end <= path.start() && plainly.all(|word| word.chars().all(plain))
 }
 
 /// `TEST_PATHS` lists the attribute paths that make a `fn` of the cache crate a test: the crate's
@@ -5543,50 +5787,312 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
         };
         entries = siblings(&tokens, Some(body));
     }
+    let mut named = functions(&tokens, &text, &entries)
+        .into_iter()
+        .filter(|function| function.name == name);
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return Ok(false);
+    };
+    Ok(function.is_test(&text))
+}
+
+/// `Function` is one `fn` of a scope: its name as libtest lists it, and the tokens of each of its
+/// outer attributes.
+struct Function<'a> {
+    name: String,
+    attributes: Vec<Vec<(usize, &'a Entry)>>,
+}
+
+impl Function<'_> {
+    /// Whether the `fn` stands under a test attribute ([`test_path`]) and under no attribute whose
+    /// name starts with `cfg`.
+    fn is_test(&self, text: &str) -> bool {
+        let gated = |attribute: &Vec<(usize, &Entry)>| {
+            attribute
+                .first()
+                .is_some_and(|(_, first)| unraw(word(text, first)).starts_with("cfg"))
+        };
+        !self.attributes.iter().any(gated)
+            && self
+                .attributes
+                .iter()
+                .any(|attribute| test_path(text, attribute))
+    }
+
+    /// Whether some attribute is or can install a test attribute of any path ([`installs_test`]).
+    fn may_be_test(&self, tokens: &Tokens, text: &str) -> bool {
+        self.attributes
+            .iter()
+            .any(|attribute| installs_test(tokens, text, attribute))
+    }
+}
+
+/// `functions` returns each `fn` that stands as an item among `entries`, the tokens of one scope.
+fn functions<'a>(
+    tokens: &'a Tokens,
+    text: &str,
+    entries: &[(usize, &'a Entry)],
+) -> Vec<Function<'a>> {
     let is = |place: usize, expected: &str| {
         entries
             .get(place)
-            .is_some_and(|(_, entry)| word(&text, entry) == expected)
+            .is_some_and(|(_, entry)| word(text, entry) == expected)
     };
-    let mut named = (0..entries.len()).filter(|place| {
-        is(*place, "fn")
-            && entries
-                .get(place + 1)
-                .is_some_and(|(_, entry)| listed_name(word(&text, entry)) == name)
-    });
-    let (Some(place), None) = (named.next(), named.next()) else {
-        return Ok(false);
+    let named = |place: usize| {
+        let (_, name) = entries.get(place + 1).filter(|_| is(place, "fn"))?;
+        matches!(name.kind(), Token::Ident { .. }).then(|| (place, listed_name(word(text, name))))
     };
-    let mut start = place;
-    {
-        while start > 0 {
-            let before = entries[start - 1].1;
-            let qualifier = matches!(
-                word(&text, before),
-                "pub" | "const" | "async" | "unsafe" | "extern"
-            ) || matches!(before.kind(), Token::Literal { .. })
-                || (start >= 2
-                    && is(start - 2, "pub")
-                    && bracketed(&entries, start - 1, Bracket::Parenthesis).is_some());
-            if !qualifier {
-                break;
+    (0..entries.len())
+        .filter_map(named)
+        .map(|(place, name)| {
+            let mut start = place;
+            while start > 0 {
+                let before = entries[start - 1].1;
+                let qualifier = matches!(
+                    word(text, before),
+                    "pub" | "const" | "async" | "unsafe" | "extern"
+                ) || matches!(before.kind(), Token::Literal { .. })
+                    || (start >= 2
+                        && is(start - 2, "pub")
+                        && bracketed(entries, start - 1, Bracket::Parenthesis).is_some());
+                if !qualifier {
+                    break;
+                }
+                start -= 1;
             }
-            start -= 1;
+            let attributes = outer_groups(text, entries, start)
+                .into_iter()
+                .map(|group| siblings(tokens, Some(group)))
+                .collect();
+            Function { name, attributes }
+        })
+        .collect()
+}
+
+/// `may_make_test` is true where a macro call that stands as an item among `entries`, the tokens of
+/// one scope, can give the scope a test that this check does not read. Three calls give none where
+/// their arguments hold no test attribute and no attribute that a macro's variable names:
+/// - one that [`wrapper_call`] reads, whose module [`lines`] gives;
+/// - one of the standard library's macros in [`ITEM_MACROS`] while the crate defines none of its name;
+/// - one by its bare name of a macro that the file defines ahead of it in a scope around it, where
+///   the arguments and each definition of the name in the file hold no macro call ([`calls_outside`])
+///   and no such attribute.
+fn may_make_test(
+    loaded: &Loaded,
+    tokens: &Tokens,
+    text: &str,
+    entries: &[(usize, &Entry)],
+) -> Result<bool, Error> {
+    let all = tokens.entries();
+    let is = |at: usize, expected: &str| word(text, &all[at]) == expected;
+    let attributed = |group: usize| {
+        let end = all[group].range().end;
+        (group + 1..all.len())
+            .take_while(|at| all[*at].range().start < end)
+            .filter(|at| is(at - 1, "#"))
+            .map(|at| siblings(tokens, Some(at)))
+            .any(|attribute| {
+                let variable = |(_, first): &(usize, &Entry)| word(text, first) == "$";
+                attribute.first().is_some_and(variable) || installs_test(tokens, text, &attribute)
+            })
+    };
+    let quiet = |group: usize| !calls_outside(all, text, group) && !attributed(group);
+    for place in (0..entries.len()).filter(|place| calls_macro(text, entries, *place)) {
+        let (called, inside) = (unraw(word(text, entries[place].1)), entries[place + 2].0);
+        if loaded.wraps()? && wrapper_call(tokens, text, entries, place).is_some() {
+            continue;
+        }
+        let standard = |(name, files): &(&str, &[&str])| *name == called && files.is_empty();
+        if ITEM_MACROS.iter().any(standard)
+            && !attributed(inside)
+            && (loaded.exempt.ended(&loaded.top.join(SOURCE), called)?).is_none()
+        {
+            continue;
+        }
+        let mut bodies = (0..all.len())
+            .filter(|at| is(*at, "macro_rules"))
+            .filter_map(|at| definition(all, at, text).map(|(name, body)| (at, name, body)))
+            .filter(|(_, name, _)| unraw(word(text, &all[*name])) == called)
+            .peekable();
+        // A definition reaches a call behind it in its own scope and in each scope inside that one.
+        let call = entries[place].0;
+        let around = |scope: Option<usize>| {
+            let above = |group: &Option<usize>| group.map(|group| all[group].group());
+            std::iter::successors(Some(all[call].group()), above).any(|group| group == scope)
+        };
+        let pathed = place > 0 && word(text, entries[place - 1].1) == "::";
+        let reached = |(at, ..): &(usize, usize, usize)| *at < call && around(all[*at].group());
+        let defined = !pathed && bodies.peek().is_some_and(reached);
+        if !(defined && quiet(inside) && bodies.all(|(_, _, body)| quiet(body))) {
+            return Ok(true);
         }
     }
-    let attributes: Vec<Vec<(usize, &Entry)>> = outer_groups(&text, &entries, start)
-        .into_iter()
-        .map(|group| siblings(&tokens, Some(group)))
-        .collect();
-    let gated = attributes.iter().any(|attribute| {
-        attribute
-            .first()
-            .is_some_and(|(_, first)| unraw(word(&text, first)).starts_with("cfg"))
-    });
-    Ok(!gated
-        && attributes
-            .iter()
-            .any(|attribute| test_path(&text, attribute)))
+    Ok(false)
+}
+
+/// `leads` returns where the module of `line` goes on, an item of a scope whose `path` values join `joins`
+/// and whose file modules load from `base`: the module's file, and none for an inline module, with the
+/// directory from which its own file modules load. It is `None` for each form of a `mod` item that
+/// [`opened`] leaves unread.
+fn leads(
+    source: &Path,
+    line: &Line,
+    joins: &str,
+    base: &str,
+) -> Result<Option<(Option<String>, String)>, Error> {
+    let mut gates = line
+        .attributes
+        .iter()
+        .filter(|attribute| !attribute.starts_with("path="));
+    let read = match (gates.next(), gates.next()) {
+        (None, _) => true,
+        (Some(gate), None) => (ORDINARY_LINES.iter().chain(&HOLDER_LINES)).any(|line| line == gate),
+        _ => false,
+    };
+    if !read || line.inner_gate {
+        return Ok(None);
+    }
+    let own = format!("{base}/{}", unraw(&line.name));
+    match &line.paths[..] {
+        [] if line.moved => {}
+        [] if !line.file => return Ok(Some((None, own))),
+        [] => {
+            for file in default_files(&own) {
+                if stands(&source.join(&file))? {
+                    return Ok(Some((Some(file), own)));
+                }
+            }
+        }
+        [Some(path)] => {
+            return Ok(resolved(joins, path).map(|target| {
+                if line.file {
+                    let own = beside(&target).to_owned();
+                    (Some(target), own)
+                } else {
+                    (None, target)
+                }
+            }));
+        }
+        _ => {}
+    }
+    Ok(None)
+}
+
+/// The library's target as a refusal names it.
+const IN_LIBRARY: &str = "the library's target";
+
+/// What [`opened`] finds at or below a filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opened {
+    /// A test that one of the targets asked builds.
+    Test,
+    /// No such test, and every module at or below the filter was read whole.
+    Nothing,
+    /// No such test, and a form that this check does not read, which can hold one.
+    Unread,
+}
+
+/// `opened` asks the sources whether one of the targets `asked` builds, in a lane outside Loom, a test
+/// of `tree` whose name opens with `filter`. It follows the `mod` items from the tree's `mod.rs` down
+/// along the filter, each as [`lines`] reads it and through the `#[path]` that mounts its file, joins
+/// their names to each test's name as libtest lists it, and takes the test's targets by that name
+/// from the trees' lists ([`Split::built`]). It ends at the first such test.
+///
+/// It leaves unread, at each place where the lists give one of the targets asked a test:
+/// - a `mod` item under attributes outside [`ORDINARY_LINES`], [`LOOM_LINES`] and [`HOLDER_LINES`] or
+///   under a `path` that names no one file below the crate's sources, one whose file does not stand,
+///   does not read or mounts itself again, and a file or an inline module that an [`inner_gate`]
+///   decides. A module of [`LOOM_LINES`] holds no test of such a lane and is passed over;
+/// - a `fn` under an attribute that is or can install a test attribute, where [`Function::is_test`]
+///   takes none: one behind a `cfg` or a `cfg_attr`, or under another crate's test attribute;
+/// - a macro call that [`may_make_test`]. Where the filter goes on into a module that the call's
+///   scope declares by a `mod` item, the call stands above the filter and leaves nothing unread.
+///
+/// # Errors
+///
+/// The faults of [`Loaded::wraps`] and of [`Exempt::ended`], and the bounds of [`Walk`].
+fn opened(loaded: &Loaded, tree: &Split, filter: &str, asked: &[&str]) -> Result<Opened, Error> {
+    let source = loaded.top.join(SOURCE);
+    let wraps = loaded.wraps()?;
+    let asks = |name: &str, exact: bool| {
+        let built = tree.built(&Text::from(name), exact);
+        (built.library && asked.contains(&IN_LIBRARY))
+            || built.targets.iter().any(|target| asked.contains(target))
+    };
+    let mut found = Opened::Nothing;
+    let mut walk = Walk::default();
+    let root = format!("{}/mod.rs", tree.directory());
+    let mut files = vec![(root, tree.directory(), tree.module.to_owned(), Vec::new())];
+    while let Some((file, base, module, mut way)) = files.pop() {
+        let path = source.join(&file);
+        let read = rust_source(&path).and_then(|text| Ok((tokens_of(&path, &text)?, text)));
+        let Ok((tokens, text)) = read else {
+            found = Opened::Unread;
+            continue;
+        };
+        if inner_gate(&tokens, &text, &siblings(&tokens, None)) {
+            found = Opened::Unread;
+            continue;
+        }
+        (walk.visits, walk.expansions) = (0, 0);
+        way.push(file.clone());
+        let mut scopes = vec![(None, beside(&file).to_owned(), base, module)];
+        while let Some((scope, joins, base, module)) = scopes.pop() {
+            let entries = siblings(&tokens, scope);
+            let lines = lines(&tokens, &text, scope, wraps);
+            walk.visit(
+                &source,
+                &file,
+                &lines,
+                copied(&lines, &[], &file, &joins, &module),
+            )?;
+            for function in functions(&tokens, &text, &entries) {
+                let name = format!("{module}::{}", function.name);
+                if !name.starts_with(filter)
+                    || !function.may_be_test(&tokens, &text)
+                    || !asks(&name, true)
+                {
+                    continue;
+                }
+                if function.is_test(&text) {
+                    return Ok(Opened::Test);
+                }
+                found = Opened::Unread;
+            }
+            let mut inside = false;
+            for line in &lines {
+                let named = format!("{module}::{}", line.name);
+                let below = format!("{named}::");
+                let along = filter.starts_with(&below);
+                inside |= along;
+                let loom = LOOM_LINES
+                    .iter()
+                    .any(|gate| line.attributes.iter().any(|held| held == gate));
+                if loom || !(along || (below.starts_with(filter) && asks(&below, false))) {
+                    continue;
+                }
+                match leads(&source, line, &joins, &base)? {
+                    None => found = Opened::Unread,
+                    Some((Some(file), _)) if way.contains(&file) => found = Opened::Unread,
+                    Some((Some(file), base)) => files.push((file, base, named, way.clone())),
+                    Some((None, base)) => {
+                        let at = |place: &usize| entries[*place].1.range().start == line.start;
+                        let body = (0..entries.len())
+                            .find(at)
+                            .and_then(|place| bracketed(&entries, place + 2, Bracket::Brace));
+                        scopes.extend(body.map(|body| (Some(body), base.clone(), base, named)));
+                    }
+                }
+            }
+            if !inside
+                && asks(&format!("{module}::"), false)
+                && may_make_test(loaded, &tokens, &text, &entries)?
+            {
+                found = Opened::Unread;
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// `shell_code` returns the part of `line`, one line of a shell script, ahead of its comment: the
@@ -5594,23 +6100,52 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 /// expansion, or the whole line. A `#` starts a word at the line's start and behind a blank or one
 /// of `;`, `&`, `|`, `<` and `>`. A `#` inside a word, as in `r#type` or `$#`, behind a
 /// parenthesis, between `${` and the `}` that closes it and inside single or double quotes starts
-/// no comment. A backslash outside single quotes takes the character behind it as text. Where
+/// no comment. Where
 /// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
 /// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
-/// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
-/// opened, no here-document and no backslash escape inside the quotes of `$'`.
-fn shell_code(line: &str) -> &str {
-    &line[..shell_scan(line).0]
-}
-
-/// `shell_scan` returns the length of [`shell_code`] of `line` and the quote that stands open there.
-fn shell_scan(line: &str) -> (usize, Option<char>) {
+/// the reader keeps both. A backslash outside single quotes takes the character behind it as text.
+/// The reader judges each line alone: it follows no quote that an earlier line opened and no
+/// here-document.
+///
+/// Once a line has shown the reader one of these forms, no `#` starts a comment for it to the line's
+/// end, so a path of a real comment there is read as well:
+/// - the unquoted text `=~`, whose pattern can hold a `|` ahead of a `#` as text;
+/// - an unquoted `(` directly behind `?`, `*`, `+`, `@` or `!`, which opens a group of an extended
+///   pattern that can hold the same;
+/// - a backquote outside single quotes and a `$(` inside double quotes, whose command can hold a
+///   comment or quotes of its own;
+/// - a quote that opens as `$'`, inside which a backslash can escape the closing quote;
+/// - a quote that opens or closes between `${` and its `}`, where a `}` in quotes closes nothing;
+/// - an unquoted `[` directly behind a letter, a digit or `_`, which opens a subscript that can hold
+///   a blank ahead of a `#`.
+///
+/// The offset beside the code is that of the first `#` that the reader keeps and that Bash can take
+/// for a comment's start: one behind a blank, an operator, a parenthesis or a backquote, outside the
+/// quotes of a
+/// line that has shown none of those forms. It is the code's length where no such `#` stands.
+fn shell_code(line: &str) -> (&str, usize) {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
-    let (mut dollar, mut expansions) = (false, 0_usize);
+    let (mut dollar, mut expansions, mut unfollowed) = (false, 0_usize, false);
+    let mut kept = line.len();
     for (at, character) in line.char_indices() {
         if escaped {
             (escaped, word_start, dollar) = (false, false, false);
             continue;
+        }
+        unfollowed |= match (quote, character) {
+            (None, '~') => line[..at].ends_with('='),
+            (None, '(') => line[..at].ends_with(['?', '*', '+', '@', '!']),
+            (None, '[') => {
+                line[..at].ends_with(|last: char| last.is_ascii_alphanumeric() || last == '_')
+            }
+            (_, '\'' | '"') if expansions > 0 => true,
+            (None, '\'') | (Some('"'), '(') => dollar,
+            (None | Some('"'), '`') => true,
+            _ => false,
+        };
+        let opens = [' ', '\t', ';', '&', '|', '<', '>', '(', ')', '`'];
+        if character == '#' && (quote.is_none() || unfollowed) && line[..at].ends_with(opens) {
+            kept = kept.min(at);
         }
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
@@ -5619,7 +6154,9 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             (_, '{') if dollar || expansions > 0 => expansions += 1,
             (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start && expansions == 0 => return (at, None),
+            (None, '#') if word_start && expansions == 0 && !unfollowed => {
+                return (&line[..at], kept.min(at));
+            }
             _ => {}
         }
         dollar = character == '$' && quote != Some('\'');
@@ -5627,7 +6164,7 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             && !escaped
             && matches!(character, ' ' | '\t' | ';' | '&' | '|' | '<' | '>');
     }
-    (line.len(), quote)
+    (line, kept)
 }
 
 /// `Word` is one word of a shell line's code as [`shell_words`] splits it.
@@ -5646,11 +6183,22 @@ struct Word {
     /// The reader follows no expansion, so it marks each such character, also in a word that
     /// Bash would leave as it stands.
     shell: String,
+    /// The offset in the code of each character of `shell`, and the word's end for a quote or a
+    /// backslash that the line leaves open.
+    marks: Vec<usize>,
+}
+
+impl Word {
+    /// `closes` is true where the word's last character is one of `operators`, outside quotes and
+    /// behind no backslash.
+    fn closes(&self, operators: &[char]) -> bool {
+        self.shell.ends_with(operators) && self.marks.last() == Some(&(self.range.end - 1))
+    }
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
-/// outside quotes and behind no backslash. It ends a word where [`shell_scan`] reads the same
-/// quotes and backslashes, and judges the line alone.
+/// outside quotes and behind no backslash. It follows quotes and backslashes as [`shell_code`]
+/// does, and judges the line alone.
 fn shell_words(code: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut open: Option<Word> = None;
@@ -5664,6 +6212,7 @@ fn shell_words(code: &str) -> Vec<Word> {
             range: at..at,
             text: String::new(),
             shell: String::new(),
+            marks: Vec::new(),
         });
         word.range.end = at + character.len_utf8();
         match (quote, character) {
@@ -5682,6 +6231,7 @@ fn shell_words(code: &str) -> Vec<Word> {
                 let unquoted = quote.is_none() && ";&|<>(){}*?[~".contains(character);
                 if unquoted || "$`".contains(character) {
                     word.shell.push(character);
+                    word.marks.push(at);
                 }
                 word.text.push(character);
             }
@@ -5691,13 +6241,14 @@ fn shell_words(code: &str) -> Vec<Word> {
         && (quote.is_some() || escaped)
     {
         word.shell.push(quote.unwrap_or('\\'));
+        word.marks.push(word.range.end);
     }
     words.extend(open);
     words
 }
 
 /// `Reach` is what the script readers take of the command that a name stands in.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Reach {
     /// A command of another package than the kernel crate's, which places no test of that crate.
     Elsewhere,
@@ -5745,18 +6296,27 @@ struct ScriptName {
     /// reads as selecting each test whose name it opens.
     exact: bool,
     reach: Reach,
-    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of, and `None`
-    /// for every other name.
+    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of or that its row of
+    /// [`DECLARED`] names, `Some(true)` for
+    /// the keyops driver's replay constant, and `None` for every other name.
     ignored: Option<bool>,
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
 /// the library's target, or [`SEARCHED`] alone where the step hands the name to no test command,
 /// whether each name is a test's whole name, one that the command takes
-/// under `--exact` or one whose own line the step requires of a run's output, and whether the
+/// under `--exact` or one whose own line the step requires of a run's output, whether the
 /// declaration is a list in parentheses, where the step reads its value as an array, or one
-/// plain word.
-type Declared = (&'static str, &'static [&'static str], bool, bool);
+/// plain word, the lane whose step reads the declaration, and [`CargoTest::ignored`] of the command
+/// that runs the names, which is `None` where no command does.
+type Declared = (
+    &'static str,
+    &'static [&'static str],
+    bool,
+    bool,
+    &'static str,
+    Option<bool>,
+);
 
 /// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
 /// the step searches a report for the row's name and hands the name to no test command.
@@ -5773,101 +6333,217 @@ const SEARCHED: &str = "a report";
 /// - `TSAN_FRAME` opens the frame that the step requires of the control's report. The step
 ///   searches that report for it and hands it to no test command, so it stands as a filter on
 ///   the control's executable and answers for no keeper.
-/// - `LITMUS_TESTS` holds the litmus step's loops, which a command of the library's target runs
-///   under `--exact`.
+/// - `LITMUS_TESTS` holds the litmus step's loops. A command of the library's target runs the first
+///   field of each entry under `--ignored` and `--exact`, and the step reads the rest of the entry as
+///   a label.
 ///
-/// The table holds no row for a target that the lane script hands no name to.
+/// The run of the filters and the control's own hold neither `--ignored` nor `--include-ignored`.
+///
+/// A row gives its command to a path that is an element's [`first_field`] and to no other. The table
+/// holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
-    ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
-    ("TSAN_CONTROL", &[], true, false),
-    ("TSAN_FRAME", &[SEARCHED], false, false),
-    ("LITMUS_TESTS", &[], true, true),
+    (
+        "TSAN_FILTERS",
+        &["storage_unit", "cell_unit"],
+        false,
+        true,
+        "tsan",
+        Some(false),
+    ),
+    (
+        "TSAN_POSITIVE",
+        &["storage_unit", "cell_unit"],
+        true,
+        false,
+        "tsan",
+        Some(false),
+    ),
+    ("TSAN_CONTROL", &[], true, false, "tsan", Some(false)),
+    ("TSAN_FRAME", &[SEARCHED], false, false, "tsan", None),
+    (LITMUS, &[], true, true, "litmus", Some(true)),
 ];
 
+/// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
+const LITMUS: &str = "LITMUS_TESTS";
+
+/// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
+/// word, an element of the declaration of `row`. The path opens the element, and the element ends
+/// behind it. Of an entry of [`LITMUS`] the lane takes `${entry%% *}`, the entry's text ahead of its
+/// first space, so there a space can follow the path as well. The word that opens a declaration holds
+/// the row's name and `=`, or `=(` or `+=(` of a list, ahead of its element, and the one that closes
+/// a list holds a `)` behind it: neither is text of the element.
+fn first_field(row: &Declared, word: &Word, path: &regex::Match<'_>) -> bool {
+    let opening = if row.3 { "=(" } else { "=" };
+    let opens = !row.3 || word.shell.starts_with('(');
+    let value = word.text.strip_prefix(row.0).filter(|_| opens);
+    let value = value.and_then(|value| value.trim_start_matches('+').strip_prefix(opening));
+    let element = value.unwrap_or(&word.text);
+    let behind = &word.text[path.end()..];
+    let closing = behind == ")" && word.shell.ends_with(')');
+    let label = row.0 == LITMUS && behind.starts_with(' ');
+    path.start() == word.text.len() - element.len() && (behind.is_empty() || label || closing)
+}
+
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
-/// command of the kernel package that selects the library's target and takes the name under
-/// `--exact`.
+/// command of the kernel package that selects the library's target and takes the whole value as
+/// one name under `--exact`.
 const REPLAY: &str = "REPLAY_TEST";
 
-/// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
-/// code, with the offset at which those words end. A declaration is an assignment that Bash
-/// keeps, in the form of its row, with the row's name as the line's first word. Every such
-/// assignment is read, wherever it stands in the script: the reader follows no order of the
-/// script's lines.
+/// `assigns` is true where `word`, a word of `code`, is an assignment that is text alone: a name,
+/// `=` or `+=`, and a value with no mark of [`Word::shell`].
+fn assigns(code: &str, word: &Word) -> bool {
+    let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let named = name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
+    named && word.shell.is_empty()
+}
+
+/// `keeps` is true where Bash keeps a list's assignment by `behind`, the code of its line behind the
+/// closing `)`. Nothing is glued to the `)` but a blank or an operator. Behind it stand, in any
+/// order, assignments of text alone and redirections by `<`, `>` or `>>` of a file that is text
+/// alone, and then the line's end, a `;`, or `&&` or `||` with a command on the line, with no
+/// single `&` and no open quote or backslash behind it and with no `&&`, `||` or `|` at the line's end.
+///
+/// Every other form gives the assignment away: a single `&` or `|` puts it into a subshell, also
+/// where the `&` ends a list of commands that `&&` and `||` join, a command's word takes it for
+/// that command alone, and text glued to the `)` makes the whole word no list. An operator at the
+/// line's end takes the next line into the list of commands, and the function reads no `&` there. The
+/// function also
+/// answers no for forms that Bash keeps and that it does not tell apart, as a redirection by `&>` or
+/// `2>&1` and one with an operator glued behind its file.
+fn keeps(behind: &str) -> bool {
+    if !behind.is_empty() && !behind.starts_with([' ', '\t', ';', '&', '|', '<', '>']) {
+        return false;
+    }
+    let words = shell_words(behind);
+    let joined = words.last().is_some_and(|last| last.closes(&['&', '|']));
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        let written = &behind[word.range.clone()];
+        let redirection = written.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let file = redirection.trim_start_matches(['<', '>']);
+        let operator = &redirection[..redirection.len() - file.len()];
+        if ["<", ">", ">>"].contains(&operator) && word.shell == operator {
+            if file.is_empty() && rest.next().is_none_or(|file| !file.shell.is_empty()) {
+                return false;
+            }
+        } else if written.starts_with("&&") || written.starts_with("||") {
+            let alone = |word: &Word| {
+                word.shell
+                    .replace("&&", "")
+                    .contains(['&', '\\', '\'', '"'])
+            };
+            let command = written.len() > 2 || rest.len() > 0;
+            return command && !joined && !alone(word) && !rest.any(alone);
+        } else if !assigns(behind, word) {
+            return written.starts_with(';');
+        }
+    }
+    true
+}
+
+/// `Listing` is a declaration of a row of [`DECLARED`] in the lane script, as [`declared`] reads it.
+struct Listing {
+    row: Declared,
+    /// The place, a line's index and an offset in its code, at which the words end that can be
+    /// elements of the declaration.
+    end: (usize, usize),
+    /// The index of the declaration's last line, and `None` for a list whose close the reader does not
+    /// see.
+    close: Option<usize>,
+    /// True where Bash keeps the assignment, which for a list is judged at its close.
+    kept: bool,
+}
+
+/// `LaneLine` is one line of the lane script: its code and the offset in it of the first `#` kept, as
+/// [`shell_code`] gives them, and the code's words.
+type LaneLine<'a> = (&'a str, usize, Vec<Word>);
+
+/// `declared` returns the declaration that the line at `place` of `lines`, the lines of the lane
+/// script, opens. A declaration is an assignment in the form of its row, with the row's name as the
+/// line's first word. [`script_names`]
+/// asks whether the lane reads it where it stands.
 /// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
 ///   operator, no parenthesis and no quote left open, and every later word of the line is an
 ///   assignment that is text alone. Ahead of a command's word Bash sets the value for that
 ///   command alone; a later assignment that holds an operator or an expansion leaves the line
 ///   unread as well, also where Bash would keep the values, since the reader does not tell
 ///   those forms apart.
-/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the
-///   first word whose one mark is a closing `)`, on that line or a later one: with the `)` at
-///   the word's end and such assignments alone behind it on the line the list is a declaration,
-///   and with text glued behind the `)` the line declares nothing; `open` carries a list that
-///   its line leaves
-///   open to the next line. The reader cuts no word and follows no expansion and no quote into
-///   the next line: a word that holds another mark, an operator, a `$`, a backquote, a brace or
-///   glob character or a quote or backslash left open, ends the list
-///   ahead of itself, so each path of that word and behind it stands in no declaration.
+/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the `)` that
+///   closes this parenthesis, on that line or a later one, and [`keeps`] judges what stands behind
+///   it: where Bash keeps no such assignment, no element of any of its lines counts. The reader cuts
+///   no word and follows no expansion: a word that holds another mark than that `)`, an operator, a
+///   `$`, a backquote, a parenthesis or a brace or glob character, ends the elements ahead of itself,
+///   so each path of that word and behind it stands in no declaration, also an element with more than
+///   the `)` glued behind it, as in `NAME);`, which Bash keeps. A list whose close the reader does
+///   not see holds no element: one that the script's end leaves open, and one with a line ahead of its
+///   close that leaves a quote or a backslash open or holds a `#` that can be text or a comment's
+///   start, none of which the reader follows.
 ///
 /// Any other form of a row's name declares nothing.
-fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(Declared, usize)> {
-    let assigns = |word: &Word| {
-        let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
-        let name = name.strip_suffix('+').unwrap_or(name);
-        let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        let named =
-            name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
-        named && word.shell.is_empty()
-    };
-    let (row, opened) = match open.take() {
-        Some(row) => (row, false),
-        None => {
-            let first = words.first()?;
-            let assigned = &code[first.range.clone()];
-            let (row, value) = DECLARED.iter().find_map(|row| {
-                let rest = assigned.strip_prefix(row.0)?;
-                let added = rest.strip_prefix("+=").filter(|_| row.3);
-                let value = added.or_else(|| rest.strip_prefix('='))?;
-                Some((*row, value))
-            })?;
-            if value.starts_with('(') != row.3 {
-                return None;
-            }
-            if !row.3 {
-                let alone = first.shell.is_empty() && words[1..].iter().all(assigns);
-                return alone.then_some((row, first.range.end));
-            }
-            (row, true)
-        }
-    };
-    for (at, word) in words.iter().enumerate() {
-        let marks = match word.shell.strip_prefix('(') {
-            Some(marks) if opened && at == 0 => marks,
-            _ => word.shell.as_str(),
-        };
-        if marks.is_empty() {
-            continue;
-        }
-        if marks != ")" {
-            return Some((row, word.range.start));
-        }
-        let written = &code[word.range.clone()];
-        let closed = written.ends_with(')') && !written.ends_with("\\)");
-        let alone = closed && words[at + 1..].iter().all(assigns);
-        return alone.then_some((row, word.range.end));
+fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
+    let (code, _, words) = &lines[place];
+    let first = words.first()?;
+    let assigned = &code[first.range.clone()];
+    let (row, value) = DECLARED.iter().find_map(|row| {
+        let rest = assigned.strip_prefix(row.0)?;
+        let added = rest.strip_prefix("+=").filter(|_| row.3);
+        let value = added.or_else(|| rest.strip_prefix('='))?;
+        Some((*row, value))
+    })?;
+    if value.starts_with('(') != row.3 {
+        return None;
     }
-    *open = Some(row);
-    Some((row, code.len()))
+    let listing = |end, close, kept| Listing {
+        row,
+        end,
+        close,
+        kept,
+    };
+    if !row.3 {
+        let alone = first.shell.is_empty() && words[1..].iter().all(|word| assigns(code, word));
+        return alone.then(|| listing((place, first.range.end), Some(place), true));
+    }
+    let (mut depth, mut end) = (0_usize, None);
+    let unseen = || Some(listing((place, 0), None, false));
+    for (line, (code, kept, words)) in lines.iter().enumerate().skip(place) {
+        if *kept < code.len() {
+            return unseen();
+        }
+        for word in words {
+            let opening = word.shell.strip_prefix('(').filter(|_| depth == 0);
+            let marks = opening.unwrap_or(&word.shell);
+            if marks == ")" {
+                end.get_or_insert((line, word.range.end));
+            } else if !marks.is_empty() {
+                end.get_or_insert((line, word.range.start));
+            }
+            for (mark, at) in word.shell.chars().zip(&word.marks) {
+                match mark {
+                    '(' => depth += 1,
+                    ')' if depth == 1 => {
+                        return end.map(|end| listing(end, Some(line), keeps(&code[at + 1..])));
+                    }
+                    ')' => depth -= 1,
+                    '\\' | '\'' | '"' => return unseen(),
+                    _ => {}
+                }
+            }
+        }
+    }
+    unseen()
 }
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
 /// first word behind the command's `--`, and the count of the line's words where it holds none.
+#[derive(PartialEq)]
 struct CargoTest {
     reach: Reach,
     exact: bool,
     names: usize,
+    /// The values of the command's `--skip` options.
+    skips: Vec<String>,
     /// Which tests the command runs of the ones its names select, by the sources' `#[ignore]`
     /// attributes: `Some(false)` for the tests without one, where the command holds neither
     /// `--ignored` nor `--include-ignored`, `Some(true)` for the tests with one, behind
@@ -5875,28 +6551,103 @@ struct CargoTest {
     ignored: Option<bool>,
 }
 
+impl CargoTest {
+    /// `leaves_out` is true where a `--skip` of the command leaves out what `name`, a name of the
+    /// command, selects: under `--exact` the test whose name equals the skip's value, and else each
+    /// test whose name holds it. A name with no `--exact` is asked by the name under which a keeper
+    /// keeps it ([`Built::kept`]), which closes a filter that is a keeper's module whole with `::`,
+    /// and as it stands where no keeper keeps it: a filter that ends inside a module's name opens
+    /// tests whose names do not hold it closed, so a skip that the closed form alone holds leaves
+    /// none of them out.
+    fn leaves_out(&self, name: &str) -> bool {
+        let filter = Text::from(name);
+        let kept = split_of(&filter).built(&filter, false).kept;
+        let asked = kept.unwrap_or(filter);
+        let left = |skip: &String| {
+            if self.exact {
+                skip == name
+            } else {
+                asked.contains(&Text::from(skip.as_str()))
+            }
+        };
+        self.skips.iter().any(left)
+    }
+}
+
+/// `JOINED` lists the long options of `cargo test` that take a value, which one word can hold behind
+/// `=`, but for the ones that [`cargo_test`] reads or refuses by name.
+const JOINED: [&str; 10] = [
+    "--bin",
+    "--example",
+    "--bench",
+    "--exclude",
+    "--features",
+    "--jobs",
+    "--profile",
+    "--target-dir",
+    "--message-format",
+    "--color",
+];
+
 /// `VALUED` lists the options of the test executable that take the next word as their value where
 /// the option's own word holds no `=`.
-const VALUED: [&str; 7] = [
+const VALUED: [&str; 6] = [
     "--skip",
     "--logfile",
     "--test-threads",
     "--color",
     "--format",
     "--shuffle-seed",
-    "-Z",
 ];
 
-/// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
+/// `runs` is true where Bash runs the command behind `ahead`, the words of `code`, one line's code,
+/// ahead of it. It reads the words behind the last one that ends another command, which ends in `;`,
+/// `&` or `|` and in no redirection's `<&`, `>&` or `>|`. Each of them
+/// is text alone. They stand in this order, and each part can be left out: assignments;
+/// the lane script's `step` or `judged` with a name; its `deadline` with a limit; and `env` with
+/// operands, which are options `-u NAME` and assignments. Every other word, as `printf` and `echo`,
+/// takes the command for its own operands, or runs it in a form that the lane script does not use, as
+/// `exec` and `then`: the function answers no for both. It judges the line alone, so it sees no
+/// command that an earlier line leaves open.
+fn runs(code: &str, ahead: &[Word]) -> bool {
+    let ends = |word: &Word| {
+        let redirection = ["<&", ">&", ">|"]
+            .iter()
+            .any(|open| word.shell.ends_with(open));
+        word.closes(&[';', '&', '|']) && !redirection
+    };
+    let own = ahead.iter().rposition(ends);
+    let own = &ahead[own.map_or(0, |at| at + 1)..];
+    let mut rest = own.iter().peekable();
+    while rest.next_if(|word| assigns(code, word)).is_some() {}
+    for starts in [&["step", "judged"][..], &["deadline"]] {
+        let start = rest.next_if(|word| starts.contains(&word.text.as_str()));
+        if start.is_some() && rest.next().is_none() {
+            return false;
+        }
+    }
+    if rest.next_if(|word| word.text == "env").is_some() {
+        while let Some(word) = rest.next_if(|word| word.text == "-u" || assigns(code, word)) {
+            if word.text == "-u" && rest.next().is_none() {
+                return false;
+            }
+        }
+    }
+    rest.next().is_none() && own.iter().all(|word| word.shell.is_empty())
+}
+
+/// `cargo_test` reads `words`, the words of `code`, one line's code, as a Cargo test command that is
 /// written out on the line, and returns `None` for any other line. The command starts at the
-/// first word `cargo`, and the reader takes no word ahead of it. The word `test` stands directly
+/// first word `cargo`, and the words ahead of it are ones that run it, by [`runs`]. The word `test`
+/// stands directly
 /// behind that word, or behind one toolchain word, which opens with `+`: where another word
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
 /// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
 /// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
 /// into other words, leaves the command unread as `$`, a backquote, an operator and a quote or a
 /// backslash that the line leaves open do: the reader joins no lines. One `-p` or
-/// `--package` names a package by a plain name. Cargo reads a package from `-pNAME` and from a
+/// `--package` names a package by a plain name, which opens with no `-`: Cargo refuses a flag in the
+/// place of a value. Cargo reads a package from `-pNAME` and from a
 /// group of short options that ends in `p` as well, as in `-qp NAME`, where the options ahead of
 /// `p` are of `q`, `r` and `v`, which take no value: the reader takes no command with such a
 /// word, so it counts no package short. A command with `--workspace` or
@@ -5907,8 +6658,11 @@ const VALUED: [&str; 7] = [
 /// Cargo's `--help` there, or with `-h` alone or behind `q`, `r` and `v` in a group of short
 /// options, prints Cargo's usage. Behind its `--`,
 /// `--list` prints the tests' names, `--bench` runs benchmarks in the tests' place, and `--help`,
-/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage:
-/// the reader takes none of these commands, so a
+/// `--h`, `-h` or a group of short options that holds `h` prints the test executable's usage.
+/// Behind `-Z`, `--Z` or a group of short options that holds `Z` the test executable of a stable
+/// toolchain ends with an error, whatever the value. One of a nightly toolchain runs its tests under
+/// `-Z unstable-options`, and the reader, which keeps no toolchain of a command, refuses that as
+/// well. The reader takes none of these commands, so a
 /// line that runs no test explains no name and stands for no keeper's run. A command with
 /// `--config`, `--target` or `--manifest-path` builds with other settings, for another target
 /// or from another workspace than the one whose lists judge the name: the reader takes no such
@@ -5917,28 +6671,36 @@ const VALUED: [&str; 7] = [
 /// short options: an unstable flag builds with other settings than the ones whose lists judge
 /// the name, and `-Z help` prints the flags and runs no test. Behind the
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
-/// is: the reader takes no command in which such an option stands directly ahead of a word that
-/// opens with `-`, so it reads no option's value as `--skip` or `--exact`, and none in which
-/// such an option other than `--skip` stands directly ahead of a word that holds `::`, so it
-/// reads no option's value as a name of the command. A `--skip` leaves out each test whose name
-/// holds its value, which is its next word: the reader takes no command in which that value
-/// equals a name of the same command or is held in one, or, where the command has no `--exact`,
-/// in the name closed with `::`, by which a module's filter answers for its keeper; a name is a
-/// word behind the `--`
-/// that opens with no `-` and is no option's value, and such a command runs no test of that
-/// name. The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
+/// is: the reader takes no command in which such an option is the last word, where the test executable
+/// ends with an error, or stands directly ahead of a word that
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. Each other name keeps
+/// its own judgment, which [`script_names`] makes. The names of a command of the kernel package with
+/// a `--skip` and no `--exact` are
+/// [`Reach::Unread`]: the skip can leave out each test that such a name opens.
+/// The test executable reads a skip from one word `--skip=VALUE` as well, and the reader
 /// compares no such value with a name: it takes no command in which a word behind the `--`
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
 /// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
-/// test: the reader takes no such command. The command
-/// selects the library's target by `--lib` or by naming no target, a test target by a `--test`
-/// of its own, and the library's target with every test target of the package by `--tests` or
-/// by `--all-targets`. The reader lists no default targets of a package: on a command that names
+/// test: the reader takes no such command. Cargo refuses a value joined to a long option that takes
+/// none, as in `--tests=NAME`, and the test executable does, as in `--exact=NAME`: neither runs a
+/// test, so the reader takes no command with such a word, which it knows by the option's absence from
+/// [`JOINED`] and from [`VALUED`]. The command
+/// selects the library's target by `--lib`, by `--benches` or by naming no target, a test target
+/// by a `--test` of its own, and the library's target with every test target of the package by
+/// `--tests` or by `--all-targets`. Under `--benches` Cargo runs the library's test executable
+/// while the `[lib]` table of the package's manifest does not set `bench` to `false`, and it runs
+/// no test target. Cargo runs documentation cases alone under `--doc` and refuses that option beside
+/// any other that selects a target: the reader takes no command with `--doc` and one that selects the
+/// library's target or a test target. A `--test` value is read without its quotes and names a
+/// target by a plain name, as `-p` names a package: the reader takes no command with another value,
+/// such as a
+/// pattern, since it lists no test targets of a package that a pattern could match. The reader
+/// lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
 /// run it there.
-fn cargo_test(words: &[Word]) -> Option<CargoTest> {
+fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     let cargo = words.iter().position(|word| word.text == "cargo")?;
-    if words[cargo..].iter().any(|word| !word.shell.is_empty()) {
+    if !runs(code, &words[..cargo]) || words[cargo..].iter().any(|word| !word.shell.is_empty()) {
         return None;
     }
     let toolchain = |word: &Word| word.text.starts_with('+');
@@ -5948,7 +6710,12 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     }
     let (mut packages, mut tests) = (Vec::new(), Vec::new());
     let (mut library, mut every, mut others) = (false, false, false);
+    let mut documentation = false;
     let mut names = words.len();
+    let plain = |name: &str| {
+        let part = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
+        !name.is_empty() && !name.starts_with('-') && name.chars().all(part)
+    };
     let mut rest = (test + 1..words.len()).map(|at| (at, words[at].text.as_str()));
     while let Some((at, word)) = rest.next() {
         let (option, value) = word
@@ -5957,26 +6724,32 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 (option, Some(value.to_owned()))
             });
         match option {
+            "--" if value.is_some() => return None,
             "--" => {
                 names = at + 1;
                 break;
             }
             "-p" | "--package" | "--test" => {
                 let value = value.or_else(|| rest.next().map(|(_, next)| next.to_owned()))?;
+                if !plain(&value) {
+                    return None;
+                }
                 if option == "--test" {
                     tests.push(value);
                 } else {
                     packages.push(value);
                 }
             }
-            "--lib" => library = true,
+            long if value.is_some() && long.starts_with("--") && !JOINED.contains(&long) => {
+                return None;
+            }
+            "--lib" | "--benches" => library = true,
             "--tests" | "--all-targets" => every = true,
             "--workspace" | "--all" => return None,
             "--no-run" | "--help" => return None,
             "--config" | "--target" | "--manifest-path" => return None,
-            "--doc" | "--bins" | "--bin" | "--examples" | "--example" | "--benches" | "--bench" => {
-                others = true
-            }
+            "--doc" => documentation = true,
+            "--bins" | "--bin" | "--examples" | "--example" | "--bench" => others = true,
             glued
                 if glued.strip_prefix('-').is_some_and(|flags| {
                     flags
@@ -5992,8 +6765,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     let [package] = &packages[..] else {
         return None;
     };
-    let plain = |character: char| character.is_ascii_alphanumeric() || "-_".contains(character);
-    if package.is_empty() || !package.chars().all(plain) {
+    if documentation && (library || every || !tests.is_empty()) {
         return None;
     }
     if words[names..].iter().any(|word| word.text == "--") {
@@ -6001,36 +6773,28 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
     }
     let unrun = |word: &Word| {
         let text = word.text.as_str();
-        let group = text.starts_with('-') && !text.starts_with("--") && text.contains('h');
-        matches!(text, "--list" | "--bench" | "--help" | "--h") || group
+        let group = text.starts_with('-') && !text.starts_with("--") && text.contains(['h', 'Z']);
+        matches!(text, "--list" | "--bench" | "--help" | "--h" | "--Z") || group
     };
     if words[names..].iter().any(unrun) {
         return None;
     }
     let valued = |word: &Word| VALUED.contains(&word.text.as_str());
-    let taken = |pair: &[Word]| {
-        let path = pair[0].text != "--skip" && pair[1].text.contains("::");
-        valued(&pair[0]) && (pair[1].text.starts_with('-') || path)
-    };
-    if words[names..].windows(2).any(taken) {
+    let taken = |pair: &[Word]| valued(&pair[0]) && pair[1].text.starts_with('-');
+    if words[names..].windows(2).any(taken) || words[names..].last().is_some_and(valued) {
         return None;
     }
     let exact = words[names..].iter().any(|word| word.text == "--exact");
-    let named = |at: usize| !words[at].text.starts_with('-') && !valued(&words[at - 1]);
-    let left_out = |pair: &[Word]| {
-        let skipped = |name: &str| {
-            name.contains(&pair[1].text) || (!exact && format!("{name}::").contains(&pair[1].text))
-        };
-        pair[0].text == "--skip"
-            && (names..words.len()).any(|at| named(at) && skipped(&words[at].text))
+    let skips = words[names..].windows(2);
+    let skips = skips.filter(|pair| pair[0].text == "--skip");
+    let skips: Vec<String> = skips.map(|pair| pair[1].text.clone()).collect();
+    let joined = |word: &Word| {
+        let option = word.text.split_once('=').map(|(option, _)| option);
+        option.is_some_and(|option| {
+            option == "--skip" || (option.starts_with("--") && !VALUED.contains(&option))
+        })
     };
-    if words[names..].windows(2).any(left_out) {
-        return None;
-    }
-    if words[names..]
-        .iter()
-        .any(|word| word.text.starts_with("--skip="))
-    {
+    if words[names..].iter().any(joined) {
         return None;
     }
     let flagged = |flag: &str| words[names..].iter().any(|word| word.text == flag);
@@ -6039,8 +6803,10 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         (alone, false) => Some(alone),
         (false, true) => None,
     };
-    let reach = if package == "kestrike" {
-        let library = library || every || (tests.is_empty() && !others);
+    let reach = if package == "kestrike" && !skips.is_empty() && !exact {
+        Reach::Unread
+    } else if package == "kestrike" {
+        let library = library || every || (tests.is_empty() && !others && !documentation);
         Reach::Kernel {
             library,
             tests,
@@ -6053,17 +6819,27 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         reach,
         exact,
         names,
+        skips,
         ignored,
     })
 }
 
-/// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
-/// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
-/// what the reader takes of the path's command. Of
-/// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
-/// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
-/// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed. In a script
+/// `script_names` returns each path that [`PLACED_TEST`] captures in a word of the lane script, outside
+/// the comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
+/// what the reader takes of the path's command. It searches each word of the lane script by its text,
+/// which is the word that Bash hands on, so quotes and backslashes that split a path hide no part of
+/// it. In a word that holds a `$` or a backquote an expansion can hide in the text a path that the
+/// word's bytes show, as in `$X'host::exit_tests::'`: there each path of the bytes that the text
+/// lacks counts once as well. The reader follows no expansion, so a path that an escape in `$'...'`
+/// spells is not found. Of
+/// the lane script it returns no path that [`documented`] holds to a documentation case: a path
+/// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
+/// That function judges each line by its text, and of the rest of the script the one assignment of an
+/// array in a step's command, so two limits stand: what else passes between two
+/// lines through a variable, an array or a function, and a command, a list, a quote or a here-document
+/// that goes on over two physical lines. The reader reads the lane script through [`read`] and ends a
+/// line at a line feed.
+/// In a script
 /// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
 /// line endings writes it, that carriage return is part of the line's end, and the line's
 /// readers get the line without it. There the reader parts from Bash, which keeps that carriage
@@ -6079,56 +6855,166 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
 /// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
-/// the command's `--`. Such a word directly behind `--skip` is a name the command leaves out, and
-/// the reader returns no path for it. A string of the keyops driver takes its
-/// command where it is the value of the constant [`REPLAY`], written `const REPLAY_TEST: &str =`
-/// at the file's top level. Every other path is [`Reach::Unread`].
-fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
-    let mut names = Vec::new();
-    let mut open = None;
+/// the command's `--`. A row gives its command to an element's [`first_field`] alone, and any other
+/// path of its declaration is [`Reach::Unread`], one in the form of a documentation case's entry
+/// among them: the lane hands on the element's text, which is no test's name. Each name of a command
+/// is judged by its own place: a whole word directly behind `--skip` is a name
+/// the command leaves out, and the reader returns no path for it, nor for a name that a `--skip` of its
+/// command leaves out ([`CargoTest::leaves_out`]); a whole word directly behind another option of
+/// [`VALUED`] is that option's value and [`Reach::Unread`]. A string of the keyops driver
+/// takes its command where it is the value of the constant [`REPLAY`], written
+/// `const REPLAY_TEST: &str =` at the file's top level with a `;` behind the string, and where the
+/// path is the string's whole content: the executable finds no test by a text that holds more than
+/// its name. The replay's command passes `--ignored`, so the name is held to the ignored tests.
+/// Every other path is [`Reach::Unread`].
+///
+/// A declaration counts only where Bash keeps it and its lane reads it. Each path of a list that
+/// [`declared`] finds given away at its close is [`Reach::Unread`], and a list whose close it does not
+/// see is one of the problems returned beside the names. No line of a list ahead of the one that
+/// closes it is read as a command, whether Bash keeps the list or not: its words are elements, which
+/// Bash does not run. Where the close is not seen, no later line of the script is read as a command or
+/// a declaration. The script dispatches a lane by the first
+/// line whose first two words are the lane's name closed with `)` and that name, as `tsan) tsan ;;`. A
+/// declaration behind that line, one in a script with no such line, and an assignment with `=` behind
+/// an earlier one of the same name are refused: each gives one problem,
+/// and each path of it, on every line of a list, is [`Reach::Unread`]. The assignments are counted by
+/// [`ASSIGNED`] in the code of each line outside the lists, so a `=` is refused also where
+/// [`declared`] takes no declaration from it. The reader
+/// sees no function and no compound command around a declaration, and no value that `unset`, `read`
+/// or a name reference changes.
+///
+/// A string of the driver is searched by its value, each escape and each continued line taken by
+/// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
+/// judged as a name of its own.
+fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
+    let (mut names, mut problems) = (Vec::new(), Vec::new());
+    let mut listing: Option<Listing> = None;
+    let mut assigned = BTreeSet::new();
     let script = read(&top.join(LANE_SCRIPT))?;
     let crlf = script
         .match_indices('\n')
         .all(|(at, _)| script[..at].ends_with('\r'));
-    for line in script.split(if crlf { "\r\n" } else { "\n" }) {
-        let code = shell_code(line);
-        let words = shell_words(code);
-        let row = declared(code, &words, &mut open);
-        let paths: Vec<regex::Match<'_>> = PLACED_TEST
-            .captures_iter(code)
-            .filter_map(|found| found.get(1))
-            .filter(|path| !documented(code, path))
-            .collect();
-        let command = paths.first().and_then(|_| cargo_test(&words));
-        for path in paths {
-            let name = command.as_ref().and_then(|command| {
-                let whole = |at: &usize| {
-                    let word = &words[*at];
-                    let within = word.range.start <= path.start() && path.end() <= word.range.end;
-                    within && word.text == path.as_str()
-                };
-                let at = (command.names..words.len()).find(whole)?;
-                Some((command, words[at - 1].text.as_str()))
-            });
-            let (reach, exact, ignored) = match (row, name) {
-                (Some((row, end)), _) if path.end() <= end => (Reach::library(row.1), row.2, None),
-                (_, Some((_, "--skip"))) => continue,
-                (_, Some((command, _))) => (command.reach.clone(), command.exact, command.ignored),
-                _ => (Reach::Unread, false, None),
+    let lines = script.split(if crlf { "\r\n" } else { "\n" });
+    let lines: Vec<LaneLine<'_>> = lines
+        .map(|line| {
+            let (code, kept) = shell_code(line);
+            (code, kept, shell_words(code))
+        })
+        .collect();
+    let shell: Vec<&str> = lines.iter().map(|(code, ..)| *code).collect();
+    let shell = shell.join("\n");
+    let dispatch = |lane: &str| {
+        let arm = format!("{lane})");
+        lines.iter().position(|(_, _, words)| {
+            matches!(&words[..], [first, second, ..] if first.text == arm && second.text == lane)
+        })
+    };
+    for (place, (code, kept, words)) in lines.iter().enumerate() {
+        let ended = |found: &Listing| found.close.is_some_and(|close| close < place);
+        let begins = listing.as_ref().is_none_or(ended);
+        if begins {
+            listing = declared(&lines, place);
+        }
+        // The line of a list's close can hold an assignment behind it, and the lines ahead of that one
+        // hold elements alone.
+        let mut again = BTreeSet::new();
+        let closes = |found: &Listing| found.close == Some(place);
+        if begins || listing.as_ref().is_some_and(closes) {
+            for (_, [name, added]) in ASSIGNED.captures_iter(code).map(|found| found.extract()) {
+                if !assigned.insert(name) && added.is_empty() {
+                    again.insert(name);
+                }
+            }
+        }
+        // A list that Bash gives away is no declaration, so no lane is asked for it.
+        let opened = |found: &&mut Listing| begins && (found.kept || found.close.is_none());
+        if let Some(found) = listing.as_mut().filter(opened) {
+            let name = found.row.0;
+            let why = match dispatch(found.row.4) {
+                None => Some(" and holds no line that dispatches its lane"),
+                Some(line) if line < place => Some(" behind the line that dispatches its lane"),
+                _ if again.contains(name) => Some(" a second time with ="),
+                _ => None,
             };
-            names.push(ScriptName {
-                file: LANE_SCRIPT,
-                name: Text::from(path.as_str()),
-                exact,
-                reach,
-                ignored,
-            });
+            found.kept &= why.is_none();
+            again.retain(|other| why.is_none() || *other != name);
+            problems.extend(why.map(|why| text!(LANE_SCRIPT, " declares ", name, why)));
+            if found.close.is_none() {
+                let unseen = " and shows this check no close of it";
+                problems.push(text!(LANE_SCRIPT, " opens the list ", name, unseen));
+            }
+        }
+        let twice = |name| text!(LANE_SCRIPT, " declares ", name, " a second time with =");
+        problems.extend(again.into_iter().map(twice));
+        // Bash can take a `#` that [`shell_code`] keeps for a comment's start or for text, so a
+        // command and its names are taken ahead of it alone, and only where the words behind it
+        // change nothing of the command, as a `--skip` among them would. Bash runs no line of a
+        // list ahead of the one that closes it.
+        let ahead = words.partition_point(|word| word.range.end <= *kept);
+        let open = |found: &Listing| found.close.is_none_or(|close| place < close);
+        let inside = listing.as_ref().is_some_and(open);
+        let command = cargo_test(code, &words[..ahead]).filter(|_| !inside);
+        let command = command.filter(|command| cargo_test(code, words).as_ref() == Some(command));
+        let written: Vec<_> = placed_tests(code).collect();
+        for (at, word) in words.iter().enumerate() {
+            let spot = (place, word.range.end);
+            let listed = listing.as_ref().filter(|found| spot <= found.end);
+            let own = || {
+                let inside = |path: &&regex::Match<'_>| word.range.contains(&path.start());
+                written.iter().filter(inside)
+            };
+            let mut paths: Vec<_> = placed_tests(&word.text).collect();
+            if word.shell.contains(['$', '`']) {
+                for path in own() {
+                    if paths.iter().all(|read| read.as_str() != path.as_str()) {
+                        paths.push(*path);
+                    }
+                }
+            }
+            for path in paths {
+                let same = |case: &&regex::Match<'_>| case.as_str() == path.as_str();
+                let case = own()
+                    .filter(same)
+                    .any(|case| documented(&shell, code, words, case));
+                let named = command.as_ref().filter(|command| {
+                    let whole = (command.names..ahead).contains(&at) && word.text == path.as_str();
+                    let option = |before: &str| before != "--skip" && VALUED.contains(&before);
+                    whole && !option(&words[at - 1].text)
+                });
+                let (reach, exact, ignored) = match (listed, named) {
+                    (None, _) if case => continue,
+                    (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
+                        (Reach::library(found.row.1), found.row.2, found.row.5)
+                    }
+                    (_, Some(command))
+                        if words[at - 1].text == "--skip" || command.leaves_out(path.as_str()) =>
+                    {
+                        continue;
+                    }
+                    (_, Some(command)) => (command.reach.clone(), command.exact, command.ignored),
+                    _ => (Reach::Unread, false, None),
+                };
+                names.push(ScriptName {
+                    file: LANE_SCRIPT,
+                    name: Text::from(path.as_str()),
+                    exact,
+                    reach,
+                    ignored,
+                });
+            }
         }
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
     let tokens = tokens_of(&path, &driver)?;
     let top_level = siblings(&tokens, None);
+    if let Some(call) = joined(tokens.entries(), &driver) {
+        return Err(fault(format!(
+            "{}: line {}: a concat! joins literals to a text that this check does not read",
+            path.display(),
+            call.line()
+        )));
+    }
     let declaration = ["const", REPLAY, ":", "&", "str", "="];
     for entry in tokens.entries() {
         let Token::Literal {
@@ -6139,28 +7025,60 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
             continue;
         };
         let ahead = entry.place().checked_sub(declaration.len());
+        let behind = top_level.get(entry.place() + 1);
         let replay = entry.group().is_none()
+            && behind.is_some_and(|(_, next)| word(&driver, next) == ";")
             && ahead.is_some_and(|ahead| {
                 top_level[ahead..entry.place()]
                     .iter()
                     .map(|(_, before)| word(&driver, before))
                     .eq(declaration)
             });
-        for found in PLACED_TEST.captures_iter(&driver[content.clone()]) {
+        // The marks of a byte or a C string stand ahead of its quote. A literal that has no value as a
+        // string is searched as it is written.
+        let value = cfg_value(word(&driver, entry).trim_start_matches(['b', 'c']));
+        let value = value.unwrap_or_else(|| driver[content.clone()].to_owned());
+        for found in PLACED_TEST.captures_iter(&value) {
+            let whole = replay && found[1] == value;
             names.push(ScriptName {
                 file: KEYOPS_DRIVER,
                 name: Text::from(&found[1]),
-                exact: replay,
-                reach: if replay {
+                exact: whole,
+                reach: if whole {
                     Reach::library(&[])
                 } else {
                     Reach::Unread
                 },
-                ignored: None,
+                ignored: whole.then_some(true),
             });
         }
     }
-    Ok(names)
+    Ok((names, problems))
+}
+
+/// `joined` returns the name of the first `concat!` among `all`, the tokens of `text`, whose arguments
+/// hold a quoted literal at any depth.
+fn joined<'a>(all: &'a [Entry], text: &str) -> Option<&'a Entry> {
+    let quoted = |entry: &Entry| {
+        matches!(
+            entry.kind(),
+            Token::Literal {
+                content: Some(_),
+                ..
+            }
+        )
+    };
+    let mut calls = all.windows(3).enumerate().filter(|(_, call)| {
+        unraw(word(text, &call[0])) == "concat"
+            && word(text, &call[1]) == "!"
+            && matches!(call[2].kind(), Token::Group { .. })
+    });
+    let call = calls.find(|(at, call)| {
+        let end = call[2].range().end;
+        let mut inside = all[at + 3..].iter();
+        inside.any(|entry| entry.range().start < end && quoted(entry))
+    });
+    call.map(|(_, call)| &call[0])
 }
 
 fn texts(value: Option<&Value>) -> Option<Vec<Text>> {
@@ -6236,7 +7154,7 @@ struct Placed {
     /// inventory's `loom` entries and the orderings record's entries of the lane `loom`. The
     /// lists that [`library_lists`] reads and the registry's rows that [`bound_rows`] reads are
     /// no source of `named`, so a test there that the Loom build alone compiles takes no refusal
-    /// by this set.
+    /// by this set: those two functions refuse it, each in the sources it reads.
     outside: BTreeSet<Text>,
     /// The names of [`loom_named`].
     loom: BTreeSet<Text>,
@@ -6262,16 +7180,22 @@ struct Placed {
 /// - Refused on a command that does not select the library's target, the name is a problem of
 ///   `shapes` that names the targets the command selects and the ones that build the name.
 ///
-/// A name that no command explains is read as a filter that its line places in the library's
-/// target. Where that target builds no test at or below it, the rule of its tree refuses it;
-/// where the target builds one, nothing shows that the line's command selects the target, and the
-/// name is a problem of `shapes`.
+/// A name that no command explains is a problem of `shapes` in words of its own and nothing else: it
+/// joins no set that a tree's rule reads, whichever target builds it, since its line selects no
+/// target.
 ///
 /// A name of the kernel package that ends in `::` where its command takes a test's whole name is
 /// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
 /// and the trees' lists would read it by its module's prefix.
 ///
-/// A name of a Cargo test command of the kernel package whose command runs no test of it by the
+/// The lists name no module and no test, so `place` asks [`opened`] of each filter that a command or
+/// a declaration explains and that the lists place: for the library's target where they place the
+/// filter there, and for each dedicated target of the command that they name. Where none of these
+/// builds a test that the filter opens, the filter is a problem of `shapes` and answers for no
+/// keeper. A filter with a form below it that `opened` leaves unread keeps the lists' judgment.
+///
+/// A name of the kernel package whose command, a Cargo test command, the one of a row of
+/// [`DECLARED`] or the replay's, runs no test of it by the
 /// tests' `#[ignore]` attributes is a problem of `shapes` behind that one and ahead of every
 /// placement: such a line passes and runs nothing. `ignored` holds the tests that carry the
 /// attribute, the ids of the registry's `ordinary` rows. On a command that runs no ignored test
@@ -6279,25 +7203,38 @@ struct Placed {
 /// alone is not read so, since no list names the other tests of its module. On a command of
 /// `--ignored` the name is refused where no ignored test has that name, under `--exact`, or
 /// holds it.
+///
+/// # Errors
+///
+/// The faults of [`opened`].
 fn place(
+    loaded: &Loaded,
     script: ScriptName,
     ignored: &BTreeSet<Text>,
     outside: &mut BTreeSet<Text>,
     shapes: &mut Vec<Text>,
-) {
+) -> Result<(), Error> {
     let searched = matches!(script.reach, Reach::Searched);
     let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
-    let (selected, tests, every, read) = match script.reach {
-        Reach::Elsewhere => return,
+    let name = script.name;
+    let (selected, tests, every) = match script.reach {
+        Reach::Elsewhere => return Ok(()),
         Reach::Kernel {
             library,
             tests,
             every,
-        } => (library, tests, every, true),
-        Reach::Searched => (true, Vec::new(), false, true),
-        Reach::Unread => (true, Vec::new(), false, false),
+        } => (library, tests, every),
+        Reach::Searched => (true, Vec::new(), false),
+        Reach::Unread => {
+            shapes.push(text!(
+                script.file,
+                " names ",
+                name,
+                " outside a Cargo test command and a declaration that this check reads"
+            ));
+            return Ok(());
+        }
     };
-    let name = script.name;
     if script.exact && name.ends_with(&Text::from("::")) {
         shapes.push(text!(
             script.file,
@@ -6305,7 +7242,7 @@ fn place(
             name,
             " where its command takes a test's whole name"
         ));
-        return;
+        return Ok(());
     }
     let held = |id: &Text| *id == name || (!script.exact && id.contains(&name));
     let unrun = match script.ignored {
@@ -6328,18 +7265,14 @@ fn place(
             stands,
             ": the command runs no test of it"
         ));
-        return;
+        return Ok(());
     }
-    let tree = if name.starts_with(&HOST.prefixes().module) {
-        &HOST
-    } else {
-        &STORAGE
-    };
+    let tree = split_of(&name);
     let held = tree.built(&name, script.exact);
-    let dedicated = (every && !held.targets.is_empty())
-        || tests
-            .iter()
-            .any(|test| held.targets.contains(&test.as_str()));
+    let mut asked = Vec::from_iter((selected && held.library).then_some(IN_LIBRARY));
+    let runs = |target: &&&str| every || tests.iter().any(|test| test == **target);
+    asked.extend(held.targets.iter().filter(runs));
+    let dedicated = asked.iter().any(|target| *target != IN_LIBRARY);
     let own = |inner: &&&Split| {
         let prefixes = inner.prefixes();
         prefixes.names_tree(&name) || (name.starts_with(&prefixes.module) && !prefixes.kept(&name))
@@ -6353,23 +7286,31 @@ fn place(
             " that a lane runs in the library's target by name builds in ",
             inner.target
         ));
-        return;
+        return Ok(());
+    }
+    if !searched
+        && !script.exact
+        && !asked.is_empty()
+        && let Some(filter) = name.to_str()
+        && opened(loaded, tree, filter, &asked)? == Opened::Nothing
+    {
+        shapes.push(text!(
+            script.file,
+            " names the filter ",
+            name,
+            ", which opens no test of ",
+            asked.join(" and ")
+        ));
+        return Ok(());
     }
     if selected && held.library {
-        if !read {
-            shapes.push(text!(
-                script.file,
-                " names ",
-                name,
-                " outside a Cargo test command and a declaration that this check reads"
-            ));
-        } else if let Some(kept) = held.kept.filter(|_| !searched) {
+        if let Some(kept) = held.kept.filter(|_| !searched) {
             outside.insert(kept);
         }
     } else if selected && !dedicated {
         outside.insert(name);
     } else if !dedicated {
-        let mut builders = Vec::from_iter(held.library.then_some("the library's target"));
+        let mut builders = Vec::from_iter(held.library.then_some(IN_LIBRARY));
         builders.extend(held.targets);
         let or = |listed: &[&str], none: &str| match listed {
             [] => none.to_owned(),
@@ -6384,9 +7325,10 @@ fn place(
             " that a lane runs in ",
             or(&ran, "no test target"),
             " by name builds in ",
-            or(&builders, "the Loom build alone")
+            or(&builders, LOOM_ALONE)
         ));
     }
+    Ok(())
 }
 
 /// `library_placed` returns the names a lane, a record or a hardware profile places in the kernel
@@ -6462,9 +7404,11 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
         .filter(|key| key.cfg == "ordinary")
         .map(|key| key.id.clone())
         .collect();
-    for script in script_names(loaded.top)? {
-        place(script, &ignored, &mut outside, &mut shapes);
+    let (scripts, misplaced) = script_names(loaded.top)?;
+    for script in scripts {
+        place(loaded, script, &ignored, &mut outside, &mut shapes)?;
     }
+    shapes.extend(misplaced);
     named.extend(outside.iter().cloned());
     Ok(Placed {
         named,
@@ -6475,32 +7419,44 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
     })
 }
 
+/// `LOOM_ALONE` stands in a problem in the place of the target that builds a name, where
+/// [`Split::built`] gives no target of a lane outside Loom.
+const LOOM_ALONE: &str = "the Loom build alone";
+
 /// `bound_rows` reports each registry row outside `ordinary` that binds a test to `kestrike` when
-/// any routing in `routings` builds the test.
-fn bound_rows(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+/// any routing in `routings` builds the test, or when the Loom build alone compiles it by `tree`.
+/// A `loom` row names its module as its target, so none binds a test to `kestrike`.
+fn bound_rows(loaded: &Loaded, tree: &Split, routings: &[Routing]) -> Vec<Text> {
     let mut problems = Vec::new();
     for key in loaded.registry.rows().iter().map(|row| row.key()) {
-        if key.cfg != "ordinary"
-            && key.target == "kestrike"
-            && routings.iter().any(|routing| routing.builds(&key.id))
-        {
-            problems.push(text!(
-                "the registry's ",
-                key.cfg,
-                " row of ",
-                key.id,
-                " binds a test of ",
-                target,
-                " to the library's target"
-            ));
+        if key.cfg == "ordinary" || key.target != "kestrike" {
+            continue;
         }
+        let builder = if routings.iter().any(|routing| routing.builds(&key.id)) {
+            tree.target
+        } else if tree.loom_alone(&key.id, true) {
+            LOOM_ALONE
+        } else {
+            continue;
+        };
+        problems.push(text!(
+            "the registry's ",
+            key.cfg,
+            " row of ",
+            key.id,
+            " binds a test of ",
+            builder,
+            " to the library's target"
+        ));
     }
     problems
 }
 
 /// `library_lists` reports each name of the library's `tests`, `modules` and ASan `tests` when any
-/// routing in `routings` builds the name.
-fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Text> {
+/// routing in `routings` builds the name, or when the Loom build alone compiles by `tree` the test
+/// or each test below the module: no lane of these lists runs that build. A module is reported as well
+/// where the library keeps no test below it but a Loom keeper's.
+fn library_lists(loaded: &Loaded, tree: &Split, routings: &[Routing]) -> Vec<Text> {
     let library = [
         (
             "the library's tests",
@@ -6515,6 +7471,7 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             &["asan", "required", "kestrike", "tests"],
         ),
     ];
+    let ordinary = tree.ordinary();
     let mut problems = Vec::new();
     for (list, path) in library {
         let holder = if path[0] == "asan" {
@@ -6523,7 +7480,8 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
             &loaded.committed
         };
         for name in text_list(at(holder, path)) {
-            let moved = if path.last() == Some(&"modules") {
+            let modules = path.last() == Some(&"modules");
+            let moved = if modules {
                 routings.iter().any(|routing| routing.library_lacks(&name))
             } else {
                 routings.iter().any(|routing| {
@@ -6531,16 +7489,23 @@ fn library_lists(loaded: &Loaded, target: &str, routings: &[Routing]) -> Vec<Tex
                     routing.builds(&name) || routing.prefixes.names_tree(&name) || command
                 })
             };
-            if moved {
-                problems.push(text!(
-                    list,
-                    " in scripts/test-inventory.json name ",
-                    name,
-                    ", which ",
-                    target,
-                    " builds"
-                ));
-            }
+            let builder = if moved {
+                tree.target
+            } else if tree.loom_alone(&name, !modules) {
+                LOOM_ALONE
+            } else if modules && ordinary.library_lacks(&name) {
+                tree.target
+            } else {
+                continue;
+            };
+            problems.push(text!(
+                list,
+                " in scripts/test-inventory.json name ",
+                name,
+                ", which ",
+                builder,
+                " builds"
+            ));
         }
     }
     problems
@@ -6567,7 +7532,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
         Ok(routing) => routing,
         Err(problem) => return Ok(vec![problem]),
     };
-    let mut problems = bound_rows(loaded, "storage_unit", std::slice::from_ref(&routing));
+    let mut problems = bound_rows(loaded, &STORAGE, std::slice::from_ref(&routing));
     let entry = [
         "ordinary",
         "kestrike",
@@ -6602,7 +7567,7 @@ fn storage_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
     }
     problems.extend(library_lists(
         loaded,
-        "storage_unit",
+        &STORAGE,
         std::slice::from_ref(&routing),
     ));
     let uncited = uncited("storage_unit", std::slice::from_ref(&routing));
@@ -6641,8 +7606,8 @@ fn cell_unit_cited(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             list_repr(&witnesses)
         ));
     }
-    problems.extend(bound_rows(loaded, "cell_unit", &routings));
-    problems.extend(library_lists(loaded, "cell_unit", &routings));
+    problems.extend(bound_rows(loaded, CELL_UNIT[0], &routings));
+    problems.extend(library_lists(loaded, CELL_UNIT[0], &routings));
     Ok(problems)
 }
 
@@ -6810,7 +7775,9 @@ impl Keepers {
         let attributed = match self.attributed.get(root) {
             Some(attributed) => *attributed,
             None => {
-                let text = rust_source(&top.join(root))?;
+                let path = top.join(root);
+                let text = crate::control_text::lexed(rust_source(&path)?, &path)
+                    .map_err(|error| fault(error.to_string()))?;
                 let found = crate::rust_text::code(&text).contains(ATTRIBUTE);
                 self.attributed.insert(root.to_owned(), found);
                 found

@@ -66,10 +66,12 @@ fn a_record_of_another_run_kind_seed_workload_or_shape_is_refused() {
 }
 
 #[test]
-fn a_record_of_another_compare_form_or_exit_or_with_one_of_the_three_absent_is_refused() {
+fn a_record_of_another_compare_clock_form_or_exit_or_with_one_of_the_four_absent_is_refused() {
     refused(&[
         (r#""compare":"edges""#, r#""compare":"whole""#, "compare"),
         (r#""compare":"edges","#, "", "compare"),
+        (r#""clock":"scripted""#, r#""clock":"segment""#, "clock"),
+        (r#""clock":"scripted","#, "", "clock"),
         (r#""form":1"#, r#""form":2"#, "form"),
         (r#""form":1,"#, "", "form"),
         (r#""exit":0"#, r#""exit":1"#, "exit"),

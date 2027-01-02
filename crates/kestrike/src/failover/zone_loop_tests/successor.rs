@@ -2221,7 +2221,9 @@ fn a_recorded_slot_fails_at_the_attach_bound_under_an_unread_listing_and_another
 
 #[test]
 fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_draws() {
-    for (hosts, draws) in [(6, 2), (30, 1)] {
+    let rows = [(6, 2), (30, 1)];
+    crate::failover::sim::on_threads(rows.len(), |at| {
+        let (hosts, draws) = rows[at];
         let mut cell = Cell::with(hosts, 24, true, config_of(24).validate().unwrap());
         let holds = crate::failover::sim::host(1);
         let (mut last, mut drew) = (0, false);
@@ -2236,7 +2238,7 @@ fn every_shard_of_a_zone_names_a_standby_beside_a_host_that_holds_each_slot_it_d
         let named: Vec<Host> = standbys.filter(|&host| host != holds).collect();
         let by = 70 + draws * 91;
         assert!(drew && named.len() == 24 && last <= by, "{hosts}: {last}");
-    }
+    });
 }
 
 #[test]

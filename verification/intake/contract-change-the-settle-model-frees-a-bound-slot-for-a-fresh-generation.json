@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-the-settle-model-frees-a-bound-slot-for-a-fresh-generation",
+  "kind": "contract-change",
+  "changed": "No record of verification/obligations.json changes its invariant. The code changed ahead of this row: Namespace::supersede ends the GET that a wire slot binds when a fresh generation names the slot and frees the binding in the same call, also behind a session's replacement, where the earlier session's request still binds the slot while it drains. quint/settle.qnt had no such step: behind replace a bound slot refused every admission as Busy until release. The model gains supersede(g), which takes a generation above the watermark on a bound slot: the bound request ends, its record drains unbound, and the binding frees. AnsweredOnce, RefusedOnlyWhileBound and WatermarkCoversAnswered keep their words and hold in 136,487 distinct states at BOUND 8, where they held in 85,631. One control is new, settle-mutant-supersede-keeps-the-refusal, which breaks RefusedOnlyWhileBound, with three witnesses and the run settle-run-superseded, whose trace replays against Namespace as the ninth committed trace. LIMITS: the model has one operation, so it says nothing of a slot that binds an upload, which a fresh generation does not free.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/settle.qnt",
+    "reference": "RefusedOnlyWhileBound",
+    "reason": "supersede frees a binding through the model's freed, which raises the watermark to a refused generation; RefusedOnlyWhileBound is the statement that the control settle-mutant-supersede-keeps-the-refusal breaks."
+  }
+}

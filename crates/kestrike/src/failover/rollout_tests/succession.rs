@@ -750,7 +750,7 @@ fn shrunk(shape: Shape, steps: Vec<Timed>, found: String) -> (Vec<Timed>, String
 /// `run` answers `pair.kept` and `pair.successor` from one `observation`, so a gate and its successor share one clock.
 #[test]
 fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_from_then_on() {
-    let _memory = crate::host::plan::tests::holding_mib(530);
+    let _memory = crate::host::plan::tests::holding_mib(640);
     on_threads(SEEDS as usize, |seed| {
         let seed = seed as u64;
         let (shape, steps) = history(seed);
@@ -772,7 +772,7 @@ fn a_successor_made_from_a_gate_s_record_behind_any_tick_answers_as_that_gate_fr
 
 #[test]
 fn a_gate_latches_the_reason_halted_only_where_its_open_presumed_the_halt() {
-    let _memory = crate::host::plan::tests::holding_mib(520);
+    let _memory = crate::host::plan::tests::holding_mib(640);
     let (mut presumed, mut read) = (Vec::new(), Vec::new());
     let runs = on_threads(SEEDS as usize, |seed| {
         let seed = seed as u64;

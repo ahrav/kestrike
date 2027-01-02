@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use super::frame::tests::CORPUS;
+use super::frame::tests::{CORPUS, seed_file};
 use super::frame::{Field, FrameError, Kind, Status, parse};
 use super::frame_tests::{Raw, crc};
 
@@ -124,7 +124,7 @@ fn ib_wire_status_literals_parse_in_their_carriers() {
 fn ib_wire_status_literals_every_status_has_an_admissible_seed() {
     for (code, status) in LITERAL {
         let (path, frame) = seed("v5-", code);
-        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        let bytes = seed_file(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
         // The seed carries its tag, which lies outside both crcs.
         let tag = bytes[176..192].try_into().unwrap();
         assert_eq!(bytes, Raw { tag, ..frame }.bytes(), "{path:?}");
@@ -148,7 +148,7 @@ fn ib_wire_status_literals_every_status_has_an_admissible_seed() {
 fn version_2_status_seeds_refuse_as_unknown_versions() {
     for (code, _) in LITERAL {
         let (path, frame) = seed("", code);
-        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
+        let bytes = seed_file(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
         assert_eq!(
             bytes,
             Raw {

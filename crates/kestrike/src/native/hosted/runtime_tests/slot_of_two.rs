@@ -1,19 +1,32 @@
 //! A hosted runtime whose one slot lists an owner and its standby.
 //!
-//! The cases in simulation run the runtime's body on the case's own thread over one simulated link for each endpoint, beside the owners of [`linked_owners`], and script the runtime's timer through the lock's script of it, so the turn's time, the request driver's and each caller's instant are one simulated clock. A turn of the body is one round of 100 microseconds: behind it the case's step runs, the owners' side takes its turn, and the clock moves one round on. No thread and no clock of the host decide such a case, so its rounds are the same in every run. The other cases start the runtime over the bring-up's scripted stages, or call the body with a budget of their own.
+//! The cases in simulation run the runtime's body on the case's own thread over one simulated link for each endpoint, beside the owners of [`linked_owners`], and script the runtime's timer through the lock's script of it, so the turn's time, the request driver's and each caller's instant are one simulated clock. A turn of the body is one round of 100 microseconds: behind it the case's step runs, the owners' side takes its turn, and the clock moves one round on. No thread and no clock of the host decide such a case, so its rounds are the same in every run. The case of the program's own start runs the body on a polling thread over the same links, under the host's clock, and asks its requests through the program's service, as a served start does. The other cases start the runtime over the bring-up's scripted stages, or call the body with a budget of their own.
 
+use std::ffi::OsString;
 use std::mem::size_of;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
+
+use super::super::super::bringup::{ReleaseReport, ReleaseStage};
 use super::super::super::bringup_tests;
-use super::super::config::{Config, ConfigError};
+use super::super::config::{Config, ConfigError, PrincipalKey};
 use super::super::handle::{Completion, Handle, PeerRow, Shell, Taken, Ticket};
 use super::super::lock::SIMULATED_US;
-use super::super::runtime::{Failure, OnLoan, Parts, Polling, Stage, StartError, serve};
-use super::{FAR_US, KEY, RELEASE, SEED, Scripted, config_tests, done, get, link_config};
+use super::super::runtime::{
+    Failure, OnLoan, Parts, Polling, Runtime, Stage, StartError, serve, spawn,
+};
+use super::super::words::{Answer, Ask, Service};
+use super::super::{Credential, Kind, Step, parse};
+use super::{FAR_US, KEY, PROMPT, RELEASE, SEED, Scripted, config_tests, done, get, link_config};
 use crate::net::driver::{DriverError, Outcome};
-use crate::net::driver_tests::{LinkedOwners, OwnersSide, linked_owners};
-use crate::net::{SessionObserved, SessionState, SourceSlot, SourcesError};
+use crate::net::driver_tests::{LinkedOwners, OwnersSide, linked_client, linked_owners};
+use crate::net::{
+    ClientConfigField, ClientError, SessionObserved, SessionState, SourceSlot, SourcesError,
+};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, PoolKind, PoolSpec};
 
 /// One round of simulated time, in microseconds: the request driver's own scenes turn in the same rounds.
@@ -45,7 +58,7 @@ fn over_links(
     let pools = charged.config.dataplane.pools.clone();
     let reserve = charged.config.dataplane.reserve;
     let mut free = None;
-    linked_owners(SEED, &pools, reserve, endpoints, |linked| {
+    linked_owners(SEED, &pools, reserve, endpoints, 0, |linked| {
         let LinkedOwners {
             mut end,
             arena,
@@ -275,6 +288,231 @@ fn the_rows_of_a_slot_of_two_read_each_endpoint_s_session_and_count_no_stranger(
     assert_eq!(free, 1, "each client took 4 of the pool's 9 buffers");
 }
 
+/// The seed and the cycle of the request words the program's service is asked, and the limit of each, far above a case's own run time.
+const WORDS_SEED: u32 = 7;
+const WORDS_CYCLE: u32 = 3;
+const LIMIT: Duration = Duration::from_secs(30);
+
+/// The configuration of the program's own start of two owners over the links: `Start::hosted` of words the program's reader parsed. The words give the link client's principal and, for each of the two peers, its endpoint identifier, the one every owner of the fixtures holds, the shard every owner of the fixtures announces and two request slots, and their pools hold two clients: sixteen source buffers, eight for each, and receive buffers for each client's 64 fetch boxes beside a reserve of one batch. The credential is the link client's key at its epoch.
+fn served_pair() -> Config {
+    let (client, key, epoch) = linked_client(8);
+    let (identifier, principal) = (client.endpoint, client.principal);
+    let shard = crate::storage::store_tests::shard().get();
+    let line = format!(
+        "serve --state /var/lib/kestrike/client/state \
+         --mappings /var/lib/kestrike/client/mappings \
+         --peer 10.0.2.7:9000 --endpoint {identifier} \
+         --peer 10.0.2.8:9000 --endpoint {identifier} \
+         --shard {shard} --principal {principal} \
+         --key-file /var/lib/kestrike/client/principal.key --slots 2 --idle-sleep-us 1000 \
+         --pool read-response:16x16384 --pool packet-receive:136x16384 \
+         --pool packet-header:8x4096 --page 2M --node 0 --reserve 8 --descriptors 6 \
+         --batch 8 --port 7000 --hugepage-dir /dev/hugepages --engine-bytes 67108864 \
+         --recovery-ms 60000 --teardown-ms 45000 --no-iommu refused"
+    );
+    let Ok(Step::Start(Kind::Serve, start)) = parse(line.split(' ').map(OsString::from)) else {
+        panic!("the words name a served start of two owners: {line}");
+    };
+    start.hosted(&Credential {
+        key: PrincipalKey::from_bytes(key),
+        epoch,
+    })
+}
+
+/// What the case of the program's own start asks of the owners' side, which the polling thread carries out between two turns.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// An owner starts at the endpoint, under the slot's shard at the shard generation.
+    Launch(usize, u64),
+    /// The owner at the endpoint ends as a process that stops, and none starts in its place.
+    End(usize),
+}
+
+/// A runtime from `config` over one simulated link for each of its clients, beside the owners of [`linked_owners`], whose stores hold the largest object the configuration's table holds, in the form [`link_start`](super::link_start) gives a runtime over one link: the polling thread builds the links and the driver's side and runs the runtime's body over the lent transport. Between two turns it carries out the order `asked` holds, where it holds one, and then turns the owners' side. The links have no stage to release, so the thread reports a release of the port's proven stop alone.
+fn owners_start(config: Config, asked: &Arc<Mutex<Option<Asked>>>) -> Runtime {
+    let valid = config.validate();
+    let (table, charged) = valid.expect("the words give a configuration").table();
+    let endpoints = charged.config.clients.len();
+    let shell = Shell::new(table, endpoints);
+    let asked = Arc::clone(asked);
+    let started = spawn(shell, move |shell, tell| {
+        let pools = charged.config.dataplane.pools.clone();
+        let reserve = charged.config.dataplane.reserve;
+        let (shard, store_body) = (charged.config.slots[0].shard, charged.config.body_cap);
+        linked_owners(SEED, &pools, reserve, endpoints, store_body, |linked| {
+            let LinkedOwners {
+                mut end,
+                arena,
+                view,
+                releases,
+                mut owners,
+            } = linked;
+            // Each client's boot nonce is its own: the driver's build refuses a fill that hands two clients one.
+            let mut drawn = 0;
+            let nonce = |nonce: &mut [u8; 16]| {
+                drawn += 1;
+                *nonce = [0xC0 + drawn; 16];
+                Ok(())
+            };
+            let parts = Parts {
+                view,
+                releases,
+                arena,
+            };
+            let mut budget = charged.budget;
+            let between = |_| {
+                let now_us = shell.lock.now_us();
+                // The order is taken and carried out under its lock, so the case that reads it gone reads it done.
+                let mut order = asked.lock().unwrap_or_else(PoisonError::into_inner);
+                match order.take() {
+                    Some(Asked::Launch(endpoint, generation)) => {
+                        owners.launch(endpoint, (shard, generation, 0));
+                    }
+                    Some(Asked::End(endpoint)) => owners.end(endpoint, now_us),
+                    None => {}
+                }
+                drop(order);
+                owners.turn(now_us);
+            };
+            let lent = || tell.send(Ok(Vec::new()));
+            let loan = OnLoan::new(&mut end);
+            let served = serve(
+                &charged,
+                shell,
+                loan,
+                parts,
+                &mut budget,
+                nonce,
+                lent,
+                between,
+            );
+            if let Err((stage, cause)) = served {
+                let release = Ok(ReleaseReport::default());
+                tell.send(Err(StartError::stage(stage, cause, release, Vec::new())));
+            }
+        });
+        let stages = vec![ReleaseStage::PortStop];
+        Ok(ReleaseReport { stages })
+    });
+    started.expect("the runtime starts over the links")
+}
+
+/// Hands the owners' side `order` and returns once the polling thread carried it out, between two of its turns.
+fn ordered(asked: &Mutex<Option<Asked>>, order: Asked) {
+    let held = || asked.lock().unwrap_or_else(PoisonError::into_inner);
+    *held() = Some(order);
+    let began = Instant::now();
+    while held().is_some() {
+        let prompt = began.elapsed() < PROMPT;
+        assert!(prompt, "the polling thread carries out {order:?}");
+        thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// Returns once `endpoint`'s row, as a finished turn left it, reads an active session of the slot's declared shard at the shard generation `generation`.
+fn serves_at(handle: &Handle, endpoint: usize, generation: u64) {
+    let began = Instant::now();
+    while serving(handle, endpoint) != Some(generation) {
+        assert!(
+            began.elapsed() < PROMPT,
+            "endpoint {endpoint} serves at generation {generation}: {:?}",
+            rows(handle)
+        );
+        thread::sleep(Duration::from_micros(200));
+    }
+}
+
+/// The fact that a complete get of the exercise's object `number` of `generation`, with `body` bytes of body, leaves in a reply: the object's name, `Complete`, and the SHA-256 of its metadata's length and its bytes. The bytes are the content generator's behind the key's 32, 48 of metadata and then the body, so the fact is formed here from the generator and SHA-256 alone, and from no function of the words' module.
+fn read_fact(number: u8, generation: u32, body: usize) -> String {
+    let object = crate::soak::content(number, generation, 32 + 48 + body);
+    let mut hash = Sha256::new();
+    hash.update(48_u32.to_be_bytes());
+    hash.update(&object[32..]);
+    let digest = hash.finalize();
+    let digits: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{number}.{generation}:Complete:{digits}")
+}
+
+/// The text of the pair `fact` in a reply's line, whose pairs stand a space apart behind its first word.
+fn fact_of<'r>(reply: &'r str, fact: &str) -> &'r str {
+    let mut pairs = reply
+        .split(' ')
+        .skip(1)
+        .filter_map(|pair| pair.split_once('='));
+    let found = pairs.find(|(name, _)| *name == fact);
+    found.map_or_else(
+        || panic!("the reply holds {fact}: {reply}"),
+        |(_, text)| text,
+    )
+}
+
+/// The program's own start of two owners follows a takeover through its service, with no restart. The configuration is the one the program builds from two `--peer` words and an `--endpoint` for each, and the requests are the program's request words, each answered by one [`Service`] through the runtime's handle, as a served start answers them. Each reply reads `ok` and is held to its fact, which this case forms by the content generator and SHA-256 alone. An owner stands at endpoint 0 at generation 1: `fill` publishes the fill set's four objects and `get` reads those four. That owner's process then stops, and an owner starts at endpoint 1 at generation 2 over a storage of its own, which holds no object. Once endpoint 1's row reads its session, with no request asked meanwhile, the same service answers `fill`, `put` and `get`: the second `fill` stands there since `get` walks the fill set, and the `get` behind the put reads five objects, the fill set's four and the put's, which the get at the owner could not read. A get of the put's key at the handle then completes with the object's bytes and names endpoint 1 as its decider. A start whose second client stood under another endpoint identifier than the words give for its peer opens no session with the standby, so the wait for endpoint 1's row runs out; one that listed the first client alone is no configuration of two peers.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_program_s_start_of_two_owners_answers_its_request_words_behind_a_takeover() {
+    let asked = Arc::default();
+    let runtime = owners_start(served_pair(), &asked);
+    let (handle, mut service) = (runtime.handle(), Service::default());
+    let mut step = |ask: Ask, fact: &str, place: &str| {
+        let Answer::Reply(reply) = service.answer(ask, &handle) else {
+            panic!("{ask:?} asks for no stop");
+        };
+        assert!(reply.starts_with("ok "), "{ask:?} {place}: {reply}");
+        fact_of(&reply, fact).to_owned()
+    };
+    let (seed, limit) = (WORDS_SEED, LIMIT);
+    let (fill, read) = (Ask::Fill { seed, limit }, Ask::Get { seed, limit });
+    // The facts of the fill set, whose four objects are numbered from 1 at the seed's generation, with the body lengths the exercise states.
+    let numbered = [8_192, 15_743, 200_000, 241_011].into_iter().zip(1_u8..);
+    let (published, filled): (Vec<_>, Vec<_>) = numbered
+        .map(|(body, number)| {
+            let published = format!("{number}.{seed}:Published");
+            (published, read_fact(number, seed, body))
+        })
+        .unzip();
+    let (published, filled) = (published.join(","), filled.join(","));
+    ordered(&asked, Asked::Launch(0, 1));
+    serves_at(&handle, 0, 1);
+    assert_eq!(step(fill, "fill", "at the owner"), published);
+    assert_eq!(step(read, "get", "at the owner"), filled);
+    // The takeover: the owner's process stops, and the standby serves the shard at the higher tenure.
+    ordered(&asked, Asked::End(0));
+    ordered(&asked, Asked::Launch(1, 2));
+    serves_at(&handle, 1, 2);
+    assert_eq!(step(fill, "fill", "behind the takeover"), published);
+    let put = Ask::Put {
+        seed,
+        cycle: WORDS_CYCLE,
+        place: 0,
+        limit,
+    };
+    // The put's object: number 100, the first place of its cycle, at the generation of the seed and the cycle, with 30,000 bytes of body.
+    let generation = WORDS_SEED + WORDS_CYCLE;
+    let named = format!("100.{generation}:Published");
+    assert_eq!(step(put, "put", "behind the takeover"), named);
+    let behind = format!("{filled},{}", read_fact(100, generation, 30_000));
+    assert_eq!(
+        step(read, "get", "behind the takeover"),
+        behind,
+        "the get behind the put reads the fill set and the put's object"
+    );
+    // The put's object by the content generator alone: its first 32 bytes are the key and its next 48 and 30,000 are the metadata and the body.
+    let object = crate::soak::content(100, generation, 32 + 48 + 30_000);
+    let key = <[u8; 32]>::try_from(&object[..32]).expect("a key of 32 bytes");
+    let ended = done(handle.wait(get(&handle, key)));
+    assert_eq!(
+        (ended.outcome(), ended.endpoint()),
+        (Outcome::Complete, Some(1)),
+        "the get of the put behind the takeover"
+    );
+    assert!(ended.bytes() == &object[32..], "the put's own bytes");
+    drop(ended);
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
 /// The scripted stages' configuration as a slot of an owner and its standby whose standby's client holds `boxes` fetch boxes and `slots` request slots, beside the owner's 4 boxes and 2 request slots, over 36 data buffers of the receive pool.
 fn scripted_pair(boxes: u32, slots: u32) -> Config {
     let mut config = config_tests::config();
@@ -309,23 +547,39 @@ fn a_start_of_a_slot_of_an_owner_and_its_standby_stands_over_the_scripted_stages
     assert_eq!(release.stages, RELEASE);
 }
 
-/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 passes the load, since each client's boxes are within the 36, and is refused by the request driver's build as `Boxes`, at the driver's stage, behind the bring-up's stages. The load reads no client's fetch boxes, so a pool sized for one endpoint is refused there for two.
+/// The fetch boxes of a slot's clients are held together to the receive pool's data buffers, at load, and a standby's upload retry interval of zero is refused at the start's driver stage. The receive pool of the scripted pair holds 38 buffers of which the reserve keeps 2, so 36 serve data. With the owner's 4 boxes, a standby of 32 boxes starts; a standby of 33 is refused as the configuration's `Boxes`, though each client's boxes are within the 36, with the reserve not called and no stage reached, so a pool sized for one endpoint is refused for two and the corrected slot starts in the same process. The standby's upload interval of zero is turned away by no check of the configuration, whose one read of that interval holds the silence floor at or above it: the start reaches the driver's stage, behind the bring-up's stages, where the standby's engine client refuses it.
+///
+/// The case rejects a start that leaves the boxes together to the driver's stage, which stands behind the point where the process's one start is spent, and a driver's build that reads the owner's interval alone.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_the_driver_s_stage() {
+fn the_fetch_boxes_of_both_clients_are_held_to_the_receive_pool_at_load_and_a_standby_s_upload_interval_at_the_driver_s_stage()
+ {
     let fitting = Scripted::new().start(scripted_pair(32, 2), None, None);
     let runtime = fitting.expect("36 boxes over 36 data buffers start");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     let scene = Scripted::new();
     let refused = scene.start(scripted_pair(33, 2), None, None).err();
+    assert_eq!(refused, Some(StartError::Config(ConfigError::Boxes)));
+    assert_eq!(scene.counts(), (0, 0), "no reservation and no stage");
+    let corrected = scene.start(scripted_pair(32, 2), None, None);
+    let runtime = corrected.expect("the corrected slot starts in the same process");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    let scene = Scripted::new();
+    let mut unheld = scripted_pair(4, 2);
+    unheld.clients[1].upload.retry_us = 0;
+    let refused = scene.start(unheld, None, None).err();
     let Some(StartError::Stage(refusal)) = refused else {
-        panic!("37 boxes over 36 data buffers are refused at a stage: {refused:?}");
+        panic!("a standby's upload interval of zero is refused at a stage: {refused:?}");
     };
     assert_eq!(refusal.stage, Stage::Driver);
-    assert_eq!(refusal.cause, Failure::Driver(DriverError::Boxes));
+    let interval = ClientError::Config(ClientConfigField::UploadRetryUs);
+    assert_eq!(
+        refusal.cause,
+        Failure::Driver(DriverError::Client(interval))
+    );
 }
 
 /// The scripted pair whose clients differ: the standby's request-slot cap, 3, is above the owner's 2, so the kept shape is the standby's, and its batch, 1, is below the owner's 2.
@@ -421,7 +675,7 @@ fn each_client_s_source_slots_debit_the_start_s_one_budget() {
     let reserve = charged.config.dataplane.reserve;
     let polling = Polling::bytes(charged.config.entries).expect("a count that forms");
     let share = 4 * size_of::<SourceSlot<'_>>();
-    linked_owners(SEED, &pools, reserve, 2, |linked| {
+    linked_owners(SEED, &pools, reserve, 2, 0, |linked| {
         let LinkedOwners {
             mut end,
             arena,

@@ -387,6 +387,97 @@ fn publications_within_a_millisecond_of_a_sample_share_its_reading() {
     );
 }
 
+/// Publishes key `name` with the monotonic clock `age` behind [`NOW`] and returns its pair with the provider's readings so far.
+fn published_at<'s>(
+    (storage, dev, script): (&'s Storage<TestPlatform>, &mut Device<'s, '_>, &ClockScript),
+    name: u8,
+    age: u64,
+) -> (PortableExpiry, usize) {
+    storage.platform.ticks(&[Some(NOW + age)]);
+    let fill = filled(storage, dev, &key(name), &[name; 20]);
+    let lease = fill
+        .publish(&mut dev.volume, LIVE, TRIES, &mut budget())
+        .unwrap();
+    (pair_of(storage, lease), script.observed().len())
+}
+
+/// A reading taken ahead serves publications half a millisecond and just under a millisecond behind its sample. A publication a millisecond behind it, as one whose write was out for longer, reads the provider itself.
+#[test]
+fn a_reading_taken_ahead_serves_the_publications_of_its_millisecond() {
+    let storage = storage(TEST_CLOCK);
+    let buffers = arena_with(4, 5);
+    let (mut dev, script) = scripted(&storage, &buffers);
+    script.observe(|| 0);
+    script.trusted(TEST_EARLIEST, TEST_EARLIEST);
+    script.trusted(TEST_EARLIEST + SECOND, TEST_EARLIEST + SECOND);
+    dev.volume.expect_publication(1_000);
+    assert_eq!(script.observed().len(), 1);
+    let ahead = PortableExpiry {
+        deadline_ns: TEST_EARLIEST + 10 * SECOND,
+        lifetime_ms: 10_000,
+    };
+    for (name, age) in [(1, 500_000), (2, 999_999)] {
+        let read = published_at((&storage, &mut dev, &script), name, age);
+        assert_eq!(read, (ahead, 1), "a pair {age} ns old");
+    }
+    let (own, read) = published_at((&storage, &mut dev, &script), 3, 1_000_000);
+    assert_eq!((own.lifetime_ms, read), (9_999, 2));
+    assert_eq!(own.deadline_ns, TEST_EARLIEST + SECOND + 9_999_000_000);
+}
+
+/// Ticks 1,000 and 1,500 read the provider and tick 1,499 does not. The clock is set back five seconds between the two readings, and the publication behind the second converts from the second.
+#[test]
+fn a_reading_taken_ahead_follows_a_clock_set_back_and_comes_once_in_five_hundred_ticks() {
+    let storage = storage(TEST_CLOCK);
+    let buffers = arena_with(4, 5);
+    let (mut dev, script) = scripted(&storage, &buffers);
+    script.observe(|| 0);
+    script.trusted(TEST_EARLIEST + 5 * SECOND, TEST_EARLIEST + 5 * SECOND);
+    script.trusted(TEST_EARLIEST, TEST_EARLIEST);
+    let read = [1_000, 1_499, 1_500].map(|now| {
+        dev.volume.expect_publication(now);
+        script.observed().len()
+    });
+    assert_eq!(read, [1, 1, 2]);
+    let set_back = PortableExpiry {
+        deadline_ns: TEST_EARLIEST + 10 * SECOND,
+        lifetime_ms: 10_000,
+    };
+    let read = published_at((&storage, &mut dev, &script), 1, 0);
+    assert_eq!(read, (set_back, 2));
+}
+
+/// An untrusted reading taken ahead leaves the publication as it is without one: a held pair that serves goes on to serve, and a publication with none reads the provider itself. Behind a publication that read an untrusted provider, nothing is read ahead.
+#[test]
+fn an_untrusted_reading_taken_ahead_leaves_the_publication_its_own() {
+    let storage = storage(TEST_CLOCK);
+    let buffers = arena_with(4, 5);
+    let (mut dev, script) = scripted(&storage, &buffers);
+    script.observe(|| 0);
+    let untrusted = Reading::untrusted(Untrusted::NoSnapshot);
+    script.queue(&[untrusted]);
+    script.trusted(TEST_EARLIEST, TEST_EARLIEST);
+    script.queue(&[untrusted]);
+    let trusted = PortableExpiry {
+        deadline_ns: TEST_EARLIEST + 10 * SECOND,
+        lifetime_ms: 10_000,
+    };
+    dev.volume.expect_publication(1_000);
+    let read = published_at((&storage, &mut dev, &script), 1, 0);
+    assert_eq!(read, (trusted, 2), "its own reading");
+    dev.volume.expect_publication(1_500);
+    let read = published_at((&storage, &mut dev, &script), 2, 999_999);
+    assert_eq!(
+        read,
+        (trusted, 3),
+        "the pair that the first publication took"
+    );
+    let read = published_at((&storage, &mut dev, &script), 3, 1_000_000);
+    assert_eq!(read, (PortableExpiry::ABSENT, 4), "its own reading");
+    dev.volume.expect_publication(2_000);
+    assert_eq!(script.observed().len(), 4, "the held pair is untrusted");
+}
+
 /// A reading that converts to no pair serves the publications of its millisecond as a reading that converts does: the publication made under a millisecond after the sample reads no provider and counts its own absent pair, and the publication made a millisecond after the sample reads the provider again.
 #[test]
 fn an_untrusted_reading_serves_its_millisecond_and_the_next_reads_the_provider() {

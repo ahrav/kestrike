@@ -267,7 +267,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                 map_token(&mut self.tokens, token, Owner::Rewrite(index as u32));
                 self.report.writes_submitted += 1;
                 self.report.write_members += 1;
-                self.count_turn_write();
+                self.count_turn_write(entry.range.byte_len());
                 self.observe_recorded_loss();
                 true
             }

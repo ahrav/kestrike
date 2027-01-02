@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-purge-by-versions-spares-what-the-coverage-admits",
+  "kind": "contract-change",
+  "changed": "One record of verification/obligations.json is new, purge-by-versions-spares-what-the-coverage-admits-model, and no record changes its invariant. The code changed ahead of this row: an INVALIDATE of the versions low to high of a key leaves a resident and an upload whose version lies above the high end and that the coverage with the interval held admits (Fencing::spares, Coverage::admits_with). quint/coverage.qnt held one version a key and quint/keyops.qnt held no version, so no step of either judged by a version and cases alone carried the rule. In the coverage model key 3 has three versions; purge holds the versions low to high of a key with the hull of the key's entries, hold is the purge of one version, and SparedIsAdmitted joins safety. step keeps its choices, and the seven searches of safety and of its properties hold in 11,093,232 distinct states each as before; stepVersions adds the purge of the wide key, and its two searches hold in 10,930,224 distinct states for one tenure at BOUND 9 and in 3,388,116 for two tenures at BOUND 7. In the key-operation model a resident and an upload each hold a version, an INVALIDATE names a high end and spares by it, and SparedLiesAbove joins safety; its two searches under stepVersions hold in 5,488,898 and 5,285,418 distinct states. Three controls are new in the record: spare-foresees-no-hull and spare-foresees-no-saturation break SparedIsAdmitted, and spare-judges-the-attempt-by-the-resident breaks SparedLiesAbove. The copy of coverage.qnt in the join of coverage with replacement holds the model's step, stepVersions and witnesses as comments, and that join's search holds in 11,265,567 distinct states as before. LIMITS: the record's assumptions name what the two models leave out.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "purge-by-versions-spares-what-the-coverage-admits-model"
+  }
+}

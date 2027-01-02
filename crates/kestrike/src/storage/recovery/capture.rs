@@ -193,11 +193,13 @@ pub struct Unvisited {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CaptureEpoch(pub(crate) u64);
 
-/// A started pass: the counter every later call must present, and the `insert_step` reading the snapshot is cut at.
+/// A started pass: the counter every later call must present, the `insert_step` reading the snapshot is cut at, and the
+/// suffix LSN it sealed there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CaptureStarted {
     pub counter: u32,
     pub t0: u64,
+    pub cut: u64,
 }
 // One in-flight pass. `saved` is the side list of removed, unvisited snapshot members and holds at most `cap` entries.
 #[derive(Debug)]
@@ -301,7 +303,14 @@ pub struct Capture {
     drained: bool,
 }
 impl Capture {
-    /// Makes capture serialization terminal after a panic of a table walk or of a removal's membership change: the in-flight pass is abandoned, the suffix log closed, and [`poisoned`](Self::poisoned) true from here on. The retirement, the removal, the fill publication and the warm install's fold run it through `PoisonOnUnwind` as that panic unwinds, and `capture_visit` runs it after catching the panic and before resuming it. Each runs it itself because a mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop.
+    /// `short_removals` selects the suffix log's removal form.
+    pub(crate) fn under(short_removals: bool) -> Self {
+        Self {
+            suffix: super::suffix::SuffixLog::under(short_removals),
+            ..Self::default()
+        }
+    }
+    /// Makes capture serialization terminal after a panic of a table walk or of the membership change of a removal, a publication or the record of an answered object whose page landed: the in-flight pass is abandoned, the suffix log closed, and [`poisoned`](Self::poisoned) true from here on. The retirement, the removal, the fill publication, the warm install's fold and the record of answered objects whose page landed run it through `PoisonOnUnwind` as that panic unwinds, and `capture_visit` runs it after catching the panic and before resuming it. Each runs it itself because a mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop.
     pub(crate) fn poison(&mut self) {
         self.abandon();
         self.suffix.close();
@@ -353,6 +362,10 @@ impl Capture {
             return Err(CaptureError::Superseded);
         }
         self.pass.running().ok_or(CaptureError::Idle).map(|_| ())
+    }
+    /// The suffix LSN that the pass in flight sealed at its `t0`.
+    pub(crate) fn cut(&self) -> Option<u64> {
+        self.pass.running().map(|pass| pass.cut)
     }
     /// Starts a pass over `slots` slots whose snapshot is the `entries` members with step `<= t0`, with a side list bounded by `cap`, and seals the suffix's cut for it. The pass records `epoch`, the storage's capture epoch.
     ///

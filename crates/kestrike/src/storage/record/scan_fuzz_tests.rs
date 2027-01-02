@@ -29,7 +29,8 @@ use std::cell::{Cell, RefCell};
 use std::io;
 
 use super::fuzz_tests::{
-    apply, claimed_payload, crc32c, header_len, literal_claim, read_bytes, u32_at, u64_at,
+    apply, claimed_header_len, claimed_payload, compact_units, crc32c, literal_claim, read_bytes,
+    u32_at, u64_at,
 };
 use super::geometry_fuzz_tests::Geometry;
 use super::{Crc32c, Finding, HeaderMismatch, Image, Report, Verdict, Window, inspect};
@@ -163,10 +164,12 @@ struct Candidate {
     advance: u64,
 }
 
-/// The literal scan: its events and end, and each candidate it examined.
+/// The literal scan: its events and end, each candidate it examined, and
+/// whether one of them verified as a record that shares a tail page.
 struct Literal {
     scanned: Scanned,
     candidates: Vec<Candidate>,
+    shares: bool,
 }
 
 /// Whether the image bytes at `offset` start with the record magic inside
@@ -176,11 +179,28 @@ fn magic_at(case: &Case, offset: u64) -> bool {
     end - offset >= 8 && case.image.slice(offset, 8).as_deref() == Some(&b"IMGCREC1"[..])
 }
 
+/// The chunk length the fixed fields `fixed` state: the `u32` at byte 80, or
+/// under version 4 the units in the high half of the version word.
+fn named(fixed: &[u8]) -> u32 {
+    match compact_units(fixed) {
+        Some(units) => units * UNIT as u32,
+        None => u32_at(fixed, 80),
+    }
+}
+
+/// Whether the header `header` of a record of `record_len` bytes states version 4 for a record that shares no tail
+/// page. A record that shares one holds 1 to 15 whole units of its own and its last 1 to 128 bytes in the page.
+fn stands_alone(header: &[u8], record_len: u64) -> bool {
+    let shares =
+        (1..=15).contains(&(record_len / UNIT)) && (1..=128).contains(&(record_len % UNIT));
+    compact_units(header).is_some() && !shares
+}
+
 /// The chunk length a candidate with the fixed fields `fixed` is read
-/// under: the `u32` at byte 80 where it is a positive multiple of the unit,
+/// under: the one they [`named`] where it is a positive multiple of the unit,
 /// else one unit.
 fn stated(fixed: &[u8]) -> u32 {
-    let chunk_len = u32_at(fixed, 80);
+    let chunk_len = named(fixed);
     if chunk_len != 0 && u64::from(chunk_len).is_multiple_of(UNIT) {
         chunk_len
     } else {
@@ -201,7 +221,7 @@ fn fixed_at(case: &Case, offset: u64) -> Option<Vec<u8>> {
 fn header_read(case: &Case, offset: u64) -> u64 {
     let room = case.window.1 - offset;
     match fixed_at(case, offset) {
-        Some(fixed) => header_len(claimed_payload(&fixed), stated(&fixed)).min(room),
+        Some(fixed) => claimed_header_len(&fixed, stated(&fixed)).min(room),
         None => room.min(FIXED),
     }
 }
@@ -213,6 +233,7 @@ fn literal_scan(case: &Case) -> Literal {
         case,
         events: Vec::new(),
         candidates: Vec::new(),
+        shares: false,
         reads: 0,
         report: Report {
             window: case.window(),
@@ -229,6 +250,7 @@ fn literal_scan(case: &Case) -> Literal {
             outcome,
         },
         candidates: scan.candidates,
+        shares: scan.shares,
     }
 }
 
@@ -237,6 +259,7 @@ struct LiteralScan<'c> {
     case: &'c Case,
     events: Vec<Event>,
     candidates: Vec<Candidate>,
+    shares: bool,
     reads: usize,
     report: Report,
 }
@@ -303,7 +326,7 @@ impl LiteralScan<'_> {
             verdict: Verdict::Valid,
             identity: None,
             lengths: (room >= FIXED).then(|| (u32_at(&header, 72), u32_at(&header, 76))),
-            chunk_len: (room >= FIXED).then(|| u32_at(&header, 80)),
+            chunk_len: (room >= FIXED).then(|| named(&header)),
             record_len: None,
             header_crc: None,
             chunk_crcs: Vec::new(),
@@ -317,9 +340,18 @@ impl LiteralScan<'_> {
                 finding.identity = Some(claim.identity);
                 finding.header_crc = Some(claim.header_crc);
                 finding.record_len = Some(record_len);
-                let placed = u64::from(u32_at(&header, 88)) * 253_952;
-                let stored = u64_at(&header, 96);
-                if stored != placed {
+                let (index, stored) = match compact_units(&header) {
+                    Some(_) => (0, 0),
+                    None => (u32_at(&header, 88), u64_at(&header, 96)),
+                };
+                let placed = u64::from(index) * 253_952;
+                let alone = stands_alone(&header, record_len);
+                self.shares |= compact_units(&header).is_some() && !alone;
+                if alone {
+                    finding.verdict = Verdict::Header(HeaderMismatch::Version {
+                        found: u32_at(&header, 8),
+                    });
+                } else if stored != placed {
                     finding.verdict = Verdict::Header(HeaderMismatch::Offset {
                         expected: placed,
                         found: stored,
@@ -544,13 +576,19 @@ fn cut(code: u8, header: u64, record: u64, padded: u64, total: u64) -> u64 {
 
 /// The scan modes: [`case`]'s scan judged by [`envelope`]. [`inspect`]
 /// runs with a budget of 64 reads past the literal scan's, and every read
-/// beyond it fails. A pass's run is the geometry, placement and fault
-/// bytes and the whole ops.
+/// beyond it fails. A candidate that verifies as a record of a shared tail
+/// page is unjudged, since the image holds no such page. A pass's run is the
+/// geometry, placement and fault bytes and the whole ops.
 pub(crate) fn scan_mode(input: &[u8], reseal: bool) -> Class {
     let Some(case) = case(input, reseal) else {
         return Class::Invalid("the scan input holds no placement or passes its op bound");
     };
     let literal = literal_scan(&case);
+    if literal.shares {
+        return Class::Invalid(
+            "a record keeps its last bytes in a tail page, and the image has none",
+        );
+    }
     let reads = literal
         .scanned
         .events

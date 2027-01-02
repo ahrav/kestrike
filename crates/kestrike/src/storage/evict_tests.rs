@@ -2154,7 +2154,7 @@ fn a_selection_hints_the_victims_retirement_lines_and_its_tail_side_neighbour() 
         let (after_writes, after_reads) = hints();
         (victim(&report), after_writes - writes, after_reads - reads)
     };
-    let (retirement_lines, retirement_entries, link, bucket) = (2, 7, 1, 3);
+    let (retirement_lines, retirement_entries, link, bucket) = (3, 7, 1, 3);
     let selection = retirement_lines + retirement_entries + link;
     let (commit, retirement) = (bucket, 2);
     let tail_victim = selection + bucket + commit + retirement + retirement_entries;

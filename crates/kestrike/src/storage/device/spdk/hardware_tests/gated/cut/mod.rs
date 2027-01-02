@@ -215,10 +215,8 @@ pub(crate) fn derived(queue: u32, operations: u64, bytes: u64) -> Result<Shaped,
         ..DriverGrant::expected(kind, Some(report))
     };
     let host = HostGrant {
-        operations: Some(operations),
-        bytes: Some(bytes),
         clients: 2,
-        ..HostGrant::planned(kind)
+        ..HostGrant::stated(kind, Some(operations), Some(bytes))
     };
     AttachShape::derive(Some(kind), &driver, CHUNK_LEN, &host)
         .map_err(|refusal| format!("{ARMING}: {refusal:?}"))

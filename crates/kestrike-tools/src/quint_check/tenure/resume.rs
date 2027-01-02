@@ -21,14 +21,12 @@ pub const RESUME_WITNESSES: [&str; 3] = [
     "witnessResumeRefusedFenced",
 ];
 
-pub const RESUME_UNFENCED: &str =
-    "val unfenced = not(fb.keys().exists(f => procs.get(f).g == q.g))";
+pub const RESUME_UNFENCED: &str = "val unfenced = st.page < q.g";
 /// Disabling `unfenced` as a guard admits the resume after an earlier attempt has served. That attempt's
 /// outstanding write then lands after the resume's FB.
 pub const RESUME_IGNORES_PAGE_FENCE: Replacement = (RESUME_UNFENCED, "val unfenced = true");
-/// Requiring an empty `fb` refuses the resume behind an FB of an earlier generation.
-pub const RESUME_IGNORES_GENERATION: Replacement =
-    (RESUME_UNFENCED, "val unfenced = fb.keys() == Set()");
+/// Requiring a page 0 with no fence refuses the resume behind a fence of an earlier generation.
+pub const RESUME_IGNORES_GENERATION: Replacement = (RESUME_UNFENCED, "val unfenced = st.page == 0");
 pub const RESUME_SOLE: &str =
     "val sole = listed.get(q.vol) == Set(q.host) and events.get(q.vol) == Set(q.host)";
 /// Disabling `sole` as a guard admits the resume while the listing and the volume record show a foreign

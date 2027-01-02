@@ -6,6 +6,7 @@
 /// result the call shows. A caller that lends its memory takes the steps of `stepInto`: the client
 /// writes a fragment's body into the caller's range of that fragment while it computes the frame's
 /// tag, ahead of the verdict, and the caller reads a range only behind a lease that says copied.
+/// `stepEmpty` adds the owner's answer to the GET of an object of no byte: one DATA frame of no fragment.
 module window {
   const BOUND: int
   type Event = {act: str, res: str, idx: int, tag: str}
@@ -48,11 +49,14 @@ module window {
   pure val QUIET = 2
   /// What a range holds of a frame that fails its check; an empty text stands for zeros.
   pure val UNCHECKED = "?"
+  /// The manifest of an object of no byte, and the fragments a manifest counts.
+  pure val EMPTY = "Empty"
+  pure def count(m: str): int = if (m == EMPTY) 0 else N
   pure def event(act: str, res: str, idx: int, tag: str): Event = {act: act, res: res, idx: idx, tag: tag}
   pure def undecided(s: Request): bool = s.outcome == "none"
   pure def live(s: Request): bool = not(s.closed)
   pure def bound(s: Request): bool = s.manifest != ""
-  pure def owed(s: Request): bool = bound(s) and s.base < N
+  pure def owed(s: Request): bool = bound(s) and s.base < count(s.manifest)
   /// Every granted fragment arrived and awaits the application's release.
   pure def heldBack(s: Request): bool = owed(s) and s.base == s.granted
   /// The advertised grant admits at most one burst beyond the highest fragment received.
@@ -210,6 +214,24 @@ module window {
   }
   /// A DATA frame whose body stays in its datagram.
   action data(i: int, m: str): bool = arrives(i, m, false)
+  /// A DATA frame of no fragment, the owner's answer to the GET of an object of no byte. Where no manifest
+  /// is bound it binds its own and decides `Complete` at once, with nothing held: the final ACK enters the
+  /// kept record, and the owner awaits it. Behind another manifest it is dropped, as a resend where the
+  /// base has moved. Behind `Complete` it names the kept record.
+  action empty = {
+    val fits = live(r) and undecided(r) and not(bound(r))
+    val named = r.outcome == "Complete"
+    all {tock,
+      r' = if (fits)
+          {...r, manifest: EMPTY, getDue: false, outcome: "Complete", ackDue: false,
+            ev: event("data", "Complete", 0, EMPTY)}
+        else {...r, ackDue: r.ackDue or (0 < r.base and undecided(r)),
+          ev: event("data", if (named) drew(w) else "dropped", 0, EMPTY)},
+      w' = if (named) drawn(w)
+        else if (fits) {...w, kept: "waiting", record: "awaits", retryAt: RETRY}
+        else w
+    }
+  }
   /// The client writes the body of a DATA frame of fragment `i` naming manifest `m` into the caller's range
   /// of that fragment while it computes the frame's tag, ahead of the verdict. It lends the range only
   /// where the frame fits the window and the fragment's place is empty, to one frame a range, and it
@@ -303,8 +325,8 @@ module window {
     (bound(r) implies r.held.keys().forall(i => r.held.get(i) == r.manifest)) and not(r.foreign)
   /// Fragments are handed out below the receipt base, in order.
   val InOrder = r.handed <= r.base and r.leases.forall(i => i < r.handed)
-  /// Success is every fragment of one manifest: a bound manifest and a base at the fragment count.
-  val CompleteNeedsAll = r.outcome == "Complete" implies (bound(r) and r.base == N)
+  /// Success is every fragment of one manifest: a bound manifest and a base at its fragment count.
+  val CompleteNeedsAll = r.outcome == "Complete" implies (bound(r) and r.base == count(r.manifest))
   /// A request that ended otherwise after a fragment was handed out ended `Incomplete`.
   val ExposedIsIncomplete = (Set("Missing", "Pressure", "Failed").contains(r.outcome) implies r.handed == 0) and
     (r.outcome == "Incomplete" implies r.handed > 0)
@@ -419,6 +441,13 @@ module window {
   val witnessPairAimed = r.aimed.size() == 2
   /// The application takes a fragment whose lease says copied.
   val witnessCopiedTaken = r.ev.res == "taken" and r.copied.contains(r.ev.idx)
+  /// A frame of no fragment completes the request with nothing held, and the kept record owes its ACK.
+  val witnessEmpty = r.ev.res == "Complete" and r.ev.tag == EMPTY and r.base == 0 and w.kept == "waiting"
+  /// A frame of no fragment is dropped behind another manifest.
+  val witnessEmptyDropped = r.ev.tag == EMPTY and r.ev.res == "dropped" and bound(r) and undecided(r)
+  /// A second frame of no fragment names the kept record, and the final ACK is due at once.
+  val witnessEmptyAgain = r.ev.tag == EMPTY and r.ev.res == "drawn" and r.manifest == EMPTY and
+    w.kept == "due"
 
   pure def manifestOf(b: int): str = if (b == 0) "A" else "B"
   pure def errorOf(a: int): str = if (a == 0) "Missing" else if (a == 1) "Pressure" else "Failed"
@@ -444,4 +473,6 @@ module window {
       any {copy(a, "Big", true), verdict(a, "Big", true)}
     },
   }
+  /// The steps of `step` and the answer to the GET of an object of no byte.
+  action stepEmpty = any {step, empty}
 }

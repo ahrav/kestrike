@@ -37,7 +37,8 @@ use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
 use super::host::{
-    Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of, volume_id_of,
+    ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
+    volume_id_of,
 };
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -554,7 +555,10 @@ impl Host {
                 false => IdentityError::Unverifiable("controllers"),
             }
         };
-        let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
+        let shown = |entry: &Path| {
+            let shown = self.shown(&mounts, entry).ok()?;
+            Self::read_within(shown, ATTRIBUTE_BYTES)
+        };
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
         let controllers = match self.listing(&mounts, &class) {
@@ -744,17 +748,43 @@ impl Host {
         matched.ok_or(IdentityError::NotFound)
     }
 
+    /// The serial that the controller of `namespace` states, where `function` is its PCI function, and
+    /// `None` otherwise or where one of the two cannot be read. Both are read below one open directory of the
+    /// controller, so a controller that takes the name behind the open supplies neither. The serial is the text of
+    /// a regular file on the mount of that directory: a pipe at its name blocks no read, and a file mounted there
+    /// supplies none.
+    pub(super) fn serial_on(&self, namespace: &str, function: &HeldDirectory) -> Option<String> {
+        let (name, _) = character_names(namespace)?;
+        let entry = self.sys.join("class/nvme").join(name);
+        let controller = HeldDirectory::duplicate(self.held(&entry).ok()?.as_fd()).ok()?;
+        let device = controller.target_metadata(OsStr::new("device")).ok()?;
+        let serial = controller
+            .regular_placed(OsStr::new("serial"), false)
+            .ok()?;
+        let serial = Self::unpadded(Self::attribute_in(serial)?);
+        function.is(&device).ok()?.then_some(serial)
+    }
+
     /// The value the `serial` or `model` attribute file at `path` states:
     /// the file's text less the one newline the kernel prints after the
     /// fixed-width field and the trailing spaces that pad a shorter value to
     /// the field's width. Every other character is part of the value that
     /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
-    /// included. `None` for an unreadable file or bytes outside UTF-8.
+    /// included. `None` for an unreadable file, one that is no
+    /// [`regular`](Self::regular) file or bytes outside UTF-8. A caller reads
+    /// every controller under its locks, so the open waits for no writer of a
+    /// pipe.
     fn identity_field(path: &Path) -> Option<String> {
-        let mut field = Self::attribute(path)?;
+        let file = Self::regular(path).ok()?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("identityField");
+        Self::attribute_in(file).map(Self::unpadded)
+    }
+
+    fn unpadded(mut field: String) -> String {
         field.truncate(field.trim_end_matches(' ').len());
-        Some(field)
+        field
     }
 
     /// Refuses a namespace that is the root or boot device or in any use:
@@ -2388,10 +2418,18 @@ impl Host {
     /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
     /// [`proc`](Self::proc): a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
-    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`,
+    /// mount at `proc` counts unless it is a `proc` mount whose root is `/`
+    /// and whose superblock options name no `subset=`,
     /// parent links [place it above](Mounts::over_each) every other mount
     /// the lookup reaches at or below `proc` and `proc` as spelled
-    /// [stands on](Self::stands_on) it.
+    /// [stands on](Self::stands_on) it. A `proc` mounted with `subset=pid`
+    /// has that type and that root. Its root holds the task directories
+    /// and the links `self` and `thread-self` and no other entry, so `sys`
+    /// and `meminfo` are absent there, and its record names the option
+    /// among its superblock options, the record's last field. Such a mount
+    /// on top at `proc` counts for every entry below `proc`, one it shows
+    /// as one it lacks: the absence of an entry under it shows nothing of
+    /// the kernel.
     ///
     /// One layout below `proc` shows the kernel's own entries and counts as
     /// no cover. The entry's lookup reaches one mount below `proc`, and
@@ -2434,6 +2472,10 @@ impl Host {
     /// - a mount of another type at `proc/sys`;
     /// - a `proc` mount there with another root, another device or another
     ///   parent;
+    /// - that bind attached to a `proc` mount whose superblock options name
+    ///   `subset=`, which is no whole `proc`. A bind that stood when such
+    ///   a mount took the option goes on showing the entries below `sys`,
+    ///   and the rule reads none of them;
     /// - that bind where `proc` as spelled does not
     ///   [stand on](Self::stands_on) the whole `proc` mount it is attached
     ///   to;
@@ -2814,7 +2856,8 @@ impl Host {
     /// are at or below `base` and at or above `entry`. The candidate
     /// [on top](Mounts::on_top) decides: a mount at `base` covers the entry
     /// unless it is a mount of `own`, the type of the file system the kernel
-    /// mounts there, with root `/`, and parent links
+    /// mounts there, with root `/` and, for a `proc`, with no `subset=`
+    /// among its superblock options, and parent links
     /// [place it above](Mounts::over_each) every other candidate, and a
     /// mount strictly below `base` covers
     /// it unless `base` is [`proc`](Self::proc), `own` is `proc`, the mount
@@ -3145,9 +3188,10 @@ impl Host {
     /// whole mount of `own` whose root `base` as spelled is. `None` where
     /// `base` is [no mount's root that can be read](Self::base_mount),
     /// where no record of the table or more than one carries the mount's
-    /// ID, and where the record that carries it is no mount of `own` with
-    /// root `/`: `base` is then the root of a mount of another kind or of
-    /// a bind of a subtree.
+    /// ID, and where the record that carries it is no
+    /// [whole](Mount::whole) mount of `own`: `base` is then the root of a
+    /// mount of another kind, of a bind of a subtree, or of a `proc` whose
+    /// superblock options name `subset=`.
     ///
     /// The mount's ID is read now and held against a record of a table
     /// read earlier, with no handle kept on the mount between the two
@@ -3160,7 +3204,7 @@ impl Host {
 
     /// [`mounted_at`](Self::mounted_at) for the mount whose ID is `id`: the
     /// place of the one record of the table that carries `id`, where that
-    /// record is a mount of `own` with root `/`.
+    /// record is the [whole](Mount::whole) mount of `own`.
     fn mounted_from(mounts: &Mounts<'_>, id: u64, own: &str) -> Option<PathBuf> {
         let mut carrying = mounts.table.iter().filter(|mount| mount.id == id);
         let (Some(mount), None) = (carrying.next(), carrying.next()) else {
@@ -3218,9 +3262,12 @@ impl Host {
             && planted.is_err_and(|unplanted| unplanted.kind() == io::ErrorKind::NotFound)
     }
 
-    /// `whole` checks whether `own` is mounted at `base` with mount root `/`:
-    /// the whole file system, so an entry that no mount
-    /// [covers](Self::shown) is absent at the corresponding path in `own`.
+    /// `whole` checks whether `own` is mounted at `base` whole: with mount
+    /// root `/` and, for a `proc`, with no `subset=` among the superblock
+    /// options of its record. That is the whole file system, so an entry
+    /// that no mount [covers](Self::shown) is absent at the corresponding
+    /// path in `own`. Under `subset=pid` the root of a `proc` holds the
+    /// task directories and the links `self` and `thread-self` alone.
     /// The mount [on top](Mounts::on_top) at `base` answers only where
     /// parent links [place it above](Mounts::over_each) every other mount
     /// path lookup reaches there: a mount that the order of the table's
@@ -3470,7 +3517,7 @@ impl Host {
         if !block_device(&device.metadata().ok()?, number) {
             return None;
         }
-        let mut info = MaybeUninit::<LoopInfo>::uninit();
+        let mut info = MaybeUninit::<LoopInfo>::zeroed();
         // SAFETY: `info` is writable for one `loop_info64` record, for the
         // call's duration, on a descriptor `device` owns.
         let result =
@@ -3478,7 +3525,8 @@ impl Host {
         if result != 0 {
             return None;
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: every `LoopInfo` field accepts every bit pattern. Zeroing initializes every field,
+        // and `device`, `inode` and `rdevice` stay `0` until the request overwrites them.
         let info = unsafe { info.assume_init() };
         Some(if info.rdevice == 0 {
             Node::File {
@@ -4232,9 +4280,21 @@ pub(super) struct Mount<'a> {
     /// The file system type, the first field after the separator.
     pub(super) kind: &'a str,
     /// The directory of the file system that the mount shows at `at`: `/`
-    /// for the whole file system, and the subtree's path for a bind mount of
-    /// a subtree.
+    /// for the file system's root directory, and the subtree's path for a
+    /// bind mount of a subtree. A mount with root `/` shows the whole file
+    /// system only where the file system keeps none of its entries from
+    /// that mount. Of the options by which a file system does so,
+    /// [`whole`](Self::whole) reads one from `superblock`, `subset=` of a
+    /// `proc`, and reads no other: `hidepid=` of a `proc` is not read.
     pub(super) root: &'a str,
+    /// The superblock options, the record's last field: the access mode of
+    /// the file system instance, `rw` or `ro`, and behind it, each behind a
+    /// comma, the options the file system prints of itself. A `proc` whose
+    /// root holds the task directories and the links `self` and
+    /// `thread-self` alone names `subset=pid` here. The
+    /// per-mount options, the record's sixth field, are another text and
+    /// are not kept.
+    superblock: &'a str,
 }
 
 impl<'a> Mount<'a> {
@@ -4254,9 +4314,24 @@ impl<'a> Mount<'a> {
         self.kind == own && unescaped(self.root).is_some_and(|root| *root == *Path::new(directory))
     }
 
-    /// A mount of `own` with decoded root `/` exposes the whole file system.
+    /// A mount of `own` with decoded root `/` exposes the whole file system,
+    /// but for a `proc` whose superblock options name `subset=`, at any
+    /// place among them and with any value. A `proc` mounted with
+    /// `subset=pid` has the root `/`, and that root holds the task
+    /// directories and the links `self` and `thread-self` and no other
+    /// entry: `sys` and `meminfo` are absent there, so the absence of an
+    /// entry under it shows nothing of the kernel. The kernel takes no other
+    /// value of the option, and a record that names one is refused with
+    /// it: the option restricts what the mount shows. It is procfs's own
+    /// and the kernel prints it among the superblock options: the
+    /// per-mount options decide nothing, and neither do the same words on
+    /// a record of another type.
     fn whole(&self, own: &str) -> bool {
-        self.shows(own, "/")
+        let subset = || {
+            let mut options = self.superblock.split(',');
+            options.any(|option| option.starts_with("subset="))
+        };
+        self.shows(own, "/") && !(own == "proc" && subset())
     }
 }
 
@@ -4616,6 +4691,7 @@ pub(super) fn records(mounts: &str) -> impl Iterator<Item = Option<Mount<'_>>> {
             at,
             kind,
             root,
+            superblock,
         })
     })
 }

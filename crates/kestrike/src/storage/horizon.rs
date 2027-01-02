@@ -116,7 +116,7 @@ impl Horizon {
         let round = u64::from(members);
         if since > self.part(round) {
             let hits = self.hits.load(Ordering::Relaxed);
-            let follows = u128::from(hits - met) * u128::from(round)
+            let follows = u128::from(hits.saturating_sub(met)) * u128::from(round)
                 >= u128::from(FOLLOWED) * u128::from(since);
             self.follows.store(follows, Ordering::Relaxed);
             if follows {
@@ -167,7 +167,7 @@ impl Horizon {
 #[cfg(test)]
 mod tests {
     use super::super::seeded::SplitMix64;
-    use super::{FOLLOWED, Horizon};
+    use super::{FOLLOWED, Horizon, Ordering};
 
     /// The puts behind a start.
     const BEGUN: u64 = 1_000_000;
@@ -250,6 +250,29 @@ mod tests {
                 hits * u64::from(MEMBERS)
             );
         }
+    }
+
+    #[test]
+    fn hits_that_fall_below_the_last_reading_count_as_none_and_name_no_member() {
+        const MEMBERS: u32 = 16_000;
+        let horizon = Horizon::unknown();
+        let mut clock = u64::from(MEMBERS);
+        assert_eq!(horizon.names(clock, MEMBERS), 0, "a start");
+        for _ in 0..1_001 {
+            clock += 1;
+            for _ in 0..17 {
+                horizon.hit(clock, clock);
+            }
+        }
+        assert!(horizon.names(clock, MEMBERS) > 0, "17 hits a put follow");
+        horizon.hits.store(17, Ordering::Relaxed);
+        clock += 1_001;
+        assert_eq!(
+            horizon.names(clock, MEMBERS),
+            0,
+            "a thread stored a count of 17 hits over the 17,017 of the last reading, and 1,001 puts brought no hit: a \
+             difference that wraps reads as 2^64 hits, which follow"
+        );
     }
 
     /// 256,000 members stand behind a load, so a 256th of a round is 1,000 publications and takes 1,024 hits. 19 hits a

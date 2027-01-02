@@ -254,6 +254,69 @@ fn made_view(words: &str, witnesses: usize) -> (Scratch, PathBuf, NativeView) {
     (scratch, path, view)
 }
 
+#[test]
+fn the_view_reads_the_tlc_registry_once_and_refuses_a_jar_with_no_whole_digest_or_no_banner() {
+    let declared = |text: &str| {
+        let (scratch, _, view) = made_view("", 0);
+        let registry = scratch.0.join("verification/tlc/expected.json");
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        fs::write(&registry, text).unwrap();
+        (scratch, registry, view)
+    };
+    let jar = |digit: &str| {
+        let sha256 = digit.repeat(64);
+        format!(r#"{{"jar": {{"sha256": "{sha256}", "banner": "TLC2 Version {digit}"}}}}"#)
+    };
+    let text = jar("a");
+    let (_scratch, registry, view) = declared(&text);
+    let digest = crate::python::hexdigest(text.as_bytes());
+    let first = view.tools_jar().unwrap();
+    assert_eq!(first.sha256, "a".repeat(64));
+    assert_eq!(first.banner, "TLC2 Version a");
+    fs::write(&registry, jar("b")).unwrap();
+    assert_eq!(view.tools_jar().unwrap(), first);
+    fs::remove_file(&registry).unwrap();
+    assert_eq!(view.tools_registry().unwrap(), digest);
+    for (sha256, found) in [
+        ("null".to_owned(), "None".to_owned()),
+        (r#""aa""#.to_owned(), "'aa'".to_owned()),
+        (
+            format!("\"{}\"", "A".repeat(64)),
+            format!("'{}'", "A".repeat(64)),
+        ),
+    ] {
+        let text = format!(r#"{{"jar": {{"sha256": {sha256}, "banner": "b"}}}}"#);
+        let (_scratch, _, view) = declared(&text);
+        let refused = view.tools_jar().unwrap_err().to_string();
+        let words = format!(
+            "verification/tlc/expected.json declares the jar's sha256 as {found}, not 64 lowercase hexadecimal digits"
+        );
+        assert!(refused.contains(&words), "{refused}");
+        let digest = crate::python::hexdigest(text.as_bytes());
+        assert_eq!(view.tools_registry().unwrap(), digest);
+    }
+    for banner in ["TLC2", "TLC2 Version 9\\nTLC2 Version 8"] {
+        let digest = "a".repeat(64);
+        let text = format!(r#"{{"jar": {{"sha256": "{digest}", "banner": "{banner}"}}}}"#);
+        let (_scratch, _, view) = declared(&text);
+        let refused = view.tools_jar().unwrap_err().to_string();
+        let words = "not one line that holds `TLC2 Version`";
+        assert!(refused.contains(words), "{refused}");
+    }
+    let (_scratch, registry, view) = declared("{}");
+    fs::remove_file(&registry).unwrap();
+    fs::create_dir(&registry).unwrap();
+    let refused = view.tools_registry().unwrap_err().to_string();
+    assert!(
+        refused.contains("verification/tlc/expected.json"),
+        "{refused}"
+    );
+    let unnamed = format!(r#"{{"jar": {{"sha256": "{}"}}}}"#, "a".repeat(64));
+    let (_scratch, _, view) = declared(&unnamed);
+    let refused = view.tools_jar().unwrap_err().to_string();
+    assert!(refused.contains("banner"), "{refused}");
+}
+
 fn sentence(copied: Result<Vec<String>, Error>) -> Result<usize, String> {
     match copied {
         Ok(names) => Ok(names.len()),

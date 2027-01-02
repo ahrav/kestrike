@@ -23,6 +23,9 @@ use super::{BINARY, scratch, top};
 use crate::paths::tests::Scratch;
 use crate::restart::shell_word;
 
+/// The time [`Fixture::wait_for`] waits for a marker of a run that still runs.
+pub const MARKER_CEILING: Duration = Duration::from_secs(600);
+
 pub const FILL_MODEL: &str = "storage::fill_model::";
 pub const RUN_FENCE: &str = "fill-run-fence";
 pub const RUN_FAILURE: &str = "a departed record whose owner had not ended";
@@ -665,15 +668,33 @@ impl Fixture {
         self.lines(".stderr").last().cloned().unwrap_or_default()
     }
 
-    pub fn wait_for(&self, suffix: &str) {
+    /// `wait_for` waits for the marker file of `suffix`. Each turn reads whether `running` has
+    /// ended and then takes the first of four endings that holds:
+    ///
+    /// 1. The marker stands: the wait returns. The run's end is read ahead of this look, so a
+    ///    marker that the run left ahead of its end is found.
+    /// 2. A stand-in recorded a failure: the wait panics with that failure's own words.
+    /// 3. The run has ended: the wait panics with the run's status and its
+    ///    [`Fixture::halt_line`].
+    /// 4. [`MARKER_CEILING`] has passed since the wait began: the wait panics and names the
+    ///    marker.
+    ///
+    /// [`MARKER_CEILING`] is the helper's own ceiling and stops a run that hangs. The callers'
+    /// waits for `.stopped` and `.holding` stand under bounds of their own.
+    pub fn wait_for(&self, suffix: &str, running: &mut Running) {
         let marker = suffixed(&self.plan, suffix);
         let start = Instant::now();
-        while !marker.exists() {
+        loop {
+            let ended = running.ended();
+            if marker.exists() {
+                return;
+            }
             self.standins_held();
-            assert!(
-                start.elapsed() < Duration::from_secs(60),
-                "no {suffix} marker"
-            );
+            if let Some(status) = ended {
+                let line = self.halt_line();
+                panic!("the run ended with {status} and no {suffix} marker: {line}");
+            }
+            assert!(start.elapsed() < MARKER_CEILING, "no {suffix} marker");
             std::thread::sleep(Duration::from_millis(20));
         }
     }

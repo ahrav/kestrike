@@ -438,10 +438,18 @@ pub struct Ended<'a, D: Disk> {
     /// The typed cause of the refusal: the check of the sequence's own refusal, or the attach error the fencer kept
     /// where the connect returned one and the sequence's check does not name it: a restart or a takeover whose
     /// ready step refused behind an attach error that names no driver condition, and a fresh path whose host-ID
-    /// step refused behind any attach error. `None` for the ends `refusal` reads `None` for, except an end whose
-    /// unused clock, lent closure or authority unwound as it dropped: it keeps the exit it had ahead of that drop
-    /// here, as [`Cause::Exit`], where it carried no cause, and a success that such a closure ended carries its
-    /// exit, [`Rerun::Unwound`], here.
+    /// step refused behind any attach error. An end with no refusal reads `None` here, except these. An end that
+    /// the time namespace's check refused, ahead of every step, carries that refusal as
+    /// [`Cause::TimeNamespace`]: its exit is [`Rerun::TimeNamespace`], or [`Rerun::Unwound`] where what it left
+    /// unused unwound as it dropped. An end that `incarnation::begin` builds for a single-reach check ahead of
+    /// its sequence, of the record's reach, of the mapped volume or of the fencer it could not build, carries
+    /// that check as a [`Cause::Open`]. An end that had an exit, and whose unused clock, lent closure or
+    /// authority unwound as it dropped, keeps the cause it carried, and where it carried none it keeps the exit
+    /// it had ahead of that drop here, as [`Cause::Exit`]. A waiting role whose fencer held no device ends
+    /// through no exit, so where its unused clock or its uncalled connector unwound it had no exit ahead of
+    /// that drop and reads `None`; a waiting role that was given a connected fencer had its [`Exit::Fault`]
+    /// ahead of the drop and keeps it here, as [`Cause::Exit`]. A success that such a closure ended
+    /// carries its exit, [`Rerun::Unwound`], here.
     pub cause: Option<Cause>,
     /// Whether a fresh first acquisition's refusal shows the record bumped, which selects the restart's role for the
     /// park: the flip target the refusal carries is past `E = 0`, or, for a refusal that carries no target, its check
@@ -460,8 +468,11 @@ pub struct Ended<'a, D: Disk> {
 pub enum Recovery<'a, P: Platform, D: Disk> {
     Tenure(Box<Tenure<'a, P, D>>),
     Ended(Box<Ended<'a, D>>),
-    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure: `recover` read nothing, and the fencer it took,
-    /// whose connect had not run, released [`Release::Unconnected`].
+    /// [`Role::Standby`] and [`Role::Unnamed`] hold no tenure. The call returns this where the time namespace's
+    /// check passed, the fencer it took held no device and nothing it dropped unwound: it ran no sequence, made
+    /// no store request and read no host-local record. That fencer's release, which the call dropped, was
+    /// [`Release::Unconnected`] where its connect had not run, or had unwound at an earlier start that its
+    /// caller contained, and [`Release::Refused`] where its connect had already returned an attach error.
     Waits,
 }
 
@@ -1634,14 +1645,17 @@ pub fn held_status(
 /// `None` for every other end: an exit other than [`Exit::Held`], no refused load, a load whose tenure completed
 /// a read, a `collided` or `metadata-failed` load with no account, beside a refusal or a cause, or beside a
 /// `recovery` that reads `refused` or `running` or names a check, a next step or a store class, an `unloadable`
-/// load with no refusal, any other label, a load whose cause and class do not pair ([`VolumeEntry::classed`]), a
-/// target at `E = 0`, and a `recovery` that reads the unknown-bump hold, whose final status [`held_status`] builds.
+/// load with no refusal or beside a `recovery` that reads `refused`, any other label, a load whose cause and class do
+/// not pair ([`VolumeEntry::classed`]), and a target at `E = 0`.
 ///
 /// The status carries no tenure, so no heartbeat entry, progress baseline or count derives from it
 /// (REPORTS-CONFER-NO-AUTHORITY). [`bring_up`](super::serve::bring_up) is the caller: it reads `load` from the
 /// owner it returns in custody ([`Unbrought::refused_load`](super::serve::Unbrought::refused_load)), takes
 /// `recovery` as [`recover`] or [`stand_by`] left it for the sequence that acquired the tenure, and hands the
-/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. The supervisor
+/// status over with [`hand_over`] before it returns, so before its caller tears the owner down. Where the cold
+/// fallback's verdict is a drop it withholds the status instead: [`fall_back`](super::fallback::fall_back) gives it
+/// to the supervisor only where its result establishes that the clear did not commit and cannot, so a clear that
+/// commits and one whose outcome stays unknown publish none. The supervisor
 /// finishes or abandons a hand-over that failed
 /// ([`Unbrought::unpublished`](super::serve::Unbrought::unpublished)) before the volume's next incarnation starts,
 /// as for [`held_status`].
@@ -1995,8 +2009,8 @@ fn short_hold_status(
 }
 
 /// Publishes `status`, an incarnation's final status, to `cell`, trying up to `tries` times and yielding the thread
-/// between tries, since a publication fails only while the agent's caller holds the cell for a take. The tries bound
-/// the hand-over's work; a take holds the cell for one copy of a status.
+/// between tries, since a publication fails only while the agent's caller holds the status's slot for a take. The
+/// tries bound the hand-over's work; a take holds a slot for its look at the cell, which copies one status.
 ///
 /// # Errors
 ///
@@ -2203,7 +2217,8 @@ enum Coverage {
 
 /// The class of a coverage refusal. A fence that is no activated session shows no later tenure, and parks with the
 /// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, and a
-/// `C_page` below the encoded empty page.
+/// `C_page` below the encoded empty page. A page stored in format 1 that the tenure's placement would give another
+/// meaning parks with them: the stored page stands until the shard is made again.
 fn coverage(refused: &FenceRefused) -> Coverage {
     match refused {
         FenceRefused::Fence(Withdraw::NewerFence { fence, .. })
@@ -2214,6 +2229,7 @@ fn coverage(refused: &FenceRefused) -> Coverage {
         FenceRefused::Fence(
             Withdraw::NewerFence { .. }
             | Withdraw::Malformed { .. }
+            | Withdraw::Placement { .. }
             | Withdraw::Store(StoreError::Codec(_) | StoreError::Absent),
         )
         | FenceRefused::Fencing(FencingRefusal::PageCap) => Coverage::Parks,

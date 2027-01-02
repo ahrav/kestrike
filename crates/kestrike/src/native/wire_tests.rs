@@ -732,9 +732,9 @@ fn same_address_ranges_are_an_overlap_only_when_they_share_a_port_in_either_orde
         ((65534, 1), (65535, 1), false),
         // A gap lies between the ranges.
         ((100, 10), (200, 10), false),
-        // The ranges share exactly one port.
+        // The ranges share exactly one port, which is port 65535 in the second pair.
         ((100, 11), (110, 10), true),
-        ((65520, 11), (65530, 6), true),
+        ((65520, 16), (65535, 1), true),
         // One range holds the other; then the two ranges coincide.
         ((100, 20), (105, 2), true),
         ((100, 10), (100, 10), true),

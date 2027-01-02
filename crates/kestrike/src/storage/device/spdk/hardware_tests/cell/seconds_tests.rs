@@ -1,10 +1,12 @@
 //! These tests check per-second measurements under [`Capped`] for delayed write completions, a single outstanding write, a polling stall, and a read-only phase.
 
 use super::cap::Capped;
-use super::seconds::{self, Commands, Second};
+use super::seconds::{self, Commands, Payload, Second};
 use crate::storage::device::sim::{SimControl, SimDisk, Unwind};
 use crate::storage::test_platform::TestPlatform;
-use crate::storage::volume_fixture::{arena_with, attached, config_for};
+use crate::storage::volume_fixture::{
+    arena_classed, arena_with, attached, config_for, device_with,
+};
 use crate::storage::{
     BufferArena, CommandTable, DeviceRange, Disk, EngineBudget, IO_UNIT, PoolKind, Terminal,
 };
@@ -31,7 +33,10 @@ struct Drive<'a> {
 
 impl<'a> Drive<'a> {
     fn over(arena: &'a BufferArena<TestPlatform>) -> Self {
-        let (disk, control) = attached(config_for(7));
+        Self::on(attached(config_for(7)), arena)
+    }
+
+    fn on((disk, control): (SimDisk, SimControl), arena: &'a BufferArena<TestPlatform>) -> Self {
         let cap = disk.geometry().capacity;
         let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
         let table = CommandTable::new(capped, arena, 8, &mut EngineBudget::new(usize::MAX))
@@ -46,8 +51,12 @@ impl<'a> Drive<'a> {
     }
 
     fn write(&mut self, slot: u64, bytes: u32) {
+        self.write_at(slot * 16_384, u64::from(bytes));
+    }
+
+    fn write_at(&mut self, start: u64, bytes: u64) {
         let buffer = self.arena.acquire(PoolKind::ReceiveWrite).unwrap();
-        let device = DeviceRange::new(slot * 16_384, bytes).unwrap();
+        let device = DeviceRange::new(start, bytes as u32).unwrap();
         assert!(self.table.submit_write(buffer, device).is_ok());
     }
 
@@ -89,7 +98,13 @@ fn phase(script: &Script) -> Vec<Second> {
             due_us = at_us + took(at_us);
         }
     }
-    seconds::end()
+    let seconds = seconds::end().into_iter();
+    seconds
+        .map(|second| Second {
+            apart: None,
+            ..second
+        })
+        .collect()
 }
 
 fn second(least: u32, median_us: u64, gaps_us: u64, bytes: u64) -> Second {
@@ -98,6 +113,8 @@ fn second(least: u32, median_us: u64, gaps_us: u64, bytes: u64) -> Second {
         write_at_drive_us: Some(median_us),
         poll_gaps_us: Some(gaps_us),
         written_bytes: bytes,
+        payload: None,
+        apart: None,
     }
 }
 
@@ -170,16 +187,27 @@ fn a_phase_of_reads_alone_states_an_empty_list() {
 }
 
 #[test]
-fn a_second_states_its_four_members_in_their_order_and_null_for_one_it_lacks() {
-    let whole = second(8, 19_968, 200_000, 1_343_488).stated();
-    assert_eq!(whole.to_string(), "[8,19968,200000,1343488]");
+fn a_second_states_its_nine_members_in_their_order_and_null_for_one_it_lacks() {
+    let whole = Second {
+        payload: Some(Payload {
+            sizes: [1, 2, 3],
+            outside: 4,
+        }),
+        apart: Some(5),
+        ..second(8, 19_968, 200_000, 1_343_488)
+    };
+    let stated = whole.stated().to_string();
+    assert_eq!(stated, "[8,19968,200000,1343488,1,2,3,4,5]");
     let bare = Second {
         writes_out_least: None,
         write_at_drive_us: None,
         poll_gaps_us: None,
         written_bytes: 0,
+        payload: None,
+        apart: None,
     };
-    assert_eq!(bare.stated().to_string(), "[null,null,null,0]");
+    let stated = bare.stated().to_string();
+    assert_eq!(stated, "[null,null,null,0,null,null,null,null,null]");
 }
 
 #[test]
@@ -196,6 +224,15 @@ fn a_run_s_load_states_seconds_whose_bytes_are_whole_units() {
         "{written}"
     );
     assert!(load.iter().all(|second| second.writes_out_least.is_some()));
+    let counted = |second: &Second| {
+        let payload = second
+            .payload
+            .expect("the run states where the payload begins");
+        payload.sizes.iter().sum::<u64>()
+    };
+    let commands: u64 = load.iter().map(counted).sum();
+    let sent = ran.written_in("load").commands;
+    assert_eq!(commands, sent, "the load's payload write commands");
     let span_us = ran.busy_in("load").expect("the load closed").span_us;
     assert!(
         load.len() as u64 <= span_us / 1_000_000 + 1,
@@ -283,4 +320,58 @@ fn a_thread_that_times_no_read_counts_it_and_times_the_write_beside_it() {
     seconds::end();
     let counted = seconds::commands().map(|kind| (kind.count, kind.timed, kind.sum_us));
     assert_eq!(counted, [(3, 0, 0), (1, 1, 2_000)]);
+}
+
+#[test]
+fn a_second_counts_its_payload_writes_by_length_the_writes_below_the_payload_and_each_break_in_place()
+ {
+    const KIB: u64 = 1 << 10;
+    const PAYLOAD: u64 = 1 << 20;
+    let arena = arena_classed((8, 262_144), (1, 16_384));
+    let mut drive = Drive::on(device_with(7, 262_144), &arena);
+    seconds::payload_from(Some(PAYLOAD));
+    seconds::begin();
+    drive.poll(0, true);
+    let mut at = PAYLOAD;
+    for kib in [124, 128, 248, 252, 256] {
+        drive.write_at(at, kib * KIB);
+        at += kib * KIB;
+    }
+    drive.write_at(PAYLOAD - 4 * KIB, 4 * KIB);
+    drive.write_at(at, 4 * KIB);
+    assert_eq!(drive.poll(500_000, true), 7);
+    drive.poll(1_000_000, true);
+    drive.write_at(at + 4 * KIB, 256 * KIB);
+    drive.read(0);
+    assert_eq!(drive.poll(1_500_000, true), 2);
+    let counted = |second: &Second| (second.payload, second.apart);
+    let ended = seconds::end();
+    seconds::payload_from(None);
+    let payload = |sizes, outside| Some(Payload { sizes, outside });
+    assert_eq!(
+        ended.iter().map(counted).collect::<Vec<_>>(),
+        [
+            (payload([2, 2, 2], 1), Some(2)),
+            (payload([0, 0, 1], 0), Some(1)),
+        ],
+        "a write below the payload breaks the order as it goes out and again as the payload resumes, and a read \
+         elsewhere breaks it once; a second that begins behind the last command's end counts no break"
+    );
+}
+
+#[test]
+fn a_thread_that_was_told_no_payload_states_no_sizes_and_one_that_times_no_read_states_no_break() {
+    let arena = arena_with(4, 8);
+    let mut drive = Drive::over(&arena);
+    seconds::times_reads(false);
+    seconds::begin();
+    drive.poll(1_000, true);
+    drive.write(3, UNIT);
+    assert_eq!(drive.poll(3_000, true), 1);
+    let ended = seconds::end();
+    seconds::times_reads(true);
+    let counted: Vec<_> = (ended.iter())
+        .map(|second| (second.payload, second.apart))
+        .collect();
+    assert_eq!(counted, [(None, None)]);
 }

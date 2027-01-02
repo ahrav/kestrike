@@ -365,13 +365,34 @@ fn the_report_reads_its_two_io_figures_from_the_share_and_the_record_reads_them_
 }
 
 #[test]
+fn a_log_that_ends_at_a_block_whose_content_does_not_decode_reads_content() {
+    use super::super::recovery::checkpoint::SlotLoad;
+    use super::super::recovery::delta::BlockHole;
+    use super::super::recovery::delta_replay::Hole;
+
+    let mut load = SlotLoad::handed(Vec::new());
+    load.suffix.tails = vec![Hole {
+        lsn: 31,
+        cause: BlockHole::Content,
+    }];
+    let mut recorder = Recorder::default();
+    recorder.warm_load(&load);
+    let warm = recorder.report().warm;
+    assert_eq!(
+        (warm.suffix_tails, warm.suffix_ends.to_string().as_str()),
+        (1, "content")
+    );
+}
+
+#[test]
 fn the_report_carries_each_recorded_value_in_its_own_field() {
     use super::super::device::DeviceStatus;
+    use super::super::record::HeaderMismatch;
     use super::super::recovery::LoadCause;
     use super::super::recovery::checkpoint::{Damage, ReadEnd, SlotLoad, UnitDamage};
     use super::super::recovery::delta::BlockHole;
     use super::super::recovery::delta_replay::Hole;
-    use super::report::WarmReport;
+    use super::report::{SuffixEnd, SuffixEnds, WarmReport};
 
     let hole = Hole {
         lsn: 0,
@@ -390,7 +411,15 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
         lsn: 0,
         cause: BlockHole::Closed,
     };
-    load.suffix.tails = [vec![hole; 4], vec![closed; 18]].concat();
+    let header = BlockHole::Header(HeaderMismatch::Key);
+    let tails = [
+        (31, BlockHole::Chunk),
+        (32, header),
+        (33, BlockHole::Header(HeaderMismatch::Magic { found: 0 })),
+        (34, BlockHole::Unread),
+    ];
+    let tails = tails.map(|(lsn, cause)| Hole { lsn, cause }).to_vec();
+    load.suffix.tails = [tails, vec![closed; 18]].concat();
     load.suffix.behind = vec![(0, 12), (1, 7)];
     load.suffix.dropped = 5;
     load.suffix.unread = vec![0; 6];
@@ -411,6 +440,10 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
     recorder.warm_installed(12);
     recorder.record_peaks((13, 14, 15));
     recorder.record_held_units(16);
+    assert_eq!(
+        recorder.report().warm.suffix_ends.to_string(),
+        "chunk,header,blank,unread"
+    );
     let clocked = crate::storage::portable::ClockReason::WriterOrder;
     let seeded = (Some(LoadCause::Clock), Some(clocked), false, Some(clocked));
     for (cause, supplied, cold_root, reason) in [
@@ -443,6 +476,14 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 first_damage: Some(first),
                 suffix_damage: 3,
                 suffix_tails: 4,
+                suffix_ends: SuffixEnds {
+                    ends: [
+                        SuffixEnd::Chunk,
+                        SuffixEnd::Header,
+                        SuffixEnd::Blank,
+                        SuffixEnd::Unread,
+                    ],
+                },
                 suffix_closed: 18,
                 suffix_behind: 19,
                 suffix_dropped: 5,
@@ -462,6 +503,7 @@ fn the_report_carries_each_recorded_value_in_its_own_field() {
                 slot_version: Some(21),
                 omitted: 11,
                 omitted_places: 0,
+                tails_short: None,
                 expired: 18,
                 installed: 12,
                 cause,

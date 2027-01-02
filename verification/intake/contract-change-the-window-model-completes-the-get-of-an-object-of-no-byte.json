@@ -1,0 +1,12 @@
+{
+  "id": "contract-change-the-window-model-completes-the-get-of-an-object-of-no-byte",
+  "kind": "contract-change",
+  "changed": "No record of verification/obligations.json changes its invariant. The code changed ahead of this row: an owner answers the GET of an object of no byte with one DATA frame of no fragment, and the client binds that frame's manifest and decides Complete at once with nothing held (empty_due of the serve core, bound_empty in FetchCore::data). In quint/window.qnt every manifest had three fragments, so CompleteNeedsAll said nothing of a Complete with no fragment held. The model gains the manifest Empty, which counts no fragment, and the action empty: where no manifest is bound the frame binds its own and completes the request, behind another manifest it is dropped, and behind Complete it names the kept record. CompleteNeedsAll reads the bound manifest's own fragment count. step keeps its fifteen choices, so the 108 earlier cases keep their counts, and stepEmpty adds the frame; window-safety-empty holds in 8,772,982 distinct states at BOUND 16. One control is new, window-mutant-empty-frame-completes-a-bound-request, which breaks CompleteNeedsAll, with three witnesses and the run window-run-empty. LIMITS: the model drops no DATA frame for a first GET that is still due, and no trace of the model is replayed against the client.",
+  "property_action": {
+    "action": "added",
+    "place": "model",
+    "model": "quint/window.qnt",
+    "reference": "CompleteNeedsAll",
+    "reason": "Success is every fragment of one manifest. With a manifest of no fragment the statement has to read that manifest's own count, and the control completes a request that a fragment bound, short of its fragments."
+  }
+}

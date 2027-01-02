@@ -10,6 +10,12 @@
 //! | --- | --- |
 //! | `capture(n)`, accepted | `StagedCheckpoint::new`, each unit landed in the image and read back, then `publish` |
 //! | `capture(n)`, refused | the constructor's refusal: `NoFreeSlot`, or `Entries` past the layout's cap |
+//! | `drain` | the tenure's set built again by `PossiblyNamed::drained`, ahead of its first write |
+//! | `placed(n,false)` | the calls of an accepted `capture(n)` |
+//! | `placed(n,true)` | the same, with `PossiblyNamed::stray` behind the stage and ahead of its `publish` |
+//! | `place(n)` | `StagedCheckpoint::new`, which reserves the stage's slot in the set |
+//! | `writeUnits(s)` | each unit of that stage landed in the image and read back, and `PossiblyNamed::stray` where `s` |
+//! | `publish` | `publish` of that stage |
 //! | `confirm` | `confirm` over the read the host holds |
 //! | `apply` | the double's application inside that `publish` or `confirm`, or of one write [`Parking`] kept |
 //! | `succeed` | the call's acknowledged reply, which the host adopts |
@@ -27,7 +33,8 @@
 //!   capture and the version its call is about to hand the store.
 //! - `known`, `knownNamed` and `knownId`: the version, slot and capture of the read the host holds. `succeeded`: the
 //!   writes whose success the host adopted.
-//! - `possible` and `quar`: the set's slots and its quarantine.
+//! - `possible` and `quar`: the set's slots and its quarantine. `reuses`: whether the set takes a quarantined slot
+//!   again (`PossiblyNamed::reuses`).
 //! - `content`: for each slot, the capture whose staged units its leading bytes equal. `written` and `submits`: the
 //!   stages made, each by its slot, its data units and its capture, and their count.
 //! - `ev`: at a `capture`, whether the constructor staged or which refusal it gave. `recovered`: at `recover`, warm
@@ -66,7 +73,7 @@ use serde_json::{Value, json};
 
 use super::IO_UNIT;
 use super::checkpoint::tests::{
-    Inline, SESSION, cut, drive, entry, land, layout, load_limits, own, read, seeded,
+    Inline, SESSION, cut, drive, entry, layout, load_limits, own, read, seeded,
 };
 use super::checkpoint::{
     CaptureEpoch, Checkpoint, PLANT, PlacementRefusal, Plant, PossiblyNamed, ReserveRefusal,
@@ -76,23 +83,24 @@ use super::device::BlockWrite;
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
 use super::recovery::checkpoint_tests::routing;
-use super::recovery::{CaptureEntry, GuardedLoad};
+use super::recovery::{CaptureEntry, CutIntact, GuardedLoad};
 use super::store::sim::{Arm, MemLog, Shared};
 use super::store::{
     Client, Item, Key, Outcome, Read, Refusal, Store, StoreError, Unavailable, Version, Write,
 };
 use super::store_tests::{shard, stored};
 use crate::failover::records::{
-    NamedCheckpoint, Namespace, Record, ShardRecord, Suffix, UNIT_ENTRIES,
+    FIRST_SLOT_UNIT, NamedCheckpoint, Namespace, Record, ShardRecord, Suffix, UNIT_ENTRIES,
 };
 use crate::failover::retire::Target;
 use crate::replay_trace::{Trace, edited, fixtures, opened};
 
-const FIXTURES: [(&str, &str); 8] = fixtures![
+const FIXTURES: [(&str, &str); 11] = fixtures![
     "prefix_replay_fixtures";
     "slotsExhausted", "entriesAboveCap", "cxA2", "cxA2f", "confirmExact", "ceWarm", "ceE4", "unknownLands",
+    "reusedBehindSuccess", "strayedKeepsTheQuarantine", "successUnderAStage",
 ];
-const RECIPES: [&str; 8] = [
+const RECIPES: [&str; 11] = [
     "capture(1) capture(1) capture(1)",
     "capture(2) capture(3)",
     "capture(1) unresolvedId(1) read confirm applyId(2) succeedId(2) applyId(1)",
@@ -107,18 +115,30 @@ const RECIPES: [&str; 8] = [
         "capture(1) unresolvedId(1) applyId(1) recover read confirm applyId(2) succeedId(2) ",
         "capture(1) applyId(3) succeedId(3)"
     ),
+    concat!(
+        "drain placed(1,false) applyId(1) succeedId(1) placed(1,false) applyId(2) succeedId(2) ",
+        "placed(1,false) applyId(3) succeedId(3) recover"
+    ),
+    concat!(
+        "drain placed(1,true) applyId(1) succeedId(1) placed(1,false) applyId(2) succeedId(2) ",
+        "placed(1,false) applyId(3) succeedId(3) recover"
+    ),
+    "place(1) writeUnits(true) confirm applyId(1) succeedId(1) publish applyId(2) succeedId(2)",
 ];
 /// The steps of the committed traces that take each action of the model.
-const TAKEN: [(&str, usize); 9] = [
-    ("drain", 0),
-    ("capture", 18),
-    ("apply", 14),
-    ("succeed", 10),
+const TAKEN: [(&str, usize); 12] = [
+    ("drain", 2),
+    ("capture", 24),
+    ("place", 1),
+    ("writeUnits", 1),
+    ("publish", 1),
+    ("apply", 22),
+    ("succeed", 18),
     ("unresolved", 3),
     ("read", 4),
-    ("confirm", 4),
+    ("confirm", 5),
     ("stale", 0),
-    ("recover", 3),
+    ("recover", 5),
 ];
 /// The model's other actions: its start, the frames its actions share, the names a recipe calls four of them by, and
 /// its own step.
@@ -143,7 +163,7 @@ const LEFT: [&str; 7] = [
     "pending",
     "prior",
     "priorSubmits",
-    "reuses",
+    "stage",
     "turn",
 ];
 const MODEL: &[u8] = include_bytes!("../../../../quint/prefix.qnt");
@@ -157,7 +177,7 @@ type Edit = fn(&mut Value);
 
 /// How the replay runs: as the module doc says, or with the one departure a control makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     None,
     /// The driver makes no Confirm: it opens the call and leaves it, or parks nothing where the write is delayed.
     ConfirmDropped,
@@ -206,7 +226,7 @@ struct Written {
 /// The variables of the model the replay reads: a trace's state, or what the code holds in the model's terms.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct State {
+pub(super) struct State {
     named: i64,
     named_id: i64,
     ver: i64,
@@ -218,6 +238,7 @@ struct State {
     possible: BTreeSet<i64>,
     #[serde(deserialize_with = "set")]
     quar: BTreeSet<i64>,
+    reuses: bool,
     #[serde(deserialize_with = "set")]
     inflight: BTreeSet<Own>,
     #[serde(deserialize_with = "set")]
@@ -232,15 +253,39 @@ struct State {
     ev: String,
 }
 
-/// The model's own variables at `state`, by name, each as ITF records it.
-fn variables(state: &Value) -> Result<serde_json::Map<String, Value>, String> {
+/// The model's own variables at `state`, by name, each as ITF records it under the prefix `under`.
+fn variables(state: &Value, under: &str) -> Result<serde_json::Map<String, Value>, String> {
     let members = state.as_object().ok_or("model state: no object")?;
     let unprefixed = |(name, value): (&String, &Value)| {
-        let name = name.strip_prefix(PREFIX)?;
+        let name = name.strip_prefix(under)?;
         Some((name.to_owned(), value.clone()))
     };
     Ok(members.iter().filter_map(unprefixed).collect())
 }
+
+impl State {
+    /// The state that `variables` record. It passes over those of [`LEFT`].
+    fn of(variables: serde_json::Map<String, Value>) -> Result<Self, String> {
+        let state = Self::deserialize(Value::Object(variables));
+        state.map_err(|error| format!("model state: {error}"))
+    }
+
+    /// The state of a trace that holds the model's variables under the prefix `under`.
+    pub(super) fn read(state: &Value, under: &str) -> Result<Self, String> {
+        Self::of(variables(state, under)?)
+    }
+}
+
+/// The compared variables that are the host's memory, which a loss of the host takes.
+pub(super) const HOST: [&str; 7] = [
+    "known",
+    "knownNamed",
+    "knownId",
+    "succeeded",
+    "possible",
+    "quar",
+    "reuses",
+];
 
 /// The list that ITF records as the one member `tag` of an object.
 pub(super) fn tagged<'de, T, D>(itf: D, tag: &str) -> Result<Vec<T>, D::Error>
@@ -281,8 +326,15 @@ fn content<'de, D: Deserializer<'de>>(itf: D) -> Result<BTreeMap<i64, i64>, D::E
 
 /// One step of a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
+pub(super) enum Step {
+    Drain,
     Capture(u64),
+    /// A capture whose unit command ended in another way than a posted success where the flag is set.
+    Placed(u64, bool),
+    /// The three steps of a capture taken apart: its placement, its unit writes and its Publish.
+    Place(u64),
+    WriteUnits(bool),
+    Publish,
     Apply(i64),
     Succeed(i64),
     Unresolved(i64),
@@ -299,7 +351,15 @@ impl Step {
             None => (entry, None),
         };
         let step = match (action, argument) {
+            ("drain", None) => Self::Drain,
             ("capture", Some(entries)) => Self::Capture(entries.parse().ok()?),
+            ("placed", Some(arguments)) => {
+                let (entries, strays) = arguments.split_once(',')?;
+                Self::Placed(entries.parse().ok()?, strays.parse().ok()?)
+            }
+            ("place", Some(entries)) => Self::Place(entries.parse().ok()?),
+            ("writeUnits", Some(strays)) => Self::WriteUnits(strays.parse().ok()?),
+            ("publish", None) => Self::Publish,
             ("applyId", Some(id)) => Self::Apply(id.parse().ok()?),
             ("succeedId", Some(id)) => Self::Succeed(id.parse().ok()?),
             ("unresolvedId", Some(id)) => Self::Unresolved(id.parse().ok()?),
@@ -314,7 +374,11 @@ impl Step {
     /// The model's action, which its state names in `ev` unless a capture is refused.
     fn action(self) -> &'static str {
         match self {
-            Self::Capture(_) => "capture",
+            Self::Drain => "drain",
+            Self::Capture(_) | Self::Placed(..) => "capture",
+            Self::Place(_) => "place",
+            Self::WriteUnits(_) => "writeUnits",
+            Self::Publish => "publish",
             Self::Apply(_) => "apply",
             Self::Succeed(_) => "succeed",
             Self::Unresolved(_) => "unresolved",
@@ -350,7 +414,7 @@ fn steps(trace: &Trace, recipe: &str) -> Result<Vec<Step>, String> {
 /// hands the double nothing, until a caller takes that one write out. The double's own `Arm::Hold` parks as well, but
 /// the double's `release` applies every parked write in order, where `cxA2f` and `confirmExact` apply one of two.
 #[derive(Clone)]
-struct Parking {
+pub(super) struct Parking {
     double: Shared,
     /// The number the next write parks under.
     next: Rc<Cell<Option<i64>>>,
@@ -360,6 +424,31 @@ struct Parking {
 }
 
 impl Parking {
+    /// The store over `double`, which parks nothing yet.
+    pub(super) fn over(double: Shared, fault: Fault) -> Self {
+        Self {
+            double,
+            next: Rc::default(),
+            parked: Rc::default(),
+            fault,
+        }
+    }
+
+    /// A client of the store whose log holds no watermark.
+    pub(super) fn client(&self) -> Client<Self, MemLog> {
+        Client::open(self.clone(), MemLog::default()).unwrap()
+    }
+
+    /// The cut that each parked write names, or none for one that is no shard record.
+    pub(super) fn parked_cuts(&self) -> Vec<Option<u64>> {
+        let parked = self.parked.borrow();
+        let cut = |(_, write): &(Key, Write)| {
+            let (Write::Exact { value, .. } | Write::Create(value)) = write;
+            ShardRecord::decode(value).ok().map(|record| record.cut)
+        };
+        parked.values().map(cut).collect()
+    }
+
     /// Hands out the write parked under `id`, the one way a write leaves the store. Under [`Fault::ParkedKept`] the
     /// write stays parked.
     fn take(&self, id: i64) -> Option<(Key, Write)> {
@@ -393,34 +482,17 @@ impl Store for Parking {
     }
 }
 
-/// What the driver acts on: it takes each part from here at each call and holds a borrow of none.
-struct World {
-    store: Parking,
-    client: Client<Parking, MemLog>,
-    possible: PossiblyNamed,
+/// What the driver acts on, all of it the caller's: it takes each part from here at each call and holds a borrow of none.
+pub(super) struct World<'a> {
+    pub(super) store: &'a mut Parking,
+    pub(super) client: &'a mut Client<Parking, MemLog>,
+    pub(super) possible: &'a mut PossiblyNamed,
     /// The prefix the set's layout maps, a double of the device.
-    image: Vec<u8>,
-    own: Target,
+    pub(super) image: &'a mut [u8],
+    pub(super) own: Target,
 }
 
-impl World {
-    fn new(fault: Fault) -> Self {
-        let store = Parking {
-            double: seeded(),
-            next: Rc::default(),
-            parked: Rc::default(),
-            fault,
-        };
-        let layout = layout(3);
-        Self {
-            client: Client::open(store.clone(), MemLog::default()).unwrap(),
-            store,
-            possible: PossiblyNamed::new((shard(), SESSION), layout, None),
-            image: vec![UNWRITTEN; layout.units as usize * IO_UNIT],
-            own: own(),
-        }
-    }
-
+impl World<'_> {
     /// The writes of the shard record that the double committed.
     fn commits(&self) -> usize {
         let double = self.store.double.0.borrow();
@@ -444,25 +516,51 @@ impl World {
         &self.image[self.unit(slot, 0)..][..units * IO_UNIT]
     }
 
-    /// Stages model capture `id` over `rows`.
-    fn stage(&mut self, id: i64, rows: &[CaptureEntry]) -> Result<StagedCheckpoint, StageRefusal> {
-        let checkpoint = Checkpoint {
-            shard: shard(),
-            session: SESSION,
-            capture: number(id),
-        };
+    /// Stages `rows` as `checkpoint`, which reserves a slot in the set.
+    fn stage(
+        &mut self,
+        checkpoint: Checkpoint,
+        rows: &[CaptureEntry],
+    ) -> Result<StagedCheckpoint, StageRefusal> {
         StagedCheckpoint::new(
             (Crc32c::detect(), BlockWrite::Atomic),
-            &mut self.possible,
+            self.possible,
             (checkpoint, rows),
             &EngineBudget::unlimited(),
         )
+    }
+
+    /// Writes unit `unit` of `stage` into the image; the write is complete when this returns. Its place is the slot's by
+    /// the replay's own arithmetic, which holds the layout's mapping that every reader here goes through.
+    pub(super) fn write_unit(&mut self, stage: &mut StagedCheckpoint, unit: u32) {
+        let slot_units = self.possible.layout().slot_units;
+        let at = FIRST_SLOT_UNIT as usize + (stage.slot() * slot_units + unit) as usize;
+        let at = at * IO_UNIT;
+        stage.wrote(unit);
+        self.image[at..at + IO_UNIT].copy_from_slice(&stage.units()[unit as usize][..]);
+        stage.returned();
+    }
+
+    /// Hands `stage` the read-back of its unit `unit` from the image.
+    pub(super) fn read_unit(&self, stage: &mut StagedCheckpoint, unit: u32) {
+        let at = self.unit(stage.slot(), unit);
+        let read = self.image[at..at + IO_UNIT].try_into().unwrap();
+        stage.read_back((stage.slot(), unit), read);
     }
 }
 
 /// The code's number of model capture `id`.
 fn number(id: i64) -> u32 {
     u32::try_from(id + 1).unwrap()
+}
+
+/// The checkpoint that model capture `id` stages.
+fn checkpoint(id: i64) -> Checkpoint {
+    Checkpoint {
+        shard: shard(),
+        session: SESSION,
+        capture: number(id),
+    }
 }
 
 /// The rows of model capture `id` of `entries` entries, a checkpoint unit each. No two captures share a row.
@@ -472,47 +570,98 @@ fn rows(id: i64, entries: u64) -> Vec<CaptureEntry> {
         .collect()
 }
 
-/// The slot and the model capture that `checkpoint` names, or a pair no state of the model holds where it names none.
-fn names(checkpoint: Option<NamedCheckpoint>) -> (i64, i64) {
-    checkpoint.map_or((-1, -1), |named| {
-        (named.slot.into(), i64::from(named.capture) - 1)
-    })
-}
+/// What a pass gives its Publish: the proof of its cut and the storage's capture epoch.
+pub(super) type Proof = (CutIntact, CaptureEpoch);
 
 /// A Publish of its stage, or a Confirm where it has none, from its submission to its reply.
 struct Call {
     id: i64,
-    stage: Option<StagedCheckpoint>,
+    stage: Option<(StagedCheckpoint, Proof)>,
     reply: Option<Read<ShardRecord>>,
 }
 
 impl Call {
     fn make(
         &mut self,
-        world: &mut World,
+        world: &mut World<'_>,
         held: &Read<ShardRecord>,
     ) -> Result<Read<ShardRecord>, WriteRefused> {
-        let (client, possible) = (&mut world.client, &mut world.possible);
-        let Some(stage) = &mut self.stage else {
+        let (client, possible) = (&mut *world.client, &mut *world.possible);
+        let Some((stage, (proof, epoch))) = &mut self.stage else {
             return confirm(client, possible, held, world.own);
         };
-        let tenure = (world.own, held.value().checkpoint);
-        let proof = cut(stage.named().capture);
-        let proof = (&proof, CaptureEpoch::default());
-        publish(client, possible, held, tenure, proof, stage)
+        // The tenure knows the checkpoint that its set holds, as the owner reads it.
+        let known = (held.value().checkpoint).filter(|named| possible.contains(named.slot));
+        let tenure = (world.own, known);
+        publish(client, possible, held, tenure, (proof, *epoch), stage)
     }
 }
 
+/// `stage` with the proof of the slot tests' one-slot pass under its capture's number.
+fn proven(stage: StagedCheckpoint) -> (StagedCheckpoint, Proof) {
+    let proof = cut(stage.named().capture);
+    (stage, (proof, CaptureEpoch::default()))
+}
+
 /// A stage a capture made, with the rows the capture was given and the units as it staged them.
-struct Staged {
-    slot: u32,
+#[derive(Clone)]
+pub(super) struct Staged {
+    /// The checkpoint that a record which names the stage holds.
+    pub(super) named: NamedCheckpoint,
     capture: i64,
-    rows: Vec<CaptureEntry>,
-    units: Vec<u8>,
+    entries: i64,
+    pub(super) rows: Vec<CaptureEntry>,
+    pub(super) units: Vec<u8>,
+}
+
+impl Staged {
+    /// The model's capture 0 as `named`, which a record names ahead of the first step: `units`, with no entry.
+    pub(super) fn empty(named: NamedCheckpoint, units: Vec<u8>) -> Self {
+        Self {
+            named,
+            capture: 0,
+            entries: 0,
+            rows: Vec::new(),
+            units,
+        }
+    }
+
+    /// What `stage` holds of the model's capture `capture`, which counts `entries` entries: `rows` under the number and the
+    /// session of `checkpoint`, as the driver gave them to the stage.
+    fn of(
+        stage: &StagedCheckpoint,
+        checkpoint: Checkpoint,
+        (capture, entries): (i64, i64),
+        rows: Vec<CaptureEntry>,
+    ) -> Self {
+        let units = stage.units();
+        Self {
+            named: NamedCheckpoint {
+                slot: stage.slot(),
+                session: checkpoint.session,
+                capture: checkpoint.capture,
+                units: units.len() as u32,
+            },
+            capture,
+            entries,
+            rows,
+            units: units.iter().flat_map(|unit| unit.iter()).copied().collect(),
+        }
+    }
+}
+
+/// What the caller of [`Driver::agree`] compares itself, or where no host stands.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Apart {
+    /// The slot of a stage that the caller writes unit by unit, with the capture that the model holds there until the
+    /// Publish.
+    pub(super) staged: Option<(u32, i64)>,
+    /// The host was lost, and its memory with it.
+    pub(super) lost: bool,
 }
 
 /// One host's steps over a [`World`] and what it holds of them.
-struct Driver {
+pub(super) struct Driver {
     fault: Fault,
     /// The record's version at the model's start.
     start: u64,
@@ -521,6 +670,8 @@ struct Driver {
     next: i64,
     /// The setup's stage, then each capture's.
     stages: Vec<Staged>,
+    /// The stage of a capture taken apart, from its placement to its Publish, with its capture and its entries.
+    placed: Option<(StagedCheckpoint, i64, u64)>,
     /// The call from its submission to its `succeed`. It holds its reply from its `apply` on.
     open: Option<Call>,
     /// The writes answered unknown that no `unresolved` took.
@@ -532,33 +683,40 @@ struct Driver {
 }
 
 impl Driver {
-    /// The model's start over `world`: a capture published into slot 0 as write and capture 0, the tenure's set built
-    /// anew over the record that names it, and a read behind it.
-    fn new(world: &mut World, fault: Fault) -> Self {
-        let held = read(&mut world.client);
-        let mut driver = Self {
+    /// The driver over `world`, whose record names the first of `stages`, the model's capture 0, with that record read. The
+    /// model's version 0 is the one the record stands at.
+    pub(super) fn over(world: &mut World<'_>, stages: Vec<Staged>, fault: Fault) -> Self {
+        let held = read(world.client);
+        Self {
             fault,
-            start: 0,
+            start: held.version().get(),
             held,
             next: 1,
-            stages: Vec::new(),
+            stages,
+            placed: None,
             open: None,
             unknown: BTreeSet::new(),
             committed: BTreeSet::new(),
             succeeded: BTreeSet::new(),
             recovered: "none",
             ev: "init",
-        };
+        }
+    }
+
+    /// The model's start over `world`: a capture published into slot 0 as write and capture 0, the tenure's set built
+    /// anew over the record that names it, and a read behind it.
+    fn new(world: &mut World<'_>, fault: Fault) -> Self {
+        let mut driver = Self::over(world, Vec::new(), fault);
         let stage = driver.stage(world, 0, 1).unwrap();
         let mut setup = Call {
             id: 0,
-            stage: Some(stage),
+            stage: Some(proven(stage)),
             reply: None,
         };
         let named = setup.make(world, &driver.held).unwrap().value().checkpoint;
         let layout = *world.possible.layout();
-        world.possible = PossiblyNamed::new((shard(), SESSION), layout, named);
-        driver.held = read(&mut world.client);
+        *world.possible = PossiblyNamed::new((shard(), SESSION), layout, named);
+        driver.held = read(world.client);
         driver.start = driver.held.version().get();
         if fault == Fault::SlotErased {
             world.image.fill(UNWRITTEN);
@@ -566,37 +724,58 @@ impl Driver {
         driver
     }
 
+    /// Stages capture `id` of `entries` entries, which reserves its slot in the set.
+    fn place(
+        &mut self,
+        world: &mut World<'_>,
+        id: i64,
+        entries: u64,
+    ) -> Result<StagedCheckpoint, StageRefusal> {
+        match self.fault {
+            Fault::RowsSwapped => world.stage(checkpoint(id), &rows(id + 1, entries)),
+            _ => world.stage(checkpoint(id), &rows(id, entries)),
+        }
+    }
+
+    /// Keeps `stage`, capture `id` of `entries` entries, then writes each of its units into the image and reads it
+    /// back.
+    fn write(
+        &mut self,
+        world: &mut World<'_>,
+        (id, entries): (i64, u64),
+        stage: &mut StagedCheckpoint,
+    ) {
+        // The model's number is the stage's own less the one of the setup's capture.
+        let capture = i64::from(stage.named().capture) - 1;
+        let staged = (capture, stage.units().len() as i64 - 1);
+        let staged = Staged::of(stage, checkpoint(id), staged, rows(id, entries));
+        self.stages.push(staged);
+        // The setup's stage lands under every fault, since a Publish refuses a unit that was not read back.
+        if id == 0 || self.fault != Fault::LandingDropped {
+            for unit in 0..stage.units().len() as u32 {
+                world.write_unit(stage, unit);
+                world.read_unit(stage, unit);
+            }
+        }
+    }
+
     /// Stages capture `id` of `entries` entries, keeps the stage, then writes each of its units into the image and reads
     /// it back.
     fn stage(
         &mut self,
-        world: &mut World,
+        world: &mut World<'_>,
         id: i64,
         entries: u64,
     ) -> Result<StagedCheckpoint, StageRefusal> {
-        let mut stage = match self.fault {
-            Fault::RowsSwapped => world.stage(id, &rows(id + 1, entries)),
-            _ => world.stage(id, &rows(id, entries)),
-        }?;
-        let units = stage.units().iter().flat_map(|unit| unit.iter());
-        self.stages.push(Staged {
-            slot: stage.slot(),
-            capture: id,
-            rows: rows(id, entries),
-            units: units.copied().collect(),
-        });
-        // The setup's stage lands under every fault, since a Publish refuses a unit that was not read back.
-        if id == 0 || self.fault != Fault::LandingDropped {
-            let layout = *world.possible.layout();
-            land(&layout, &mut stage, &mut world.image);
-        }
+        let mut stage = self.place(world, id, entries)?;
+        self.write(world, (id, entries), &mut stage);
         Ok(stage)
     }
 
     /// Takes `step`, which the trace's step `following` follows.
-    fn step(
+    pub(super) fn step(
         &mut self,
-        world: &mut World,
+        world: &mut World<'_>,
         step: Step,
         following: Option<Step>,
     ) -> Result<(), String> {
@@ -607,10 +786,40 @@ impl Driver {
             return Err(format!("{} inside call {}", self.ev, call.id));
         }
         match step {
-            Step::Capture(entries) => match self.stage(world, self.next, entries) {
-                Ok(stage) => self.submit(world, Some(stage), following)?,
-                Err(refusal) => self.ev = refused(refusal)?,
-            },
+            Step::Drain => {
+                let layout = *world.possible.layout();
+                let fresh = PossiblyNamed::new((shard(), SESSION), layout, None);
+                *world.possible = std::mem::replace(world.possible, fresh).drained(true);
+            }
+            Step::Capture(entries) | Step::Placed(entries, _) => {
+                match self.stage(world, self.next, entries) {
+                    Ok(stage) => {
+                        if step == Step::Placed(entries, true) {
+                            world.possible.stray();
+                        }
+                        self.submit(world, Some(proven(stage)), following)?;
+                    }
+                    Err(refusal) => self.ev = refused(refusal)?,
+                }
+            }
+            Step::Place(entries) => {
+                let stage = self.place(world, self.next, entries);
+                let stage = stage.map_err(|refusal| format!("place: {refusal:?}"))?;
+                self.placed = Some((stage, self.next, entries));
+            }
+            Step::WriteUnits(strays) => {
+                let placed = self.placed.take().ok_or("writeUnits with no stage")?;
+                let (mut stage, id, entries) = placed;
+                self.write(world, (id, entries), &mut stage);
+                if strays {
+                    world.possible.stray();
+                }
+                self.placed = Some((stage, id, entries));
+            }
+            Step::Publish => {
+                let (stage, ..) = self.placed.take().ok_or("publish with no stage")?;
+                self.submit(world, Some(proven(stage)), following)?;
+            }
             Step::Confirm => self.submit(world, None, following)?,
             Step::Apply(id) => self.apply(world, id)?,
             Step::Succeed(id) => {
@@ -632,12 +841,59 @@ impl Driver {
         Ok(())
     }
 
+    /// Submits the Publish of `stage`, which the caller took through its placement and each unit's write and read-back, as
+    /// the model's `capture` of `staged`, and returns the number of its write. The trace's step `following` follows.
+    pub(super) fn capture(
+        &mut self,
+        world: &mut World<'_>,
+        (stage, staged): ((StagedCheckpoint, Proof), Staged),
+        following: Option<Step>,
+    ) -> Result<i64, String> {
+        self.ev = Step::Capture(0).action();
+        self.stages.push(staged);
+        let id = self.next;
+        self.submit(world, Some(stage), following)?;
+        Ok(id)
+    }
+
+    /// Takes the load that the caller made as the model's `recover`: `warm` where it is whole and its guard admits it.
+    pub(super) fn loaded(&mut self, warm: bool) {
+        self.ev = Step::Recover.action();
+        self.recovered = if warm { "warm" } else { "cold" };
+    }
+
+    /// The record that the host holds, of its last read or of its last acknowledged write.
+    pub(super) fn held(&self) -> &ShardRecord {
+        self.held.value()
+    }
+
+    /// Whether a call of the driver stands between its submission and its `succeed`.
+    pub(super) fn in_call(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Whether the store committed write `id`.
+    pub(super) fn committed(&self, id: i64) -> bool {
+        self.committed.contains(&id)
+    }
+
+    /// What `stage` holds as the model's next capture, where an entry of the model is one of `rows`.
+    pub(super) fn staged(
+        &self,
+        stage: &StagedCheckpoint,
+        checkpoint: Checkpoint,
+        rows: &[CaptureEntry],
+    ) -> Staged {
+        let counted = (self.next, rows.len() as i64);
+        Staged::of(stage, checkpoint, counted, rows.to_vec())
+    }
+
     /// Submits the next write: a Publish of `stage`, or a Confirm of the held read. The call stays open where the trace
     /// applies the write next; otherwise the store parks the write, and the call ends unknown.
     fn submit(
         &mut self,
-        world: &mut World,
-        stage: Option<StagedCheckpoint>,
+        world: &mut World<'_>,
+        stage: Option<(StagedCheckpoint, Proof)>,
         following: Option<Step>,
     ) -> Result<(), String> {
         let (id, reply) = (self.next, None);
@@ -661,7 +917,7 @@ impl Driver {
 
     /// The double applies write `id`: the open call's, which the driver makes here, or one the store parked, which the
     /// double commits or refuses on its condition.
-    fn apply(&mut self, world: &mut World, id: i64) -> Result<(), String> {
+    fn apply(&mut self, world: &mut World<'_>, id: i64) -> Result<(), String> {
         let before = world.commits();
         match self.fault {
             Fault::Unconditional => world.store.double.schedule(Arm::DoubleWin),
@@ -694,15 +950,13 @@ impl Driver {
     /// The model's name of the load of the checkpoint the stored record names, read from the image alone: warm where the
     /// load has no damage and its verdict is warm. Such a load must read as installable by the reader's own report, with
     /// nothing withheld, and hold the rows the named capture staged. The replay installs no load.
-    fn recover(&self, world: &World) -> Result<&'static str, String> {
+    fn recover(&self, world: &World<'_>) -> Result<&'static str, String> {
         let (_, record) = stored(&world.store.double);
         let mut named = record.checkpoint.ok_or("recover: no checkpoint named")?;
-        let (slot, capture) = names(Some(named));
-        let mut stages = self.stages.iter();
-        let staged = stages.find(|of| (i64::from(of.slot), of.capture) == (slot, capture));
+        let staged = self.stages.iter().find(|of| of.named == named);
         let staged = staged.ok_or("recover: no capture staged the named checkpoint")?;
         let mut chain = record.ancestry.as_slice().to_vec();
-        let mut image = world.image.clone();
+        let mut image = world.image.to_vec();
         match self.fault {
             Fault::UnitDamaged => image[world.unit(named.slot, 1)] ^= 1,
             Fault::UnitsZero => named.units = 0,
@@ -739,11 +993,30 @@ impl Driver {
         }
     }
 
+    /// The slot and the model capture that `checkpoint` names, by the stage that the driver knows under that name, or a pair
+    /// no state of the model holds where it names none.
+    fn names(&self, checkpoint: Option<NamedCheckpoint>) -> (i64, i64) {
+        let staged = self.stages.iter().find(|of| Some(of.named) == checkpoint);
+        staged.map_or((-1, -1), |of| (of.named.slot.into(), of.capture))
+    }
+
+    /// The model's capture whose units slot `slot` holds, or -1 for bytes that no capture staged there.
+    pub(super) fn content(&self, world: &World<'_>, slot: u32) -> i64 {
+        let bytes = world.slot(slot);
+        let mut staged = self.stages.iter();
+        let staged = staged.find(|of| of.named.slot == slot && bytes.starts_with(&of.units));
+        // The bytes the image was made with stand for capture 0 only where no stage has taken the slot.
+        let untaken = self.stages.iter().all(|of| of.named.slot != slot);
+        let unwritten = untaken && bytes.iter().all(|&byte| byte == UNWRITTEN);
+        let capture = staged.map(|of| of.capture).or(unwritten.then_some(0));
+        capture.unwrap_or(-1)
+    }
+
     /// The model's variables as the store, the host, the set and the image hold them.
-    fn observe(&self, world: &World) -> State {
+    fn observe(&self, world: &World<'_>) -> State {
         let at = |version: Version| version.get() as i64 - self.start as i64;
         let write = |id, checkpoint, expect: Option<Version>| {
-            let (slot, capture) = names(checkpoint);
+            let (slot, capture) = self.names(checkpoint);
             Own {
                 id,
                 slot,
@@ -764,27 +1037,17 @@ impl Driver {
         let held = self.held.value().checkpoint;
         let unsent = self.open.iter().filter(|call| call.reply.is_none());
         let unsent = unsent.map(|call| {
-            let staged = call.stage.as_ref().map(StagedCheckpoint::named);
+            let staged = call.stage.as_ref().map(|(stage, _)| stage.named());
             write(call.id, staged.or(held), Some(self.held.version()))
         });
-        let content = |slot: u32| {
-            let bytes = world.slot(slot);
-            let mut staged = self.stages.iter();
-            let staged = staged.find(|of| of.slot == slot && bytes.starts_with(&of.units));
-            // The bytes the image was made with stand for capture 0 only where no stage has taken the slot.
-            let untaken = self.stages.iter().all(|of| of.slot != slot);
-            let unwritten = untaken && bytes.iter().all(|&byte| byte == UNWRITTEN);
-            let capture = staged.map(|of| of.capture).or(unwritten.then_some(0));
-            (slot.into(), capture.unwrap_or(-1))
-        };
+        let content = |slot: u32| (slot.into(), self.content(world, slot));
         let written = self.stages[1..].iter().map(|of| {
-            let entries = of.units.len() / IO_UNIT - 1;
-            let of = (of.slot.into(), entries as i64, of.capture);
+            let of = (of.named.slot.into(), of.entries, of.capture);
             Written { of }
         });
         let (version, record) = stored(&world.store.double);
-        let (named, named_id) = names(record.checkpoint);
-        let (known_named, known_id) = names(held);
+        let (named, named_id) = self.names(record.checkpoint);
+        let (known_named, known_id) = self.names(held);
         let slots = |slots: &[u32]| slots.iter().map(|&slot| slot.into()).collect();
         State {
             named,
@@ -796,6 +1059,7 @@ impl Driver {
             recovered: self.recovered.into(),
             possible: slots(&world.possible.slots()),
             quar: slots(world.possible.quarantined()),
+            reuses: world.possible.reuses(),
             inflight: parked.chain(unsent).collect(),
             committed: self.committed.clone(),
             succeeded: self.succeeded.clone(),
@@ -809,10 +1073,13 @@ impl Driver {
     /// Compares the model's state `st` with what the code holds and names the first variable that differs. The driver
     /// makes an open call at its `apply`: ahead of it the set lacks the write that the model's holds, and behind it the
     /// set has settled where the model's settles at the `succeed`. So the set's two variables stand uncompared while a
-    /// call is open.
-    fn agree(&self, world: &World, st: &State) -> Result<(), String> {
-        let code = self.observe(world);
-        let in_call = self.open.is_some();
+    /// call is open. Behind a loss no row of [`HOST`] is compared. `apart` names what the caller compares itself.
+    pub(super) fn agree(&self, world: &World<'_>, st: &State, apart: Apart) -> Result<(), String> {
+        let mut code = self.observe(world);
+        if let Some((slot, capture)) = apart.staged {
+            code.content.insert(slot.into(), capture);
+        }
+        let in_call = self.in_call();
         let compared = [
             ("named", code.named == st.named),
             ("namedId", code.named_id == st.named_id),
@@ -825,13 +1092,16 @@ impl Driver {
             ("succeeded", code.succeeded == st.succeeded),
             ("possible", in_call || code.possible == st.possible),
             ("quar", in_call || code.quar == st.quar),
+            ("reuses", code.reuses == st.reuses),
             ("content", code.content == st.content),
             ("written", code.written == st.written),
             ("submits", code.submits == st.submits),
             ("ev", code.ev == st.ev),
             ("recovered", code.recovered == st.recovered),
         ];
-        match compared.iter().find(|(_, agrees)| !agrees) {
+        let left = |variable: &str| apart.lost && HOST.contains(&variable);
+        let differs = |(variable, agrees): &&(&str, bool)| !agrees && !left(variable);
+        match compared.iter().find(differs) {
             Some((variable, _)) => Err((*variable).into()),
             None => Ok(()),
         }
@@ -864,7 +1134,14 @@ struct Replayed {
 fn replay((json, recipe): (&str, &str), fault: Fault) -> Result<Replayed, String> {
     let trace = opened::<i64>(json, MODEL, "prefix")?;
     let steps = steps(&trace, recipe)?;
-    let mut world = World::new(fault);
+    let (mut store, layout) = (Parking::over(seeded(), fault), layout(3));
+    let mut world = World {
+        client: &mut store.client(),
+        store: &mut store,
+        possible: &mut PossiblyNamed::new((shard(), SESSION), layout, None),
+        image: &mut vec![UNWRITTEN; layout.units as usize * IO_UNIT],
+        own: own(),
+    };
     let mut driver = Driver::new(&mut world, fault);
     PLANT.set((fault == Fault::UnknownAbandoned).then_some(Plant::AbandonUnknown));
     let mut state = |i: usize| {
@@ -876,13 +1153,11 @@ fn replay((json, recipe): (&str, &str), fault: Fault) -> Result<Replayed, String
                 return Err(format!("{reads} reads at {}", step.action()));
             }
         }
-        let mut variables = variables(&trace.states[i])?;
+        let mut variables = variables(&trace.states[i], PREFIX)?;
         let pending = set(variables.remove("pending").unwrap_or_default());
         let pending: BTreeSet<Own> =
             pending.map_err(|error| format!("model state: pending: {error}"))?;
-        let model = State::deserialize(Value::Object(variables));
-        let model = model.map_err(|error| format!("model state: {error}"))?;
-        driver.agree(&world, &model)?;
+        driver.agree(&world, &State::of(variables)?, Apart::default())?;
         let outside = driver.open.is_none();
         Ok(outside.then(|| (pending.len(), world.possible.pending_count())))
     };
@@ -916,7 +1191,7 @@ fn committed_prefix_traces_replay() {
     let outside = states.iter().flatten().count();
     assert_eq!(
         (actions.len(), states.len(), outside),
-        (56, 64, 44),
+        (86, 97, 61),
         "steps, states, and the states outside a call"
     );
     let declared = std::str::from_utf8(MODEL).unwrap().lines();
@@ -981,7 +1256,7 @@ fn a_departure_of_the_driver_the_store_the_set_or_the_reader_fails_at_its_state(
 /// store has not received.
 #[test]
 fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
-    let rows: [(&str, &str, Edit); 17] = [
+    let rows: [(&str, &str, Edit); 18] = [
         ("cxA2f", "state 8: named", |v| *v = json!(1)),
         ("ceWarm", "state 2: namedId", |v| *v = json!(0)),
         ("confirmExact", "state 10: ver", |v| *v = json!(3)),
@@ -1004,6 +1279,9 @@ fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
             *v = json!({ "#set": [0] });
         }),
         ("ceE4", "state 9: quar", |v| *v = json!({ "#set": [1] })),
+        ("reusedBehindSuccess", "state 1: reuses", |v| {
+            *v = json!(false);
+        }),
         ("confirmExact", "state 6: content", |v| {
             v["#map"][0][1] = json!(0);
         }),
@@ -1025,7 +1303,7 @@ fn an_altered_prefix_trace_fails_at_the_state_and_the_variable_it_changes() {
         (state.parse::<usize>().unwrap(), variable)
     };
     let recorded = opened::<i64>(trace("cxA2").0, MODEL, "prefix").unwrap();
-    let recorded = variables(&recorded.states[0]).unwrap();
+    let recorded = variables(&recorded.states[0], PREFIX).unwrap();
     let compared = recorded.keys().map(String::as_str);
     let compared: BTreeSet<&str> = compared.filter(|name| !LEFT.contains(name)).collect();
     let changed: BTreeSet<&str> = rows

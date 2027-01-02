@@ -1,8 +1,9 @@
 //! Emitter tests: for each row whose deciding code this tree holds, one injected history through that code produces
 //! the row's shared control value and its matched clean history the clean value. The rows read through the owner's
 //! entry assert their values in `net::owner_entry_tests`, which compares the entry's values with the rows' control
-//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due` and
-//! `publication-stuck` in `host::duties::status_tests`, `enumeration-unlisted` in `host::duties::observed_tests`, and
+//! pairs. The rows the owner's duties decide assert theirs beside the duties' tests: `handoff-due`,
+//! `publication-stuck` and `command-unanswered` in `host::duties::status_tests`, `enumeration-unlisted` in
+//! `host::duties::observed_tests`, and
 //! the planned-exit labels of `exit-restarting` in `host::duties::transfer_tests`. `attach-failed` asserts its count
 //! in `zone_loop::tests::actuate`. The duties' tests and `attach-failed` judge what the deciding code published with
 //! [`super::fired_on_entries`] or [`super::fired_on_parts`].
@@ -1975,4 +1976,114 @@ fn the_cell_s_count_of_frames_of_another_link_version_gives_the_statuses_row() {
         twin([first, first + counted(1)], [first, first + counted(0)]),
         controls::statuses_other_version()
     );
+}
+
+#[test]
+fn the_cell_s_run_of_starts_that_sent_no_status_gives_the_unstarted_row() {
+    let ended = |starts: u32| {
+        let cell = crate::host::link::StatusCell::default();
+        (0..starts).for_each(|_| cell.start_ended_unsent());
+        u64::from(cell.unstarted())
+    };
+    assert_eq!(twin(ended(3), ended(2)), controls::owner_unstarted());
+}
+
+#[derive(Clone, Copy)]
+enum Period {
+    Unsent(usize),
+    Sent(usize),
+    Quiet,
+    Unknown,
+    Boot,
+}
+
+fn unstarted_firings(periods: &[Period]) -> Vec<(usize, &'static str)> {
+    use crate::host::agent::Inputs;
+    use crate::host::agent::tests::{REPORT_US, agent, reader_key};
+    use crate::host::link::StatusCell;
+    let mut agent_of_boot = agent();
+    let mut cells = [StatusCell::default(), StatusCell::default()];
+    let mut reader = crate::failover::report::Reader::default();
+    let mut elapsed = 0;
+    let mut inputs = Vec::new();
+    for (at, period) in periods.iter().enumerate() {
+        match *period {
+            Period::Unsent(owner) => cells[owner].start_ended_unsent(),
+            Period::Sent(owner) => cells[owner].start_sent(),
+            Period::Quiet | Period::Unknown => {}
+            Period::Boot => {
+                agent_of_boot = agent();
+                cells = [StatusCell::default(), StatusCell::default()];
+                elapsed = 0;
+            }
+        }
+        let counted = cells.iter().filter(|cell| cell.unstarted()).count() as u64;
+        let at_us = at as u64;
+        let out = agent_of_boot.turn(
+            elapsed,
+            Inputs {
+                unstarted_owners: (!matches!(period, Period::Unknown)).then_some(counted),
+                wall_us: at_us + 1,
+                ..Inputs::NONE
+            },
+        );
+        elapsed += REPORT_US;
+        let report = reader.accept(&out.report.expect("a report each period"), reader_key);
+        inputs.push(super::Input::Record {
+            at_us,
+            source: "report",
+            view: crate::failover::report::tests::view(&report.unwrap()),
+        });
+    }
+    let row = super::row(&super::catalog(), "owner-unstarted");
+    (super::evaluate(&row, &inputs, super::Deltas::ResetAware).iter())
+        .map(|fired| (fired.at_us as usize, fired.severity))
+        .collect()
+}
+
+#[test]
+fn a_third_start_in_a_row_that_sent_no_status_tickets_its_host_and_a_boot_clears_it() {
+    use Period::{Boot, Quiet, Sent, Unknown, Unsent};
+    let ticket = |at: usize| (at, "ticket");
+    assert_eq!(unstarted_firings(&[Unsent(0), Sent(0), Quiet]), []);
+    assert_eq!(
+        unstarted_firings(&[Unsent(0), Unsent(0), Sent(0), Quiet]),
+        []
+    );
+    let refused = [Quiet, Unsent(0), Unsent(0), Unsent(0), Unsent(0), Unsent(0)];
+    assert_eq!(unstarted_firings(&refused), [ticket(3)]);
+    let booted = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Boot,
+        Quiet,
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&booted[..7]), [ticket(2)]);
+    assert_eq!(unstarted_firings(&booted), [ticket(2), ticket(7)]);
+    let second = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(1),
+        Unsent(1),
+        Unsent(1),
+        Quiet,
+    ];
+    assert_eq!(unstarted_firings(&second), [ticket(2), ticket(5)]);
+    let again = [
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+        Sent(0),
+        Unsent(0),
+        Unsent(0),
+        Unsent(0),
+    ];
+    assert_eq!(unstarted_firings(&again), [ticket(2), ticket(6)]);
+    let unknown = [Unsent(0), Unsent(0), Unknown, Unknown];
+    assert_eq!(unstarted_firings(&unknown), []);
 }

@@ -14,7 +14,9 @@ use std::sync::LazyLock;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, WITHIN, ended, head_read, observed, scratch, tool, tree};
+use crate::quint_check::{
+    Outcome, WITHIN, checkout, ended, head_read, observed, scratch, tool, tree,
+};
 use crate::restart::{bounded, executable, waitable};
 
 const FROZEN: &str = "7592e8ab22ec6810fe3fce64e2ad1d23224842c1";
@@ -285,7 +287,8 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         );
     }
     waitable().unwrap_or_else(|reason| panic!("the run is not started: {reason}"));
-    let mut cmd = tool(top);
+    let own = checkout(root);
+    let mut cmd = tool(if top == tree() { &own } else { top });
     let mut path = root.join("bin").into_os_string();
     path.push(":/usr/bin:/bin");
     cmd.arg("--quint")
@@ -301,6 +304,7 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         .env("PATH", path)
         .env("LC_ALL", "C.UTF-8")
         .env("QUINT_HOME", root)
+        .env("TLA_TOOLS_JAR", root.join("tla2tools.jar"))
         .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -312,7 +316,20 @@ fn run(top: &Path, record: &Object, row: &Object, selected: &[&str]) -> Outcome 
         Some(script) => install_cargo(root, name, script, &mut cmd),
         None => cargo_tripwire(root),
     }
-    observed(bounded(cmd, WITHIN), root)
+    let mut found = observed(bounded(cmd, WITHIN), root);
+    let bin = format!("out/{name}/bin/");
+    if found.files.remove(&format!("{bin}java")).is_some() {
+        assert!(found.files.remove(&bin).is_some(), "{name}");
+        let results = found.files.get_mut("out/results.json");
+        let results = results.expect("a temporal case's results");
+        let jar = format!("\"tools_jar\": \"{}\", ", hexdigest(b""));
+        let passed = usize::from(!results.contains("\"results\": []"));
+        assert_eq!(results.matches(&jar).count(), passed, "{name}: {results}");
+        *results = results.replace(&jar, "");
+        let copy = found.files.remove("out/tla2tools.jar");
+        assert_eq!(copy.as_deref(), Some(""), "{name}");
+    }
+    found
 }
 
 fn logged(

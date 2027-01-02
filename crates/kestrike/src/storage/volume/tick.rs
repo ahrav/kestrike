@@ -71,6 +71,17 @@ fn spare<T>(out: &Vec<T>) -> usize {
     out.capacity() - out.len()
 }
 
+/// What one [`Volume::take_arrived`] call did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Taken {
+    /// The terminals the call applied, of any owner's command, an abandoned command's among them. A completion that matches no command is no terminal and counts nothing.
+    pub(crate) terminals: u32,
+    /// Whether the call left a terminal it took unapplied, or a read in the ready set, with arrived bytes to verify or a decided outcome to deliver. A call whose output keeps two spare slots through its last pass leaves neither.
+    pub(crate) waiting: bool,
+    /// The entries the call's pick took from the device's queue, as [`Disk::pick_arrived`] counts them: an entry that matched no command and one that ended no command, such as one the driver's layer answered by writing its command again, count here and in no terminal. 0 where the call made no pick or the queue held no entry, and a poll of the driver that failed adds nothing. The shipped SPDK driver connects with a transport retry count of 0, so its layer writes no command again.
+    pub(crate) reaped: usize,
+}
+
 impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     /// Advances every operation by one bounded step and pushes its events into `out`.
     ///
@@ -106,6 +117,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_deadlines();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         if self.lost {
             self.halt_metadata();
@@ -149,6 +161,68 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         self.poll_storage_turn(now, out, false, fold)
     }
 
+    /// Takes the terminals the device hands over, applies each, verifies what is verifiable of the reads that arrived and delivers the outcomes, and its pick releases no submission.
+    ///
+    /// The soak's deadline collection is its one caller: behind a poll at or past a read's deadline, and behind the close's poll ahead of its cancels, the soak calls it a bounded number of times and then judges its reads, and no call's pick releases a submission. The calls can end at their bound with a completion still posted at the device (`collect_ready` of `crates/kestrike/src/soak/mod.rs`).
+    /// The call makes one pick where its output has two spare slots, of at most `terminal_burst` terminals, through the table's reaping poll ([`CommandTable::poll_arrived`]): the driver's [`pick_arrived`](Disk::pick_arrived) reaps the device's completions and releases no command the driver holds written and not yet released, one that the poll ahead of the call submitted among them. The call applies each terminal it took while the output has two spare slots.
+    /// It then serves the reads with a submit quota of zero, pass after pass, until the ready set is empty, the output has fewer than two spare slots, or a pass pushed no event and folded no byte; each earlier pass pushed an event or folded a byte, and both are finite.
+    /// It is no bounded tick: one call folds every arrived byte, at the most `read_ops * (1 + read_ahead)` read-response buffers, and on a volume that shares tails one tail page for each read besides, so the owner's turn does not call it.
+    ///
+    /// The call submits no joined run, no Report, no metadata command, no command of a kept grant or of a waiting read and no following read, and it grants no read a command.
+    /// It can write one kind of command: the second read ([`second_read`](Self::second_read)) of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut short. That submit is the take's own and stands apart from its pick, which releases no submission that waits (I13 of [`Disk`]). On a driver that defers what it accepts, as the shipped SPDK driver does, the second read waits for the next ordinary poll of its queue pair or a `ring`, and no take releases it. A driver that hands a command to its device at the submit sends this one within the take: the trait binds the pick and asks no driver to hold a new submit.
+    /// Applying the terminal of a second read that failed as its first read did can change the pool's table of failed ranges (`FailedWrites::record_read`), while the volume is open, not lost and admits the read's authority. For the bytes that failed the check, read again, or for an Unrecovered Read Error, the table can take the command's range and its object. For another failure of the device that is no controller event, or for a short read, it can take a mark of the range's first unit, or the object where a mark of that unit is old enough. The take evicts nothing. A later maintenance call tries to evict an object the table names; where a replacement or another removal took the object first, that call clears the entry and evicts nothing.
+    /// It ends a command in two ways, each a local expiry with no submission and no driver abort. Its deadline passes abandon a Report past its deadline ([`authority_deadlines`](Self::authority_deadlines)). A pass ends a read as a tick's does: `TimedOut` at or past the read's own deadline, which detaches that read's outstanding commands in the table, `Lost` on a lost volume and `Quiesced` on a closed one.
+    /// The next whole tick keeps the authority's readiness step ([`authority_ready`](Self::authority_ready)), the return of the lent pairs whose fill ended ([`return_ended_lent`](Self::return_ended_lent)), the tails' turn ([`turn_of_tails`](Self::turn_of_tails)), the flush of the open runs, a due Report, the metadata step, a following read, the rewrites' step ([`rewrite_step`](Self::rewrite_step)), and the proof of a quiesce with the failing of the unwound writes behind it. A rewrite's terminal is not left with that step: the take applies it as it applies each terminal it took. This list of what that tick keeps is not whole: it leaves out the command of a kept grant or of a waiting read, which this paragraph opens with, and the tails' clock ([`tails_at`](Self::tails_at)), among others.
+    /// A loss the call observes withdraws readiness where it halts the metadata. The call can observe one at its start, behind its pick and where it applies a terminal, and this list of those terminals is not whole: a metadata terminal that loses the volume (`apply_metadata`), and a joined write's `Written` terminal and a Report's terminal, behind each of which the call asks the driver for a loss (`observe_driver_loss`). It can observe one as well behind a second read's submit that the table accepted with a loss recorded. A second read's submit that the device's loss refuses withdraws readiness itself (`lose`), and the call halts no metadata behind it.
+    /// `now` is a tick value as [`poll_storage`](Self::poll_storage) takes it.
+    pub(crate) fn take_arrived(&mut self, now: u64, out: &mut Vec<ReadEvent<'a>>) -> Taken {
+        let armed = self.armed.replace(true);
+        let withdrawal = WithdrawOnUnwind(&self.storage.readiness);
+        if armed || self.lost_at_turn(out) {
+            self.lost = true;
+        }
+        self.authority_deadlines();
+        self.recovery.tick_at(now);
+        self.observe_transition();
+        if self.lost {
+            self.halt_metadata();
+        }
+        let mut terminals = 0;
+        let mut reaped = 0;
+        if spare(out) >= 2 {
+            self.mark_waiting_at_full_share();
+            let (picked, taken) = self.table.poll_arrived(&mut self.scratch);
+            self.report.stale += picked.stale as u64;
+            reaped = taken;
+            self.observe_recorded_loss();
+            // Collected terminals apply after a deadline pass that follows their collection.
+            if !self.scratch.is_empty() {
+                self.authority_deadlines();
+            }
+            while let Some(terminal) = self.scratch.pop() {
+                terminals += 1;
+                self.apply(terminal, now);
+            }
+        }
+        while spare(out) >= 2 && self.ready.any() {
+            let before = (out.len(), self.report.validated_bytes);
+            let (count, first) = (self.reads.len(), self.cursor);
+            self.cursor = if first + 1 == count { 0 } else { first + 1 };
+            self.serve(now, first, false, 0, out, &mut Plain);
+            if before == (out.len(), self.report.validated_bytes) {
+                break;
+            }
+        }
+        withdrawal.returned();
+        self.armed.set(false);
+        self.observe_recovery();
+        Taken {
+            terminals,
+            waiting: !self.scratch.is_empty() || self.ready.any(),
+            reaped,
+        }
+    }
+
     fn poll_storage_turn(
         &mut self,
         now: u64,
@@ -163,6 +237,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
         }
         self.authority_ready();
         self.recovery.tick_at(now);
+        self.tails_at(now);
         self.observe_transition();
         // Stored only on its transition, so a tick on a live volume reads the flag and writes nothing to it.
         if armed || self.lost_at_turn(out) {
@@ -279,6 +354,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
     ) -> TickReport {
         self.parts_due = false;
         self.return_ended_lent();
+        self.turn_of_tails();
         let (flushed, full) = self.flush_runs();
         self.mark_waiting_at_full_share();
         let room = spare(out) >= 2;
@@ -564,6 +640,7 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                             record.read_again();
                             if let Some((kept, id)) = kept.zip(record.right) {
                                 kept.refuse(id);
+                                self.tails.refuse_row(id);
                             }
                             self.report.kept_refused += 1;
                         }
@@ -954,13 +1031,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     len: span.len_units().saturating_mul(IO_UNIT as u32),
                     ..Command::default()
                 };
-                counted(
-                    &mut self.touches,
-                    self.descriptor,
-                    self.session,
-                    record,
-                    &command,
-                );
+                if let Some(touches) = self.touches.as_mut() {
+                    counted(touches, self.descriptor, self.session, record, &command);
+                }
             }
             debug_assert!(
                 self.read_free < self.read_commands,
@@ -999,13 +1072,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         if let Some(command) = record.ahead.command_of(token) {
-            counted(
-                &mut self.touches,
-                self.descriptor,
-                self.session,
-                record,
-                &command,
-            );
+            if let Some(touches) = self.touches.as_mut() {
+                counted(touches, self.descriptor, self.session, record, &command);
+            }
             debug_assert!(
                 self.read_free < self.read_commands,
                 "a read terminal applies to a command the share counts"
@@ -1061,14 +1130,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
             return;
         }
         record.token = None;
-        let at_bar = counted(
-            &mut self.touches,
-            self.descriptor,
-            self.session,
-            record,
-            &record.command,
-        );
         if let Some(touches) = self.touches.as_mut() {
+            let command = &record.command;
+            let at_bar = counted(touches, self.descriptor, self.session, record, command);
             let whole = record.whole() && record.command.tail != Tail::Kept;
             touches.source(at_bar, whole, record.command.len);
         }
@@ -1708,15 +1772,12 @@ fn take<'a>(stage: &mut Stage<'a>, next: Stage<'a>) -> Option<Verifying<'a>> {
 }
 
 fn counted(
-    touches: &mut Option<Touches>,
+    touches: &mut Touches,
     descriptor: &PoolDescriptor,
     session: u64,
     record: &ReadRecord<'_>,
     command: &Command,
 ) -> bool {
-    let Some(touches) = touches.as_mut() else {
-        return false;
-    };
     let len = match command.tail {
         Tail::Kept => record.expected.len_units.saturating_sub(1) * IO_UNIT as u32,
         Tail::Device | Tail::Open | Tail::Apart(_) | Tail::Page => command.len,

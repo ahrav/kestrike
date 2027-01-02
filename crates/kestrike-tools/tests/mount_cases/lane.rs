@@ -284,6 +284,18 @@ fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run
         .read("calls")
         .expect("the stand-in cargo recorded its call");
     assert_eq!(calls.lines().collect::<Vec<_>>(), words);
+    // `program` declares `STABLE_CARGO` for the case, so this holds nothing of the lane script's
+    // own declaration of it.
+    let quoted = format!(
+        "the command's words behind `cargo`, `+$STABLE {}`, the listed names and `--show-output`",
+        before[1..].join(" ")
+    );
+    let guide = fs::read_to_string(top().join("docs/agents/tools.md")).expect("the guide reads");
+    assert_eq!(
+        guide.matches(&quoted).count(),
+        1,
+        "the tools guide holds once: {quoted}"
+    );
 }
 
 #[test]
@@ -683,19 +695,19 @@ fn behind_the_run(gap: &str) -> String {
 }
 
 #[test]
-fn a_list_that_is_not_fifty_two_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
+fn a_list_that_is_not_fifty_four_test_paths_each_once_fails_the_lane_with_the_tool_s_line() {
     let cases = cases();
     let green = output(&passing(&cases), &cases);
-    let with = |last: &str| [&cases[..51], &[last.to_owned()]].concat();
-    let quoted = format!("'{}'", cases[51]);
+    let with = |last: &str| [&cases[..53], &[last.to_owned()]].concat();
+    let quoted = format!("'{}'", cases[53]);
     let rows = [
         (
-            cases[..51].to_vec(),
-            "MOUNT_CASE lists 51 cases that mount, not fifty-two".to_owned(),
+            cases[..53].to_vec(),
+            "MOUNT_CASE lists 53 cases that mount, not fifty-four".to_owned(),
         ),
         (
             [&cases[..], &["bind::another::case".to_owned()]].concat(),
-            "MOUNT_CASE lists 53 cases that mount, not fifty-two".to_owned(),
+            "MOUNT_CASE lists 55 cases that mount, not fifty-four".to_owned(),
         ),
         (
             with(&cases[1]),

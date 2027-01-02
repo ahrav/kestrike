@@ -1365,6 +1365,7 @@ fn the_coverage_mark_reads_the_stored_interval_the_fence_and_the_write_each_repl
             fence,
             saturated,
             entries: encode_entries(entries),
+            ..CoveragePage::default()
         };
         page.encode()
     };

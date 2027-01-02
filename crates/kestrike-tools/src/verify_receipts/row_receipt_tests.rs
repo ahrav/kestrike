@@ -5,7 +5,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::fault::Fault;
-use super::row_receipt::{Outcome, Receipt, absolute, identity, keyed, placed_by, written};
+use super::row_receipt::{
+    Outcome, Receipt, absolute, failed_write, identity, keyed, placed_by, written,
+};
+use crate::hit_gate;
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
 
@@ -206,8 +209,9 @@ fn a_place_under_a_directory_another_user_can_write_is_refused_and_left() {
 
 /// A receipt is one object of `key` and `run`: the key holds the row, the mode, the judge's
 /// words, the inputs, the tool with the verifier's digest, the outcome and the detail, and the
-/// run the start, the seconds and the commit. A row's id or a detail that holds an absolute
-/// path is refused ahead of the write.
+/// run the start, the seconds, the commit, the word of the judged lane run and the digest of
+/// its saved receipt, which is `null` where the judgment read none. A row's id or a detail
+/// that holds an absolute path is refused ahead of the write.
 #[test]
 fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     let scratch = Scratch::new("row-receipt");
@@ -239,6 +243,8 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
         started: "s",
         seconds: 1.5,
         commit: "c",
+        evidence: "clean-tree",
+        lane_receipt: None,
     };
     written(&place, &receipt).expect("a receipt");
     let text = fs::read_to_string(&*place).expect("the receipt reads");
@@ -254,7 +260,10 @@ fn a_receipt_holds_its_key_and_its_run_and_no_absolute_path() {
     );
     assert_eq!(key, wanted);
     let run = json::line(receipt.get("run").expect("a run"));
-    assert_eq!(run, r#"{"started": "s", "seconds": 1.5, "commit": "c"}"#);
+    assert_eq!(
+        run,
+        r#"{"started": "s", "seconds": 1.5, "commit": "c", "evidence": "clean-tree", "lane_receipt_sha256": null}"#
+    );
     assert!(
         text.ends_with("}\n") && text.starts_with("{\n  \"key\": {"),
         "{text}"
@@ -290,18 +299,7 @@ fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_recei
         let place = placed_by(&out.join("r.json"), &[], &|_| Ok(Vec::new()), identity);
         place.expect("the place is taken")
     };
-    let receipt = Receipt {
-        row: "a-row",
-        mode: "live",
-        command: &["scripts/tool.sh", "verify-receipts", "row"],
-        inputs: &[],
-        outcome: Outcome::Credited,
-        detail: "a-record: workspace credited at c",
-        started: "s",
-        seconds: 1.5,
-        commit: "c",
-    };
-    written(&take(), &receipt).expect("a receipt where nothing moved");
+    written(&take(), &RECEIPT).expect("a receipt where nothing moved");
     assert!(out.join("r.json").is_file());
 
     let place = take();
@@ -309,7 +307,7 @@ fn a_receipt_s_directory_that_moved_behind_a_link_at_its_old_name_takes_no_recei
     fs::rename(&out, &moved).expect("the directory is moved");
     std::os::unix::fs::symlink(&moved, &out).expect("a link is left at the old name");
     fs::write(moved.join("r.json"), "a file of a child").expect("a child's file is written");
-    let refused = written(&place, &receipt).expect_err("a place that moved takes no receipt");
+    let refused = written(&place, &RECEIPT).expect_err("a place that moved takes no receipt");
     let reason = refused.reason().to_string();
     assert!(
         reason.contains("names a place that moved during the run"),
@@ -346,21 +344,10 @@ fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() 
     let closed = [evidence.clone()];
     let place = placed_by(&out.join("r.json"), &closed, &|_| Ok(Vec::new()), identity);
     let place = place.expect("the place is taken");
-    let receipt = Receipt {
-        row: "a-row",
-        mode: "live",
-        command: &["scripts/tool.sh", "verify-receipts", "row"],
-        inputs: &[],
-        outcome: Outcome::Credited,
-        detail: "a-record: workspace credited at c",
-        started: "s",
-        seconds: 1.5,
-        commit: "c",
-    };
     fs::remove_dir(&evidence).expect("the evidence directory is taken away");
     std::os::unix::fs::symlink(&out, &evidence).expect("a link stands in its place");
     fs::write(out.join("r.json"), "a file of a child").expect("a child's file is written");
-    let refused = written(&place, &receipt).expect_err("a place inside the evidence");
+    let refused = written(&place, &RECEIPT).expect_err("a place inside the evidence");
     let reason = refused.reason().to_string();
     assert!(
         reason.contains("lies inside") && reason.contains("at the run's end"),
@@ -379,7 +366,23 @@ fn a_closed_directory_that_comes_to_hold_the_receipt_s_place_takes_no_receipt() 
     assert_eq!(kept, "a file of a child");
 }
 
-/// The receipt of the cases that hold a receipt's place to the closed directories' identities.
+/// The writer that the command shares names its file as the option `--output`, which no caller
+/// of this command gave. A refusal of the command names the file by its own words in that place
+/// and keeps the step that failed: here the writer makes no sibling in a directory that is not
+/// there. The case fails where the writer comes to name its file in other words.
+#[test]
+fn a_failed_write_names_the_file_by_the_command_s_own_words() {
+    let scratch = Scratch::new("row-receipt-unwritten");
+    let file = scratch.0.join("absent/lib.rs");
+    let refused = hit_gate::write_receipt(&file, "text").expect_err("no directory takes it");
+    let refused = failed_write(&refused, &file, "the mutant's target src/lib.rs");
+    assert_eq!(
+        refused.reason().to_string(),
+        "the mutant's target src/lib.rs is not written: the sibling's create: No such file or directory"
+    );
+}
+
+/// The receipt of the cases of a receipt's place.
 const RECEIPT: Receipt<'static> = Receipt {
     row: "a-row",
     mode: "live",
@@ -390,6 +393,8 @@ const RECEIPT: Receipt<'static> = Receipt {
     started: "s",
     seconds: 1.5,
     commit: "c",
+    evidence: "stored",
+    lane_receipt: None,
 };
 
 /// `mounted` reads identities as a host does on which the closed tree of the case below is

@@ -1440,6 +1440,50 @@ fn an_open_record_admits_the_warm_read_peak_beside_a_warm_open_alone() {
     assert_eq!(Opening::parse(&twice), None, "{twice}");
 }
 
+/// Rejects a reader that takes the member `format_id` beside another open than a warm one of the fixture owner, and one that takes another text, a zero ID or a digit count other than 32.
+#[test]
+fn an_open_record_states_a_line_without_an_id_beside_a_fixture_owner_s_warm_open_alone() {
+    let id = "00112233445566778899aabbccddeeff";
+    let stated = |line: &str, volume: &str| {
+        format!(",\"format_id\":{{\"owner_line\":\"{line}\",\"volume\":\"{volume}\"}}")
+    };
+    let row = |open: &str, file: bool, words: (&str, &str), member: &str| {
+        let version = crate::storage::recovery::BLOCK_VERSION;
+        let (authority, coverage) = words;
+        format!(
+            "{{\"authority\":\"{authority}\",\"coverage\":\"{coverage}\",\"cycle\":4,\"fallback\":null,\"form\":1{member},\"format_version\":{version},\"generation\":3,\"open\":\"{open}\",\"ordinal\":1,\"owner_file\":{file},\"reason_code\":\"Open\",\"run\":\"made-run-1\",\"session\":12884901890}}\n"
+        )
+    };
+    let fixture = ("fixture", "harness");
+    let warm = |member: &str| Opening::parse(&row("warm", true, fixture, member));
+    let plain = warm("").expect("premise: a warm open of the fixture owner");
+    assert_eq!(warm(&stated("stated none", id)), Some(plain));
+    let zero = "0".repeat(32);
+    let others = [
+        stated("stated", id),
+        stated("stated none", &zero),
+        stated("stated none", &id[2..]),
+        stated("stated none", &id.to_uppercase()),
+        stated("stated none", &format!("+{}", &id[1..])),
+        format!(",\"format_id\":\"{id}\""),
+        format!(",\"format_id\":{{\"volume\":\"{id}\"}}"),
+        ",\"format_id\":null".to_owned(),
+    ];
+    for member in others {
+        assert_eq!(warm(&member), None, "{member}");
+    }
+    let member = stated("stated none", id);
+    let cold = |member: &str| Opening::parse(&row("cold", false, fixture, member));
+    assert!(cold("").is_some(), "premise: a cold open");
+    assert_eq!(cold(&member), None);
+    let gated = |member: &str| {
+        let line = row("warm", false, ("gated", "store"), member);
+        Opening::parse(&line.replace("\"Open\"", "\"opened warm\""))
+    };
+    assert!(gated("").is_some(), "premise: a gated owner's warm open");
+    assert_eq!(gated(&member), None);
+}
+
 #[test]
 fn a_run_outside_the_names_form_is_refused_in_the_open_record_and_the_ledgers_header() {
     let record = |run: &str| {

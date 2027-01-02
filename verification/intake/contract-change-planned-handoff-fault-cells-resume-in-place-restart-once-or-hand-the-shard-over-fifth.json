@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over-fifth",
+  "kind": "contract-change",
+  "changed": "One limit is added to the invariant of the obligation record planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over, behind the limit on the target's three boundaries: \"no cell fails the store requests of the target alone from its admission past the transfer write, and no run shows what follows there: by reading, the transfer write asks the shard record alone and commits, the target serves behind its own acknowledged bump alone, and the zone loop reads a silent host whose instance runs with no impaired check as unknown and not as lost\". The cell target-dies shows a target that dies behind the committed transfer; the record named no limit for a target that lives while its store requests fail. No case and no code changes here.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over",
+    "reason": "The limits state the one loss of the target that no fault cell plants: a target whose process lives and whose store requests fail from its admission past the transfer write. The three sentences behind it are read from failover::flip::transferred, from the target's restart in host::recover and from the zone loop's evidence rule LOST-NEEDS-TWO-CLASSES; no run of this tree or of another shows the state or its end."
+  }
+}

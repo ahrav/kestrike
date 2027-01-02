@@ -9,18 +9,20 @@ use super::super::super::publication_tests::{drain as serve, publish};
 use super::super::super::publish_tests::key;
 use super::super::super::record::Crc32c;
 use super::super::super::recovery::capture_tests::drain;
-use super::super::super::recovery::checkpoint::{Checkpoint, ROW_LEN};
-use super::super::super::recovery::checkpoint_tests::reseal_of;
-use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN, room};
+use super::super::super::recovery::checkpoint::Checkpoint;
+use super::super::super::recovery::checkpoint_tests::{payload_of, unit_with};
+use super::super::super::recovery::delta::{Block, Cause, Record, UNIT_LEN};
 use super::super::super::recovery::delta_tests::{placed_body, remove as removal, sealed_bodies};
 use super::super::super::recovery::{CaptureEntry, LoadRefusal};
 use super::super::super::store_tests::shard;
 use super::super::super::tail_page::{Member, ReadPlaces, TAIL_ROWS, TailPlace, member_tail};
 use super::super::super::test_platform::TestPlatform;
 use super::super::super::volume_fixture::{
-    Device, TestVolume, arena_with, attach_over, fenced, prefix_layout,
+    Device, TestVolume, arena_with, attach_over, block_write, fenced, prefix_layout,
 };
-use super::super::super::{IO_UNIT, MaintainDue, MetadataOutcome, ReserveError, Storage};
+use super::super::super::{
+    IO_UNIT, MaintainDue, MetadataOutcome, OpenReason, ReserveError, Storage,
+};
 use super::super::helpers::PARK;
 use super::super::journal_tests::prefixed_storage_with;
 use super::WarmSource;
@@ -118,7 +120,7 @@ fn open_tail(storage: &Storage<TestPlatform>) -> Result<TailPlace, ReserveError>
     storage.open_tail_unit(1, &mut None, &mut WorkBudget::new(1 << 16))
 }
 
-fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
+pub(super) fn open_log(storage: &Storage<TestPlatform>, volume: &mut TestVolume<'_, '_>) {
     let own = Suffix {
         session: volume.authority.session().get(),
         start: 0,
@@ -400,15 +402,16 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
         let range = (slot + at) * IO_UNIT..(slot + at + 1) * IO_UNIT;
         let mut medium = store.borrow_mut();
         let unit: &mut [u8; UNIT_LEN] = (&mut medium[range]).try_into().unwrap();
-        let start = UNIT_LEN - room() + if at == 0 { 20 } else { 4 };
-        unit[start] = 2;
+        let (mut payload, stride) = payload_of(block_write(), unit);
+        let start = if at == 0 { 20 } else { 4 };
+        payload[start] = 2;
         for (n, tail) in rows.iter().filter(|_| at == 1) {
             let row = entries.iter().position(|entry| entry.key == wide_key(*n));
-            let row = &mut unit[start + 4 + row.unwrap() * ROW_LEN..][..ROW_LEN];
+            let row = &mut payload[start + 4 + row.unwrap() * stride..][..stride];
             row[68..70].copy_from_slice(&member_tail(40).to_le_bytes());
             row[75..80].copy_from_slice(&u64::to_le_bytes(*tail)[..5]);
         }
-        reseal_of(checkpoint, unit, at);
+        unit_with((checkpoint, at), block_write(), &payload, unit);
     }
     let mut insert = inserting(&entries);
     let mut member = |n| member_of(insert(0), wide_key(n));
@@ -472,6 +475,63 @@ fn a_load_counts_each_member_by_the_unit_its_row_or_its_record_names() {
             assert_eq!(read.map(|bytes| bytes[4..].to_vec()), Some(vec![4; 40]));
         });
     }
+}
+
+#[test]
+fn a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them()
+ {
+    let lacks = || prefixed_storage_with(|volume| volume.tails_short = Some(4_097));
+    refused_and_opened(lacks, 4_097);
+    let without_a_figure = || prefixed_storage_with(|volume| volume.tails_short = Some(0));
+    refused_and_opened(without_a_figure, 0);
+}
+
+fn refused_and_opened(short: fn() -> Storage<TestPlatform>, lacks_bytes: u64) {
+    let (store, mut entries, _) = written_in(sharing, 3);
+    let plants = plant(&mut entries, &[(1, 5), (2, 5)]);
+    reopen(
+        short,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            settle(volume, control);
+            let refused = MetadataOutcome::Unloadable(LoadRefusal::Memory);
+            assert_eq!(volume.metadata_outcome(), refused);
+            assert_eq!(volume.recovery_report().warm.installed, 0);
+            assert!(!volume.recovery.warm_droppable(), "the checkpoint is kept");
+            assert_eq!(
+                volume.open_reason(),
+                OpenReason::SharedPages { lacks_bytes }
+            );
+            let budget = &mut WorkBudget::new(1 << 16);
+            assert!(storage.reserve(Some(0), Some(40), budget).is_err());
+        },
+    );
+    reopen(
+        sharing,
+        &store,
+        (&entries, &plants),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            let warm = volume.recovery_report().warm;
+            assert_eq!((warm.installed, warm.omitted_places), (3, 0));
+        },
+    );
+    let (store, entries, _) = written_in(sharing, 3);
+    reopen(
+        short,
+        &store,
+        (&entries, &[]),
+        |storage, volume, control| {
+            opened(storage, volume, control);
+            assert_eq!(
+                volume.recovery_report().warm.installed,
+                3,
+                "no object has a row"
+            );
+            assert_eq!(served(storage, volume, control, 3)[4..], [3; 40]);
+        },
+    );
 }
 
 #[test]
@@ -560,4 +620,20 @@ fn a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes
             }
         },
     );
+}
+
+mod sealed {
+    crate::storage::volume_fixture::sealed_too! {
+        a_tail_unit_an_omitted_member_names_stays_taken_until_the_first_publish,
+        negative_control_a_count_of_the_installed_members_alone_frees_a_unit_the_checkpoint_names,
+        each_service_call_at_its_minimum_gives_back_one_marked_unit_behind_the_first_publish,
+        a_tail_page_opens_behind_a_lost_checkpoint_unit_only_once_a_publish_is_acknowledged,
+        a_tail_unit_inside_a_restored_extent_refuses_an_installed_member_and_stays_the_extent_s_for_an_omitted_one,
+        a_tail_unit_holds_as_many_restored_members_as_a_page_has_rows,
+        a_member_that_the_load_read_and_did_not_install_marks_its_unit,
+        a_load_counts_each_member_by_the_unit_its_row_or_its_record_names,
+        a_start_with_no_room_for_the_tables_refuses_a_volume_with_members_and_the_start_behind_it_has_them,
+        a_member_whose_unit_no_table_counts_is_left_out_and_every_fill_waits_for_a_publish,
+        a_volume_that_a_plan_without_tables_refilled_serves_each_object_its_own_bytes_under_one_with_them,
+    }
 }

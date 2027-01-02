@@ -23,7 +23,7 @@ fn second(value: &Value) -> Option<Second> {
     let Value::Array(members) = value else {
         return None;
     };
-    let [least, at_drive, gaps, Value::Integer(bytes)] = members.as_slice() else {
+    let [least, at_drive, gaps, Value::Integer(bytes), counts @ ..] = members.as_slice() else {
         return None;
     };
     let stated = |value: &Value| match value {
@@ -31,6 +31,9 @@ fn second(value: &Value) -> Option<Second> {
         Value::Integer(number) => Some(Some(*number)),
         _ => None,
     };
+    if !matches!(counts.len(), 0 | 5) || !counts.iter().all(|count| stated(count).is_some()) {
+        return None;
+    }
     Some(Second {
         writes_out_least: stated(least)?,
         write_at_drive_us: stated(at_drive)?,

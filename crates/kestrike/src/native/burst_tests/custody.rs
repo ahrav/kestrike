@@ -37,7 +37,8 @@ const REQUIRED: [&str; 13] = [
     "restart-empty-down",
     "restart-success",
 ];
-const CASES: [(&str, fn()); 13] = [
+type Witness = fn() -> String;
+const CASES: [(&str, Witness); 13] = [
     ("short-retained-unproven", || uncertain(1, true, false)),
     ("short-unretained-unproven", || uncertain(1, false, false)),
     ("zero-retained-unproven", || uncertain(0, true, false)),
@@ -412,7 +413,7 @@ fn distinct_receive_epoch(
     }
 }
 
-fn uncertain(accepted: usize, retain: bool, proven: bool) {
+fn uncertain(accepted: usize, retain: bool, proven: bool) -> String {
     let mut f = fixture();
     recording(&mut f);
     let old_receive = post_old_receive(&mut f);
@@ -436,6 +437,14 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
     assert_eq!(f.burst.send(&[datagram; 4]), Ok(accepted + 1));
     drop(retained);
     let epoch = Epoch::capture(&f, accepted, retain, source_id);
+    let accepted_count = f.burst.port().accepted.logged().len();
+    let prefix = match accepted_count {
+        0 => "zero",
+        1 => "short",
+        n => panic!("no custody case accepts {n} chains"),
+    };
+    let kept = f.burst.port().held.len() > accepted_count;
+    let retention = if kept { "retained" } else { "unretained" };
     epoch.check(f.header.state, f.payload.state, false);
     free_census(f.arena, &epoch, false);
     assert!(f.burst.poisoned());
@@ -566,9 +575,11 @@ fn uncertain(accepted: usize, retain: bool, proven: bool) {
             );
         }
     }
+    let stop = if boundary.get() { "proven" } else { "unproven" };
+    format!("{prefix}-{retention}-{stop}")
 }
 
-fn restart(acquisitions: usize, second_proven: bool, fails: bool) {
+fn restart(acquisitions: usize, second_proven: bool, fails: bool) -> String {
     let mut f = fixture();
     recording(&mut f);
     let old_receive = post_old_receive(&mut f);
@@ -724,6 +735,15 @@ fn restart(acquisitions: usize, second_proven: bool, fails: bool) {
             Link::Lost
         }
     );
+    match (f.burst.link(), acquired_ids.len()) {
+        (Link::Up, 7) => "restart-success",
+        (Link::Lost, 0) => "restart-empty-lost",
+        (Link::Down, 0) => "restart-empty-down",
+        (Link::Lost, 3) => "restart-acquired-lost",
+        (Link::Down, 3) => "restart-acquired-down",
+        (link, n) => panic!("no restart case leaves {link:?} after {n} acquisitions"),
+    }
+    .into()
 }
 
 /// Runs the burst of the uncertain cases on a port that reports no uncertain post, then a second send and a
@@ -843,9 +863,13 @@ fn run_case(name: &str) {
         .iter()
         .find(|case| case.0 == name)
         .expect("case declared in frozen inventory");
+    witness(name, run);
+}
+
+fn witness(name: &'static str, run: Witness) {
     let (sent, received) = mpsc::channel();
     let thread = std::thread::spawn(move || {
-        run();
+        assert_eq!(run(), name, "the custody witness names the declared case");
         sent.send(()).unwrap();
     });
     match received.recv_timeout(DEADLINE) {
@@ -911,6 +935,12 @@ fn empty_failed_restart_leaves_down_after_proven_second_stop() {
 fn successful_restart_acquires_its_own_epoch() {
     run_case("restart-success");
 }
+#[test]
+#[should_panic(expected = "the custody witness names the declared case")]
+fn a_zero_acceptance_witness_does_not_cover_a_short_post() {
+    witness("short-retained-unproven", || uncertain(0, true, false));
+}
+
 #[test]
 fn ena_case_inventory_is_frozen() {
     assert_eq!(

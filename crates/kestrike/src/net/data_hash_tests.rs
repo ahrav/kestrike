@@ -286,17 +286,19 @@ fn digest_with_crc_matches_the_references_at_every_length_and_alignment() {
 }
 
 #[test]
-fn digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum() {
+fn digest_with_crc_into_copies_the_body_and_returns_the_copy_s_digest_and_checksum() {
     let mut rng = SplitMix64::new(0x00DA_7A03);
     let key: [u8; 16] = bytes(&mut rng);
     let source: Vec<u8> = (0..FRAGMENT).map(|_| rng.next_u64() as u8).collect();
     let expected = references(key, &source);
-    let (hash, copies) = (DataHash::new(key), folds_crc());
+    let hashes = [DataHash::new(key), DataHash::portable(key)];
     let mut buffer = vec![0xA5u8; FRAGMENT + 4 * 64];
     let aligned = buffer.as_ptr().align_offset(64) + 64;
     let mut target = vec![0x5Au8; FRAGMENT + 4 * 64];
     let target_aligned = target.as_ptr().align_offset(64) + 64;
-    for alignment in [0, 1, 7, 8, 15, 16, 31, 33, 63] {
+    let vector = [0, 1, 7, 8, 15, 16, 31, 33, 63].map(|alignment| (&hashes[0], alignment));
+    let portable = [0, 33].map(|alignment| (&hashes[1], alignment));
+    for (hash, alignment) in vector.into_iter().chain(portable) {
         let start = aligned + alignment;
         buffer.fill(0xA5);
         buffer[start..start + FRAGMENT].copy_from_slice(&source);
@@ -306,18 +308,14 @@ fn digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum() {
             let (digest, checksum) = expected[len];
             assert_eq!(
                 hash.digest_with_crc_into(body, &mut target[to..to + len]),
-                (digest, copies.then_some(checksum)),
+                (digest, checksum),
                 "length {len} alignment {alignment}"
             );
             let (before, rest) = target.split_at(to);
             let (written, after) = rest.split_at(len);
             let kept = |bytes: &[u8]| bytes.iter().all(|&byte| byte == 0x5A);
             assert!(
-                if copies {
-                    written == body
-                } else {
-                    kept(written)
-                },
+                written == body,
                 "length {len} alignment {alignment}: the target"
             );
             assert!(
@@ -338,7 +336,7 @@ fn the_copying_loop_runs_and_matches_the_references() {
         "polyval-copy",
         copy,
         || runs(Kernel::PolyvalCopy),
-        digest_with_crc_into_copies_the_body_exactly_where_it_returns_a_checksum,
+        digest_with_crc_into_copies_the_body_and_returns_the_copy_s_digest_and_checksum,
     );
 }
 
@@ -418,10 +416,10 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
             );
             assert_eq!(
                 hash.digest_with_crc_into(body, &mut copy[..len]),
-                want(len),
+                expected[len],
                 "length {len} copied from the end"
             );
-            assert!(!folds || copy[..len] == source[..len], "length {len}");
+            assert!(copy[..len] == source[..len], "length {len}");
         }
         readable[..FRAGMENT].copy_from_slice(&source);
         for len in 1..=FRAGMENT {
@@ -433,7 +431,7 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
             );
             assert_eq!(
                 hash.digest_with_crc_into(body, &mut copy[..len]),
-                want(len),
+                expected[len],
                 "length {len} copied from the start"
             );
         }
@@ -443,10 +441,10 @@ fn digest_with_crc_loads_no_byte_of_a_page_next_to_the_body() {
                 to.fill(0);
                 assert_eq!(
                     hash.digest_with_crc_into(&source[..len], to),
-                    want(len),
+                    expected[len],
                     "length {len} copied to {at}"
                 );
-                assert!(!folds || *to == source[..len], "length {len} at {at}");
+                assert!(*to == source[..len], "length {len} at {at}");
             }
         }
     }

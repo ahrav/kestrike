@@ -977,6 +977,146 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
     );
 }
 
+/// A kernel whose start of a tool takes `starting` on its own clock, and
+/// whose tool notes each input it is fed and prints that input.
+struct SlowStart {
+    clock: std::cell::Cell<Instant>,
+    starting: Duration,
+    fed: std::cell::RefCell<Vec<String>>,
+}
+
+/// A tool of [`SlowStart`], and the input it was fed.
+struct Echo<'k>(&'k SlowStart, String);
+
+impl super::host::Started for Echo<'_> {
+    fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn super::host::Fed + 's>
+    where
+        Self: 's,
+    {
+        self.0.fed.borrow_mut().push(input.to_owned());
+        Box::new(Echo(self.0, input.to_owned()))
+    }
+}
+
+impl super::host::Fed for Echo<'_> {
+    fn finish(self: Box<Self>) -> std::io::Result<String> {
+        Ok(self.1)
+    }
+}
+
+impl Kernel for SlowStart {
+    fn write(&self, _: &Path, _: &str) -> std::io::Result<()> {
+        unreachable!("a run with an instant writes no file")
+    }
+
+    fn start<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        self.clock.set(self.clock.get() + self.starting);
+        Ok(Box::new(Echo(self, String::new())))
+    }
+
+    fn start_settled_listing<'k>(
+        &'k self,
+        _: &str,
+        _: &[&str],
+        _: Option<Box<super::host::Census<'k>>>,
+    ) -> std::io::Result<Box<dyn super::host::Started + 'k>> {
+        unreachable!(
+            "Kernel::start_settled_listing: a run with an instant is no settled listing run"
+        )
+    }
+
+    fn solicit(&self, _: &str, _: std::net::Ipv4Addr) -> std::io::Result<()> {
+        unreachable!("a run with an instant solicits no neighbor")
+    }
+
+    fn settle(&self, interval: Duration) {
+        self.clock.set(self.clock.get() + interval);
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.get()
+    }
+
+    fn open_group(&self, _: &Path) -> std::io::Result<File> {
+        unreachable!("a run with an instant opens no group")
+    }
+
+    fn group_status(&self, _: &File) -> std::io::Result<u32> {
+        unreachable!("a run with an instant queries no group")
+    }
+
+    fn open_device(&self, _: &Path, _: bool) -> std::io::Result<File> {
+        unreachable!("a run with an instant opens no device")
+    }
+
+    fn device_geometry(&self, _: &File) -> std::io::Result<(u32, u64)> {
+        unreachable!("a run with an instant reads no geometry")
+    }
+
+    fn block_size(&self, _: &File) -> std::io::Result<u32> {
+        unreachable!("a run with an instant reads no block size")
+    }
+
+    fn set_block_size(&self, _: &File, _: u32) -> std::io::Result<()> {
+        unreachable!("a run with an instant sets no block size")
+    }
+
+    fn sync_device(&self, _: &File) -> std::io::Result<()> {
+        unreachable!("a run with an instant syncs no device")
+    }
+}
+
+/// A run with an instant counts its tool's deadline from the clock as it
+/// reads ahead of the tool's start. The runner counts a tool's deadline
+/// from its start, and a start takes time: here two seconds of the
+/// kernel's clock. An instant that lies the whole deadline behind the
+/// reading ahead of the start leaves the run no time: the run is refused
+/// as `InvalidInput`, and its tool read an empty input and nothing else.
+/// A guard that read the clock behind the start would find that instant
+/// two seconds inside the deadline, wait for it and feed the tool its
+/// commands. An instant one millisecond nearer is inside the deadline:
+/// the tool is fed the commands, no earlier than the instant.
+#[test]
+fn a_run_whose_instant_lies_the_deadline_behind_the_clock_ahead_of_its_start_gets_no_input() {
+    let commands = "neigh flush dev ens6 \n";
+    for listing in [true, false] {
+        let run = |behind: Duration| {
+            let kernel = SlowStart {
+                clock: std::cell::Cell::new(Instant::now()),
+                starting: Duration::from_secs(2),
+                fed: std::cell::RefCell::default(),
+            };
+            let at = kernel.now() + behind;
+            let answer = match listing {
+                true => kernel.list_at("ip", &["-batch", "-"], commands, at),
+                false => kernel.run_at("ip", &["-batch", "-"], commands, at),
+            };
+            let fed_by = kernel.now() >= at;
+            (
+                answer.map_err(|error| error.kind()),
+                kernel.fed.take(),
+                fed_by,
+            )
+        };
+        assert_eq!(
+            run(LIMITS.total),
+            (Err(ErrorKind::InvalidInput), vec![String::new()], false),
+            "an instant at the deadline, listing run {listing}: (the answer, what the tool was \
+             fed, whether the clock reached the instant)"
+        );
+        assert_eq!(
+            run(LIMITS.total - Duration::from_millis(1)),
+            (Ok(commands.to_owned()), vec![commands.to_owned()], true),
+            "an instant inside the deadline, listing run {listing}: (the answer, what the tool \
+             was fed, whether the clock reached the instant)"
+        );
+    }
+}
+
 /// The run's wait for a tool's exit pauses where the tool's descriptor
 /// reads as exited and a wait still finds the tool, as for a traced tool
 /// whose tracer holds its status, and waits again behind each pause. The
@@ -1555,7 +1695,11 @@ fn a_tool_that_ended_in_a_hold_behind_a_turn_s_read_gives_the_run_its_output_at_
             // Whether the capture's first read of standard output came ahead of the deadline.
             let mut ahead = None;
             let (answer, acts) = answered(
-                &statements(libc::SYS_read, Some(output), libc::SECCOMP_RET_USER_NOTIF),
+                &statements(
+                    libc::SYS_read,
+                    Some((0, output)),
+                    libc::SECCOMP_RET_USER_NOTIF,
+                ),
                 move || {
                     let mut running = running.ending_by(deadline);
                     let answer = running
@@ -1857,7 +2001,15 @@ pub(crate) fn refuse(call: libc::c_long, errno: libc::c_int) {
 /// fail with `errno` when the low 32 bits of its first argument equal
 /// `first`.
 fn refuse_first(call: libc::c_long, first: u32, errno: libc::c_int) {
-    filter(call, Some(first), errno_action(errno));
+    refuse_argument(call, (0, first), errno);
+}
+
+/// `refuse_argument` makes each later invocation of `call` on this thread
+/// return with `errno` when the low 32 bits of its argument `index`, counted
+/// from 0, equal `value`. An `errno` of 0 makes the call return 0 with
+/// nothing done.
+pub(super) fn refuse_argument(call: libc::c_long, (index, value): (u32, u32), errno: libc::c_int) {
+    filter(call, Some((index, value)), errno_action(errno));
 }
 
 /// `forbid` makes the next invocation of `call` on this thread end the
@@ -1866,14 +2018,19 @@ pub(crate) fn forbid(call: libc::c_long) {
     filter(call, None, libc::SECCOMP_RET_KILL_PROCESS);
 }
 
-fn filter(call: libc::c_long, first: Option<u32>, action: u32) {
-    crate::seccomp::install(&statements(call, first, action), 0);
+fn filter(call: libc::c_long, argument: Option<(u32, u32)>, action: u32) {
+    crate::seccomp::install(&statements(call, argument, action), 0);
 }
 
 /// The statements of a filter that gives `action` to each invocation of
-/// `call`, or, with `first`, to each whose first argument's low 32 bits
-/// equal `first`, and allows every other call.
-fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::sock_filter> {
+/// `call`, or, with `argument` as an index counted from 0 and a value, to
+/// each whose argument at that index holds the value in its low 32 bits, and
+/// allows every other call.
+fn statements(
+    call: libc::c_long,
+    argument: Option<(u32, u32)>,
+    action: u32,
+) -> Vec<libc::sock_filter> {
     let statement = |code: u32, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a BPF code fits 16 bits"),
         jt: 0,
@@ -1887,12 +2044,17 @@ fn statements(call: libc::c_long, first: Option<u32>, action: u32) -> Vec<libc::
     };
     let number = u32::try_from(call).expect("a system call number");
     // The system call's number is the first word of `seccomp_data`, and its
-    // first argument is the 64-bit field at byte 16.
-    let low_word = if cfg!(target_endian = "big") { 20 } else { 16 };
+    // arguments are 64-bit fields from byte 16 on. A load reads the 32 bits at
+    // its offset in native order.
+    let low_word = if cfg!(target_endian = "big") { 4 } else { 0 };
     let mut statements = vec![load(0)];
-    match first {
+    match argument {
         None => statements.push(unless(number, 1)),
-        Some(first) => statements.extend([unless(number, 3), load(low_word), unless(first, 1)]),
+        Some((index, value)) => statements.extend([
+            unless(number, 3),
+            load(16 + 8 * index + low_word),
+            unless(value, 1),
+        ]),
     }
     statements.extend([
         statement(libc::BPF_RET, action),

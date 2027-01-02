@@ -28,12 +28,13 @@ use super::publish_tests::{
     PAGE, RETRIES, TRIES, budget, candidates, index_config, install_seam, key, one_chain, refs,
     report, storage_config, storage_from,
 };
+use super::row::Terminal;
 use super::tables::{SlotIndex, SlotState};
 use super::test_platform::{TestPlatform, finalize};
 use super::volume_fixture::{Device, ample_io, arena, arena_with, drive};
 use super::writable_tests::{next_claim, returned_claim};
 use super::{
-    ExtentLease, FillPublishError, FillServiceError, LookupError, ReadStatus, WritableFill,
+    ExtentLease, FillPublishError, FillServiceError, Kept, LookupError, ReadStatus, WritableFill,
 };
 use crate::index::{BucketView, IndexConfig, Key, OverflowLink, ShardIndex, TERMINAL};
 
@@ -416,6 +417,83 @@ fn every_refusal_consumes_the_fill_and_preserves_the_incumbent() {
     drop(replaced);
     drain(&storage);
     ticks(&storage, &[Some(1)]);
+}
+
+/// A second `publish_keeping` on `fill`, which an earlier call published: the answer, the row's terminal behind it, and the bytes a lookup of `key` then reads.
+fn published_again<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    dev: &mut Device<'s, 'a>,
+    fill: &mut WritableFill<'s, 'a, TestPlatform>,
+    key: &Key,
+) -> (Option<FillPublishError>, Option<Terminal>, Vec<u8>) {
+    let mut kept = Kept::Nothing;
+    let again = (100 * SECOND, None);
+    let answer = fill
+        .publish_keeping(&mut dev.volume, again, TRIES, &mut budget(), &mut kept)
+        .err();
+    let terminal = fill.record().row.terminal().ok();
+    let mut reader = storage.register().unwrap();
+    ticks(storage, &[Some(2)]);
+    let hit = lookup(&mut reader, key, RETRIES).unwrap();
+    (answer, terminal, dev.read(&hit))
+}
+
+/// `publish_keeping` takes the fill by reference, so a caller can name a published fill again. The second call answers `Incomplete`, the row keeps the publication's terminal for its followers, and a lookup reads the published bytes.
+#[test]
+fn a_second_publication_of_a_published_fill_answers_incomplete_and_keeps_the_row() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (k, body) = (key(1), [3; 20]);
+    let mut fill = filled(&storage, &mut dev, &k, &body);
+    let mut kept = Kept::Nothing;
+    let first = (100 * SECOND, None);
+    let lease = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .unwrap();
+    let published = Terminal::Published {
+        retained: false,
+        expires_at_s: 100,
+    };
+    assert_eq!(fill.record().row.terminal().ok(), Some(published));
+    let (answer, terminal, read) = published_again(&storage, &mut dev, &mut fill, &k);
+    assert_eq!(answer, Some(FillPublishError::Incomplete));
+    assert_eq!(terminal, Some(published));
+    assert_eq!(read, payload(&k, &body));
+    drop(lease);
+}
+
+/// The same second call behind a publication that a busy shard gate returned to its caller and a retry completed through the fill's bound slot.
+#[test]
+fn a_second_publication_behind_a_retried_one_answers_incomplete_and_keeps_the_row() {
+    let storage = ready(2);
+    let buffers = arena();
+    let mut dev = Device::new(&storage, &buffers);
+    let (k, body) = (key(1), [3; 20]);
+    let mut fill = filled(&storage, &mut dev, &k, &body);
+    let held = gate(&storage).lock().unwrap();
+    let mut kept = Kept::Nothing;
+    let first = (100 * SECOND, None);
+    let busy = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .err();
+    drop(held);
+    assert_eq!(busy, Some(FillPublishError::Contended));
+    assert!(kept == Kept::Fill, "a busy shard gate returns the fill");
+    let mut kept = Kept::Nothing;
+    let lease = fill
+        .publish_keeping(&mut dev.volume, first, TRIES, &mut budget(), &mut kept)
+        .unwrap();
+    let published = Terminal::Published {
+        retained: false,
+        expires_at_s: 100,
+    };
+    assert_eq!(fill.record().row.terminal().ok(), Some(published));
+    let (answer, terminal, read) = published_again(&storage, &mut dev, &mut fill, &k);
+    assert_eq!(answer, Some(FillPublishError::Incomplete));
+    assert_eq!(terminal, Some(published));
+    assert_eq!(read, payload(&k, &body));
+    drop(lease);
 }
 
 /// A budget that pays for the completion's bind and nothing after it

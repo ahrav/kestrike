@@ -1,7 +1,8 @@
 //! Every driver from [`Sim`] attaches to the same medium.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use super::cap::Capped;
 use super::owner::{CellRig, Cut, ENGINE_BUDGET, Refused, Shape, variant};
@@ -57,13 +58,13 @@ pub(crate) struct Sim<'a> {
     pub(crate) facts: Option<fn(u64) -> Option<crate::storage::AttachFacts>>,
     pub(crate) fault: Option<crate::storage::device::sim::Fault>,
     pub(crate) budget: usize,
-    /// `stop_driver` and `close` each add one.
+    /// `dropped`, which `stop_driver` calls, and `close` each add one.
     pub(crate) stops: u32,
-    /// While set, `stop_driver` drops its driver, clears `control` and returns the cut `stop-driver`.
+    /// While set, `stop_driver` drops its driver, ends the driver's queue, clears `control` and returns the cut `stop-driver`.
     pub(crate) stop_refuses: bool,
     pub(crate) stop_refused_at: Option<u32>,
     pub(crate) polls: Option<Vec<(u64, Option<u64>)>>,
-    /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `stop_driver` and `close` call it with `None` ahead of dropping a driver.
+    /// `device` calls `watch` with the control of each driver it hands out, ahead of any command; `dropped` and `close` call it with `None` ahead of dropping a driver.
     pub(crate) watch: Option<Watch>,
     _devices: super::owner_tests::Scratch,
     pub(crate) device_path: std::path::PathBuf,
@@ -86,11 +87,34 @@ pub(crate) type Turn<'a> = Box<
     dyn for<'s> FnMut(&mut RigVolume<'s, 'a, Capped<SimDisk>>, &mut super::binding::Records) + 'a,
 >;
 
+/// The media that [`Sim::new`] made on one thread. The thread's end frees the bytes of each that still stands: a device
+/// that [`CellRig::contain`] forgot holds its medium for the rest of the process, and a [`Media`] is no value of
+/// another thread, so behind the end of its own nothing reads or writes it.
+#[derive(Default)]
+struct Made(Vec<Weak<RefCell<Vec<u8>>>>);
+
+impl Made {
+    fn medium(bytes: u64) -> Media {
+        thread_local!(static MADE: RefCell<Made> = RefCell::default());
+        let media = media(bytes);
+        MADE.with_borrow_mut(|made| made.0.push(Rc::downgrade(&media)));
+        media
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        for media in self.0.iter().filter_map(Weak::upgrade) {
+            drop(media.take());
+        }
+    }
+}
+
 impl<'a> Sim<'a> {
     pub(crate) fn new(arena: &'a BufferArena<TestPlatform>, bytes: u64) -> Self {
         let devices = super::owner_tests::Scratch::new();
         Self {
-            media: media(bytes + IO_UNIT as u64),
+            media: Made::medium(bytes + IO_UNIT as u64),
             arena,
             control: None,
             bytes,
@@ -143,7 +167,7 @@ impl<'a> Sim<'a> {
         self.control.as_ref()
     }
 
-    /// `attached` returns true after `device` succeeds and becomes false when `close` or `stop_driver` clears `control`, even if `stop_driver` returns a cut.
+    /// `attached` returns true after `device` succeeds and becomes false when `close` or `dropped` clears `control`, even if `stop_driver` returns a cut.
     pub(crate) fn attached(&self) -> bool {
         self.control.is_some()
     }
@@ -176,6 +200,15 @@ impl<'a> Sim<'a> {
         self.watched(Some(&control));
         self.control = Some(control);
         Ok(capped)
+    }
+
+    /// `dropped` drops `disk` and returns its control, whose queue still holds each pending command: an end of the driver
+    /// that proves no stop.
+    pub(crate) fn dropped(&mut self, disk: Capped<SimDisk>) -> Option<SimControl> {
+        self.watched(None);
+        drop(disk);
+        self.stops += 1;
+        self.control.take()
     }
 
     fn watched(&mut self, control: Option<&SimControl>) {
@@ -351,14 +384,14 @@ impl<'a> CellRig<'a> for Sim<'a> {
     }
 
     fn stop_driver(&mut self, disk: Self::Disk) -> Result<(), Cut> {
-        self.watched(None);
-        drop(disk);
-        self.control = None;
-        self.stops += 1;
-        if self.stop_refuses || self.stop_refused_at == Some(self.stops) {
-            return Err(Cut::new("stop-driver"));
+        // Either answer stands behind the driver's end, so no copy of the control may still run a command of its queue.
+        if let Some(control) = self.dropped(disk) {
+            control.drop_pending();
         }
-        Ok(())
+        match self.stop_refuses || self.stop_refused_at == Some(self.stops) {
+            true => Err(Cut::new("stop-driver")),
+            false => Ok(()),
+        }
     }
 
     fn step_at(

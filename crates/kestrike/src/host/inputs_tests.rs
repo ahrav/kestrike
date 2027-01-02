@@ -20,15 +20,35 @@ use crate::failover::takeover::tests::{
     with_c_and_b,
 };
 use crate::storage::ReservationLimits;
-use crate::storage::gate_fixture::{bounds_of, limits};
+use crate::storage::gate_fixture::{bounds_of, bounds_with, limits};
 use crate::storage::store_tests::{client, shard};
 
 pub(super) fn inputs_of(host: Host) -> Inputs {
     inputs_over(holder_of(host))
 }
 
+thread_local! {
+    static WINDOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+}
+
+pub(super) struct Windowed(());
+
+impl Windowed {
+    pub(super) fn of(window_us: u64) -> Self {
+        WINDOW_US.set(window_us);
+        Self(())
+    }
+}
+
+impl Drop for Windowed {
+    fn drop(&mut self) {
+        WINDOW_US.set(u64::MAX);
+    }
+}
+
 pub(super) fn inputs_over(holder: Holder) -> Inputs {
-    Inputs::new(shard(), holder, bounds_of(limits()), limits(), 4).unwrap()
+    let bounds = bounds_with(limits(), WINDOW_US.get(), 0);
+    Inputs::new(shard(), holder, bounds, limits(), 4).unwrap()
 }
 
 fn peer(host: Host) -> Peer {

@@ -588,8 +588,9 @@ const PLAIN: &str = ",\"local\":\"10.0.1.5\",\"prefixlen\":24,\"scope\":\"0\",\"
 /// replays: the local address and the prefix length, then `brd`, `metric`
 /// and `noprefixroute` where the object holds them. `secondary`, `dynamic`
 /// and the two lifetimes are read and recorded as no word, a lifetime as
-/// any JSON number. An `inet6` object is passed over with every member it
-/// holds, between two IPv4 addresses and alone, and an empty `addr_info`
+/// any JSON number. An `inet6` object inside its row adds no word to the
+/// recorded IPv4 addresses, between two IPv4 addresses and alone, and its
+/// local address goes to `addresses6`; an empty `addr_info`
 /// is a device with no address. The first object is what iproute2 prints
 /// for an address a DHCP client leased, and the second for a secondary
 /// address with no end of its lifetime.

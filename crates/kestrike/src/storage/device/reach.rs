@@ -30,8 +30,26 @@
 
 use std::marker::PhantomData;
 
-use crate::failover::evidence::Pair;
-use crate::failover::records::Reach;
+use super::evidence::Pair;
+
+/// `Reach` identifies which hosts can access the shard's device: several for `Shared`, and one for `Instance` and
+/// `Attached`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    Shared,
+    Instance,
+    Attached,
+}
+
+impl Reach {
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Instance => "instance",
+            Self::Attached => "attached",
+        }
+    }
+}
 
 /// The driver's claim, at call time, that exactly one host reaches its device.
 #[derive(Debug)]

@@ -1,4 +1,4 @@
-//! Each test drives one replay window, `session::accept` over a bitmap of `Sessions::words(window_cap)`
+//! Each test drives one replay window, `session::accept` over a bitmap of whole
 //! words, beside a set model written apart from the code. The model keeps the highest sequence accepted and
 //! the set of every sequence accepted, and decides by the window's rule: sequence 0 and a sequence at or below `highest`
 //! minus the bitmap's entry count are `Stale`, a sequence the set holds is `Duplicate`, anything else is
@@ -102,8 +102,7 @@ struct Difference {
 }
 
 impl Window {
-    fn new(window_cap: u32) -> Self {
-        let words = Sessions::words(window_cap);
+    fn new(words: usize) -> Self {
         Self {
             bits: vec![0; words],
             newest: Newest::default(),
@@ -151,17 +150,12 @@ const EVERY_ARRIVAL: [Arrival; 6] = [
     Arrival::BelowWindow,
 ];
 
-/// A window of `window_cap = 100` has `(100 + 64)` entries rounded up to whole words: 3 words, 192 entries.
+/// A window of 3 words has 192 entries.
 /// The history arrives in order, leaves sequence 6 out and delivers it late, replays a late and an in-order
 /// sequence, then moves the window to 300 and probes its lower bound, 300 - 192 = 108, from both sides.
 #[test]
 fn a_late_arrival_is_recorded_and_its_replay_is_a_duplicate() {
-    assert_eq!(
-        Sessions::words(100),
-        3,
-        "premise: 164 entries round up to three words"
-    );
-    let mut window = Window::new(100);
+    let mut window = Window::new(3);
     let history = [
         1, 2, 3, 4, 5, // in order
         7, 8, 9, 10,  // 6 is left out
@@ -200,23 +194,11 @@ fn a_late_arrival_is_recorded_and_its_replay_is_a_duplicate() {
 /// before, at the window's lower bound, below it, or as 0. The window and the model agree on every call.
 #[test]
 fn every_verdict_over_a_fixed_reordered_history_equals_the_set_model() {
-    for (window_cap, words) in [
-        (0u32, 1usize),
-        (1, 2),
-        (63, 2),
-        (64, 2),
-        (100, 3),
-        (1000, 17),
-    ] {
-        assert_eq!(
-            Sessions::words(window_cap),
-            words,
-            "premise: window_cap + 64 entries in whole words"
-        );
-        let mut window = Window::new(window_cap);
+    for words in [1usize, 2, 3, 17, 80] {
+        let mut window = Window::new(words);
         let entries = words as u64 * 64;
         // A 64-bit linear congruential generator with fixed constants and seed; the high bits are used.
-        let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ u64::from(window_cap);
+        let mut state = 0x2545_f491_4f6c_dd1d_u64 ^ words as u64;
         let mut draw = |below: u64| {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
@@ -252,11 +234,19 @@ fn every_verdict_over_a_fixed_reordered_history_equals_the_set_model() {
         assert_eq!(
             differences.first(),
             None,
-            "window_cap {window_cap}: the window differs from the set model"
+            "{words} words: the window differs from the set model"
         );
         assert_eq!(
             reached, EVERY_ARRIVAL,
-            "premise: window_cap {window_cap}: the history reaches every kind of arrival"
+            "premise: {words} words: the history reaches every kind of arrival"
         );
+    }
+}
+
+/// A session's window holds the fragments of one request's window and 1,024 frames beside them, in whole words.
+#[test]
+fn a_window_holds_a_request_s_fragments_and_1_024_frames_beside_them() {
+    for (window_cap, words) in [(1, 17), (32, 17), (64, 17), (65, 18), (128, 18), (4096, 80)] {
+        assert_eq!(Sessions::words(window_cap), words, "{window_cap}");
     }
 }

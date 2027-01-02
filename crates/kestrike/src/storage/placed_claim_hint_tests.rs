@@ -170,10 +170,10 @@ fn claim(keyed: bool) -> Claimed {
             storage.reserve_layout(live, layout, keyed.then_some(fingerprint), &mut funds)
         })
     });
-    let taken = (allocation.as_ref()).map_or(0, |allocation| allocation.id().slot().0);
+    let taken = (allocation.as_ref()).map_or(0, |(allocation, _)| allocation.id().slot().0);
     let (((), of_claim), claim_log) = logged(|| Hints::during(|| live.prefetch_slot_claim(taken)));
     let reserved = allocation.is_ok();
-    let cancelled = allocation.is_ok_and(|allocation| allocation.cancel() == Ok(()));
+    let cancelled = allocation.is_ok_and(|(allocation, _)| allocation.cancel() == Ok(()));
     Claimed {
         window,
         parts: (of_claim, of_bucket),
@@ -249,7 +249,7 @@ fn on_a_full_table_a_claim_hints_the_record_of_the_slot_it_takes() {
     let (layout, _) = layout_and_route(&storage);
     let mut held: Vec<_> = (0..POOL)
         .map(|_| storage.reserve_layout(live, layout, None, &mut budget()))
-        .map(|taken| taken.expect("premise: the pool holds a slot for each"))
+        .map(|taken| taken.expect("premise: the pool holds a slot for each").0)
         .collect();
     for at in (0..FREE).rev() {
         let returned = held.swap_remove(at * POOL / FREE + 5).cancel();
@@ -261,7 +261,7 @@ fn on_a_full_table_a_claim_hints_the_record_of_the_slot_it_takes() {
             let fingerprint = Some(draw.next_u64());
             let (taken, log) =
                 logged(|| storage.reserve_layout(live, layout, fingerprint, &mut budget()));
-            let taken = taken.expect("premise: a free slot is left");
+            let (taken, _) = taken.expect("premise: a free slot is left");
             let record = logged(|| live.prefetch_record(taken.id().slot().0)).1;
             assert_eq!(taken.cancel(), Ok(()));
             (log.iter()).any(|hint| hint.0 / LINE == record[0].0 / LINE)

@@ -143,6 +143,7 @@ fn verdict(found: &[(String, Start)], expected: &[&str]) -> Result<(), String> {
 }
 
 const CREDITED: &[&str] = &[
+    "arrival_tests.rs a_phase_s_end_joins_the_checker_ahead_of_the_return_of_its_buffers run crate::exact_child",
     "binding/held_log_tests.rs a_latch_set_between_a_hold_s_read_and_its_install_gives_no_hold run crate::exact_child",
     "binding/held_log_tests.rs a_hold_begins_under_the_set_latch_once_a_hold_has_installed_the_callback run crate::exact_child",
     "binding/held_log_tests.rs the_drain_ends_an_unterminated_last_line_ahead_of_its_count_and_empties_the_buffer_on_a_refused_write run crate::exact_child",
@@ -169,6 +170,8 @@ const CREDITED: &[&str] = &[
     "tools_tests.rs in_a_child_this_process_reaps run crate::exact_child",
     "tools_tests.rs told_by_a_child_this_process_reaps spawn crate::exact_child",
     "tools_tests.rs the_case_launcher_scrubs_an_inherited_case_marker spawn crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations run crate::exact_child",
+    "tools_tests.rs each_child_executes_beside_threads_of_atomic_operations spawn_under crate::exact_child",
     "tools_tests.rs ended_by spawn crate::exact_child",
 ];
 

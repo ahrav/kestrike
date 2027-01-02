@@ -329,6 +329,110 @@ fn a_start_that_keeps_its_process_reads_a_phase_of_its_own_with_its_line_until_i
     assert_eq!(phase(&format!("{kept}{next}")), "none");
 }
 
+/// A child holds its custody line (`Run::custody`) by the predicate that the reading of the newest start
+/// asks of a line: a `line` line that names the child, whose text opens with the custody tag. The child
+/// takes it behind its `start` line and ahead of its end. The line counts behind the child's `Serving`
+/// status and ahead of it, and the
+/// child's phase stays that status's: a reader that dropped the custody at a later status would lose the
+/// line that one turn of the shell writes ahead of that turn's status. The line stays the child's behind
+/// further output of that child: a reader that took the custody from the child's last `line` line would
+/// drop it at the next line a parked owner prints. A line whose text holds the tag
+/// behind another word, one that holds the tag and no `text=`, one that names another incarnation and one
+/// of another volume are no custody line of the child: a reader that took every `line` line, or the tag
+/// wherever a line holds it, or a line by its incarnation or its volume alone, would say that a child
+/// which serves keeps its custody. For each of these records, whose newest child has no end, `read` says
+/// the same of the newest start. A custody line ahead of the child's `end` line stays the child's behind
+/// that end, beside it, where a reader that cleared it there would not show that an ended child had
+/// parked; a custody line behind the `end` line is taken for no child, as every line behind an end is,
+/// where `read` takes it for the newest start again.
+/// Behind a whole `start` line that is no child, a custody line that names the child ahead of it is read
+/// for none by `runs`. What `read` does there turns on whether `read` takes that line as a start, and
+/// `read` asks less of a `start` line than `runs` does. A line that neither takes, as one whose process
+/// ID does not read, leaves `read` at the start ahead, and `read` takes the custody line for that start.
+/// A line that `read` takes and `runs` does not, as one whose process ID reads and whose start tick is
+/// neither `none` nor a number, is the newest start for `read`: `read` passes over a custody line that
+/// names the child ahead of it and takes one that names the new incarnation, while `runs` lists no child
+/// for that line and gives a line behind it to none. Of two children the first's line is not the
+/// second's, and a line that names the first
+/// behind the second's `start` line is neither's.
+#[test]
+fn a_child_holds_its_custody_line_from_its_start_line_to_its_end_line_and_no_other_child_s() {
+    let started = "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n";
+    let serves = "status volume=vol-0a incarnation=7 at_us=110 phase=Serving\n";
+    let said = "custody kestrike-owner: run: the port's stop stayed unproven; the process keeps its \
+                custody: the host's IOMMU contains its devices, so end the process";
+    let line = |volume: &str, incarnation: u64, text: &str| {
+        format!("line volume={volume} incarnation={incarnation} at_us=120 text={text}\n")
+    };
+    let kept = line("vol-0a", 7, said);
+    // The custody and the phase of the record's newest child, and the custody of its newest start.
+    let newest = |record: &str| {
+        let children = runs(record.as_bytes());
+        let child = children.last().expect("a child");
+        (child.custody, child.phase, read(record.as_bytes()).custody)
+    };
+    let serving = Some(Phase::Serving);
+    let unkept = (false, serving, false);
+    assert_eq!(newest(&format!("{started}{serves}")), unkept);
+    let behind = format!("{started}{serves}{kept}");
+    assert_eq!(newest(&behind), (true, serving, true));
+    let ahead = format!("{started}{kept}{serves}");
+    assert_eq!(newest(&ahead), (true, serving, true));
+    let more = line("vol-0a", 7, "kestrike-owner: run: the process stays parked");
+    assert_eq!(newest(&format!("{behind}{more}")), (true, serving, true));
+    for other in [
+        line("vol-0a", 7, &format!("no {said}")),
+        format!("line volume=vol-0a incarnation=7 at_us=120 {said}\n"),
+        line("vol-0a", 6, said),
+        line("vol-0b", 7, said),
+    ] {
+        let record = format!("{started}{serves}{other}");
+        assert_eq!(newest(&record), unkept, "{other}");
+    }
+    // Each child's custody, and whether the record holds its end.
+    let children = |record: String| -> Vec<(bool, bool)> {
+        let children = runs(record.as_bytes());
+        let read = |child: &Run| (child.custody, child.end.is_some());
+        children.iter().map(read).collect()
+    };
+    // The same of each child, beside the incarnation and the custody of the newest start that `read` takes.
+    let both = |record: String| {
+        let reading = read(record.as_bytes());
+        let newest = reading.start.as_ref().map(|start| start.incarnation.get());
+        (children(record), newest, reading.custody)
+    };
+    let ended = "end volume=vol-0a incarnation=7 at_us=130 signal=9 label=none\n";
+    assert_eq!(children(format!("{started}{kept}{ended}")), [(true, true)]);
+    assert_eq!(
+        both(format!("{started}{ended}{kept}")),
+        (vec![(false, true)], Some(7), true)
+    );
+    let unread = "start volume=vol-0a incarnation=8 at_us=125 pid=x started=11 command=run\n";
+    assert_eq!(
+        both(format!("{started}{unread}{kept}")),
+        (vec![(false, false)], Some(7), true)
+    );
+    let unticked = "start volume=vol-0a incarnation=8 at_us=125 pid=43 started=soon command=run\n";
+    assert_eq!(
+        both(format!("{started}{unticked}{kept}")),
+        (vec![(false, false)], Some(8), false)
+    );
+    let newer = line("vol-0a", 8, said);
+    assert_eq!(
+        both(format!("{started}{unticked}{newer}")),
+        (vec![(false, false)], Some(8), true)
+    );
+    let next = "start volume=vol-0a incarnation=8 at_us=125 pid=43 started=11 command=run\n";
+    assert_eq!(
+        children(format!("{started}{kept}{next}")),
+        [(true, false), (false, false)]
+    );
+    assert_eq!(
+        children(format!("{started}{next}{kept}")),
+        [(false, false), (false, false)]
+    );
+}
+
 #[test]
 fn a_volume_with_no_owner_shows_the_checkpoint_line_of_its_ended_start_and_none_behind_a_later_start_that_held()
  {
@@ -628,6 +732,7 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
         first_status_us: Some(first),
         last_status_us: Some(last),
         serving_us,
+        custody: false,
         end,
     };
     let earlier = run(

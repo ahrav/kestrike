@@ -5,18 +5,22 @@ use std::collections::BTreeSet;
 
 use super::super::deposed_commands::Windowed;
 use super::super::{
-    Answer, Event, Serving, Source, World, content, fence_ahead, first, serve, store_client,
+    Answer, BODY, Event, METADATA, Serving, Source, World, content, fence_ahead, first, serve,
 };
-use super::{Driver, KEYS, Replay, State, holds, object};
+use super::{Driver, Filled, KEYS, Replay, State, budget, holds};
 use crate::failover::evidence::Pair;
 use crate::failover::records::Host;
 use crate::failover::restart::{Failed, LocalSource, Restarted};
 use crate::failover::takeover::Check;
 use crate::failover::takeover::tests::takeover_of;
-use crate::storage::MetadataOutcome;
 use crate::storage::checkpoint::PossiblyNamed;
+use crate::storage::owner_fixture::reserve_at;
+use crate::storage::page_coverage::Fencing;
+use crate::storage::store::sim::{MemLog, Shared};
+use crate::storage::store::{Client, Store, Version};
 use crate::storage::store_tests::{page, shard, stored};
-use crate::storage::warm_sim::{TenureA, block_unit, checkpoint_entries, layout};
+use crate::storage::warm_sim::{TenureA, block_unit, checkpoint_entries, layout, object_key};
+use crate::storage::{FillReserveError, HeldCause, MetadataOutcome};
 
 use super::tenure_tests::Tenure;
 
@@ -30,15 +34,18 @@ pub(super) struct Scene<'s, 'a> {
     taken: Option<Restarted>,
     /// The pair of the last successor that was stopped ahead of its preempt, which stays registered.
     stopped: Option<Pair>,
+    /// Another driver fenced the coverage pages, so the world takes them as they stand.
+    paged: bool,
 }
 
 impl<'s, 'a> Scene<'s, 'a> {
-    pub(super) fn new(tenure: Tenure<'s, 'a>) -> Self {
+    pub(super) fn new(tenure: Tenure<'s, 'a>, paged: bool) -> Self {
         Self {
             tenure: Some(tenure),
             world: None,
             taken: None,
             stopped: None,
+            paged,
         }
     }
 
@@ -75,10 +82,19 @@ impl<'s, 'a> Scene<'s, 'a> {
                 writer: (0, 0),
                 absent: 0,
             };
-            let world = World::over(a, tenure.records.clone(), false, |_| None);
+            let records = tenure.records.clone();
+            let world = match self.paged {
+                true => World::over_fenced(a, records, false, |_| None),
+                false => World::over(a, records, false, |_| None),
+            };
             self.world = Some(world);
         }
         self.world.as_mut().ok_or_else(|| "no world".into())
+    }
+
+    /// The fencing that a successor's takeover returned, until its loss or its attach.
+    pub(super) fn fencing(&self) -> Option<&Fencing> {
+        self.taken.as_ref().map(Restarted::fencing)
     }
 
     /// Drops the first tenure with its volume and its device, or the successor that ended its takeover.
@@ -132,19 +148,21 @@ impl Replay<'_> {
             return holds("land: the unit's one write", landed == 1);
         }
         holds("land of no write", self.removals.contains_key(&w))?;
-        scene.first()?.land_waiting()
+        scene.first()?.dev.land_waiting()
     }
 
     /// The takeover of the record's standby, or of the fresh host the reconciler designates where the record names none,
     /// behind the fence of the owner that a standby's takeover waits on, which must write the record. It compares the
     /// model state `after` once the takeover's record write is acknowledged and its preempt not issued. Where `fenced` it
     /// then goes on through its preempt, which must end the holder's registration and no other, and the fence of each
-    /// coverage page; otherwise the successor is lost there and must leave the holder and each registration.
-    pub(super) fn take_over(
+    /// coverage page; otherwise the successor is lost there and must leave the holder and each registration. The takeover
+    /// reaches the store that `open` gives over the world's.
+    pub(super) fn take_over<S: Store>(
         &mut self,
         scene: &mut Scene<'_, '_>,
         after: &State,
         fenced: bool,
+        open: impl FnOnce(&World) -> S,
     ) -> Result<(), String> {
         let stopped = !fenced || self.drops("fence");
         let world = scene.world.as_mut().ok_or("a takeover ahead of a loss")?;
@@ -180,7 +198,11 @@ impl Replay<'_> {
             window: &mut window,
         };
         let path = takeover_of(&world.records, host);
-        let taken = path.run(&mut store_client(&world.records), &local, &mut device);
+        let mut client = Client::open(open(world), MemLog::default());
+        let client = client
+            .as_mut()
+            .map_err(|error| format!("store client {error:?}"))?;
+        let taken = path.run(client, &local, &mut device);
         if let Some(differs) = differs {
             return Err(differs);
         }
@@ -209,12 +231,14 @@ impl Replay<'_> {
     }
 
     /// The successor's open, attach and activation, and a client's read of each key. It compares the model state `after`
-    /// while the successor serves, its storage and its load's report as they stand ahead of the first read.
-    pub(super) fn recover(
+    /// while the successor serves, its storage and its load's report as they stand ahead of the first read. It returns what
+    /// `behind` returns over the tenure as it serves.
+    pub(super) fn recover<T>(
         &mut self,
         scene: &mut Scene<'_, '_>,
         after: &State,
-    ) -> Result<(), String> {
+        behind: impl FnOnce(&mut Serving<'_>) -> T,
+    ) -> Result<T, String> {
         self.unseen = false;
         let taken = scene.taken.take();
         let taken = taken.ok_or("recover: no session to attach under")?;
@@ -226,15 +250,80 @@ impl Replay<'_> {
             if outcome != MetadataOutcome::Open {
                 return Err(format!("recover {outcome:?}"));
             }
-            let loaded = (serving.storage, serving.owner.certified_to());
-            let installed = self.tenure_agrees(loaded, &possible, after);
-            let installed = installed.and_then(|()| self.load_agrees(serving, after));
-            self.reads_agree(world, serving, after)?;
-            installed?;
-            self.kept_agrees(Some(known), after)?;
-            self.landed_agree(after)?;
-            self.world_agrees(Some(world), "serving", after)
+            // The load leaves out an entry that the fenced coverage covers and holds its unit until a Publish of its tenure
+            // replaces the checkpoint that names the entry. Apart from that, each warm load holds every fill until its
+            // tenure's suffix log opens, which no step here does.
+            let omitted = after.covered.difference(&after.recovered);
+            let omitted: Option<Vec<&Filled>> = omitted.map(|w| self.fills.get(w)).collect();
+            let omitted = omitted.ok_or("recover: an omitted entry of no fill")?;
+            self.left = omitted
+                .iter()
+                .map(|filled| filled.fact.device_unit)
+                .collect();
+            self.compared += 1;
+            if self.driver == Driver::ReplacedEarly {
+                serving.owner.replaced();
+            }
+            self.recovered_agree(world, serving, (&possible, known), after)?;
+            if self.names.paged {
+                self.held_agrees(serving, after)?;
+                let (metadata, body) = (METADATA as usize, BODY as usize);
+                for k in KEYS {
+                    let (key, version) = (object_key((self.names.object)(k)), self.names.version);
+                    let fill = reserve_at(serving.storage, &key, version, metadata, body);
+                    let held = matches!(fill, Err(FillReserveError::Bootstrapping));
+                    holds("recover: a fill under the hold", held)?;
+                    // A later fill of the key waits for the refused one's record.
+                    let served = serving.storage.service_fills_of(&key, 8, &mut budget());
+                    served.map_err(|error| format!("recover: fill service {error:?}"))?;
+                }
+                // The reads and the fill service above ended neither hold, so the call below does.
+                self.held_agrees(serving, after)?;
+                // The driver gives the word that the duties give behind a committed Publish. The successor has made no
+                // Publish.
+                if self.driver != Driver::ReplacedDropped {
+                    serving.owner.replaced();
+                }
+                holds(
+                    "recover: a standing hold",
+                    serving.owner.fills_held().is_none(),
+                )?;
+                let awaits = serving.owner.awaits_publish();
+                holds("recover: still awaits a Publish", !awaits)?;
+                self.left.clear();
+                let returned = self.recovered_agree(world, serving, (&possible, known), after);
+                returned.map_err(|error| format!("behind the word of a Publish: {error}"))?;
+            }
+            Ok(behind(serving))
         })
+    }
+
+    /// The holds of a load ahead of the word of a Publish: every fill's, whose cause is the suffix log that has yet to
+    /// open, and that of the units of the entries it left out, which waits for the word where the load left one out.
+    fn held_agrees(&self, serving: &Serving<'_>, after: &State) -> Result<(), String> {
+        let cause = serving.owner.fills_held().map(|held| held.cause);
+        holds("recover: the hold on fills", cause == Some(HeldCause::Tail))?;
+        let waits = serving.owner.awaits_publish() == !self.left.is_empty();
+        holds("recover: the units that wait for a Publish", waits)?;
+        self.extents_agree((serving.storage, serving.owner.certified_to()), after)
+    }
+
+    /// The successor's loaded state, its reads and the shared store against the model's state behind `recover`.
+    fn recovered_agree(
+        &mut self,
+        world: &mut World,
+        serving: &mut Serving<'_>,
+        (possible, known): (&PossiblyNamed, Version),
+        after: &State,
+    ) -> Result<(), String> {
+        let loaded = (serving.storage, serving.owner.certified_to());
+        let installed = self.tenure_agrees(loaded, possible, after);
+        let installed = installed.and_then(|()| self.load_agrees(serving, after));
+        self.reads_agree(world, serving, after)?;
+        installed?;
+        self.kept_agrees(Some(known), after)?;
+        self.landed_agree(after)?;
+        self.world_agrees(Some(world), "serving", after)
     }
 
     /// The removal records whose block stands on the media against the model's: its `recover` takes each of them for
@@ -258,7 +347,7 @@ impl Replay<'_> {
     ) -> Result<(), String> {
         let (mut served, mut failed) = (BTreeSet::new(), BTreeSet::new());
         for key in KEYS {
-            let n = object(key);
+            let n = (self.names.object)(key);
             serving.read(world, n, &[first(n)]);
             match world.events.last() {
                 Some(Event::Read { answer, .. }) => match answer {
@@ -294,7 +383,9 @@ impl Replay<'_> {
         let warm = serving.owner.recovery_report().warm;
         let installed = st.recovered.union(&st.lost).count() as u64;
         let report = (warm.installed, warm.failed_units, warm.suffix_damage);
-        holds("load report", report == (installed, 0, 0))
+        holds("load report", report == (installed, 0, 0))?;
+        let omitted = st.covered.difference(&st.recovered).count() as u64;
+        holds("omitted entries", warm.omitted == omitted)
     }
 
     /// The model's phase against who `stands`, or `bumped` where the record's owner does not hold the shared

@@ -2746,6 +2746,11 @@ fn a_receipt_that_takes_no_byte_leaves_a_refused_run_its_refusal_with_no_wait() 
         let lock = fs::File::open(dir.join("bind.lock")).unwrap();
         lock.try_lock()
             .expect("the refused run left the owner lock");
+        // The unlock ends the lock for every holder of the open file. A child that a sibling
+        // case starts holds every open file of this process until it executes, so behind a
+        // close alone the lock could stand on, and the next round's run takes it.
+        lock.unlock()
+            .expect("premise: the case gives the lock back");
     }
 }
 

@@ -1187,3 +1187,41 @@ fn a_role_whose_exit_cannot_be_read_holds_the_host_under_its_marker() {
         assert_eq!(markers, [("supervisor-{pid}.json".to_owned(), marker)]);
     });
 }
+
+/// A FIFO with no writer at the name a role printed for its receipt is no readable receipt: the
+/// sweep's read of it returns inside the case's bound and counts the role's kill as sent, which
+/// holds the host, as every receipt the sweep cannot read does. A read that opens the name with
+/// a blocking open waits for a writer, and the bound fails the case. So does a receipt of one
+/// byte more than the budget of a receipt, whose cases name no kill: it is read as no receipt,
+/// where the same receipt within the budget frees the host.
+///
+/// A printed path whose last component is empty or `.` names no regular file: the kernel gives
+/// the receipt's path with `/` or `/.` behind it no file. Such a path holds the host, where the
+/// receipt's own path frees it. A read that opens the pure form of the printed path, which
+/// drops such a component, reads the receipt ahead of it and frees the host.
+#[test]
+fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writer() {
+    let place = Place::new();
+    let pipe = place.at("pipe.json");
+    crate::hardware_run::kill::tests::fifo(&pipe);
+    let named = format!("receipt: {}\n", pipe.display());
+    let sent = crate::gameday::test_support::within_deadline("the sweep's read", move || {
+        sent_kill(&decoded(named.as_bytes()))
+    });
+    assert!(sent, "a FIFO at the receipt's name holds the host");
+    let receipt = place.at("receipt.json");
+    let named = format!("receipt: {}\n", receipt.display());
+    let budget = crate::hardware_host::RECEIPT_BYTES;
+    for (length, held) in [(budget, false), (budget + 1, true)] {
+        let mut text = br#"{"hardware": {"cases": [{"id": "c"}]}}"#.to_vec();
+        text.resize(length, b' ');
+        crate::hit_gate::test_support::fitting(&receipt, text.len());
+        fs::write(&receipt, text).unwrap();
+        assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{length}");
+    }
+    fs::write(&receipt, br#"{"hardware": {"cases": [{"id": "c"}]}}"#).unwrap();
+    for (behind, held) in [("", false), ("/", true), ("/.", true)] {
+        let named = format!("receipt: {}{behind}\n", receipt.display());
+        assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{behind:?}");
+    }
+}

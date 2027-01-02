@@ -20,7 +20,7 @@ fn recorded_cases_keep_all_fields_input_digests_and_argv() {
     control(DOCUMENT, FAMILY_NAME, 72);
 }
 
-const MODEL_BLOB: &str = "357dd8fbdf12144ec37c371a614e2a9457f9c901";
+const MODEL_BLOB: &str = "50b49d7e83a6a84a584f2f35e109f902b66e0cc5";
 const MODULE_PATH: &str = "quint/keyops_check.py";
 const RUNNER_BLOB: &str = "8747df080ea10438b2836b802fe1524cc37038d0";
 
@@ -240,9 +240,13 @@ fn replay_binds_the_recorded_recipe_model_and_final_state_count() {
 
 /// Holds the inputs of `replay`, a case of the family `key` over the model file `model`, to the committed
 /// directory it declares: they stand only where that directory holds the declared traces and no other, each
-/// with its declared recipe, its steps and the digest of the model beside it. Each defect is planted on the
-/// trace `first`.
-pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &str, &str)) {
+/// with its declared recipe, its steps and the digest of the model beside it, and are then the texts `files`.
+/// Each defect is planted on the trace `first`.
+pub(in crate::quint_check) fn bound(
+    replay: &Case,
+    (first, key, model): (&str, &str, &str),
+    files: &[&str],
+) {
     let declared = DISPATCH.replay_traces(replay).unwrap().unwrap();
     let committed = top().join(declared.directory());
     let own = committed.file_name().unwrap().to_str().unwrap();
@@ -259,14 +263,15 @@ pub(in crate::quint_check) fn bound(replay: &Case, (first, key, model): (&str, &
     ] {
         let inputs = planted(replay, &committed, (first, key, model), defect);
         match refusal {
-            None => assert_eq!(inputs.unwrap().len(), 2),
+            None => assert!(inputs.unwrap().iter().map(|(file, _)| file).eq(files)),
             Some(sentence) => assert_eq!(inputs.unwrap_err().to_string(), *sentence, "{defect}"),
         }
     }
 }
 
-/// The inputs of `replay`, a case of the family `key` over the model file `model`, beside a copy of that model
-/// and of the traces it declares, taken from the directory `traces`, with `defect` planted on the trace `first`.
+/// The inputs of `replay`, a case of the family `key` over the model file `model`, beside a copy of that model, of the
+/// sources that its traces pin beside it and of the traces it declares, taken from the directory `traces`, with `defect`
+/// planted on the trace `first`.
 fn planted(
     replay: &Case,
     traces: &Path,
@@ -280,6 +285,10 @@ fn planted(
     fs::create_dir(&source).unwrap();
     fs::create_dir_all(&directory).unwrap();
     crate::quint_check::sweep_tests::staged(&top().join("quint"), model, &source).unwrap();
+    for pinned in declared.traces()[0].sources() {
+        crate::quint_check::sweep_tests::staged(&top().join("quint"), pinned.file, &source)
+            .unwrap();
+    }
     for trace in declared.traces() {
         let leaf = format!("{}.itf.json", trace.name());
         let candidate = directory.join(&leaf);

@@ -475,6 +475,21 @@ impl<P: Provider> Provider for Sent<'_, '_, P> {
     }
 }
 
+/// The outcome of a hold at `target` whose write-back lost to a committed write.
+fn hold_lost(shard: Shard, target: Target, verdict: Verdict) -> Outcome {
+    Outcome {
+        step: Step::Replace {
+            shard,
+            target,
+            host: None,
+        },
+        verdict,
+        reply: None,
+        reclaim: None,
+        replaced: None,
+    }
+}
+
 fn stopped(overdue: bool, verdict: Verdict) -> Verdict {
     match overdue {
         true => Verdict::Alarm(Reason::Fence),
@@ -2045,17 +2060,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Err(error) => {
                     let verdict = self.failed(error);
                     if error == ReconcileError::HoldLost {
-                        lost.push(Outcome {
-                            step: Step::Replace {
-                                shard: view.shard,
-                                target: Target::of(&held.record),
-                                host: None,
-                            },
-                            verdict,
-                            reply: None,
-                            reclaim: None,
-                            replaced: None,
-                        });
+                        lost.push(hold_lost(view.shard, Target::of(&held.record), verdict));
                     }
                 }
             }
@@ -2064,13 +2069,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     }
 
     /// SHARD-BARRIER treats a shard's sightings as covered when `self.barriers` records the tick's sighting count for
-    /// that shard.
+    /// that shard. It returns the outcome of each hold that a barrier write found lost.
     pub(super) fn unplanned_barriers(
         &mut self,
         gate: &StandbyGate,
         tick: &Tick<'_>,
         budget: &mut Budget<'_>,
-    ) {
+    ) -> Vec<Outcome> {
+        let mut lost = Vec::new();
         let (ticks, settle_us) = (self.ticks, self.bounds.config().detach_settle_us);
         let unbroken = |at: u64, at_us: u64| {
             at.saturating_add(1) >= ticks && tick.surveyed_us.saturating_sub(at_us) < settle_us
@@ -2085,9 +2091,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                         drop(self.sighting_bar(gate, tick, (shard, held), budget));
                     }
                 }
-                None => self.unread_bar(gate, tick, shard, budget),
+                None => lost.extend(self.unread_bar(gate, tick, shard, budget)),
             }
         }
+        lost
     }
 
     /// When `records` returns `None`, `unread_bar` uses the shard's stored fence witness to check barrier coverage and
@@ -2098,7 +2105,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &Tick<'_>,
         shard: Shard,
         budget: &mut Budget<'_>,
-    ) {
+    ) -> Option<Outcome> {
         let Some(witness) = self.fence_witness(shard, None) else {
             return self.unkept_bar(gate, tick, shard, budget);
         };
@@ -2106,15 +2113,16 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         let owed = self.fence_bar_due(tick, shard).is_some();
         let sighted = owed || self.fence_sights(tick, &witness);
         if self.barriers.get(&shard) == Some(&seen) || !sighted {
-            return;
+            return None;
         }
         if !owed && self.kept_stands(tick, &witness, budget) {
-            return;
+            return None;
         }
         let overdue = self.fence_past(tick, shard);
         if let Ok(None) = self.kept_bar(gate, tick, &witness, overdue, budget) {
             self.rebar(gate, tick, (shard, witness.volume()), budget);
         }
+        None
     }
 
     fn unkept_bar(
@@ -2123,25 +2131,29 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         tick: &Tick<'_>,
         shard: Shard,
         budget: &mut Budget<'_>,
-    ) {
+    ) -> Option<Outcome> {
         let mut shards = tick.view.shards.iter();
         let unread = shards.any(|held| held.shard == shard && held.records.is_err());
         if tick.view.census.is_err() || !unread {
-            return;
+            return None;
         }
         let peers = tick.view.directory.peers();
         let stated = stated(&tick.view.hosts);
         let listed = |volume: VolumeId| sighted(tick, volume).next().is_some();
         let read = (self.reconciler).pending_witness(gate, shard, (&peers, &stated), listed);
         let Ok(Some((witness, hold))) = read else {
-            return;
+            return None;
         };
         let kept = (witness.request(), witness.attempt());
         match hold {
             Some(hold) if self.hold_barred.get(&shard) != Some(&kept) => {
                 match self.reconciler.latch(gate, hold) {
                     Ok(_) => drop(self.hold_barred.insert(shard, kept)),
-                    Err(error) => drop(self.failed(error)),
+                    Err(error) => {
+                        let verdict = self.failed(error);
+                        let lost = error == ReconcileError::HoldLost;
+                        return lost.then(|| hold_lost(shard, witness.target(), verdict));
+                    }
                 }
             }
             None if sights(tick, &witness) && !self.bar_stands(tick, &witness, budget) => {
@@ -2149,6 +2161,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             _ => {}
         }
+        None
     }
 
     /// `kept_bar` signals fallback to `sighting` with `Ok(None)`.

@@ -17,7 +17,7 @@ fn an_interrupted_run_restores_the_plant_and_keeps_the_finished_results() {
             &fixture.work(&name),
             plan(&[(&tests[1], &[("planted", "sleep")])]),
         );
-        fixture.wait_for(".sleeping");
+        fixture.wait_for(".sleeping", &mut child);
         let started = Instant::now();
         child.signal(number);
         let status = child.wait(Duration::from_secs(120));
@@ -58,7 +58,7 @@ fn progress_records_each_finished_baseline_test_and_skipped_row() {
         &work,
         plan(&[(&tests[0], &[("clean", "sleep")])]),
     );
-    fixture.wait_for(".sleeping");
+    fixture.wait_for(".sleeping", &mut child);
     let progress = read_json(&fixture.resolved("baseline-progress").join("progress.json"));
     child.signal(libc::SIGTERM);
     let status = child.wait(Duration::from_secs(120));
@@ -170,10 +170,10 @@ fn a_second_signal_during_the_stop_of_a_planted_test_still_restores_the_plant() 
         &work,
         plan(&[(&tests[1], &[("planted", "sleep-twice")])]),
     );
-    fixture.wait_for(".sleeping");
+    fixture.wait_for(".sleeping", &mut child);
     let started = Instant::now();
     child.signal(libc::SIGTERM);
-    fixture.wait_for(".stopped");
+    fixture.wait_for(".stopped", &mut child);
     child.signal(libc::SIGHUP);
     let status = child.wait(Duration::from_secs(120));
     assert!(
@@ -234,7 +234,7 @@ fn a_signal_behind_cargo_s_exit_ends_a_configuration_read_whose_pipe_a_descendan
         plan(&[]),
         &env(&[("STUB_CONFIG_HOLD", "1")]),
     );
-    fixture.wait_for(".holding");
+    fixture.wait_for(".holding", &mut child);
     let cargo: u32 = fixture.lines(".holding")[0].parse().expect("a PID");
     let record = std::path::PathBuf::from(format!("/proc/{cargo}"));
     let reaped = Instant::now();
@@ -259,4 +259,34 @@ fn a_signal_behind_cargo_s_exit_ends_a_configuration_read_whose_pipe_a_descendan
     assert!(ended_by(status, libc::SIGINT), "{status:?}: {line}");
     assert_eq!(line, "weaken-orderings: signal 15");
     assert!(!fixture.resolved("held").join("report.json").exists());
+}
+
+/// A wait for a marker rests on its run. A run whose plan holds no sleeping test ends by itself
+/// with no `.sleeping` marker, and the wait for that marker fails at the run's end with the run's
+/// status and its halt line.
+///
+/// The failed wait must end inside half of [`MARKER_CEILING`]: the run of an empty plan ends by
+/// itself in a small part of that time, also inside a whole run of the crate's cases. The case so
+/// rejects a wait that does not read its run, which waits out the ceiling on a run that has ended
+/// and names no status, and a wait that reads its run only at the ceiling.
+#[test]
+fn a_wait_for_a_marker_fails_with_the_status_of_a_run_that_ended_without_it() {
+    let fixture = Fixture::new("unmarked");
+    fixture.commit();
+    let mut child = fixture.start(&[RUN_FENCE], &fixture.work("unmarked"), plan(&[]));
+    let began = Instant::now();
+    let waited = std::panic::AssertUnwindSafe(|| fixture.wait_for(".sleeping", &mut child));
+    let refused = std::panic::catch_unwind(waited).expect_err("no marker comes");
+    let took = began.elapsed();
+    let words = refused
+        .downcast_ref::<String>()
+        .expect("the wait names its reason");
+    let line = fixture.halt_line();
+    assert_eq!(
+        *words,
+        format!("the run ended with exit status: 0 and no .sleeping marker: {line}")
+    );
+    assert!(took < MARKER_CEILING / 2, "the wait failed {took:?} in");
+    assert!(!fixture.exists(".sleeping"));
+    assert!(fixture.resolved("unmarked").join("report.json").exists());
 }

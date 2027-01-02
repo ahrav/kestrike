@@ -143,7 +143,7 @@ fn snapshot(storage: &Storage<TestPlatform>) -> Snapshot {
     let mut access = live.lock().unwrap();
     let mut tables = access.tables();
     let ledger = tables.state.ledger;
-    let cursor_claim = tables.state.cursor_claim;
+    let cursor_claim = tables.state.cursor_claim as usize;
     let slot_set = {
         let free = tables.free_slots();
         (0..SLOTS).map(|slot| free.contains(slot)).collect()

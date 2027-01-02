@@ -102,6 +102,13 @@ pub struct Client<W, C> {
     clock: C,
 }
 
+#[cfg(test)]
+impl<W, C> Client<W, C> {
+    pub(crate) fn role(&self) -> &Role {
+        &self.role
+    }
+}
+
 impl<W: Wire, C: Clock> Client<W, C> {
     pub fn new(config: Config, wire: W, role: Role, clock: C) -> Self {
         Self {

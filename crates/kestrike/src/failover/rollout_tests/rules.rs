@@ -1748,6 +1748,57 @@ fn an_abandoned_transfer_whose_exit_still_runs_charges_the_handoff_cap() {
     assert_eq!(outcome.admitted, []);
 }
 
+/// An abandoned transfer leaves the flight once its owner serves the shard at a later tenure. While that owner's
+/// report still shows the transfer's exit in progress, the exit takes a place of the handoff cap. The gate admits
+/// the second handoff once the owner reports `ExitStatus::Exited`.
+#[test]
+fn an_abandoned_transfer_whose_count_is_spent_takes_a_place_of_the_handoff_cap_while_its_exit_runs()
+{
+    let mut world = World::new();
+    world.records.remove(&shard(5));
+    let mut gate = gate_with(2, 1);
+    let command = handoff(&world, 1, 7);
+    tick(&mut gate, &mut world, vec![command]);
+    world.later(1);
+    world.entry(1).exit = exit(operation(7), ExitStatus::Draining);
+    let id = operation(7);
+    let abandoned = tick(&mut gate, &mut world, vec![Command::Abandon { id }]);
+    assert_eq!(abandoned.decisions, [Decision::Accepted]);
+    assert_eq!(
+        gate.abandoned().count(),
+        1,
+        "premise: the row counts in the flight"
+    );
+    world.later(1);
+    let draining = *world.entry(1);
+    world.departed.push((host(1), draining));
+    let record = world.records.get_mut(&shard(1)).unwrap();
+    record.attempts += 1;
+    let record = *record;
+    world.entries.insert(shard(1), serving_entry(&record));
+    let spent = tick(&mut gate, &mut world, Vec::new());
+    assert_eq!(spent.admitted, []);
+    assert_eq!(
+        gate.abandoned().count(),
+        0,
+        "premise: a tick read the abandoned transfer's count as spent"
+    );
+    world.later(1);
+    let command = handoff(&world, 2, 8);
+    let capped = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(
+        capped.decisions,
+        [Decision::Refused(Reason::HandoffCap)],
+        "the wrong form charges nothing for an ended transfer of the gate whose exit a report still shows"
+    );
+    assert_eq!(capped.admitted, []);
+    world.later(1);
+    world.departed[0].1 = departed(draining, operation(7));
+    let command = handoff(&world, 2, 9);
+    let free = tick(&mut gate, &mut world, vec![command]);
+    assert_eq!(pairs(&free.admitted), [(2, 2)], "{:?}", free.decisions);
+}
+
 #[test]
 fn an_owner_that_withholds_or_refuses_reads_is_not_serving_for_admission() {
     type Spoil = fn(&mut World);

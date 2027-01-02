@@ -52,12 +52,7 @@ pub(super) fn inputs(case: &Case, source: &Path) -> Result<InputTexts, Refusal> 
     ])
 }
 
-pub(super) fn undocumented(text: &str) -> String {
-    let kept = text
-        .split('\n')
-        .filter(|line| !line.trim_start().starts_with("///"));
-    kept.collect::<Vec<_>>().join("\n")
-}
+pub(super) use super::super::forms::undocumented;
 
 pub(super) fn argv(
     case: &Case,

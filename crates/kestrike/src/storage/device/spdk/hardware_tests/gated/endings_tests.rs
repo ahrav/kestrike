@@ -439,7 +439,7 @@ fn the_start_and_the_owner_carry_the_word_they_read_to_the_unit_s_gated_owner() 
 
 /// The input: `record` arms the record, an unset or an empty variable leaves it off, and another word is
 /// refused. A start hands its owner's unit the word only where it is set, and the unit unsets the variable's
-/// name beside the crash's four, the capture ceiling's, the arm's and the clock's, so a word that the service
+/// name beside the crash's five, the capture ceiling's, the arm's and the clock's, so a word that the service
 /// manager holds arms no owner. A start
 /// and an owner that are given a refused word end with 2 behind their read of it, ahead of the cell's entry.
 #[test]
@@ -482,6 +482,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_STREAM_ROUNDS",
         "KESTRIKE_CELL_STREAM_PACE_MS",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_FIS_TIMEOUT_US",
         "KESTRIKE_CELL_ENDINGS",
         "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_TAKEOVER",
@@ -506,6 +507,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
     let read = [
         "KESTRIKE_CELL_INSTANT",
         "KESTRIKE_CELL_POINT",
+        "KESTRIKE_FIS_TIMEOUT_US",
         "KESTRIKE_CELL_ENDINGS",
     ];
     assert_eq!(behind_start, read, "the start");

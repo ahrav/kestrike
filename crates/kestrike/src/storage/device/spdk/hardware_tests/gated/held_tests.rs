@@ -50,18 +50,45 @@ fn served(plan: Plan, load_us: u64) -> (Vec<Asked>, Kept<Doubled>, Tenured) {
     (asked, kept, tenured)
 }
 
+/// An owner completion gap longer than half the `Report` deadline can change the request history the plan produces.
+fn stood_still(away: &[(u64, u64)]) -> bool {
+    away.iter()
+        .any(|(left, back)| back - left > DEADLINE_US / 2)
+}
+
+fn came_about(history: History, judged: &Judged) -> bool {
+    let back = judged.first_timely_behind.map(|(.., handed)| handed);
+    let ahead = back.is_some_and(|back| back < judged.end_us);
+    match history {
+        History::One => ahead && judged.late.len() == 1,
+        History::Short => ahead,
+        History::Past => back.is_some() && !ahead && judged.first_behind.is_some(),
+    }
+}
+
+const RUNS: u32 = 8;
+
 fn history(history: History, run: Held, load_us: u64) -> (Judged, String) {
     let plan = Plan::new(FROM, EACH_US, run).unwrap();
-    let (asked, kept, tenured) = served(plan, load_us);
-    let (lines, away) = (kept.lines(), kept.away());
-    let judged = judged(history, (&asked, &away), &lines, (WINDOW_US, DEADLINE_US))
-        .unwrap_or_else(|why| panic!("{why}: {lines:?} {tenured:?}"));
-    let text = format!(
-        "{}{} requests, away {away:?}, {tenured:?}",
-        stated(&judged, &lines, DEADLINE_US),
-        asked.len()
-    );
-    (judged, text)
+    let judged = (1..=RUNS).find_map(|at| {
+        let (asked, kept, tenured) = served(plan, load_us);
+        let (lines, away) = (kept.lines(), kept.away());
+        let judged = judged(history, (&asked, &away), &lines, (WINDOW_US, DEADLINE_US));
+        let came = judged
+            .as_ref()
+            .is_ok_and(|judged| came_about(history, judged));
+        if !came && stood_still(&away) && at < RUNS {
+            return None;
+        }
+        let judged = judged.unwrap_or_else(|why| panic!("{why}: {lines:?} {tenured:?}"));
+        let text = format!(
+            "{}{} requests, away {away:?}, {tenured:?}, run {at}",
+            stated(&judged, &lines, DEADLINE_US),
+            asked.len()
+        );
+        Some((judged, text))
+    });
+    judged.expect("the last run is judged")
 }
 
 #[test]
@@ -127,6 +154,7 @@ fn asked(submitted: u64, answered: u64, answer: &str) -> Asked {
         key: 3,
         submitted_us: submitted,
         answered_us: answered,
+        unplaced_us: 0,
         answer: answer.to_owned(),
         status: None,
     }
@@ -267,4 +295,28 @@ fn the_judge_leaves_out_of_a_request_s_time_the_stretches_in_which_the_owner_pic
         );
         assert_eq!(judged.unwrap().findings.len(), count, "back at {back}");
     }
+}
+
+#[test]
+fn the_judge_leaves_out_of_a_request_s_time_the_caller_s_own_wait_for_a_processor() {
+    let (lines, requests) = past();
+    let found = |behind: Asked, away: &[(u64, u64)]| {
+        let mut requests = requests.clone();
+        requests[2] = behind;
+        let judged = judged(History::Past, (&requests, away), &lines, (WINDOW, DEADLINE));
+        judged.unwrap().findings.len()
+    };
+    let kept = |us: u64, unplaced_us: u64| Asked {
+        unplaced_us,
+        ..asked(13_001_300, 13_001_300 + us, "acked")
+    };
+    assert_eq!(found(kept(199_000, 0), &[]), 1);
+    assert_eq!(found(kept(199_000, 99_000), &[]), 0);
+    assert_eq!(found(kept(199_000, 98_999), &[]), 1);
+    let both = [(13_126_300, 13_251_300)];
+    assert_eq!(
+        found(kept(250_000, 125_000), &both),
+        1,
+        "a judge that takes one stretch off twice finds nothing here"
+    );
 }

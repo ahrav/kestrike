@@ -3,7 +3,7 @@ use std::sync::mpsc;
 
 use kestrike::bind::supervise::CUSTODY;
 use kestrike::native::{
-    Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor,
+    Drained, Ended, Handoff, LEFT, ReleaseStage, Stage, StartError, Supervisor, leave,
 };
 
 use super::exits::End;
@@ -55,6 +55,10 @@ impl Unproven {
     }
 
     pub(crate) fn hold(&self, why: &str) -> ! {
+        self.hold_as(End::Left, why)
+    }
+
+    pub(crate) fn hold_as(&self, end: End, why: &str) -> ! {
         let panicked = kept_panic().map(|panicked| format!("; {panicked}"));
         let panicked = panicked.unwrap_or_default();
         let head = format!("kestrike-owner: run: {why}{panicked}");
@@ -77,8 +81,7 @@ impl Unproven {
         if line.is_ok() {
             let _ = written.recv_timeout(DRAIN);
         }
-        // SAFETY: `_exit` takes any status and runs no handler and no destructor of the process.
-        unsafe { libc::_exit(End::Left.status().into()) }
+        leave(end.status())
     }
 }
 

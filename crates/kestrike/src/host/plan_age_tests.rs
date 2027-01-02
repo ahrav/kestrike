@@ -22,8 +22,6 @@ use crate::storage::{IO_UNIT, SuffixLog, SuffixRefusal};
 const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
-/// One cut holds 102 MiB.
-const AT_ONCE: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -266,19 +264,9 @@ fn cut(arm: Arm, at: u64) -> Lost {
     lost
 }
 
-/// The cuts of `arm`, [`AT_ONCE`] at a time.
+/// The cuts of `arm`, in the order of their places, over at most sixteen threads.
 fn arm_of(arm: Arm) -> Vec<Lost> {
-    let ats: Vec<_> = (0..CUTS).collect();
-    let mut lost = Vec::new();
-    for ats in ats.chunks(AT_ONCE) {
-        std::thread::scope(|scope| {
-            let cuts: Vec<_> = (ats.iter())
-                .map(|&at| scope.spawn(move || cut(arm, at)))
-                .collect();
-            lost.extend(cuts.into_iter().map(|cut| cut.join().expect("the cut")));
-        });
-    }
-    lost
+    crate::failover::sim::on_threads(CUTS as usize, |at| cut(arm, at as u64))
 }
 
 /// The claim of a volume's journal, an acknowledged fill is on the volume within 2 ms and two writes, at 40 cuts an
@@ -286,7 +274,8 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 /// judge finds a fill 7.9 ms old at 1.0 ms a write.
 #[test]
 fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
-    let _memory = holding_mib(1_110);
+    // Sixteen cuts hold 115 MiB each.
+    let _memory = holding_mib(1_850);
     let mut oldest = Vec::new();
     for write_us in [400, 1_000] {
         for beside in [Beside::Load, Beside::Pass, Beside::Stall, Beside::Wrap] {
@@ -481,6 +470,7 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
 #[test]
 fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open_block_that_a_command_took_along()
  {
+    let _memory = holding_mib(630);
     let cuts: Vec<_> = std::thread::scope(|scope| {
         let cuts: Vec<_> = (0..CUTS)
             .map(|at| scope.spawn(move || invalidated_in_an_open_block(at * ROUND_US)))
@@ -535,7 +525,7 @@ struct Behind {
 /// write of its units and half for their read-back. The power is cut at the fraction `at` of [`CUTS`] of the pass, and the
 /// owner restarts and reads each key.
 fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
-    let _memory = holding_mib(70);
+    let _memory = holding_mib(80);
     use super::{get, put};
     use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
     let config = Config {
@@ -740,8 +730,6 @@ fn cut_beside_a_pass(write_us: u64, pass_us: u64, at: u64) -> Behind {
 #[test]
 fn no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_brings_back_an_invalidated_version()
  {
-    // Sixteen cuts hold 60 MiB each.
-    let _memory = holding_mib(970);
     let ats: Vec<_> = (0..CUTS).collect();
     for (write_us, pass_us) in [(400, 1_000_000), (1_000, 9_000_000)] {
         let cuts = ats.chunks(16).flat_map(|ats| {

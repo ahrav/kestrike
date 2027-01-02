@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-copied-fragment-is-held-to-its-header-s-word-behind-the-copy",
+  "kind": "contract-change",
+  "changed": "Items that rows of verification/models/links.json cite changed. consume of crates/kestrike/src/net/put.rs hands WritableFill::receive_verified a copying upload's fragment with the frame's body crc and the part's place in the fragment, whole or in the parts that the copy budget takes, where a part went to WritableFill::receive with no crc. receive_piece of crates/kestrike/src/storage/writable.rs folds a fragment that is shorter than DERIVE_MIN or came in parts from the bytes as copied and, at its last byte and ahead of the submit of the segment it ends, refuses Refuted where they have another crc32c than the frame states. The rows of tla/Lifecycle.tla's OSubmit and of tla/Recovery.tla's Fill keep their pairing; the note of OSubmit states the parts and the refusal, and the digests are recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The actions OSubmit and Fill read a command's submit and no byte of a fragment, and the refusal ends the fill as each other refusal of receive_piece does."
+  }
+}

@@ -27,7 +27,7 @@ use super::super::instants::{DEFAULT_PACE_MS, DEFAULT_ROUNDS, Given, line};
 use super::super::instants_tests::captured_undeferred;
 use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
-use super::block::{Block, Tag};
+use super::block::{Block, Start, Tag};
 use super::commands::pending;
 use super::desk::{Armed, Shared, TURNS, laid};
 use super::disk::{Kept, Recorder};
@@ -42,7 +42,7 @@ use crate::failover::evidence::{Pair, Registrant, Report, ReservationType};
 use crate::failover::identity::Exhid;
 use crate::failover::poll_tests::volume;
 use crate::failover::records::{Host, VolumeRecord, VolumeState, attachment_key};
-use crate::storage::device::loss_pairing::{Subject, reports, unlatched};
+use crate::storage::device::loss_pairing::{Subject, reports};
 use crate::storage::device::sim::{SimControl, SimDisk};
 use crate::storage::device::table::Operation;
 use crate::storage::gate_fixture;
@@ -50,8 +50,8 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{attached, config_for};
 use crate::storage::{
     BufferArena, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
-    DeviceStatus, Disk, DmaRange, EndedPreempt, Fenced, PoolKind, QuiesceStatus, RefusalReason,
-    ReservationCommand, SubmitRefusal,
+    DeviceStatus, Disk, DmaRange, EndedPreempt, Fenced, LossLatch, LossWord, PoolKind,
+    QuiesceStatus, RefusalReason, ReservationCommand, SubmitRefusal,
 };
 
 /// The first named extent under the fixture's 64 MiB, by hand: 67,108,864 less four units.
@@ -71,6 +71,20 @@ pub(super) struct Bare {
     pub(super) medium: BTreeMap<u64, Vec<u8>>,
     pub(super) takes: Option<usize>,
     pub(super) unwinds: bool,
+    pub(super) loss: LossLatch,
+    /// The next loss query unwinds.
+    pub(super) loss_unwinds: bool,
+    /// The next query of the geometry unwinds.
+    pub(super) geometry_unwinds: bool,
+    /// The next pick latches the loss behind its pushes.
+    pub(super) loses: bool,
+    /// The count of the commands that the driver takes ahead of one that it refuses.
+    pub(super) refuses: Option<usize>,
+    /// The next pick behind a command of this kind moves the cases' clock on by so much.
+    pub(super) slow: Option<(&'static str, u64)>,
+    /// The last command that stayed out by `answers` ends with the next read's take.
+    pub(super) stale: bool,
+    held: Option<CommandToken>,
     /// The next pick unwinds behind its pushes, where it finds no completion in `late`.
     pub(super) pick_unwinds: bool,
     /// The completions that come to the driver behind its next pick.
@@ -85,6 +99,8 @@ pub(super) struct Bare {
     stops: bool,
     /// A request for the stop fails.
     stop_fails: bool,
+    /// How each command from the next one on ends at its take, or that it stays out.
+    pub(super) answers: VecDeque<Option<DeviceStatus>>,
 }
 
 #[derive(Clone, Default)]
@@ -103,8 +119,27 @@ impl Handle {
             return Err(SubmitRefusal { reason, code });
         }
         bare.takes = bare.takes.map(|left| left - 1);
+        if std::mem::take(&mut bare.refuses).is_some_and(|ahead| {
+            bare.refuses = ahead.checked_sub(1);
+            ahead == 0
+        }) {
+            let (reason, code) = (RefusalReason::QueueFull, None);
+            return Err(SubmitRefusal { reason, code });
+        }
         let command = (token, kind, start, memory.byte_len(), memory.offset());
         bare.taken.push(command);
+        match bare.answers.pop_front() {
+            Some(Some(status)) => bare.ready.push_back(Completion { token, status }),
+            Some(None) => bare.held = Some(token),
+            None => {}
+        }
+        if kind == "read"
+            && std::mem::take(&mut bare.stale)
+            && let Some(token) = bare.held
+        {
+            let status = CONFLICT;
+            bare.ready.push_back(Completion { token, status });
+        }
         let unwinds = std::mem::take(&mut bare.unwinds);
         drop(bare);
         assert!(!unwinds, "the submit unwinds behind the device's take");
@@ -136,6 +171,8 @@ pub(super) fn own(token: CommandToken) -> bool {
 // once, as a case ends it.
 unsafe impl Disk for Handle {
     fn geometry(&self) -> DeviceGeometry {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().geometry_unwinds);
+        assert!(!unwinds, "the query of the geometry unwinds");
         DeviceGeometry {
             capacity: shape().bytes + self.0.borrow().spare,
             max_transfer: 1 << 20,
@@ -200,6 +237,13 @@ unsafe impl Disk for Handle {
             }
             bare.ready.pop_front();
         }
+        if std::mem::take(&mut bare.loses) {
+            bare.loss.latch();
+        }
+        let last = bare.taken.last().map(|(_, kind, ..)| *kind);
+        if let Some((_, us)) = bare.slow.take_if(|(kind, _)| last == Some(*kind)) {
+            STEPPED_US.set(STEPPED_US.get() + us);
+        }
         bare.drained = !bare.unrung;
         let late = std::mem::take(&mut bare.late);
         if !late.is_empty() {
@@ -213,6 +257,16 @@ unsafe impl Disk for Handle {
 
     fn drained(&self) -> bool {
         self.0.borrow().drained
+    }
+
+    fn lost(&self) -> bool {
+        let unwinds = std::mem::take(&mut self.0.borrow_mut().loss_unwinds);
+        assert!(!unwinds, "the loss query unwinds");
+        self.0.borrow().loss.word().is_lost()
+    }
+
+    fn loss_word(&self) -> Option<LossWord> {
+        Some(self.0.borrow().loss.word())
     }
 
     fn admit_medium(&mut self, _: &Fenced) {
@@ -245,13 +299,15 @@ pub(super) fn stepped() -> Option<u64> {
 }
 
 /// What arms a tenure of the start 1, whose start record stands and whose accepted open record stands under [`SESSION`].
-fn arms(setup: &Setup, patience_us: u64) -> Armed {
+pub(super) fn arms(setup: &Setup, patience_us: u64) -> Armed {
     let base = based(&setup.state);
     enters(&base, 1, Some(Form::Own));
     state::publish(&setup.state, "cell-open.1", accepted(&base).as_bytes()).unwrap();
     Armed {
         dir: setup.state.clone(),
         base,
+        form: Form::Own,
+        former: true,
         ordinal: 1,
         ends: FIRST,
         clock: stepped,
@@ -280,6 +336,15 @@ pub(super) fn turn(desk: &Shared) {
 
 pub(super) fn asks(state: &Path, number: u64, act: Act) {
     asks_as(state, number, SESSION, act);
+}
+
+/// What a block names the start 1 of `state` by: the first 32 digits of its record's digest.
+pub(super) fn start_in(state: &Path) -> Start {
+    started_as(&digest(state))
+}
+
+pub(super) fn started_as(digest: &str) -> Start {
+    digest.as_bytes()[..32].try_into().unwrap()
 }
 
 /// The digest of the start record that stands for the start 1, which each ask to it and each answer of its disk states.
@@ -336,12 +401,13 @@ fn standing(setup: &Setup) -> Option<Value> {
     text.map(|text| serde_json::from_str(&text).unwrap())
 }
 
-fn block(extent: usize, sequence: u64) -> Vec<u8> {
+fn block(state: &Path, extent: usize, sequence: u64) -> Vec<u8> {
     let block = Block {
         tag: Tag::Pending,
         session: SESSION,
         extent: extent as u64,
         sequence,
+        start: start_in(state),
     };
     block.bytes()
 }
@@ -476,7 +542,8 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
             .map(|(_, bytes)| bytes.clone())
             .collect()
     };
-    let blocks = [(0, 1), (1, 2), (2, 3), (3, 4)].map(|(extent, at)| block(extent, at));
+    let blocks =
+        [(0, 1), (1, 2), (2, 3), (3, 4)].map(|(extent, at)| block(&setup.state, extent, at));
     assert_eq!(written(0), blocks);
     let ranges = units.map(|start| json!([start, start + 4096]));
     let of = json!({
@@ -497,7 +564,10 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         [tokens[1], tokens[2]],
         "each ended extent's next write"
     );
-    assert_eq!(written(EXTENTS), [block(1, 5), block(2, 6)]);
+    assert_eq!(
+        written(EXTENTS),
+        [block(&setup.state, 1, 5), block(&setup.state, 2, 6)]
+    );
     inner.ends(tokens[0], CONFLICT);
     turned(&mut disk, 8);
     assert_eq!(
@@ -929,7 +999,10 @@ fn an_ask_of_another_session_than_the_accepted_open_s_is_taken_by_no_look() {
         record,
         "the running stream keeps its session"
     );
-    let block = |extent, sequence| (inner.own(0)[extent], block(extent, sequence));
+    let block = |extent, sequence| {
+        let bytes = block(&setup.state, extent, sequence);
+        (inner.own(0)[extent], bytes)
+    };
     assert_eq!(inner.0.borrow().bytes[EXTENTS], block(0, 5));
 }
 
@@ -1368,10 +1441,18 @@ fn a_cap_with_no_room_for_four_extents_takes_no_write_of_the_disk() {
     assert_eq!(standing(&setup), None);
 }
 
-/// `Handle` keeps the trait's defaults: `lost` answers false and `loss_word` answers `None`.
 #[test]
-fn the_bare_double_keeps_the_default_loss_answers() {
-    unlatched::<Handle>(&Handle::default());
+fn the_bare_double_reports_the_loss_that_a_case_latches_in_it() {
+    reports::<Handle>(|| {
+        Subject::new(
+            Handle::default(),
+            |disk| disk.0.borrow_mut().loss.latch(),
+            |disk| {
+                disk.0.borrow_mut().stops = true;
+                disk.quiesce()
+            },
+        )
+    });
 }
 
 #[test]
@@ -1505,7 +1586,8 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
         "the extent's next write behind the terminal"
     );
     // The unwound write keeps its number and its place in the count, and its terminal lands on the one stream.
-    let sequences = [(1, 2), (2, 3), (3, 4), (0, 5)].map(|(extent, at)| block(extent, at));
+    let sequences =
+        [(1, 2), (2, 3), (3, 4), (0, 5)].map(|(extent, at)| block(&setup.state, extent, at));
     let written: Vec<_> = inner
         .0
         .borrow()
@@ -1597,8 +1679,10 @@ pub(super) const OWN: Given = Given {
     rounds: DEFAULT_ROUNDS,
     pace_ms: DEFAULT_PACE_MS,
     endings: false,
+    leaves: false,
     ceiling_ns: None,
     takeover: Some(Form::Own),
+    timeout_us: None,
 };
 
 pub(super) fn roomy(arena: &BufferArena<TestPlatform>) -> Sim<'_> {

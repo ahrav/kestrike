@@ -9,7 +9,7 @@ use super::{
     CATALOG, Census, EXCHANGE_LOST_LEASE_LIMIT, MARK, Point, Row, acting, arm, census, fire, odds,
     odds_within, refusal, silence, sites,
 };
-use crate::net::world_tests::{files_holding, scratch};
+use crate::net::world_tests::{executable_holds, files_holding, scratch};
 use crate::sim::choice::{ChoiceError, Chooser, Defect, Domain, Identity, Site, bounded_decisions};
 use crate::storage::seeded::SplitMix64;
 
@@ -516,9 +516,8 @@ fn the_test_executable_links_the_mark() {
     );
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     assert_eq!(files_holding(&src, needle.as_bytes()), Ok(Vec::new()));
-    let executable = std::fs::read("/proc/self/exe").unwrap();
     assert!(
-        memchr::memmem::find(&executable, needle.as_bytes()).is_some(),
+        executable_holds(needle.as_bytes()).unwrap(),
         "the test executable holds the chaos mark"
     );
 }

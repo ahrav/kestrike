@@ -36,7 +36,7 @@ type Observer = Box<dyn Fn() -> usize + Send>;
 pub(crate) const TEST_EARLIEST: u64 = 1_700_000_000_000_000_000;
 
 /// The width of that reading, in nanoseconds: 2 ms.
-const TEST_WIDTH: u64 = 2_000_000;
+pub(crate) const TEST_WIDTH: u64 = 2_000_000;
 
 #[cfg(any(test, feature = "measure"))]
 #[derive(Default)]

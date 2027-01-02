@@ -14,6 +14,8 @@ use std::mem::{offset_of, size_of};
 
 use spdk_sys as sys;
 
+use super::parts::Shares;
+
 /// Bytes in one Identify data structure.
 pub const IDENTIFY_LEN: usize = 4096;
 
@@ -465,10 +467,23 @@ pub struct AttachFacts {
 }
 
 impl AttachFacts {
-    pub fn part_grant(&self) -> Option<(u32, u32)> {
-        super::shape::AttachShape::part_bytes(self.kind)?;
+    pub fn part_grant(&self) -> Option<((u32, u32), u32)> {
+        use super::shape::AttachShape;
+        let read = AttachShape::read_part_bytes(self.kind)?;
+        let write = AttachShape::write_part_bytes(self.kind)?;
         let queue = self.identify.queue()?;
-        Some((queue.part, queue.commands))
+        let whole = self.identify.shares.is_none();
+        let lengths = match whole && queue.part < self.identify.transfer().command {
+            true => (read, write),
+            false => (queue.part, queue.part),
+        };
+        Some((lengths, queue.commands))
+    }
+
+    pub(crate) fn open_writes(&self) -> u32 {
+        self.identify
+            .shares
+            .map_or(u32::MAX, |shares| shares.writes)
     }
 }
 
@@ -497,6 +512,14 @@ impl BlockWrite {
             Self::Sealed => Self::Atomic,
         }
     }
+
+    /// The encoding's name in the lines an operator reads.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Atomic => "atomic",
+            Self::Sealed => "sealed",
+        }
+    }
 }
 
 /// The Identify data a driver captured at attach, with its decoding and the
@@ -507,6 +530,7 @@ pub struct IdentifySnapshot {
     decoded: Result<IdentifyFacts, IdentifyMalformed>,
     transfer: TransferLimits,
     queue: Option<QueueGrant>,
+    shares: Option<Shares>,
 }
 
 impl IdentifySnapshot {
@@ -518,6 +542,7 @@ impl IdentifySnapshot {
             decoded,
             transfer,
             queue: None,
+            shares: None,
         }
     }
 
@@ -527,6 +552,14 @@ impl IdentifySnapshot {
 
     pub fn queue(&self) -> Option<QueueGrant> {
         self.queue
+    }
+
+    pub(crate) fn share(&mut self, shares: Option<Shares>) {
+        self.shares = shares;
+    }
+
+    pub(crate) fn shares(&self) -> Option<Shares> {
+        self.shares
     }
 
     pub fn raw(&self) -> &IdentifyRaw {

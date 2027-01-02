@@ -11,9 +11,9 @@
 //! shell file there. Its tree gets no verdict: [`compared`] reads of it the port list and
 //! those shell paths alone, and no file of it that the comparison does not read binds the
 //! range. For a commit whose list holds a row that its first parent's list lacks, [`started`]
-//! reads of that parent the file at the row's path as well, by the rule, a Rust source where
-//! the path names one, and no other file: a commit whose list gains no row asks nothing more
-//! of its parent.
+//! reads of that parent the file at the row's path as well, where the parent's listing holds one,
+//! by the rule, a Rust source where the path names one, and no other file: a commit whose list
+//! gains no row asks nothing more of its parent.
 
 use std::collections::BTreeSet;
 

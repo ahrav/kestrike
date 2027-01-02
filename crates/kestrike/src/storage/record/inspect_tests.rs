@@ -67,8 +67,8 @@ fn image() -> (Vec<u8>, Vec<u64>) {
 /// A finished scan: its report, the findings its sink received in order,
 /// the lowest and highest image bytes it read and every read it made.
 pub(super) struct Scan {
-    report: Report,
-    findings: Vec<Finding>,
+    pub(super) report: Report,
+    pub(super) findings: Vec<Finding>,
     lowest: u64,
     highest: u64,
     /// Every read as `(offset, len)`, in order.

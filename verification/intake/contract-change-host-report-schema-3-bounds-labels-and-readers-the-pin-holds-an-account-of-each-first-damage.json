@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-the-pin-holds-an-account-of-each-first-damage",
+  "kind": "contract-change",
+  "changed": "The invariant of host-report-schema-3-bounds-labels-and-readers pinned the reader's answers over thirteen base entries. It pins them over nineteen now: an account of each of the five first damages and one that names none join them. A change of the base entries that leaves the decoder as it is moves the digest alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "No base entry named the first damage unread, and none named header or units. So a decoder that began to take unread beside failed units at schemas 11 and 12, under unchanged numbers, left the digest as it was. With the accounts among the base entries, a decoder that takes or refuses that pair otherwise fails the_reader_s_answer_to_each_one_bit_edit_of_the_base_entries_is_pinned_beside_the_schema_and_the_link_version."
+  }
+}

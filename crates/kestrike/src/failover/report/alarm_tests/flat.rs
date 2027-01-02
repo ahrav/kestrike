@@ -75,7 +75,7 @@ fn the_validator_holds_a_flat_row_to_a_counter_and_a_window_in_reports() {
             row["condition"]["at_least"] = 1.into()
         }),
         (
-            "entries.read_defects is a counter, which only delta and flat read",
+            "entries.read_defects is a counter, which only delta, flat and above over 0 read",
             &|row| row["condition"] = json!({"op": "positive"}),
         ),
     ];

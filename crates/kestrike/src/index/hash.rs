@@ -78,6 +78,31 @@ use crate::storage::{BudgetExhausted, WorkBudget, WorkKind};
 /// shared-prefix keys are legal.
 pub type Key = [u8; 32];
 
+/// Whether `a` and `b` are the same key, compared as four 64-bit words.
+///
+/// A build optimized at link time makes `==` over the arrays a call of the platform's byte comparison. Each hit
+/// compares its key four times.
+#[inline(always)]
+pub(crate) fn same_key(a: &Key, b: &Key) -> bool {
+    let word = |key: &Key, at: usize| {
+        u64::from_le_bytes([
+            key[at],
+            key[at + 1],
+            key[at + 2],
+            key[at + 3],
+            key[at + 4],
+            key[at + 5],
+            key[at + 6],
+            key[at + 7],
+        ])
+    };
+    let differ = (word(a, 0) ^ word(b, 0))
+        | (word(a, 8) ^ word(b, 8))
+        | (word(a, 16) ^ word(b, 16))
+        | (word(a, 24) ^ word(b, 24));
+    differ == 0
+}
+
 /// Steps one derivation debits: its one pass.
 pub const HASH_CHARGE: usize = 1;
 
@@ -133,13 +158,36 @@ impl KeyPair {
     /// The initial state every pass starts from: the pair xored with the
     /// SipHash constants. Held instead of the pair so a derivation loads
     /// four words rather than rebuilding four 64-bit constants.
-    fn initial_state(self) -> State {
+    const fn initial_state(self) -> State {
         [
             self.k0 ^ CONSTANTS[0],
             self.k1 ^ CONSTANTS[1],
             self.k0 ^ CONSTANTS[2],
             self.k1 ^ CONSTANTS[3],
         ]
+    }
+}
+
+/// The pass under a key pair that the source fixes: SipHash-1-3 over exactly
+/// the 32 key bytes, as every [`KeyHasher`] runs it, whose word for a key is
+/// the same in every process, on every host and under either byte order,
+/// since the pass reads the key's words little-endian. The pair of a stored
+/// choice is fixed for the life of its format, so it is a constant of the
+/// source here; the pair of a [`KeyHasher`] is one a process drew, its own or
+/// that of a checkpoint it loads. A caller whose choice by a key is stored or
+/// shared between processes holds one of these under a pair of its own.
+pub(crate) struct FixedPass(State);
+
+impl FixedPass {
+    /// The pass under the pair `(k0, k1)`.
+    pub(crate) const fn new(k0: u64, k1: u64) -> Self {
+        Self(KeyPair { k0, k1 }.initial_state())
+    }
+
+    /// The pass's 64 bits for `key`.
+    #[inline]
+    pub(crate) fn word(&self, key: &Key) -> u64 {
+        siphash13(self.0, key)
     }
 }
 
@@ -1360,5 +1408,30 @@ pub(super) mod tests {
         assert_eq!(reduce((1 << ROUTE_BITS) - 1, 3), 2);
         assert_eq!(reduce(u64::MAX << ROUTE_BITS, 3), 0);
         assert_eq!(reduce(0, 3), 0);
+    }
+
+    /// Equal keys are the same key. A key that differs in one bit of one byte is another key, at each of the 32 bytes and in either order.
+    #[test]
+    fn same_key_tells_a_difference_in_each_byte() {
+        let key: Key = core::array::from_fn(|at| at as u8 ^ 0xa5);
+        assert!(same_key(&key, &key));
+        assert!(same_key(&[0; 32], &[0; 32]));
+        for at in 0..key.len() {
+            for bit in 0..8 {
+                let mut other = key;
+                other[at] ^= 1 << bit;
+                assert!(!same_key(&key, &other), "byte {at}, bit {bit}");
+                assert!(!same_key(&other, &key), "byte {at}, bit {bit}");
+                // The same bit turned in a second word as well, which a sum of the words' differences without a carry cancels.
+                for second in (at % 8..key.len())
+                    .step_by(8)
+                    .filter(|second| *second != at)
+                {
+                    let mut both = other;
+                    both[second] ^= 1 << bit;
+                    assert!(!same_key(&key, &both), "bytes {at} and {second}, bit {bit}");
+                }
+            }
+        }
     }
 }

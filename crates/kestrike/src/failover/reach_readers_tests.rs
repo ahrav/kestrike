@@ -1,7 +1,7 @@
 //! Where `Reach` is read: a non-test source under `crates/*/src` names `Reach::Shared`, `Reach::Instance`,
-//! `Reach::Attached`, `records::Reach` or `failover::Reach` only under the bind, storage device, failover, host and
-//! soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone. The scan reads each
-//! file that a binary takes from outside the `src` trees by a followed `path` attribute
+//! `Reach::Attached`, `device::Reach`, `records::Reach` or `failover::Reach` only under the bind, storage device,
+//! failover, host and soak modules of `crates/kestrike/src`, so code differs by reach in those five modules alone.
+//! The scan reads each file that a binary takes from outside the `src` trees by a followed `path` attribute
 //! (`clients_closed_tests::reached`) as a source outside the five modules.
 
 use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
@@ -17,10 +17,11 @@ const READERS: [&str; 5] = [
     "crates/kestrike/src/soak/",
 ];
 
-const NAMES: [[&str; 3]; 5] = [
+const NAMES: [[&str; 3]; 6] = [
     ["Reach", "::", "Shared"],
     ["Reach", "::", "Instance"],
     ["Reach", "::", "Attached"],
+    ["device", "::", "Reach"],
     ["records", "::", "Reach"],
     ["failover", "::", "Reach"],
 ];
@@ -43,6 +44,7 @@ fn readers(sources: &[(String, String)]) -> Vec<String> {
 
 #[test]
 fn reach_tokens_appear_only_under_the_five_reader_modules() {
+    let _memory = crate::host::plan::tests::holding_mib(350);
     let sources = workspace();
     let records = "crates/kestrike/src/failover/records.rs";
     assert!(
@@ -71,6 +73,7 @@ fn reach_tokens_appear_only_under_the_five_reader_modules() {
         "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Instance }",
         "fn f(r: &ShardRecord) -> bool { r.reach == Reach::Attached }",
         "fn f(r: &ShardRecord) -> bool { r.reach != Reach::Shared }",
+        "use crate::storage::device::Reach;",
         "use crate::failover::records::Reach;",
         "fn shared() -> crate::failover::Reach { todo!() }",
     ] {

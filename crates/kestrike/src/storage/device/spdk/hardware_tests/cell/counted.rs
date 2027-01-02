@@ -8,7 +8,7 @@ use std::thread::Scope;
 use super::clocked::Provider;
 use super::commands::Var;
 use super::device::{Bound, noted};
-use super::inputs::{Reader, volume_rates};
+use super::inputs::{Inputs, Reader, Workload, volume_rates};
 use super::loads::{
     self, Answer, Ask, Begins, Beside, Flags, Life, Load, Pace, Planned, Running, SENDS_MOST, Said, Stated,
     Tenure, Waits,
@@ -17,15 +17,17 @@ use super::loads_tape::{Marked, Played, Road, Round, Sections, restarted, sample
 use super::memory::{Far, PEERS};
 use super::ops::{Class, Compare, Pool, RUN_BYTES};
 use super::owner::Cut;
-use super::peer::{Prepares, Form, LaidLines, Peer, Setup, Watch, Wire};
+use super::peer::{Prepares, Form, LaidLines, Peer, Setup, TTL_MS, Watch, Wire};
 use super::phases::{Plan as Phases, Ran, Step};
 use super::samples::Samples;
 use super::shipped::{
     Behind, Card, Control, Custody, ENGINE_BYTES, Marks, Plan, Report, STORE_MS, Seats, Sizes,
-    drive,
+    drive, uncheckpointed,
 };
-use super::tape::Tape;
+use self::sealed::{Lived, Order};
+use super::tape::{Header, Tape};
 use super::timed::Row;
+use super::tools::{Pinned, Tools};
 use crate::bind::{DeviceKind, Imds, Metadata, NvmeBinding};
 use crate::failover::attachments::InstanceId;
 use crate::failover::restart::LocalSource;
@@ -63,6 +65,7 @@ pub(super) struct Turned {
     /// Whether the first peer thread changes one byte of one laid body in each paced phase.
     changes: bool,
     prepares: Prepares,
+    ttl_ms: u32,
     turn_cpu: Option<u32>,
     commit: Option<String>,
     pub(super) several: Option<Several>,
@@ -218,15 +221,17 @@ const WATCH: &str = "WATCH";
 const LAID: &str = "LAID";
 const CHANGED: &str = "CHANGED_BYTE";
 const PREPARES: &str = "PREPARES";
+const TTL: &str = "TTL_S";
 /// What each phase of a run with the word `CHANGED_BYTE` states where nothing else failed it.
 pub(super) const NO_ROW: &str = "no row: the run changes one byte of a laid body";
 const SERIAL: &str = "ADMITTED_SERIAL";
 const CAPACITY: &str = "CAPACITY_BYTES";
 const HOSTS: &str = "ATTACHED_HOSTS";
+const TARGETS: &str = "TARGETS";
 const KINDS: &str = "the cell starts it on the kinds ebs, nvme and hdd alone";
 const NO_OWNER: &str = "the product's owner starts in a lab build of this program alone";
 
-const OWN: [&str; 23] = [
+const OWN: [&str; 24] = [
     STORE,
     LISTING,
     SENDS,
@@ -244,6 +249,7 @@ const OWN: [&str; 23] = [
     LAID,
     CHANGED,
     PREPARES,
+    TTL,
     CAPACITY,
     HOSTS,
     OWNERS,
@@ -304,7 +310,9 @@ pub(super) struct Seated {
     pub(super) watcher: Option<usize>,
 }
 
-const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once";
+const SEATS_RULE: &str = "one part an owner, parted by semicolons, each <turn>/<lane, recovery and checks>/<peers>, or in every part /<watcher> behind it, with processors and spans as 5-10 parted by commas, and each processor of the run named once, but a watcher's by two owners at most and one whole set for the lane, recovery and checks by four at most";
+/// Hits below a page hand no bytes to the checking threads, so the lanes and the checks of four owners may stand on one set.
+const SET_OWNERS: usize = 4;
 const OWNERS_RULE: &str =
     "2 to 8, beside OWNERS_STATE, OWNERS_SEATS and OWNERS_RECORD and without PLAYS";
 const WATCHERS_RULE: &str =
@@ -346,10 +354,14 @@ impl Seated {
         })
     }
 
+    /// The processors that no other owner may name.
+    fn own(&self) -> impl Iterator<Item = usize> + '_ {
+        std::iter::once(self.turn as usize).chain(self.peers.iter().copied())
+    }
+
+    #[cfg(any(test, kestrike_lab))]
     fn named(&self) -> impl Iterator<Item = usize> + '_ {
-        let turn = std::iter::once(self.turn as usize);
-        let others = self.recovery.iter().chain(&self.peers).chain(&self.watcher);
-        turn.chain(others.copied())
+        self.own().chain(self.recovery.iter().copied())
     }
 
     /// The threads of this owner over a drive of `kind`, with the run's word for the watcher where its part names none.
@@ -366,11 +378,15 @@ impl Seated {
             lines: turned.lines,
             changes: turned.changes,
             prepares: turned.prepares,
+            ttl_ms: turned.ttl_ms,
         })
     }
 }
 
 impl Several {
+    /// Reads the words of a run of several owners, and `None` where one owner runs.
+    ///
+    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
     fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
         let reader = Reader(var);
         let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
@@ -394,17 +410,27 @@ impl Several {
         let mut held = std::collections::BTreeSet::new();
         let seats = seats.filter(|seats| {
             let watched = seats.iter().filter(|seat| seat.watcher.is_some()).count();
+            let mut sets = std::collections::BTreeMap::<&[usize], usize>::new();
+            for seat in seats {
+                *sets.entry(&seat.recovery).or_default() += 1;
+            }
             seats.len() == owners
                 && (watched == 0 || watched == owners)
-                && seats
-                    .iter()
-                    .flat_map(Seated::named)
+                && sets.values().all(|owners| *owners <= SET_OWNERS)
+                && (sets.keys().copied().flatten().copied())
+                    .chain(seats.iter().flat_map(Seated::own))
                     .all(|cpu| held.insert(cpu))
+                && seats.iter().filter_map(|seat| seat.watcher).all(|cpu| {
+                    let owners = seats.iter().filter(|seat| seat.watcher == Some(cpu));
+                    owners.count() <= 2 && !held.contains(&cpu)
+                })
         });
         let absolute = |name: &str| {
             let path = PathBuf::from(reader.text(name)?);
-            let whole = path.is_absolute() && path.file_name().is_some();
-            let rule = "an absolute path that ends in a name";
+            let upward = |part| part == std::path::Component::ParentDir;
+            let named = path.is_absolute() && path.file_name().is_some();
+            let whole = named && !path.components().any(upward);
+            let rule = "an absolute path that ends in a name and holds no .. component";
             whole
                 .then_some(path.clone())
                 .ok_or_else(|| refused(name, &path.display().to_string(), rule))
@@ -416,10 +442,16 @@ impl Several {
                 return Err(refused(WATCH, &watch, WATCHERS_RULE));
             }
         }
+        let (state, record) = (absolute(OWNERS_STATE)?, absolute(OWNERS_RECORD)?);
+        let cell = reader.set("STATE")?;
+        let cell = cell.map(|text| Reader::absolute("STATE", text)).transpose()?;
+        let inside = (cell.iter().chain([&state])).any(|dir| record.starts_with(dir));
+        let rule = "a path neither in nor below that of STATE or of OWNERS_STATE";
+        Reader::held(OWNERS_RECORD, record.display(), rule, !inside)?;
         Ok(Some(Self {
-            state: absolute(OWNERS_STATE)?,
+            state,
             seats,
-            record: absolute(OWNERS_RECORD)?,
+            record,
         }))
     }
 }
@@ -438,6 +470,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
     Reader::held(OWNER, &word, NO_OWNER, super::shipped::STARTS)?;
+    super::shipped::built_here()?;
     if let Some(name) = set(&STANDING) {
         return Err(format!("{name}: no word beside {product}"));
     }
@@ -462,6 +495,22 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             "{name}: no word beside {plays}, whose word states the sends"
         ));
     }
+    let sealed = matches!(road, Some(Road::Sealed { .. }));
+    if sealed {
+        let plays = Reader::name(PLAYS);
+        let others = [YOUNG, ANSWERS, CHANGED, OWNERS, PEER, WATCH, "STEP"];
+        if let Some(name) = set(&others) {
+            return Err(format!("{name}: no word beside {plays}=sealed:<gets>"));
+        }
+        if var(&Reader::name(TARGETS)).is_none() {
+            let name = Reader::name(TARGETS);
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> states each measure that this file names"));
+        }
+        if var(&Reader::name(ABOVE)).is_none() {
+            let name = Reader::name(ABOVE);
+            return Err(format!("{name}: unset: {plays}=sealed:<gets> lays keys that an owner sized for them alone evicts, and sealed-order.md states the count for each kind"));
+        }
+    }
     let peer = reader.set(PEER)?;
     let ahead = match peer.as_deref() {
         None | Some("ahead") => true,
@@ -470,7 +519,7 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
     };
     let life = match road {
         Some(Road::Tape(_)) => Life::Fresh,
-        Some(Road::Restart { .. }) | None => Life::Asked,
+        Some(Road::Restart { .. } | Road::Sealed { .. }) | None => Life::Asked,
     };
     Ok(Some(Turned {
         store_ms: count(STORE, any.clone())?.unwrap_or(STORE_MS),
@@ -495,8 +544,14 @@ pub(super) fn asked(var: Var<'_>) -> Result<Option<Turned>, String> {
             Some(said) => Prepares::worded(&said)
                 .ok_or_else(|| Reader::refused(PREPARES, &said, Prepares::RULE))?,
         },
+        ttl_ms: count(TTL, 1..=u64::from(u32::MAX / 1000))?.map_or(TTL_MS, |s| s as u32 * 1000),
         compare: match reader.set(Compare::VARIABLE)? {
+            None if sealed => Compare::Whole,
             None => Compare::Edges,
+            Some(said) if sealed && said != Compare::Whole.word() => {
+                let rule = "whole beside PLAYS=sealed:<gets>, since a sealed row is read under the whole compare";
+                return Err(Reader::refused(Compare::VARIABLE, &said, rule));
+            }
             Some(_) => Compare::named(var)?,
         },
         lines: match reader.set(LAID)? {
@@ -659,6 +714,7 @@ impl Turned {
             lines: self.lines,
             changes: self.changes,
             prepares: self.prepares,
+            ttl_ms: self.ttl_ms,
         };
         let sizes = self.sizes(phases, volume_bytes).map_err(refused)?;
         let at = (Path::new("/"), instance);
@@ -704,6 +760,7 @@ pub(super) struct Dialed<'s, 'e> {
     lines: LaidLines,
     changes: bool,
     prepares: Prepares,
+    ttl_ms: u32,
     peer: Option<Peer<'s>>,
 }
 
@@ -727,6 +784,7 @@ impl<'s, 'e> Dialed<'s, 'e> {
             lines: seats.lines,
             changes: seats.changes,
             prepares: seats.prepares,
+            ttl_ms: seats.ttl_ms,
             peer: None,
         }
     }
@@ -766,12 +824,20 @@ impl loads::Peer for Dialed<'_, '_> {
                 lines: self.lines,
                 changes: self.changes,
                 prepares: self.prepares,
+                ttl_ms: self.ttl_ms,
             };
             let started = Peer::start(self.scope, setup);
             self.peer = Some(started.map_err(|error| format!("the peer's thread: {error}"))?);
         }
         let ready = self.peer()?.ready()?;
-        Ok(ready && self.control.journal.load(Ordering::Acquire))
+        let unjournaled = self.control.unjournaled.load(Ordering::Acquire);
+        Ok(ready && (unjournaled || self.control.journal.load(Ordering::Acquire)))
+    }
+
+    fn bound(&mut self, bound: loads::Bound) {
+        if let Some(peer) = &mut self.peer {
+            peer.bound(bound);
+        }
     }
 
     fn offer_from(&mut self, sends: &[Planned], begins: Begins<'_>) -> Result<u64, String> {
@@ -789,17 +855,6 @@ impl loads::Peer for Dialed<'_, '_> {
 
 /// The calling thread runs `owned`. Other threads run the `asks` load and its peer. The peer answers
 /// until `owned` has returned.
-#[cfg(test)]
-pub(super) fn beside<R: Send>(
-    control: &Control,
-    laid: (Far, Receiver<Wire>),
-    (load, asks, attended): (&mut Load, &[Ask<'_>], Beside<'_>),
-    seats: &Seats,
-    owned: impl FnOnce() -> Result<R, String>,
-) -> Result<Tenure<R>, String> {
-    played(control, laid, (load, asks, attended), seats, owned, false).map(|(tenure, _)| tenure)
-}
-
 pub(super) fn played<R: Send>(
     control: &Control,
     laid: (Far, Receiver<Wire>),
@@ -815,9 +870,15 @@ pub(super) fn played<R: Send>(
         true => Err("the owner's life ended ahead of the load's stop".to_owned()),
         false => Ok(()),
     };
+    #[cfg(test)]
+    let seat = loads::turns::another();
     std::thread::scope(|threads| {
         let (bodies, classes) = (&bodies, &classes);
         let loading = threads.spawn(move || {
+            #[cfg(test)]
+            if seat.is_some() {
+                loads::turns::hold(seat);
+            }
             let placed = match seats.peers.is_empty() {
                 true => Ok(()),
                 false => seats.recovery.apply_current(),
@@ -842,6 +903,8 @@ pub(super) fn played<R: Send>(
                 let ran = loads::phased(&mut lives, asks, &waits, &mut gate);
                 let [Running { phases, .. }] = lives;
                 Flags::stop(control);
+                #[cfg(test)]
+                let _ = loads::turns::leave();
                 let _ = telling.recv();
                 let (peer, rounds) = peer.done();
                 let stopped = peer.stop();
@@ -963,11 +1026,13 @@ pub(super) fn seated(
         lines: LaidLines::Cache,
         changes: false,
         prepares: Prepares::Authority,
+        ttl_ms: TTL_MS,
     })
 }
 
 struct Lives {
     lived: Vec<Tenure<Report>>,
+    records: Vec<serde_json::Value>,
     samples: Option<Samples>,
     left_out: Option<u64>,
     boot: String,
@@ -1009,8 +1074,13 @@ fn turn(
         lines: turned.lines,
         changes: turned.changes,
         prepares: turned.prepares,
+        ttl_ms: turned.ttl_ms,
         ..seated(cpus.owner(), cpus.recovery(), &node, &core)?
     };
+    let mut seats = seats;
+    if matches!(turned.road, Some(Road::Sealed { .. })) {
+        seats.peers.truncate(1);
+    }
     let sizes = turned.sizes(phases, bytes)?;
     let state = lock.directory().anchored();
     let plan = turned.plan(&sizes, &mapped, (&state, instance), seats, None)?;
@@ -1022,9 +1092,10 @@ fn turn(
         .and_then(Road::plays)
         .map(|plays| Sections::of(tape, phases.saturation_s, plays, phases.full));
     let sections = sections.transpose()?;
-    let gets: Vec<_> = match sections {
-        Some(_) => tape.saturation().to_vec(),
-        None => (tape.open().iter())
+    let cycled = sections.is_some() || matches!(turned.road, Some(Road::Sealed { .. }));
+    let gets: Vec<_> = match cycled {
+        true => tape.saturation().to_vec(),
+        false => (tape.open().iter())
             .filter(|row| row.request.op == super::ops::Op::Get)
             .copied()
             .collect(),
@@ -1063,8 +1134,11 @@ fn turn(
         (None, Some((ahead, behind))) => vec![(1, &ahead[..]), (2, &behind[..])],
         (None, None) => vec![(1, &fresh[..]), (2, &warm[..])],
     };
-    let mut sampled = None;
-    let mut live = |incarnation: u64, asks: &[Ask<'_>]| -> Result<Tenure<Report>, String> {
+    let keeps = named.is_some() || matches!(turned.road, Some(Road::Sealed { .. }));
+    let classes = &phases.shape.classes;
+    let mut live = |incarnation: u64, asks: &[Ask<'_>]| -> Result<Lived, String> {
+        let unread = "the clock gave no reading";
+        let ahead = loads::clock().ok_or(unread)?;
         // The assignment is checked against the instance at each start, and a session ends after 60 s.
         let metadata = metadata();
         let custody = Custody {
@@ -1076,6 +1150,7 @@ fn turn(
             clock,
         };
         let control = Control::default();
+        sealed::readied(&mut load, &control, asks)?;
         let (card, far, wires) = Card::laid(&plan);
         let (mut started, mut unstopped) = (Vec::new(), false);
         let kept = (turned.answers.as_ref()).map(|dir| life_dir(dir, incarnation));
@@ -1096,33 +1171,70 @@ fn turn(
         };
         let laid = (far, wires);
         let loaded = (&mut load, asks, attended);
-        let tenure = played(&control, laid, loaded, plan.seats(), owned, named.is_some());
+        let tenure = played(&control, laid, loaded, plan.seats(), owned, keeps);
         bench.started.extend(started);
         bench.unstopped |= unstopped;
         let (mut tenure, rounds) = tenure?;
-        if let Some(named) = &named {
-            let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
-            match samples(to, named, load.classes(), &rounds) {
-                Ok(samples) => {
-                    let mismatched = samples.mismatched();
-                    if mismatched > 0 {
-                        let why = || format!("{mismatched} gets of the tape ended mismatched");
-                        tenure.cut.get_or_insert_with(why);
-                    }
-                    sampled = Some(samples);
-                }
-                Err(why) => drop(tenure.cut.get_or_insert(why)),
-            }
-        }
         if let Ok(report) = &tenure.report {
             logged(report, &mut tenure.phases);
             load.stopped(report.evicted_behind("held", &tenure.phases));
         }
-        Ok(tenure)
+        Ok(Lived {
+            tenure,
+            rounds,
+            ahead,
+            command: Flags::command(&control),
+        })
     };
+    if let Some(Road::Sealed { gets }) = turned.road {
+        let order = Order::of(phases, tape, gets, turned.ttl_ms)?;
+        let mut cell = Ordered {
+            live: &mut live,
+            uncheckpointed: &|| uncheckpointed(&plan, (&store, &marks)),
+            turned,
+            boot: &boot,
+            judge: Judge::of(var, lock.state_dir(), phases.limit_us)?,
+        };
+        let keys = [phases.shape.keys, sizes.keys_max];
+        let counted = cell.judge.counted(tape.header(), turned, keys)?;
+        let line = counted.to_string();
+        let _ = super::measure::tagged(&mut super::tools::Printed, "cell-sealed", &line);
+        let to = (phases.run.as_str(), phases.samples_limit, classes.as_slice());
+        let targets = cell.judge.ids.clone();
+        let sealed::Played { records, samples } =
+            sealed::played(&order, to, (counted, &targets), &mut cell);
+        return Ok(Lives {
+            lived: Vec::new(),
+            records,
+            samples,
+            left_out: None,
+            boot,
+        });
+    }
+    let mut sampled = None;
     let mut lives = Vec::new();
     for (incarnation, asks) in planned {
-        let lived = live(incarnation, asks).unwrap_or_else(|why| Tenure {
+        let lived = live(incarnation, asks).map(|lived| {
+            let Lived {
+                mut tenure, rounds, ..
+            } = lived;
+            if let Some(named) = &named {
+                let to = (tape.header(), phases.run.as_str(), phases.samples_limit);
+                match samples(to, named, classes, &rounds) {
+                    Ok(samples) => {
+                        let mismatched = samples.mismatched();
+                        if mismatched > 0 {
+                            let why = || format!("{mismatched} gets of the tape ended mismatched");
+                            tenure.cut.get_or_insert_with(why);
+                        }
+                        sampled = Some(samples);
+                    }
+                    Err(why) => drop(tenure.cut.get_or_insert(why)),
+                }
+            }
+            tenure
+        });
+        let lived = lived.unwrap_or_else(|why| Tenure {
             report: Err(why),
             phases: Vec::new(),
             cut: None,
@@ -1137,10 +1249,110 @@ fn turn(
     }
     Ok(Lives {
         lived: lives,
+        records: Vec::new(),
         samples: sampled,
         left_out: sections.as_ref().map(Sections::left_out),
         boot,
     })
+}
+
+type Living<'c> = &'c mut dyn FnMut(u64, &[Ask<'_>]) -> Result<Lived, String>;
+
+struct Ordered<'c> {
+    live: Living<'c>,
+    uncheckpointed: &'c dyn Fn() -> Result<(), String>,
+    turned: &'c Turned,
+    boot: &'c str,
+    judge: Judge,
+}
+
+impl sealed::Cell for Ordered<'_> {
+    fn live(&mut self, life: u64, asks: &[Ask<'_>]) -> Result<Lived, String> {
+        (self.live)(life, asks)
+    }
+
+    fn uncheckpointed(&mut self) -> Result<(), String> {
+        (self.uncheckpointed)()
+    }
+
+    fn stated(&self, life: u64, tenure: Tenure<Report>) -> serde_json::Value {
+        said(self.turned, (life, None, self.boot), tenure)
+    }
+
+    fn judged(&mut self, text: &str) -> Result<Vec<String>, String> {
+        self.judge.lines(text)
+    }
+}
+
+struct Judge {
+    inputs: Inputs,
+    tools: Tools,
+    targets: Pinned,
+    ids: Vec<String>,
+    kind: String,
+    seeds: Vec<u64>,
+    workload_sha256: String,
+    limit_us: u64,
+}
+
+impl Judge {
+    fn of(var: Var<'_>, state: &Path, limit_us: u64) -> Result<Self, String> {
+        let inputs = Inputs::read(var)?;
+        let read = |name: &str, path: &Path| {
+            let read = super::measure::regular(path);
+            read.map_err(|error| format!("{}: {:?}", Reader::name(name), error.kind()))
+        };
+        let bytes = read("WORKLOAD", &inputs.workload)?;
+        let workload_sha256 = super::tools::sha256_of(&bytes);
+        let workload = Workload::parse(&bytes)?;
+        let targets = inputs.targets.as_deref().ok_or("the targets file is unset")?;
+        let targets = read(TARGETS, targets)?;
+        let ids = sealed::targeted(&targets, &workload.kind)?;
+        let targets = Pinned::of(&targets).map_err(|error| format!("the targets: {error}"))?;
+        let tools = Tools::pinned(&inputs.tools).map_err(|why| format!("the tools: {why:?}"))?;
+        let inputs = Inputs {
+            state: state.to_owned(),
+            targets: Some(targets.path()),
+            ..inputs
+        };
+        Ok(Self {
+            inputs,
+            tools,
+            targets,
+            ids,
+            kind: workload.kind,
+            seeds: workload.seeds,
+            workload_sha256,
+            limit_us,
+        })
+    }
+
+    fn counted(
+        &self,
+        header: &Header,
+        turned: &Turned,
+        keys: [u64; 2],
+    ) -> Result<serde_json::Value, String> {
+        let digests = (self.tools.sha256(), self.targets.sha256());
+        let build = super::shipped::build(turned.commit.as_deref());
+        if build["program_sha256"].is_null() {
+            return Err("the program's digest is unread".to_owned());
+        }
+        if self.workload_sha256 != header.workload_sha256 {
+            return Err("the workload file is another one than the tape's".to_owned());
+        }
+        let top = &self.inputs.top;
+        sealed::counted(header, &self.seeds, keys, digests, build, top)
+    }
+
+    fn lines(&self, text: &str) -> Result<Vec<String>, String> {
+        let samples = Pinned::of(text.as_bytes());
+        let samples = samples.map_err(|error| format!("the samples: {error}"))?;
+        let mut clock = super::measure::clock_us;
+        let judging = (&self.inputs, &self.tools);
+        let within: super::tools::Clock<'_> = (&mut clock, self.limit_us);
+        super::tools::judged(judging, &self.kind, &samples.path(), within)
+    }
 }
 
 /// The first key past each that the tape asks for, where the workload fills its volume.
@@ -1328,7 +1540,8 @@ pub(super) fn logged(report: &Report, phases: &mut [Stated]) {
                 .get(at)
                 .is_some_and(|read| read[end]["open"] == true)
         };
-        if !(open("begin") && open("end")) {
+        let begun = phase.name == sealed::RESTART || open("begin");
+        if !(begun && open("end")) {
             let why = || "the owner's journal was closed at the phase's begin or end".to_owned();
             phase.failed.get_or_insert_with(why);
         }
@@ -1381,6 +1594,9 @@ pub(super) fn said(
         base.insert("gets_left_out".to_owned(), gets.into());
     }
     let ended_by = report.as_ref().map(|report| report.ended_by.clone()).ok();
+    let kept = matches!((turned.road, life), (Some(Road::Sealed { .. }), 1));
+    let fresh = kept.then(|| turned.said.clone().of(Life::Fresh));
+    let read = fresh.as_ref().unwrap_or(&turned.said);
     let made = report.and_then(|report| {
         if turned.changes {
             for phase in &mut phases {
@@ -1390,7 +1606,7 @@ pub(super) fn said(
         let owner = serde_json::to_value(report).map_err(|error| error.to_string())?;
         loads::record(
             base.clone(),
-            &turned.said,
+            read,
             &owner,
             &mut phases,
             cut.as_deref(),
@@ -1433,7 +1649,7 @@ pub(crate) fn ran(
         let stated = (1..)
             .zip(lives.lived)
             .map(|(life, tenure)| said(&turned, (life, left_out, &boot), tenure));
-        Ok((stated.collect(), samples))
+        Ok((stated.chain(lives.records).collect(), samples))
     });
     let (lives, sampled, cut) = match lived {
         Ok((lives, sampled)) => (lives, sampled, None),
@@ -1474,3 +1690,7 @@ fn left(
     }
 }
 }
+
+pub(super) mod sealed;
+#[cfg(test)]
+mod sealed_tests;

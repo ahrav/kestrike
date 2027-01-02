@@ -2065,9 +2065,8 @@ fn the_test_executable_links_the_control_mark() {
         Ok(Vec::new()),
         "these files spell the control mark whole"
     );
-    let executable = std::fs::read("/proc/self/exe").unwrap();
     assert!(
-        memchr::memmem::find(&executable, needle.as_bytes()).is_some(),
+        super::super::executable_holds(needle.as_bytes()).unwrap(),
         "the test executable holds the control mark"
     );
 }

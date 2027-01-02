@@ -43,7 +43,9 @@
 //! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
 //! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
-//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE).
+//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE). Its submission takes a deadline sample
+//! of the serving clock ([`Owner::serving_now`]), takes the stored Report for its snapshot at that sample and
+//! stamps its reads with it (STEP-READING).
 //! A completed [`Job::View`] feeds [`Owner::observe_shard_view`] and uses its send time on the serving clock to
 //! refresh the freshness clock or mark a failed read. The view completion
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
@@ -80,9 +82,11 @@
 //! The job holds at most one request when
 //! `page_single` is true and at most `page_most` requests otherwise. Requests
 //! the lane refuses wait for a later turn. Each page completion goes to [`Owner::cover_end`], which acknowledges
-//! the write's entries only on its acknowledged commit; an unresolved write with no value of the page from the
-//! store, an unknown outcome or an unavailable re-read, holds every page job for one view period. A page job, and
-//! the end of a throttled page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
+//! the write's entries only on its acknowledged commit. An unresolved write with no value of the page from the
+//! store, an unknown outcome or an unavailable re-read, holds its own page for a thirty-second of the view period
+//! where another reply of its job answered, and the page's next request reads it; where no
+//! reply of the job answered, it holds every page job for one view period. A page job, and
+//! the end of a waiting page's hold, are due on the turn's sample (TURN-SAMPLE). A coverage
 //! withdrawal ends the incarnation with the exit the authority names, which is [`Exit::Deposed`] for a page fence
 //! of a later activated session, or with [`Rerun::Withdrawn`] while the authority still serves; an authority
 //! already withdrawn that names no exit keeps its post-withdrawal poll.
@@ -172,13 +176,13 @@
 //! - TURN-SAMPLE: each turn hands the duties one sample of the turn clock, the reading the serving loop took at
 //!   the turn's start, and a decision of the kind "due at or behind a time" reads that sample and no other: the
 //!   view (`view_at`), the open's and the settling write (`open_at`), the listing (`listing_at`), the coverage
-//!   page and the hold of a throttled page (`page_at`, `page_until`), the suffix step by its period and by need
+//!   page and the hold of a waiting page (`page_at`, `page_until`), the suffix step by its period and by need
 //!   (`step_at`, `need_at`), the capture's start and pacing, the bound roll's retry, its awaited admission and its
 //!   least age, the stopped-fill roll's least age and the time of its request (`kept_roll_at`),
 //!   and the status period. The sample is the contract of each: where the owner's thread pauses between
 //!   the sample and the decision, the decision can come one turn late, and the next due time it stamps from the
 //!   sample lands early by that pause, for one period. None of them judges a bound, and no deadline counts from
-//!   their stamps. Three further stamps are the sample by the same contract. The open's start (`open_from`) is the
+//!   their stamps. Four further stamps are the sample by the same contract. The open's start (`open_from`) is the
 //!   sample of the turn that set the open under way, and the least age of a roll over a record with no standby
 //!   counts from it, so that roll can start short of its least age behind that step by that one turn's pause.
 //!   The time the report's checkpoint age counts from ([`Owner::observe_shard_view`],
@@ -190,6 +194,11 @@
 //!   turn whose step resumed the restart at its deadline, and the receipt it is judged against is a reading of
 //!   the clock (STEP-READING): behind a pause between that sample and the step the window ends early by the
 //!   pause, and a restart received in that stretch gets a first request's reach.
+//!   The date of a command that the device holds with no answer (`Sighting::Since` in `duties_unanswered.rs`) is
+//!   the sample of a status turn later than the one that knew the command sent, and the command's age is judged
+//!   against `HELD_US` on the sample of a later turn whose pick proved the device's completion queue empty: the
+//!   date stands behind the send and the judged sample ahead of the proof, so behind a pause of the owner's
+//!   thread the command is counted late and never early (AGE-INSIDE in that file).
 //! - STEP-READING: a decision of the kind "still inside a bound", and a stamp that a deadline counts from, reads
 //!   the turn clock at its own step, through the clock [`Duties::turn_reading`] takes, so no pause between the
 //!   turn's sample and the step passes the bound or dates the stamp early: the listing's age at the view's
@@ -197,7 +206,12 @@
 //!   the adoption stamp the first age counts from; the listing's request stamp, read ahead of the submit, which
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
 //!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
-//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
+//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock. A
+//!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
+//!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the
+//!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
+//!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
+//!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -228,15 +242,15 @@ use std::num::NonZeroU64;
 use super::exit::{Exit, Rerun};
 use super::gate::HostGate;
 use super::inputs;
-use super::lane::{Done, Job, Lane, Listing, Plane};
+use super::lane::{Done, Job, Lane, Listing, Monitors, Plane};
 use crate::failover::attachments::{InstanceId, Mismatch, Peer};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
-use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
+use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate, foreign};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, StandbyWord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -250,9 +264,7 @@ use crate::storage::checkpoint::{
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
 };
-use crate::storage::store::{
-    AT_ONCE, Read, Refusal, Store, StoreError, Tally, Version, WatermarkLog,
-};
+use crate::storage::store::{AT_ONCE, Read, Refusal, Store, StoreError, Version, WatermarkLog};
 use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
@@ -533,8 +545,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The listing result of the last poll, unavailable when the poll left a listed record unjudged and found no
     /// foreign or duplicate record.
     enumeration: Enumeration,
-    /// The lane's tally when the tenure open started.
-    baseline: Option<Tally>,
+    /// The lane's monitors when the tenure open started.
+    baseline: Option<Monitors>,
     unobserved: u64,
     paging: bool,
     dropping: bool,
@@ -542,14 +554,17 @@ pub struct Duties<'l, S, L, P: Platform> {
     reclaimed: Option<(Read<VolumeRecord>, Vec<Pair>)>,
     page_next: Vec<PageRequest>,
     page_after: Option<u16>,
-    /// An unresolved reply in the last adopted page job, or a throttled reply in a job whose replies were all
-    /// throttled or unresolved, limits the next page job to one request.
+    /// A page job whose replies were all throttled or unresolved limits the next page job to one request.
     page_single: bool,
     page_at: u64,
-    /// The pages whose last write the store throttled, in reply order.
+    /// The pages whose last request ended throttled, or unresolved beside an answered reply of its job, in reply
+    /// order.
     page_waiting: Vec<u16>,
-    /// `page_until[i]` is the earliest start time of the next write of page `page_waiting[i]`.
+    /// `page_until[i]` is the earliest start time of the next request of page `page_waiting[i]`.
     page_until: Vec<u64>,
+    /// The pages of `page_waiting` whose last request ended unresolved. The next request of each reads the page:
+    /// its write may have committed, so the read value is the basis of the page's next write.
+    page_unsure: Vec<u16>,
     /// `page_quiet` records `owner.held_invalidations()` when a scan from the lowest page yields zero requests
     /// while a throttled page is waiting. [`Duties::cover`] scans again once a hold ends or the held count
     /// differs.
@@ -631,6 +646,10 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_unpublished: bool,
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
+    /// The last answer on a standby whose stated limits a view compared, kept through the views that compare none.
+    standby_word: Option<StandbyWord>,
+    /// The host of the last word that named a standby short, until a word says that the same host can hold the set.
+    standby_short: Option<Host>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
@@ -726,6 +745,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             page_at: 0,
             page_waiting: Vec::new(),
             page_until: Vec::new(),
+            page_unsure: Vec::new(),
             page_quiet: None,
             page_misses: 0,
             page_most: AT_ONCE,
@@ -765,6 +785,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             delivered,
             roll_unpublished: false,
             rolling: None,
+            standby_word: None,
+            standby_short: None,
             composing: None,
             start_refused: None,
             start_words: None,
@@ -797,7 +819,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// `clock` reads that clock again: nondecreasing and on the timeline of `now`, as [`super::serve::serve`]
     /// requires of its `now`. A decision that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
     /// stamp a deadline counts from, reads `clock` at its own step (STEP-READING), so a turn with no such step
-    /// reads `clock` not at all; the end of the REQUEST-AGAIN window alone is stamped from `now` (TURN-SAMPLE).
+    /// reads `clock` not at all. The further stamps that TURN-SAMPLE lists stand outside that rule and read no
+    /// clock. One is the date that a status's sighting gives a command held with no answer: the sighting takes
+    /// the date and judges the command's age on the turn's sample, so that the count comes late and never early
+    /// (AGE-INSIDE in `duties_unanswered.rs`).
     ///
     /// # Panics
     ///
@@ -957,7 +982,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 true => Open::Viewing,
                 false => Open::Stopped,
             };
-            self.baseline = Some(self.lane.tally());
+            self.baseline = Some(self.lane.standing());
             self.open_from = Some(now);
         }
         if matches!(self.open, Open::Viewing | Open::Confirming | Open::Opening)
@@ -1058,7 +1083,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let page = self.page_waiting[taken];
             taken += 1;
             let waiting = &self.page_waiting[taken..];
-            if let Some(request) = owner.cover_begin_past(page.checked_sub(1), waiting, now)? {
+            let unsure = self.page_unsure.iter().position(|&held| held == page);
+            let begun = match unsure {
+                Some(at) => {
+                    self.page_unsure.swap_remove(at);
+                    owner.cover_reread(page, now)?
+                }
+                None => owner.cover_begin_past(page.checked_sub(1), waiting, now)?,
+            };
+            if let Some(request) = begun {
                 if request.page() == page {
                     self.page_retried.push(page);
                 }
@@ -1073,7 +1106,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     #[inline(never)]
     fn view<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
         clock: &mut dyn FnMut() -> u64,
     ) {
@@ -1086,11 +1119,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
+        // STEP-READING: the stored Report's age is judged, and the reads are stamped, at a deadline sample of the
+        // serving clock taken here, at the view's submission, behind every hold of the thread that precedes it. A
+        // turn whose poll ended behind a recovery of the owner's port took none, and the sample of the turn before
+        // dates the send early by the recovery's hold.
+        let sent_at = owner.serving_now(now);
         let snapshot = (owner.poll_report(), listed, stamp);
         let job = Job::View {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
-            sent_at: owner.serving_sample(),
+            sent_at,
             paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
@@ -1336,6 +1374,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         self.page_retried = retried.iter().copied().filter(waits).collect();
         let (mut throttled, mut answered) = (0_usize, 0_usize);
         let (mut scanned, mut missed) = (0_usize, 0_usize);
+        let unsure = self.page_unsure.len();
         let mut replies = replies.into_iter();
         while let Some(reply) = replies.next() {
             let page = reply.page();
@@ -1346,10 +1385,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     answered += 1;
                     self.page_next.push(request);
                 }
-                Ok(Cover::Unresolved) => {
-                    self.page_at = now.saturating_add(view_us);
-                    self.page_single = true;
-                }
+                Ok(Cover::Unresolved) => self.page_unsure.push(page),
                 Ok(Cover::Throttled) => {
                     throttled += 1;
                     missed += fresh;
@@ -1359,6 +1395,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
                 Ok(Cover::Rebased | Cover::Done) => answered += 1,
                 Err(_) => {
+                    // The job ends at this reply. Where an unresolved reply and no answered one stand ahead of
+                    // it, the job counts as one in which no reply answered.
+                    self.page_single |= answered == 0 && self.page_unsure.len() > unsure;
+                    self.page_unsure.truncate(unsure);
                     for left in replies.as_slice() {
                         owner.cover_evidence(left, now);
                     }
@@ -1373,10 +1413,24 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         }
         if answered > 0 {
             self.page_misses = 0;
-        } else if throttled > 0 {
+            // An answered reply shows that the store answers: each unresolved page of the job waits alone.
+            for at in unsure..self.page_unsure.len() {
+                self.page_waiting.push(self.page_unsure[at]);
+                self.page_until
+                    .push(now.saturating_add(throttle_hold(view_us, 1)));
+            }
+            return None;
+        }
+        if throttled > 0 {
             self.page_misses = self.page_misses.saturating_add(1);
             let hold = throttle_hold(view_us, self.page_misses);
             self.page_at = self.page_at.max(now.saturating_add(hold));
+            self.page_single = true;
+        }
+        if self.page_unsure.len() > unsure {
+            // No reply of the job answered: the next write of each unresolved page keeps its basis.
+            self.page_unsure.truncate(unsure);
+            self.page_at = now.saturating_add(view_us);
             self.page_single = true;
         }
         None
@@ -1420,19 +1474,30 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
+        // The enrollment and the stated limits of the standby a complete view names; `None` for an incomplete view.
+        let standby = volume.as_ref().zip(shard.as_ref()).map(|(volume, shard)| {
+            let (volume, shard) = (volume.value(), shard.value());
+            let named = shard.standby.filter(|_| volume.volume == shard.active);
+            let enrolled = named.is_some_and(|standby| volume.enrolled(standby).is_some());
+            let stated = named.and_then(|standby| Some((standby, volume.stated(standby)?)));
+            (enrolled, stated)
+        });
         if let Some(roll) = self.rolling.as_mut() {
             roll.viewed = shard.as_ref().filter(|_| names).map(|read| *read.value());
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
-            if let (Some(volume), Some(shard)) = (volume.as_ref(), shard.as_ref()) {
-                let (volume, shard) = (volume.value(), shard.value());
-                roll.standby_enrolled = volume.volume == shard.active
-                    && (shard.standby).is_some_and(|standby| volume.enrolled(standby).is_some());
-                roll.stated = (shard.standby)
-                    .filter(|_| volume.volume == shard.active)
-                    .and_then(|standby| Some((standby, volume.stated(standby)?)));
+            if let Some(standby) = standby {
+                (roll.standby_enrolled, roll.stated) = standby;
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
+        }
+        // A record of another tenure names that tenure's standby, and a volume record stamped for another shard states
+        // that shard's limits.
+        let own =
+            (volume.as_ref()).is_some_and(|read| !foreign(read.value(), owner.tenure().shard()));
+        let stated = standby.and_then(|(_, stated)| stated);
+        if let Some(stated) = stated.filter(|_| names && own) {
+            self.judge_standby(owner, stated);
         }
         match &shard {
             // A view that ends the turn preserves the record window even when its shard leg names the tenure.
@@ -2440,7 +2505,7 @@ fn cause(trigger: &Trigger) -> Cause {
 mod capture;
 #[cfg(any(test, feature = "measure"))]
 pub(crate) use capture::{Ahead, PassAt, Passes, blocks_let_in, publish_ahead_due};
-pub use capture::{CaptureRefusal, NamedVersion, Uncaptured};
+pub use capture::{CaptureRefusal, NamedVersion, PassEnd, Uncaptured, Unpublished};
 #[path = "duties_status.rs"]
 mod status;
 pub use status::{Linked, STATUS_US, StorePace};
@@ -2492,6 +2557,11 @@ pub(crate) mod tests;
 #[cfg(test)]
 #[path = "duties_transfer_tests.rs"]
 pub(crate) mod transfer_tests;
+#[path = "duties_unanswered.rs"]
+mod unanswered;
+#[cfg(test)]
+#[path = "duties_unanswered_tests.rs"]
+mod unanswered_tests;
 #[cfg(test)]
 #[path = "duties_view_tests.rs"]
 pub(super) mod view_tests;

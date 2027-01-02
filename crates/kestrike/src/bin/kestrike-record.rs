@@ -29,7 +29,6 @@ use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
-use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -361,10 +360,7 @@ fn pair_line(recorded: &RecordedPair) -> String {
             largest_units,
             admitted,
         } = limits;
-        let encoding = match encoding {
-            BlockWrite::Atomic => "atomic",
-            BlockWrite::Sealed => "sealed",
-        };
+        let encoding = encoding.word();
         format!(
             " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
              {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"
@@ -460,11 +456,13 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     }
 }
 
+/// The page's fields behind the `format:` line of [`decoded`], which reports the page's format from its bytes.
 fn page_lines(out: &mut String, page: &CoveragePage) {
     let CoveragePage {
         fence,
         saturated,
         entries,
+        format: _,
     } = page;
     line(out, "fence", parts(*fence));
     line(out, "saturated", saturated);
@@ -983,6 +981,7 @@ mod tests {
             fence: 5,
             saturated: true,
             entries: (0..70).collect(),
+            ..CoveragePage::default()
         };
         let mut lines = String::new();
         page_lines(&mut lines, &page);

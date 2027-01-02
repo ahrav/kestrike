@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-items-rows-verification-models-links-json-cite-a-planted-start-in-the-replay-s-fold",
+  "kind": "contract-change",
+  "changed": "One item that a row of verification/models/links.json cites, Fold::apply of crates/kestrike/src/storage/recovery/delta_replay.rs (row Recover of tla/Recovery.tla): under #[cfg(test)] it gains one line, which takes a block's own LSN as its command's start while the fault Plant::OwnStart is planted. The row records the item's digest again, with the pairing unchanged.",
+  "property_action": {
+    "action": "none",
+    "reason": "A build without cfg(test) compiles the item as it did, and a test build with that fault unplanted takes the command's start as before, so the pairing of Recover with the item stands. The change of this item changes no invariant of verification/obligations.json, no rule text and no model."
+  }
+}

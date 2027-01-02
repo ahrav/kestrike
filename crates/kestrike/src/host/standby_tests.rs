@@ -137,6 +137,19 @@ impl Stood {
         let end = self.marks.get(period).copied().unwrap_or(self.calls.len());
         &self.calls[self.marks[period - 1]..end]
     }
+
+    fn took(self) -> Took {
+        let part = &self.recovery;
+        Took {
+            exit: self.exit,
+            tenure: self.tenure,
+            class: self.class,
+            cause: self.cause,
+            device: self.device,
+            writes: writes(&self.calls),
+            recovery: (part.kind, part.outcome, part.check, part.next),
+        }
+    }
 }
 
 /// One view period's script: its number, the stop flag, and the nomination to deliver in it.
@@ -182,6 +195,7 @@ struct Standby<'t> {
     denies: Rc<Cell<bool>>,
     /// The attach error the fencer's connect returns in place of the driver.
     refused: Option<crate::storage::SpdkAttachError>,
+    unready: Option<crate::storage::SpdkAttachError>,
     time: Source<'static>,
     /// Each read of the wait's clock advances `now` by `step_us` microseconds.
     step_us: u64,
@@ -272,6 +286,7 @@ fn standby<'t>(
         sees: &|_| true,
         denies: Rc::default(),
         refused: None,
+        unready: None,
         time: Source::INITIAL,
         step_us: 0,
         unsettled: false,
@@ -318,9 +333,17 @@ fn stood(
     let (disk, control) = driver_of(run.registry, pair, 2);
     let reserved = crate::storage::Disk::reservation_limits(&disk).unwrap_or_else(limits);
     let (attaches, refused) = (connected(disk, pair), run.refused.clone());
-    let connect = move || match refused {
-        Some(error) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
-        None => attaches(),
+    let unready = run.unready.clone();
+    let connect = move || match (refused, unready) {
+        (Some(error), _) => Err(crate::storage::device::connect::ConnectError::Attach(error)),
+        (None, Some(error)) => attaches().and_then(|(disk, _)| {
+            let install = crate::storage::device::connect::Unready::Install(error);
+            let disk = Box::new(disk);
+            Err(crate::storage::device::connect::ConnectError::Unready(
+                disk, install,
+            ))
+        }),
+        (None, None) => attaches(),
     };
     let clock = run.clock.unwrap_or(&ticking);
     assert!(
@@ -1365,6 +1388,41 @@ fn a_takeover_whose_attach_refuses_a_changed_size_reruns_and_its_sealed_entry_na
         let next = role(&mut client(&store), shard(), &holder_of(c_host()));
         assert_eq!(next, Ok(Role::Restart), "{refused:?}");
     }
+}
+
+#[test]
+fn an_install_s_attach_error_is_the_cause_of_the_takeover_whose_host_id_step_it_fails() {
+    use super::cause::Cause;
+    use crate::storage::{HostIdFailure, OpenReason, SpdkAttachError};
+    let timed_out = SpdkAttachError::HostIdUnconfirmed(HostIdFailure::Timeout);
+    let store = store(shard_record(), with_c());
+    fence_owner(&store);
+    let registry = own_holds();
+    let witness = witness_of(&store);
+    let now = Cell::new(0);
+    let run = Standby {
+        unready: Some(timed_out.clone()),
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let stood = stood(&store, &run, &mut |_, _| Some(witness), &no_persist);
+    assert_eq!(stood.exit, Some(Exit::Rerun(Rerun::Takeover)));
+    assert_eq!(
+        stood.recovery.check,
+        Some(RecoveryCheck::HostId),
+        "the refusal names the host-ID step"
+    );
+    let cause = Cause::Open(OpenReason::Driver(timed_out));
+    assert_eq!(
+        stood.cause.as_ref(),
+        Some(&cause),
+        "the install's attach error is the cause, in place of a host-ID check that carries no value"
+    );
+    assert_eq!(
+        cause.to_string(),
+        "SpdkAttachError::HostIdUnconfirmed failure=Timeout"
+    );
+    assert_eq!(stood.device, "driver", "the attached driver comes back");
+    assert_eq!(writes(&stood.calls), [Key::Shard(shard())], "the one CAS");
 }
 
 /// A takeover whose compare-and-swap was acknowledged and whose first Report is accepted and never completes ends
@@ -5766,6 +5824,149 @@ fn a_renewal_whose_vetting_step_refuses_writes_its_limits_unadmitted_once_and_en
             "{case}: an owner of the process's limits reads a target that holds"
         );
     }
+}
+
+/// What one takeover through the production wait left, for a case of another module.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Took {
+    /// The wait's exit, `None` where the wait returned a tenure.
+    pub(super) exit: Option<Exit>,
+    /// The target of the tenure the wait returned.
+    pub(super) tenure: Option<Target>,
+    /// The class of the refusal that ended the wait.
+    pub(super) class: Option<super::recover_tests::Class>,
+    /// The typed cause of the wait's end.
+    pub(super) cause: Option<Cause>,
+    /// What the fencer released, as [`Stood::device`] names it.
+    pub(super) device: &'static str,
+    /// The keys of the wait's store writes, in order.
+    pub(super) writes: Vec<Key>,
+    /// The kind, the outcome, the check and the next step of the volume's recovery part behind the wait.
+    pub(super) recovery: (
+        Option<crate::failover::report::RecoveryKind>,
+        Option<crate::failover::report::RecoveryOutcome>,
+        Option<RecoveryCheck>,
+        Option<RecoveryNext>,
+    ),
+}
+
+/// A fencing clock of one microsecond a reading that runs `hook` once, at its first reading behind the first
+/// reservation command of the takeover it times.
+struct BehindFirst<'h> {
+    registry: &'h Control,
+    /// The commands the table had logged ahead of the takeover.
+    logged: usize,
+    now: Ticking,
+    hook: &'h dyn Fn(),
+    ran: Cell<bool>,
+}
+
+impl ServingClock for BehindFirst<'_> {
+    fn now_us(&self) -> Option<u64> {
+        let submitted = self.registry.borrow().log.len() > self.logged;
+        if submitted && !self.ran.replace(true) {
+            (self.hook)();
+        }
+        self.now.now_us()
+    }
+}
+
+/// One takeover by the host of `identity` through the production wait over `store` and `registry`, on a
+/// nomination of the stored record's `(g, owner, E)` in the first view period. The fencer's connect, behind the
+/// takeover's acknowledged compare-and-swap, returns the attach error `refused` where one is given. `behind` runs
+/// once, at the fencing clock's first reading behind the takeover's first reservation command. C's wait starts
+/// unsettled, as the first run of its supervisor does, and the former owner's settled, behind a tenure of its own that
+/// served.
+pub(super) fn takes_over(
+    (store, registry): (&Shared, &Control),
+    identity: super::recover_tests::Identity,
+    refused: Option<crate::storage::SpdkAttachError>,
+    behind: Option<&dyn Fn()>,
+) -> Took {
+    let (witness, now) = (witness_of(store), Cell::new(0));
+    let clock = behind.map(|hook| BehindFirst {
+        registry,
+        logged: registry.borrow().log.len(),
+        now: Ticking::default(),
+        hook,
+        ran: Cell::new(false),
+    });
+    let run = Standby {
+        refused,
+        unsettled: identity.host == c_host(),
+        clock: clock.as_ref().map(|clock| clock as &dyn ServingClock),
+        ..standby(identity.host, (identity.local)(), registry, &now)
+    };
+    stood(store, &run, &mut |_, _| Some(witness), &no_persist).took()
+}
+
+/// One production wait of the host of `identity` over `store` and `registry` on the seconds of a case. It publishes
+/// to the cell of `link`, takes its nominations from the inbox there, and reads its clock from `now`, which `second`
+/// moves. `second` runs once in each view period, ahead of the period's role read, and answers whether the wait
+/// stops there. The fencer's connect, behind a takeover's acknowledged compare-and-swap, returns the attach error
+/// `refused` where one is given. Beside what the wait left come the nominations that its own calls of
+/// [`Signals::nominations`] returned, in order: one that the wait never asks for stays in the inbox and is not
+/// among them.
+pub(super) fn waits_on(
+    (store, registry): (&Shared, &Control),
+    identity: super::recover_tests::Identity,
+    refused: Option<crate::storage::SpdkAttachError>,
+    (link, now): (&super::Link, &Cell<u64>),
+    second: &mut dyn FnMut() -> bool,
+) -> (Took, Vec<Revalidated>) {
+    let handed = RefCell::new(Vec::new());
+    let nominations = |_| {
+        let witness = link.inbox.nomination();
+        handed.borrow_mut().extend(witness);
+        witness
+    };
+    let run = Standby {
+        refused,
+        link: Some(link),
+        sends: Some(&nominations),
+        ..standby(identity.host, (identity.local)(), registry, now)
+    };
+    let mut script = |_, stop: &AtomicBool| {
+        stop.store(second(), Ordering::Release);
+        None
+    };
+    let took = stood(store, &run, &mut script, &no_persist).took();
+    (took, handed.take())
+}
+
+/// What C's wait published, each status at the second its agent takes it, and the second of the wait's end with its
+/// exit.
+pub(super) type Waited = (Vec<(u64, super::link::Status)>, (u64, Option<Exit>));
+
+/// C's production wait over `store`, with a view period of two seconds and no nomination. It starts unsettled, as the
+/// first run of a supervisor does. The seconds count from its first role read, which falls in second 1. `acts` runs
+/// behind each role read with the second it falls in and the stop flag.
+pub(super) fn waits(store: &Shared, acts: &mut dyn FnMut(u64, &AtomicBool)) -> Waited {
+    let (registry, now, link) = (own_holds(), Cell::new(0), super::Link::default());
+    // The wait reads its role at the end of each view period, so its first read stands two seconds behind its start.
+    let second = || (now.get() / super::duties::STATUS_US).saturating_sub(1);
+    let taken = RefCell::new(Vec::new());
+    let takes = |_| {
+        let status = link.status.take();
+        taken
+            .borrow_mut()
+            .extend(status.map(|status| (second(), status)));
+    };
+    let run = Standby {
+        link: Some(&link),
+        slices: 2,
+        on_wait: Some(&takes),
+        unsettled: true,
+        ..standby(c_host(), c_record(), &registry, &now)
+    };
+    let mut script = |period, stop: &AtomicBool| {
+        if period > 1 {
+            acts(second(), stop);
+        }
+        None
+    };
+    let exit = stood(store, &run, &mut script, &no_persist).exit;
+    (taken.into_inner(), (second(), exit))
 }
 
 #[path = "standby_listing_tests.rs"]

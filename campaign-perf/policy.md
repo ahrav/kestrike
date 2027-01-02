@@ -25,19 +25,53 @@ provisional numbers".
 
 ## ebs-hit-path
 
-**The unit's records are of older sources than this tree's.** The calibration record
-`campaign-perf/controls/ebs-hit-path.calibration.json` and the audit
-`campaign-perf/audit/ebs-hit-path.json` bind the files under `campaign-perf/bench/` and
-the cell's start recipe by blob, and files of both differ from those blobs in this
-tree. The freeze stage refuses the unit until it is enrolled anew. An enrollment needs a
-measured run on the unit's cell.
+**What the next enrollment reads.** The committed calibration record
+`campaign-perf/controls/ebs-hit-path.calibration.json` and the committed audit
+`campaign-perf/audit/ebs-hit-path.json` are of older sources than this tree's, and the
+freeze stage refuses the unit until it is enrolled anew. At its own base commit, on the
+declared host class, the next enrollment reads three things of the measuring binary
+`kestrike-measure` that `check build` publishes:
+
+- The mean run of `busy_ns_per_hit` and its noise, from the runs of the calibration's
+  null sessions.
+- The ratio for `share.value`, from a profile of one measure run: the part of the owner
+  thread's samples that pass through the surface, those of idle turns with them, divided by
+  the busy fraction of the run. "Share of attributed cost" below states the rule.
+- The generator's share of the saturation, `generator.share_ppm` of each run's
+  `cell-record`, against the bound of 250,000 below.
+
+**What the audit answers to.** The next enrollment's audit states these three matters as
+they stand here:
+
+- What `WORK` covers. For the load, the saturation and the refill the digest holds each
+  distinct row of op, key, bytes and outcome. For the steady and the restart phase it
+  holds the set of pairs of op and outcome alone. There a wrong result changes `WORK`
+  where it adds the first or removes the last occurrence of a pair in that phase. A stored
+  key that reads `miss` adds no pair where an absent key of the tape read `miss` in that
+  phase too. `check verify` fails a run with a `mismatched` get in any phase, so such a run
+  prints no `WORK` line.
+- The idle turns' work reaches the busy time. An owner thread whose idle turns carry
+  vector work can hold the processor's fast vector state, and then its busy figure falls
+  with no line of the hit changed. A kept change that alters the work of the idle turns is
+  read for that: its audit flags that the gain can come from that state. The counts and
+  the span of the `BUSY` line do not tell such a gain from less work in a turn, so the
+  audit answers "not determined" on this point where no controlled comparison and no
+  reading of the state tells the two apart.
+- The two citations of the harness's verdict on a hit, both in `cell/ops.rs` under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/`. In a run that compares whole
+  and asks for the version, as each run of this unit does, `Local::deliver` compares each
+  chunk with its key's pattern, and `judge` answers `Hit` only where every chunk compared
+  equal and the read's key, version, split and length are the ones asked. The calibration
+  record and the audit hold no pin of that file, and its digest among the `inputs` of
+  `bench/workload.json` is of an earlier text. So the audit cites the commit, the function
+  and the line there as the enrollment finds them.
 
 **The driver and the check are shared.** The contract `campaign-perf/nvme/` of the units
 `nvme-hit-path` and `nvme-fill-path` runs them on its own inputs. A unit's run file names
 its directory of inputs as `inputs`, a path of plain names from the root of the checkout,
 and the correctness command names it as `--inputs`; both read the device kind from the
 workload there. For the kind `ebs` the check starts the measure's word `measure`. The
-driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on either
+driver prints both metrics of a run, `busy_ns_per_hit` and `busy_ns_per_fill`, on each
 kind, and this unit's row reads the first. A change of the shared driver or check makes
 this unit's records stale, since they bind those files.
 
@@ -126,17 +160,17 @@ and it prints `busy_ns`, `cpu_ns` and the hits of the saturation with it.
   count than the bytes of the saturation's hits in the samples file, or whose
   `compared_bytes` are fewer than the compare of the run reads at the least: the bytes of
   the saturation's hits under `whole`, which this unit runs, and 128 for each hit under
-  `edges`. The
-  check and the driver each hold the record's `executable_sha256` to the SHA-256 of the
-  program that stands published at `target/campaign-perf/measure`, and end at 128 for
+  `edges`. No run of this unit on its cell has stated that share for the present compare.
+  The enrollment reads it, and a share at the bound is a finding for the head lead and no
+  reason to lift the bound.
+- The check and the driver each hold the record's `executable_sha256` to the SHA-256 of
+  the program that stands published at `target/campaign-perf/measure`, and end at 128 for
   another. The compare shows that the record states the digest of the published program,
   so it ends a record that a program of another build wrote with its own digest. The
   writer of a record states that digest itself, so the compare does not show which program
-  wrote the record. It shows nothing
-  of the tree that the program was built from: a driver that is started with no new build
-  behind a change of the surface prints a figure of the earlier build. No run of this unit on its cell has stated that share for
-  the present compare. The enrollment reads it, and a share at the bound is a finding for
-  the head lead and no reason to lift the bound.
+  wrote the record. It shows nothing of the tree that the program was built from: a driver
+  that is started with no new build behind a change of the surface prints a figure of the
+  earlier build.
 - A busy turn holds the poll that found the work. That poll is the volume's tick, which
   applies the device's terminals, verifies the arrived bytes by their checksums and
   submits the next commands, so the turn holds the execution of the surface on the
@@ -283,18 +317,44 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
 - Correctness command: `target/campaign-perf/check verify`, the check that `check build`
   publishes beside the measure, run as it stands so that every status the judge reads is
   the check's own. It makes one measure run that fails by an assertion (status
-  101) where the measure exits non-zero, where a get row of any phase reads
-  `mismatched`, where a get row of the saturation phase reads `error`, or where that
+  101) where the measure exits 1 and no record of this launch states exit 0, where it
+  exits with a status above 2 beside a record of this launch that states exit 1, where a get
+  row of any phase reads
+  `mismatched`, where a get row of the saturation phase reads `error`, `refused` or
+  `miss`, or where that
   phase holds no hit; it exits 128, an unknown outcome that the
-  campaign's judge reads as no assertion, where it starts no measure, where the run's
-  `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare or
-  measure executable, where its samples file states another run, kind, seed or workload
+  campaign's judge reads as no assertion, where it starts no measure; where, behind a
+  measure's exit 0, the run's
+  `cell-record` is of another form, exit, run, kind, seed, workload, shape, compare, clock or
+  measure executable, or its samples file states another run, kind, seed or workload
   on its first line, cannot be read whole in the writer's five phases or holds other
-  bytes than the record states, or where it cannot write
+  bytes than the record states; or where it cannot write
   one of its two lines to standard output, as where the reader of that output has gone:
   it writes each line through a locked standard output and ends at 128 on the first line
-  before any measure starts, or on the last behind a verified run. Status 101 means a
-  refused result alone, one of the four assertions above. The measure compares
+  before any measure starts, or on the last behind a verified run. It exits 128 as well
+  for four ends of the measure that state no result: a signal; exit 2, the measure's
+  refusal ahead of a run; a status above 2, which the measure names for no end, as the
+  101 of the Rust runtime for a panic outside the abort guard and the 127 of a loader,
+  but for one beside a record of this launch that states exit 1, by which the measure
+  refused the run;
+  and exit 1 over a record
+  of this launch that states exit 0. A measure whose line the standard output refused, as
+  where its reader had gone, ends in that last pair; the pair shows neither that cause
+  nor a passed run. Where a record of this launch states exit 0 beside an exit of 1 or
+  above 2, and the samples that its digest holds fail one of the assertions on their
+  rows, the run fails by it. A run that a signal ended, a panic of the measured code among
+  them, reads 128: it shows nothing for or against the candidate, and a candidate whose
+  every run ends so is never kept. Status 101 comes from the assertions above alone. An
+  exit 1 fails by the first of them whatever its record shows, but for a record of this
+  launch that states exit 0: a record that is absent, unreadable or of another launch,
+  or one that shows a failure ahead of the run, does not take the measure's word back,
+  and this errs against the candidate. The saturation asks only for
+  keys that the load filled, so a get there that ends `refused` or `miss` is one whose
+  time `hit_p99_us` leaves out. The steady and restart phases give this unit no figure,
+  and their tape asks for keys outside the population at the workload's miss share, so a
+  get row there is held to `mismatched` alone. The driver ends at 128 and prints no
+  figure where the saturation of the samples file holds a get row that is no hit, so a
+  published check of an earlier build lets no such run reach a figure. The measure compares
   each hit chunk with its key's pattern and writes a mismatch as `mismatched` and a
   device error as `error`, so a candidate can be refused for a device fault and is never
   kept on a wrong byte of a get.
@@ -337,10 +397,11 @@ are of twenty runs of one build inside 55 minutes, with no block and no second b
   time counted: 779 of the 18,002 samples of the first survey's saturation profile,
   whose command and sums `survey/profile.md` holds. That profile is of the first
   survey's build, which holds no count, and a sample there names no turn, so no figure
-  of the surface's time inside a busy turn stands. The enrollment reads the share again
-  from a profile of its own commit: the samples through the surface's files over the
-  owner thread's samples, divided by the busy share of that run, with the surface's
-  samples in idle turns counted in.
+  of the surface's time inside a busy turn stands. The enrollment reads `share.value`
+  again as a ratio from a profile of its own commit: the samples through the surface's
+  files, those of idle turns with them, over the owner thread's samples, divided by the
+  busy fraction of that run. That ratio is not the measured part of the busy time spent in
+  the surface, since its numerator holds idle turns.
 - Artifact: `target/campaign-perf/measure`, the measure executable `check build`
   publishes. The bench command is `target/campaign-perf/driver` followed by a run file
   under `campaign-perf/bench/`.
@@ -387,7 +448,12 @@ holds.
 - `check build` reads the one measure build line of the cell's start recipe (its section
   "A later build of the kind"), refuses a line of other words than the `cargo build` it
   knows, and builds the binary `kestrike-measure` with that line's arguments. It compares
-  the text of that line: it does not show that a shell runs it. Ahead of that build it
+  the text of that line: it does not show that a shell runs it. It counts a second line
+  as a measure build by its text too: a line that names `kestrike-measure` behind `cargo`
+  counts whatever its features are, and so does one that names the feature `measure`
+  behind `--features` or `-F`. A second build written as `-rFmeasure`, with
+  `--all-features` or as `-Fmeasure;`, or behind an alias or a shell variable, is not
+  counted. Ahead of that build it
   runs `cargo-config check` of the `kestrike-tools` it has built, and refuses a checkout
   whose Cargo configuration changes the compiler, its flags, the profile or the lock
   file. It holds the staged binary to `measure-symbols`, whose one line must state the
@@ -460,7 +526,12 @@ holds.
   workload writes about 66 MB.
 - `check build` publishes the measure executable, `kestrike-tools` and the check itself
   once the first two are built and `measure-symbols` has passed the measure, and none of
-  the three otherwise, also with `--survey`. It then builds the driver; a refused driver
+  the three otherwise, also with `--survey`. The check that it publishes is the program
+  that runs the build. The contract's build command builds that program from the tree; a
+  build started from `target/campaign-perf/check` publishes that file's bytes again, of
+  whatever tree they were built from, where that check stages itself from
+  `/proc/self/exe`. A published check of a build ahead of that staging withdraws the four
+  names and then fails at its own executable, so it leaves none published. It then builds the driver; a refused driver
   step exits 1, names its cause and leaves those three published. `check build --survey`
   stops before the driver step and exits 0, for the survey's runs before the driver
   exists.

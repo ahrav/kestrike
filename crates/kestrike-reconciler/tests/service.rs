@@ -313,6 +313,41 @@ fn refusing() -> [(&'static str, fs::File, String); 3] {
     ]
 }
 
+/// Sets the standard output of `command` to a stream that takes no byte more, a socket whose buffer the helper
+/// filled, and returns the socket's other end. The fill ends where a write would block and fails the case at
+/// any other error, so a stream that some other error ended is never taken for a full one. A program that
+/// writes to its standard output waits in that write, so it stays alive until [`released`] reads the stream.
+/// The caller drops `command` behind its spawn, since the command holds the stream's writing end.
+fn at_a_full_stream(command: &mut Command) -> std::os::unix::net::UnixStream {
+    use std::io::{ErrorKind, Write};
+    use std::os::fd::OwnedFd;
+    let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
+    writer.set_nonblocking(true).unwrap();
+    for piece in [&[b'.'; 4096][..], b"."] {
+        loop {
+            match writer.write(piece) {
+                Ok(_) => {}
+                Err(error) if error.kind() == ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the fill of the stream: {error}"),
+            }
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+    command.stdout(Stdio::from(OwnedFd::from(writer)));
+    reader
+}
+
+/// Lets a `child` that waits at the stream of [`at_a_full_stream`] end: reads the stream's other end, `reader`,
+/// to its end on a thread while the child's output is collected, and returns that output with the bytes the
+/// stream held, the helper's filler first.
+fn released(child: Child, mut reader: std::os::unix::net::UnixStream) -> (Output, Vec<u8>) {
+    use std::io::Read;
+    let mut held = Vec::new();
+    let drained = std::thread::spawn(move || reader.read_to_end(&mut held).map(|_| held));
+    let output = child.wait_with_output().unwrap();
+    (output, drained.join().unwrap().unwrap())
+}
+
 /// Every call the child's fakes received, in order: `GetItem <key>` and `PutItem <key>` for the table, and the
 /// describe action each listing call stands for.
 type Log = Rc<RefCell<Vec<String>>>;
@@ -596,6 +631,8 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "undecoded_lookups::child",
+        "running_file::child",
     ] {
         let lines: [&[&str]; 5] = [
             &["--exact", name, "--nocapture", "--test-threads", "1"],
@@ -1020,29 +1057,108 @@ mod init {
 
     /// Each command refuses the configuration ahead of any state: behind each one the `state` path names no
     /// entry, a link that leads nowhere included, and each of the three fixture files holds the bytes it had.
-    /// A refused command prints nothing on standard output, and on standard error the one line that names the
-    /// configuration's path and its first failed check, and nothing more.
+    /// A refused command prints nothing on standard output. Its standard error, as `stderr` gives it, holds
+    /// the one line that names the configuration's path and its first failed check, and nothing more:
+    /// `stderr` takes out the line [`CORE_AT_ZERO`], which a `run` writes ahead of its load where it inherits
+    /// a hard core limit of zero that it may not raise. NO-FILE-VALUE at the process: the
+    /// line of a marked string in `pages` and of a file that is the bare marked string is the fault's kind
+    /// and its place, the closing quote of the mark on the file's one line, the line of a planted `format`
+    /// is the fixed sentence `configuration file: a format other than 2`, which holds no check's name, and
+    /// the line of a window too short and of a window that reaches its settle time is the name of the check
+    /// with its requirement. No line holds the mark or the planted number.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
+        const MARK: &str = "zq7-marked-by-the-case";
+        const NUMBER: u32 = 3_062_911_577;
         let scratch = Scratch::new("refused-config");
-        let config = scratch.config(|config| config["tick_us"] = json!(0));
+        let written = |edit: &dyn Fn(&mut Value)| {
+            fs::read_to_string(scratch.config(|config| edit(config))).unwrap()
+        };
+        let marked = written(&|config| config["pages"] = json!(MARK));
+        let wrong = "configuration file: a value of the wrong type at line 1 column";
+        let number = NUMBER.to_string();
+        let rows: [(&str, String, Option<&str>, String); 6] = [
+            (
+                "a zero tick",
+                written(&|config| config["tick_us"] = json!(0)),
+                None,
+                "zone configuration refused: Zero(TickUs): `tick_us` must be above 0".to_owned(),
+            ),
+            (
+                "a marked string in `pages`",
+                marked.clone(),
+                Some(MARK),
+                format!(
+                    "{wrong} {}",
+                    marked.find(MARK).unwrap() + MARK.len() + 1
+                ),
+            ),
+            (
+                "a bare marked string",
+                format!("\"{MARK}\""),
+                Some(MARK),
+                format!("{wrong} {}", MARK.len() + 2),
+            ),
+            (
+                "a planted format",
+                written(&|config| config["format"] = json!(NUMBER)),
+                Some(&number),
+                "configuration file: a format other than 2".to_owned(),
+            ),
+            (
+                "a window too short",
+                written(&|config| {
+                    config["owner"]["window"] = json!(NUMBER);
+                    config["owner"]["report_deadline"] = json!(NUMBER);
+                }),
+                Some(&number),
+                "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger \
+                 of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`"
+                    .to_owned(),
+            ),
+            (
+                "a window that reaches its settle time",
+                written(&|config| {
+                    config["owner"]["window"] = json!(NUMBER);
+                    config["detach_settle_us"] = json!(NUMBER);
+                }),
+                Some(&number),
+                "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
+                 `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
+                 `owner.window` with it"
+                    .to_owned(),
+            ),
+        ];
         let inputs = || {
             ["config.json", "directory.json", "status.key"]
                 .map(|name| fs::read(scratch.path().join(name)).unwrap())
         };
-        let original = inputs();
-        let line = format!(
-            "kestrike-reconciler: {}: zone configuration refused: Zero(TickUs): `tick_us` must be above 0\n",
-            config.display()
-        );
-        for name in ["init", "run", "verdict"] {
-            let output = command(name, &config);
-            assert_eq!(output.status.code(), Some(2), "{name}");
-            assert!(output.stdout.is_empty(), "{name}: {output:?}");
-            assert_eq!(stderr(&output), line, "{name}");
-            let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
-            assert_eq!(absent.kind(), std::io::ErrorKind::NotFound, "{name}");
-            assert!(inputs() == original, "{name}: a fixture file changed");
+        for (place, file, planted, refusal) in rows {
+            let config = scratch.write("config.json", &file);
+            let original = inputs();
+            let line = format!("kestrike-reconciler: {}: {refusal}\n", config.display());
+            for name in ["init", "run", "verdict"] {
+                let output = command(name, &config);
+                assert_eq!(output.status.code(), Some(2), "{place}, {name}");
+                assert!(output.stdout.is_empty(), "{place}, {name}: {output:?}");
+                let printed = stderr(&output);
+                assert!(
+                    planted.is_none_or(|planted| !printed.contains(planted)),
+                    "{place}, {name}: standard error holds the planted value"
+                );
+                assert_eq!(printed, line, "{place}, {name}");
+                let absent = fs::symlink_metadata(scratch.path().join("state")).unwrap_err();
+                assert_eq!(
+                    absent.kind(),
+                    std::io::ErrorKind::NotFound,
+                    "{place}, {name}"
+                );
+                assert!(
+                    inputs() == original,
+                    "{place}, {name}: a fixture file changed"
+                );
+            }
         }
     }
 
@@ -1293,7 +1409,7 @@ mod init {
         assert_eq!(binary(&["init".as_ref()]).status.code(), Some(2));
     }
 
-    const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
+    pub(super) const USAGE: &str = "usage: kestrike-reconciler init --config <file>\n       \
         kestrike-reconciler run --config <file>\n       \
         kestrike-reconciler verdict --config <file>\n       \
         kestrike-reconciler marks <file>\n       \
@@ -1304,7 +1420,8 @@ mod init {
         [--uncompared]\n       \
         kestrike-reconciler format-set\n       \
         kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-        kestrike-reconciler report --config <file> <report file>\n";
+        kestrike-reconciler report --config <file> <report file>\n       \
+        kestrike-reconciler running-file [--kept <file>]...\n";
 
     #[test]
     fn help_prints_the_usage_and_the_guide_s_path_on_standard_output_and_exits_0() {
@@ -1350,13 +1467,10 @@ mod init {
         }
     }
 
-    /// The full stdout socket blocks the child's `--help` output, keeping the child alive while the test reads
+    /// The full stream holds the child's `--help` output back, keeping the child alive while the test reads
     /// its limits.
     #[test]
     fn the_program_bounds_its_core_at_one_byte_at_its_entry_under_a_soft_limit_of_zero() {
-        use std::io::{Read, Write};
-        use std::os::fd::OwnedFd;
-        use std::os::unix::net::UnixStream;
         let hard = hard_core_limit();
         if hard == 0 {
             println!(
@@ -1365,17 +1479,9 @@ mod init {
             return;
         }
         let bound = "1".to_owned();
-        let (mut reader, mut writer) = UnixStream::pair().unwrap();
-        writer.set_nonblocking(true).unwrap();
-        for piece in [&[b'.'; 4096][..], b"."] {
-            while writer.write(piece).is_ok() {}
-        }
-        writer.set_nonblocking(false).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-reconciler"));
-        command
-            .arg("--help")
-            .stdout(Stdio::from(OwnedFd::from(writer)))
-            .stderr(Stdio::piped());
+        command.arg("--help").stderr(Stdio::piped());
+        let reader = at_a_full_stream(&mut command);
         core_limit_child(&mut command, 0, hard);
         let mut child = command.spawn().unwrap();
         drop(command);
@@ -1386,10 +1492,7 @@ mod init {
             read = core_limit(child.id());
         }
         let waits = child.try_wait().unwrap().is_none();
-        let mut filler = Vec::new();
-        let drained = std::thread::spawn(move || reader.read_to_end(&mut filler).map(|_| filler));
-        let output = child.wait_with_output().unwrap();
-        let printed = drained.join().unwrap().unwrap();
+        let (output, printed) = released(child, reader);
         assert_eq!(
             (read, waits, output.status.code()),
             (Some((bound.clone(), bound)), true, Some(0)),
@@ -1443,7 +1546,7 @@ mod init {
     }
 
     /// `verdict` is a command, so the refusal names the missing `--config` and no unknown command, and the
-    /// usage names the nine operational commands, each on a line of its own.
+    /// usage names the ten operational commands, each on a line of its own.
     #[test]
     fn verdict_with_no_config_exits_2_with_a_usage_that_names_each_command() {
         let output = binary(&["verdict".as_ref()]);
@@ -1469,7 +1572,7 @@ mod init {
             version::reads(Family::Receipt),
             version::both(Family::Watermark),
             version::reads(Family::AttachmentEra),
-            "family=Report reads=9-15".to_owned(),
+            "family=Report reads=9-16".to_owned(),
             format!("family=configuration reads={0}-{0}", config::FORMAT),
             "family=directory reads=2-3".to_owned(),
             format!(
@@ -1705,7 +1808,8 @@ mod format_set {
              [--lost <host>]... [--uncompared]\n       \
              kestrike-reconciler format-set\n       \
              kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-             kestrike-reconciler report --config <file> <report file>\n"
+             kestrike-reconciler report --config <file> <report file>\n       \
+             kestrike-reconciler running-file [--kept <file>]...\n"
         );
         let unknown = binary(&["build".as_ref()]);
         assert_eq!(unknown.status.code(), Some(2));
@@ -2171,7 +2275,8 @@ mod check {
                      [--lost <host>]... [--uncompared]\n       \
                      kestrike-reconciler format-set\n       \
                      kestrike-reconciler sealed --config <file> [--field <name>]\n       \
-                     kestrike-reconciler report --config <file> <report file>\n";
+                     kestrike-reconciler report --config <file> <report file>\n       \
+                     kestrike-reconciler running-file [--kept <file>]...\n";
         let candidate = scratch.path().join("directory.json");
         let (config, candidate) = (config.as_os_str(), candidate.as_os_str());
         let head: [&std::ffi::OsStr; 3] = ["check".as_ref(), "--config".as_ref(), config];
@@ -4739,15 +4844,15 @@ mod runs {
     #[test]
     fn a_file_of_another_format_put_under_a_running_loop_ends_its_next_start_at_exit_2() {
         let rows = [
-            (libc::SIGTERM, "rewritten-stop", 3, ""),
+            (libc::SIGTERM, "rewritten-stop", 3, "a format other than 2"),
             (
                 libc::SIGKILL,
                 "rewritten-kill",
                 1,
-                ", which states no `replacement`",
+                "format 1, expected 2, which states no `replacement`",
             ),
         ];
-        for (signal, name, format, clause) in rows {
+        for (signal, name, format, refusal) in rows {
             let scratch = Scratch::new(name);
             let mut child = spawn(&scratch, "directory");
             let config = scratch.path().join("config.json");
@@ -4805,7 +4910,7 @@ mod runs {
             let before = held();
             let output = command("run", &config);
             let line = format!(
-                "kestrike-reconciler: {}: configuration file: format {format}, expected 2{clause}\n",
+                "kestrike-reconciler: {}: configuration file: {refusal}\n",
                 config.display()
             );
             assert_eq!(output.status.code(), Some(2), "{name}");
@@ -5142,6 +5247,62 @@ mod runs {
         assert_eq!(printed(first), 1);
         child.signal(libc::SIGTERM);
         assert_eq!(exit_code(&mut child), Some(0));
+    }
+
+    #[test]
+    fn a_run_names_a_document_of_another_format_and_admits_the_file_that_the_document_reads_refused()
+     {
+        let scratch = Scratch::new("refused-unread");
+        let file = scratch.path().join("directory.json");
+        let refused = |document: &Value| document["directory_read"]["outcome"] == json!("refused");
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let mut child = spawn(&scratch, "directory");
+        assert_eq!(next(0)["directory_version"], json!(1));
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        assert!((1..).map(next).any(|document| refused(&document)));
+        let last_path = scratch.path().join("state").join("status.json");
+        let unread = ": a document states what its loop holds from format 14 on; this run keeps no refusal of the \
+                      directory file from the run before it\n";
+        let named = format!(
+            "kestrike-reconciler: the status document {} is of format 15, and this build reads format 14 to \
+             14{unread}",
+            last_path.display()
+        );
+        let kept = format!(
+            "kestrike-reconciler: tick 1: directory file {}: refused by succession (Version) in the run before \
+             this one, which held version 1, ",
+            file.display()
+        );
+        let first = format!(
+            "kestrike-reconciler: directory file {}: admitted version 1 as this run's first directory, compared \
+             with no earlier directory\n",
+            file.display()
+        );
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        for format in [14, 15] {
+            let mut last = read_json(&last_path);
+            assert!(refused(&last), "{format}: {last}");
+            last["format"] = json!(format);
+            fs::write(&last_path, last.to_string()).unwrap();
+            let mut child = start(&scratch, "directory");
+            await_line(&scratch, 1, |_| true);
+            child.signal(libc::SIGTERM);
+            assert_eq!(exit_code(&mut child), Some(0));
+            let log = fs::read_to_string(scratch.path().join("stderr")).unwrap();
+            let lines = [named.as_str(), unread, kept.as_str(), first.as_str()]
+                .map(|line| log.matches(line).count());
+            let document = read_json(&last_path);
+            if format == 14 {
+                assert_eq!(lines, [0, 0, 1, 0], "{log}");
+                assert!(refused(&document), "{document}");
+            } else {
+                assert_eq!(lines, [1, 1, 0, 1], "{log}");
+                assert!(log.find(&named) < log.find(&first), "{log}");
+                let admitted = json!({ "outcome": "admitted", "version": 1 });
+                assert_eq!(document["directory_read"], admitted, "{document}");
+            }
+        }
     }
 
     /// The zone part of each sealed status the child published, in tick order, each accepted by one reader: the
@@ -7113,3 +7274,9 @@ mod listed_disks;
 
 #[path = "service/viewers.rs"]
 mod viewers;
+
+#[path = "service/undecoded_lookups.rs"]
+mod undecoded_lookups;
+
+#[path = "service/running_file.rs"]
+mod running_file;

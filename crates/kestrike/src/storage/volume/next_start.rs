@@ -355,6 +355,11 @@ pub enum StartRefusal {
     SequenceArena,
     /// `Load` carries the error `warm::destinations` returns for the start's index.
     Load(MetadataOutcome),
+    /// This owner's volume can hold shared tail pages at its end, and the engine budget of the start has no room for
+    /// the tables that read them.
+    SharedPages {
+        lacks_bytes: u64,
+    },
     Register(RegisterError),
     Grown(Grown),
     Unsized,
@@ -365,6 +370,7 @@ pub enum StartRefusal {
     /// The reader of the configuration file that the host's next start loads refused the file, or holds no judgment
     /// of it.
     File,
+    Replay,
 }
 
 impl StartRefusal {
@@ -386,8 +392,9 @@ impl StartRefusal {
             Self::Named | Self::PageCap | Self::Pages { .. } => "shard-record",
             Self::Unreserved { .. } | Self::Reserved { .. } => "ready",
             Self::SequenceArena => "capture",
-            Self::Load(_) | Self::Clock { .. } => "load",
+            Self::Load(_) | Self::SharedPages { .. } | Self::Clock { .. } => "load",
             Self::File => "configuration",
+            Self::Replay => "replay",
         }
     }
 }
@@ -554,6 +561,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         if loads {
             super::warm::destinations(composed.index).map_err(StartRefusal::Load)?;
+        }
+        if let Some(lacks_bytes) = next.storage.volume.tails_short
+            && loads
+            && self.storage.pool().tail_units().can_hold_rows()
+        {
+            return Err(StartRefusal::SharedPages { lacks_bytes });
         }
         let bound = authority.bound_layout().map(|layout| layout.entries);
         let entries = source.map_or(bound.unwrap_or(0), |source| source.layout.entries);

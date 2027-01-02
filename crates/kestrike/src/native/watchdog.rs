@@ -47,8 +47,15 @@ use kept_threads::forget_payload;
 /// devices or host. [`contain`](Self::contain) runs on the watchdog's thread
 /// when a teardown missed its deadline, possibly while the owner thread is
 /// still inside a stalled call, so `contain` works only with state shared
-/// across threads. Dropping the watchdog waits for `contain` to return, so the
-/// owner thread stays parked until the supervisor has acted on the request.
+/// across threads. Dropping the watchdog waits until `contain` has returned or
+/// unwound, so the owner thread stays parked until the supervisor has acted
+/// on the request or its `contain` has panicked.
+/// A `contain` that panics has contained nothing: the watchdog's worker ends
+/// with the panic, and the watchdog's drop then joins a thread that has
+/// unwound and returns with nothing contained; a port's stop passes the
+/// panic to the stop's caller, and a port dropped on a thread that already
+/// unwinds ends it in its drop. Such a drop asks at most once: through its stop,
+/// or itself where its stop panicked ahead of its request.
 pub trait Supervisor: Send + Sync {
     fn contain(&self);
 
@@ -59,6 +66,10 @@ pub trait Supervisor: Send + Sync {
     }
 
     fn leaves(&self) -> bool {
+        false
+    }
+
+    fn shares(&self) -> bool {
         false
     }
 }
@@ -75,6 +86,10 @@ impl Asked {
 impl Supervisor for Asked {
     fn contain(&self) {
         self.0.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn shares(&self) -> bool {
+        true
     }
 }
 
@@ -408,8 +423,8 @@ pub(crate) fn begun(shared: &Shared) -> bool {
 
 /// One watchdog worker that every recovery episode reuses by rearming its
 /// deadline. It runs [`Watchdog`]'s worker loop and contains at most once.
-/// Dropping it ends the worker after any containment the worker entered
-/// returns.
+/// Dropping it ends the worker, and a `contain` the worker entered has
+/// returned or unwound before the drop returns.
 pub(crate) struct Rearmable(Watchdog);
 
 impl Rearmable {
@@ -566,7 +581,7 @@ impl Drop for Watchdog {
     /// Dropping `Watchdog` ends the deadline under the lock with no clock
     /// reading, wakes the worker and joins it. A worker that decided expiry,
     /// or that finds an expiry one of the owner's checks latched, contains before
-    /// it ends, so that containment runs to its return before the drop
+    /// it ends, so `contain` has returned or unwound before the drop
     /// returns. The payload of a panic that ended the worker is forgotten and
     /// never dropped: its destructor is the supervisor's own code, which could
     /// panic or block inside this drop.

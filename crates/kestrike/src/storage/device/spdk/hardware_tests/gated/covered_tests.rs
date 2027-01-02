@@ -635,13 +635,19 @@ fn the_step_exits_2_where_the_cell_s_check_handed_over_no_report() {
     assert_eq!(String::from_utf8(printed).unwrap(), PASSED);
 }
 
-/// The gated check's command hands the cell's seams, the step's own connection, the clock and the buffer of
-/// the cell's lines to the composition, once.
+/// The gated check's command runs one body for the host's own caller and output, and that body hands the cell's
+/// seams, the step's own connection, the clock and the buffer of the cell's lines to the composition, once.
 #[test]
 fn the_command_runs_the_cell_s_check_and_the_step_through_one_composition() {
     let source = include_str!("check.rs");
-    let command = &source[source.find("\npub(crate) fn check_command(").unwrap()..];
-    let command = &command[..command.find("\n}\n").unwrap()];
+    let body = |name: &str| {
+        let opens = format!("\npub(crate) fn {name}(");
+        let body = &source[source.find(&opens).unwrap()..];
+        &body[..body.find("\n}\n").unwrap()]
+    };
+    let runs = "\npub(crate) fn check_command(var: Var<'_>) -> i32 {\n    checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)";
+    assert_eq!(body("check_command"), runs);
+    let command = body("checked_for");
     let call = "super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)";
     assert_eq!(command.matches("let seams = (answers, calls);").count(), 1);
     assert_eq!(command.matches(call).count(), 1, "{command}");
@@ -873,7 +879,18 @@ fn whole_cycle(cycled: &Cycled) -> Option<Checked> {
                 Ok(call)
             };
             let seams = (commands::answering, connected);
-            let step = standing(unstated.then_some(Replied::Refused));
+            let stepped = standing(unstated.then_some(Replied::Refused));
+            let step = move |exercise: &Exercise, pattern: &Acts, opening: &Opening| {
+                if !unlinked {
+                    let opened = Book::open(&exercise.base.state, &exercise.header());
+                    assert_eq!(
+                        opened.map(|kept| kept.is_some()),
+                        Err("the ledger has another writer".to_owned()),
+                        "the check holds the judged ledger's lock through its step"
+                    );
+                }
+                stepped(exercise, pattern, opening)
+            };
             let cell = |var: Var<'_>, printed: &mut Vec<u8>, _: &Witness| {
                 checked(var, caller, seams, step, &mut clock_us, printed)
             };

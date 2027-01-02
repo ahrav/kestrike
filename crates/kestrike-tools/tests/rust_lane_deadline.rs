@@ -9,9 +9,11 @@
 
 #![cfg(target_os = "linux")]
 
+use std::cell::Cell;
 use std::ffi::OsStr;
+use std::fmt::{self, Display};
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -25,11 +27,13 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{executable, own_proc, waitable};
+use crate::restart::{Start, bounded, executable, own_proc, started_again, waitable};
+use crate::rust_lane::tool::supervising;
+use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
 use crate::rust_lane::{Lane, scanned};
 
-/// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
-/// control's wait for `timing`, and the `COPY_PID` case
+/// A single monotonic timeout bounds a stopped shell's run, the compile of [`threaded`],
+/// [`await_untracked`], the timer control's wait for `timing`, and the `COPY_PID` case
 /// from one reading before the lane's start through the bystander's end. Each wait passes or
 /// fails by the event it waits for, and the bound ends a hang.
 const HANG: Duration = Duration::from_secs(120);
@@ -138,7 +142,12 @@ fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> String {
 ///
 /// `waited` panics where [`waitable`] fails, where the shell cannot start or be waited for, where
 /// a stream contains invalid UTF-8, and when a poll reads `limit` as elapsed.
-fn waited(command: Command, streams: Streams, limit: Duration, reason: &str) -> Run {
+fn waited(
+    command: Command,
+    streams: Streams,
+    limit: Duration,
+    reason: &(impl Display + ?Sized),
+) -> Run {
     watched(command, streams, limit, reason, None)
 }
 
@@ -155,11 +164,13 @@ fn stopped(command: Command, ready: &Path, reason: &str) -> Run {
 }
 
 /// Where `ready` is `Some`, the first poll that finds that file sends the shell one `TERM`.
+/// A wait that fails formats `reason` at that poll, so a `reason` that reads a file of the case
+/// shows what the file holds by then.
 fn watched(
     mut command: Command,
     streams: Streams,
     limit: Duration,
-    reason: &str,
+    reason: &(impl Display + ?Sized),
     mut ready: Option<&Path>,
 ) -> Run {
     let (out, err) = match streams {
@@ -206,7 +217,12 @@ fn watched(
 /// `settled` returns `sample`, a poll's reading, where `elapsed`, measured after that reading, is
 /// under `limit`, and panics with `reason` otherwise. A poll that calls it accepts an event only
 /// when it observes the event inside the bound.
-fn settled<T>(sample: Option<T>, elapsed: Duration, limit: Duration, reason: &str) -> Option<T> {
+fn settled<T>(
+    sample: Option<T>,
+    elapsed: Duration,
+    limit: Duration,
+    reason: &(impl Display + ?Sized),
+) -> Option<T> {
     assert!(elapsed < limit, "{reason}: the wait passed {limit:?}");
     sample
 }
@@ -533,6 +549,61 @@ fn present(path: &Path) -> bool {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// `logged` is what the file `name` of `tree` holds, as a wait's reason shows it: its text, its
+/// absence, or the refusal of the lane's reader. That reader takes a regular file of at most
+/// [`EVIDENCE_LIMIT`] bytes and waits on no FIFO, so a reason that calls `logged` ends.
+fn logged(tree: &Tree, name: &Path) -> String {
+    match tree.optional(name, EVIDENCE_LIMIT) {
+        Ok(Some(bytes)) => format!("the text {:?}", String::from_utf8_lossy(&bytes)),
+        Ok(None) => "no file".to_owned(),
+        Err(error) => format!("a file the lane's reader refuses: {error}"),
+    }
+}
+
+/// `LOGGED` names the environment variable for the start's directory of the process that reads
+/// the FIFO in [`a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason`].
+const LOGGED: &str = "KESTRIKE_TOOLS_RUST_LANE_LOGGED_FIFO";
+
+/// A FIFO at a log's name reads as the reader's refusal. The read runs in a restart of this case
+/// under [`Lane::run`], whose bound ends a read that waits for a writer. The restart is the
+/// process that claims the start [`LOGGED`] names, so a run that inherits the two words of the
+/// tree and no such start runs the case's own rows.
+#[test]
+fn a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason() {
+    if started_again(LOGGED).is_some() {
+        let root = std::env::var_os("LOGGED_TREE").expect("the tree's place");
+        let identity = std::env::var_os("LOGGED_TREE_ID").expect("the tree's identity");
+        let tree = Tree::from_parent_fd(Path::new(&root), &identity).expect("the tree is held");
+        println!("logged: {}", logged(&tree, Path::new("said")));
+        return;
+    }
+    let lane = Lane::new();
+    let mut fifo = lane.command("mkfifo");
+    fifo.arg(lane.path("said"));
+    assert_eq!(lane.run(fifo).code, Some(0));
+    let mut restart = lane.command(std::env::current_exe().expect("the test's own program"));
+    restart
+        .args([
+            "--exact",
+            "rust_lane_deadline::a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason",
+            "--nocapture",
+        ])
+        .env("LOGGED_TREE", lane.tree().for_child())
+        .env(
+            "LOGGED_TREE_ID",
+            lane.tree().identity().expect("the tree's identity"),
+        );
+    let start = Start::of(&mut restart, LOGGED);
+    let run = lane.run(restart);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(start.taken(), "the restart claimed no start: {run:?}");
+    assert!(
+        run.stdout
+            .contains("logged: a file the lane's reader refuses: "),
+        "{run:?}"
+    );
+}
+
 /// A `slow/sleep 600` stand-in appears in [`tracked`]'s list under its own `Lane`'s marker with a
 /// command line ending in `/sleep 600`. A second `Lane` checks marker isolation. The case waits for `timing`, which the
 /// stand-in writes once its script runs, and requires the timer unreaped behind both scans, so
@@ -676,7 +747,11 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
 }
 
 /// `/proc/thread-self/children` lists the unreaped children of the test's own thread, a zombie
-/// among them, so an equal list behind the panic shows the guard's reap of the shell.
+/// among them, so an equal list behind the panic shows the guard's reap of the shell. The reason
+/// records the first time it is formatted: the wait formats it at the poll that fails and at no
+/// earlier one, past the limit from a reading ahead of the start, so a reason that reads a
+/// case's state shows that state as it stands at the failure. The case calls [`waited`], whose
+/// limit is the caller's: under a longer one the shell runs to its own end and no wait fails.
 #[test]
 fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let lane = Lane::new();
@@ -686,14 +761,17 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let before = children();
     let mut command = lane.command(which("sleep"));
     command.arg("30").stdin(Stdio::null());
+    let limit = Duration::from_millis(200);
     let begun = Instant::now();
+    let formatted = Cell::new(None);
+    let reason = fmt::from_fn(|formatter| {
+        if formatted.get().is_none() {
+            formatted.set(Some(begun.elapsed()));
+        }
+        formatter.write_str("the planted hang")
+    });
     let failed = panic::catch_unwind(AssertUnwindSafe(|| {
-        waited(
-            command,
-            Streams::Null,
-            Duration::from_millis(200),
-            "the planted hang",
-        )
+        waited(command, Streams::Null, limit, &reason)
     }));
     let Err(payload) = failed else {
         panic!("the shell past its limit fails the wait");
@@ -703,6 +781,11 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
         .cloned()
         .unwrap_or_default();
     assert!(message.starts_with("the planted hang: "), "{message:?}");
+    assert!(
+        formatted.get().is_some_and(|at| at >= limit),
+        "the wait first formats its reason at its failure: {:?}",
+        formatted.get()
+    );
     assert!(
         begun.elapsed() < Duration::from_secs(30),
         "the shell ran to its own end"
@@ -869,17 +952,20 @@ fn main() {
 "#;
 
 /// `threaded` compiles [`THREADED`] with the `rustc` beside the test run's `cargo` and returns
-/// the program's path.
+/// the program's path. The compile runs through [`bounded`], which starts the compiler at the
+/// head of a process group of its own and, past [`HANG`], kills that group, a helper of the
+/// compiler's with it. The compiler ends by its own work, so its wait takes the file's bound
+/// for a hang: a cold compiler on a loaded runner ends well inside it.
 fn threaded(lane: &Lane) -> PathBuf {
     let (source, program) = (lane.path("threaded.rs"), lane.path("threaded"));
     fs::write(&source, THREADED).expect("the source is written");
     let rustc = crate::plant_runner::roots::pinned_cargo().with_file_name("rustc");
-    let built = Command::new(&rustc)
+    let mut compile = Command::new(&rustc);
+    compile
         .args(["--edition", "2021", "-o"])
         .arg(&program)
-        .arg(&source)
-        .output()
-        .unwrap_or_else(|error| panic!("{}: {error}", rustc.display()));
+        .arg(&source);
+    let built = bounded(compile, HANG);
     assert!(
         built.status.success(),
         "{}",
@@ -946,68 +1032,167 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
-/// The line that the command of the grace case writes to its standard error when the tool's
-/// `TERM` reaches it.
-const TERMED: &str = "the command took its TERM";
+/// The line that the grace case's command writes, from its `TERM` action, to the standard error
+/// it inherits.
+const SPOKEN: &str = "the command wrote to the standard error it was given";
 
-/// The command's `TERM` trap writes [`TERMED`] to the pipe the case reads, so that line shows
-/// that the tool passed the limit and that the grace has begun. The tool gives the write of its
-/// limit line one second and goes on to its stop, so the lines ahead of [`TERMED`] hold that
-/// line or no line of the tool's.
+/// Each row's command marks the tool's `TERM` in `termed`, which shows that `TERM` reached the
+/// command, and [`watched`] sends the lane its stop at the first poll that finds that mark.
+///
+/// The stubborn command then runs on to the tool's `KILL` and ends by no clock of its own, so
+/// each of its two rows lasts the tool's grace of thirty seconds: a command that left at a sign
+/// of the stop would leave by itself, and the row would pass a tool that drops its group at the
+/// lane's `TERM`. One stubborn row calls `deadline` bare and holds the stop of a tool that
+/// writes no end record; the other asks for the tool's end record, `end`, as a lane's step does,
+/// and requires `signal 9` there. The cooperative command waits for `forwarded`, which the
+/// fixture's `kill` writes once the lane's handler has sent the tool's job its `TERM`, and then
+/// exits 0. The tool's grace so ends early, at the command's own end with the lane's stop
+/// pending, and a process that the tool leaves behind that early end stands in the scan for
+/// what remains. That row's end record reads `exit 0`. The cooperative row shows the command's
+/// own end and not that the tool returned early: a tool that waited its whole grace on an empty
+/// group would pass it, and the cases of `lane_supervise` hold that early return.
+///
+/// The fixture's `kill` returns what the builtin returned whether the write of its mark
+/// succeeds or fails, so the lane's handler takes the branch it takes in a lane; the case checks
+/// the mark by itself. A write of the mark that does not return, as at a FIFO of its name,
+/// holds the handler.
+///
+/// The shell's `EXIT` trap writes `leaving`: whether the tool's job still runs as the lane
+/// exits. That record is the case's observation at the lane's exit. The scan follows
+/// [`watched`]'s return and finds what remains of the lane by then.
+///
+/// The trap's action names its files through the exported `EVIDENCE`. That directory's name
+/// holds a space, and `with`, the sibling of `with space`, keeps its bytes. The
+/// case's launcher hands `lane-supervise` to Cargo's own build of the tool, so the row's shell
+/// starts no build of the checkout's launcher, which would carry no marker of the lane. The
+/// fixture's own warm-up, ahead of the row and outside its bound, still starts the checkout's
+/// launcher once.
+///
+/// The call of `deadline` gives its two streams two regular files: its standard output to `out`
+/// and its standard error to `said`. The command keeps the standard error it inherits on a
+/// third descriptor and sends its own two streams to `/dev/null` at its start, so a line of
+/// the shell's own, as the `Terminated` it writes for a `sleep` that `TERM` ended, reaches no
+/// file of the case. Its `TERM` action writes [`SPOKEN`] to the kept descriptor, closes it and
+/// then publishes `termed`, so the command writes the line once, and the write stands ahead of
+/// the lane's stop and outside the trap's setup. No process of a row holds a pipe of the shell,
+/// so [`watched`] returns at the shell's exit. The case requires `out` empty and compares the
+/// bytes of `said` at the end with three texts: [`SPOKEN`] alone, the limit line and then
+/// [`SPOKEN`], and [`SPOKEN`] and then the limit line. [`SPOKEN`] in `said` shows that the tool
+/// handed its command the lane's standard error: a launch that hands the command its own
+/// standard output in that place puts the line in `out`. The tool reports its limit ahead of
+/// its `TERM`, through a write that it gives one second and then leaves behind, so the limit
+/// line stands ahead of the command's line, behind it or nowhere, and the case holds no order
+/// of the two. One reading of the clock ahead of the shell's start bounds, by [`HANG`], the
+/// wait for `termed` and the wait for the shell's end, and a wait that fails shows what `said`
+/// holds by then, as [`logged`] reads it.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
-    if crate::rust_lane::tool::host().is_none() {
-        return;
-    }
-    let lane = Lane::new();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
-    let text = format!(
-        "{}deadline 1 bash -c 'trap \"echo {TERMED} >&2; sleep 3; exit 0\" TERM; \
-         while :; do sleep 0.1; done'\n",
-        prelude(&lane, &bodies)
-    );
-    let mut command = bash(&lane, &text);
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut shell = started(&mut command);
-    let stderr = shell
-        .0
-        .stderr
-        .take()
-        .expect("the shell's standard error is a pipe");
-    let mut lines = io::BufReader::new(stderr).lines();
-    let mut ahead = Vec::new();
-    loop {
-        let line = lines
-            .next()
-            .unwrap_or_else(|| panic!("the command wrote no line at its TERM: {ahead:?}"));
-        let line = line.expect("the line reads");
-        if line == TERMED {
-            break;
+    let rows = [
+        (
+            "a command that runs on to the tool's KILL, under a bare `deadline`",
+            "deadline 1",
+            "",
+            None,
+        ),
+        (
+            "a command that runs on to the tool's KILL, under a `deadline` that records its end",
+            "deadline --end \"$EVIDENCE/end\" 1",
+            "",
+            Some("signal 9\n"),
+        ),
+        (
+            "a command that leaves once the lane has sent the tool its TERM",
+            "deadline --end \"$EVIDENCE/end\" 1",
+            "; until [ -e \"$EVIDENCE/forwarded\" ]; do sleep 0.05; done; exit 0",
+            Some("exit 0\n"),
+        ),
+    ];
+    for (name, deadline, then, ended) in rows {
+        let lane = Lane::new();
+        let evidence = directory(&lane, "with space");
+        fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
+        let launcher = lane.path("launcher.sh");
+        fs::write(&launcher, supervising("exit 97\n")).expect("the launcher is written");
+        let termed = evidence.join("termed");
+        let command = format!(
+            "exec 3>&2 > /dev/null 2>&1; \
+             trap 'echo {SPOKEN} >&3; exec 3>&-; : > \"$EVIDENCE/termed\"{then}' TERM; \
+             while :; do sleep 0.1; done"
+        );
+        let text = format!(
+            "{}EVIDENCE={}\nLAUNCHER={}\n\
+             kill() {{ local status=0; builtin kill \"$@\" || status=$?; \
+             if [ \"$status\" = 0 ] && [ \"$*\" = '-TERM %?lane-supervise' ]; then \
+             true 2>/dev/null > \"$EVIDENCE/forwarded\" || :; fi; return \"$status\"; }}\n\
+             leaving() {{ if builtin kill -0 '%?lane-supervise' 2>/dev/null; then echo running; \
+             else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
+             {deadline} bash -c {} > \"$EVIDENCE/out\" 2> \"$EVIDENCE/said\"\n",
+            prelude(&lane, &bodies),
+            quoted_path(&evidence),
+            quoted_path(&launcher),
+            quoted(&command)
+        );
+        let reason = fmt::from_fn(|formatter| {
+            let held = logged(lane.tree(), Path::new("with space/said"));
+            write!(formatter, "{name}, with `said` holding {held}")
+        });
+        let ran = watched(
+            bash(&lane, &text),
+            Streams::Piped,
+            HANG,
+            &reason,
+            Some(&termed),
+        );
+        assert_eq!(
+            tracked(&lane),
+            Vec::new(),
+            "{name}: a process of the lane remains behind it"
+        );
+        assert_eq!(
+            lane.read("with space/leaving"),
+            "ended\n",
+            "{name}: the tool's job as the lane exits"
+        );
+        assert_eq!(
+            (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+            (Some(143), "", ""),
+            "{name}"
+        );
+        assert!(
+            evidence.join("forwarded").is_file(),
+            "{name}: the fixture's `kill` wrote no mark behind the `TERM` to the tool's job"
+        );
+        match ended {
+            Some(ended) => assert_eq!(
+                lane.read("with space/end"),
+                ended,
+                "{name}: the command's end as the tool recorded it"
+            ),
+            None => assert!(
+                !present(&evidence.join("end")),
+                "{name}: a bare `deadline` asks for no end record"
+            ),
         }
-        ahead.push(line);
+        let spoken = format!("{SPOKEN}\n");
+        let limit = "deadline: bash passed 1; stopping it\n";
+        let accepted = [
+            spoken.clone(),
+            format!("{limit}{spoken}"),
+            format!("{spoken}{limit}"),
+        ];
+        let (said, out) = (lane.read("with space/said"), lane.read("with space/out"));
+        assert!(
+            accepted.contains(&said) && out.is_empty(),
+            "{name}: the standard error holds {said:?} and the standard output {out:?}"
+        );
+        assert_eq!(lane.read("with space/exit.txt"), "143\n", "{name}");
+        assert_eq!(
+            lane.read("with"),
+            "kept\n",
+            "{name}: the sibling of the evidence's directory"
+        );
     }
-    let said: Vec<&str> = ahead
-        .iter()
-        .map(String::as_str)
-        .filter(|line| line.starts_with("deadline: "))
-        .collect();
-    assert!(
-        said.is_empty() || said == ["deadline: bash passed 1; stopping it"],
-        "{ahead:?}"
-    );
-    thread::sleep(Duration::from_millis(500));
-    signal(shell.0.id(), libc::SIGTERM);
-    let begun = Instant::now();
-    let status = loop {
-        let ended = shell.0.try_wait().expect("the shell is waited for");
-        if let Some(status) = settled(ended, begun.elapsed(), HANG, "the stopped shell") {
-            break status;
-        }
-        thread::sleep(LOOK);
-    };
-    assert_eq!(tracked(&lane), Vec::new(), "a process outlived the lane");
-    assert_eq!(status.code(), Some(143));
-    assert_eq!(lane.read("exit.txt"), "143\n");
 }
 
 #[test]
@@ -1102,12 +1287,15 @@ fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
     for (name, bodies, probed) in views {
         let lane = Lane::new();
         let launcher = lane.path("launcher.sh");
-        let (ready, termed) = (lane.path("ready"), lane.path("termed"));
+        // The marks stand under a directory whose name holds a space, which the quoted action of
+        // the stand-in's trap must carry whole.
+        let marks = directory(&lane, "with space");
+        let (ready, termed) = (marks.join("ready"), marks.join("termed"));
         let standing = format!(
-            "exec > /dev/null 2>&1\necho $$ > {}\ntrap ': > {}; exit 143' TERM\n: > {}\n\
+            "exec > /dev/null 2>&1\necho $$ > {}\ntrap {} TERM\n: > {}\n\
              while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
             quoted_path(&lane.path("tool")),
-            quoted_path(&termed),
+            quoted(&format!(": > {}; exit 143", quoted_path(&termed))),
             quoted_path(&ready)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
@@ -1150,22 +1338,25 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     let bodies = cut(&script, &["on_signal", "deadline"]);
     let lane = Lane::new();
     let (launcher, startup) = (lane.path("launcher.sh"), lane.path("startup.sh"));
-    let (ready, termed) = (lane.path("ready"), lane.path("termed"));
-    let (struck, release) = (lane.path("struck"), lane.path("release"));
+    // The marks stand under a directory whose name holds a space, which the quoted actions of
+    // the two traps must carry whole.
+    let marks = directory(&lane, "with space");
+    let (ready, termed) = (marks.join("ready"), marks.join("termed"));
+    let (struck, beat) = (marks.join("struck"), marks.join("beat"));
     let standing = format!(
-        "exec > /dev/null 2>&1\ntrap ': > {}; exit 143' TERM\n: > {}\n\
+        "exec > /dev/null 2>&1\ntrap {} TERM\n: > {}\n\
          while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
-        quoted_path(&termed),
+        quoted(&format!(": > {}; exit 143", quoted_path(&termed))),
         quoted_path(&ready)
     );
     fs::write(&launcher, standing).expect("the stand-in launcher is written");
     let left = format!(
         "disown() {{ return 0; }}\n\
-         ( : lane-supervise COPY; exec > /dev/null 2>&1; trap ': > {}; exit' TERM\n\
-         echo \"$BASHPID\" > {}; until [ -e {} ]; do sleep 0.05; done ) &\n",
-        quoted_path(&struck),
+         ( : lane-supervise COPY; exec > /dev/null 2>&1; trap {} TERM\n\
+         echo \"$BASHPID\" > {}; while :; do : > {}; sleep 0.05; done ) &\n",
+        quoted(&format!(": > {}; exit", quoted_path(&struck))),
         quoted_path(&lane.path("left")),
-        quoted_path(&release)
+        quoted_path(&beat)
     );
     fs::write(&startup, left).expect("the startup file is written");
     let text = format!(
@@ -1185,12 +1376,35 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
         lines_of(&lane.read("kills")),
         ["-TERM %?lane-supervise", "-KILL %?COPY"]
     );
+    // The job's loop writes `beat` behind its published number, and Bash runs a pending trap ahead
+    // of the loop's next command. A fresh beat behind each of two removals, with no `struck`, so
+    // shows the number published and the job at its loop with no `TERM` of the lane's pending.
+    for _ in 0..2 {
+        beaten(&beat, &struck, "the startup file's job behind the lane");
+    }
     let other = lane.read("left");
     assert!(
         Path::new("/proc").join(other.trim()).exists() && !struck.exists(),
         "the stop reached the startup file's job"
     );
-    File::create_new(&release).expect("the startup file's job is released");
+    // The job's own trap is tried behind that observation: its `TERM` creates `struck` under the
+    // spaced directory, and the job exits.
+    let job: libc::pid_t = other.trim().parse().expect("the job's number");
+    let pinned = Pinned::carrying(job, "RUNNER_TRACKING_ID", OsStr::new(lane.marker()))
+        .expect("the startup file's job is pinned");
+    let sent = pinned.signal(libc::SIGTERM);
+    assert!(matches!(sent, Ok(true)), "the job took TERM: {sent:?}");
+    let begun = Instant::now();
+    while settled(
+        present(&struck).then_some(()),
+        begun.elapsed(),
+        PAUSED,
+        "the trap of the startup file's job",
+    )
+    .is_none()
+    {
+        thread::sleep(LOOK);
+    }
     await_untracked(&lane, 0);
     assert_eq!(tracked(&lane), Vec::new());
 }
@@ -1379,7 +1593,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
 }
 
 /// Bash runs a pending trap before the script's next command. The stand-in can finish writing a
-/// beat after a `TERM` arrives, so the case calls `beaten` twice. A fresh beat after the second
+/// beat after a `TERM` arrives, so a case calls `beaten` twice. A fresh beat after the second
 /// removal shows that the stand-in reached its next command.
 fn beaten(beat: &Path, stopped: &Path, reason: &str) {
     let begun = Instant::now();
@@ -2080,9 +2294,14 @@ const BUILD: &str = "line=\"error: $GUARD\"\n\
      [ \"${LANE_MARKER+set}\" != set ] || line=\"error[E0080]: evaluation panicked: $GUARD\"\n\
      echo Compiling >&2; echo \"$line\" >&2; echo \"  | $line\" >&2; echo \"error: could not compile\" >&2; exit 101";
 
-/// `probes` runs the four probes of the workspace lane's lane case, the lines from the one that turns
-/// `noclobber` on ahead of them to the one that turns it off, taken from the lane's text, behind the lane's
-/// `fail` and `step` and `before`. The lane's `deadline` is `deadline`, a function's text. The launcher is a
+/// The log of the lab step's test command, which [`probes`] leaves in the evidence ahead of the probes.
+const LAB_LOG: &str = "test lab::one ... ok\n";
+
+/// `probes` runs the four probes of the workspace lane's lane case and, behind them, the lane's write of the
+/// end line, the line by which the lane says that each of its lab commands returned 0: the lines from the one
+/// that turns `noclobber` on ahead of the probes to the one ahead of
+/// `unheld_kept`, taken from the lane's text, behind the lane's `fail` and `step`, a lab-test.txt that holds
+/// [`LAB_LOG`] and `before`. The lane's `deadline` is `deadline`, a function's text. The launcher is a
 /// stand-in that starts the tools' binary Cargo built for this test executable. The start of the owner binary
 /// runs `owner` and each build `build`, as programs of `bash`, in place of Cargo, with `KEPT` as the path of a
 /// file that holds `kept`. It returns the run, the lane and that path.
@@ -2095,16 +2314,17 @@ fn probes(
 ) -> (Run, Lane, PathBuf) {
     let script = lane_script();
     let opening = "  set -o noclobber\n  rm -f -- \"$EVIDENCE/lab-line.txt\" ";
-    let closing = "  set +o noclobber\n  unheld_kept\n";
+    let closing = "  unheld_kept\n";
     let (_, rest) = script
         .split_once(&format!("\n{opening}"))
         .expect("the lane turns noclobber on ahead of the lane case's probes");
     let (lines, _) = rest
         .split_once(closing)
-        .expect("the lane turns noclobber off behind the lane case's probes");
+        .expect("the lane checks the kept output behind the lane case's probes");
     let functions = cut(&script, &["fail", "step"]);
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\n{functions}{deadline}\nRUNNER=LANE_RUNNER\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nprintf '%s' \"$LAB_LOG\" > \"$EVIDENCE/lab-test.txt\"\n\
+         {functions}{deadline}\nRUNNER=LANE_RUNNER\n\
          lab_flags='--cfg lab'\nlab_marker=LANE_MARKER=lane\nlab_line=$LAB_LINE\nlab_guard=$GUARD\n\
          lab_encoded=encoded\nlab=(bash -c \"$OWNER\" owner)\nlab_cargo=(bash -c \"$BUILD\" build)\n\
          {before}{opening}{lines}"
@@ -2119,6 +2339,7 @@ fn probes(
     command
         .current_dir(lane.dir())
         .env("LAB_LINE", LAB_LINE)
+        .env("LAB_LOG", LAB_LOG)
         .env("PAIR", PAIR)
         .env("GUARD", GUARD)
         .env("OWNER", owner)
@@ -2255,6 +2476,72 @@ fn the_lane_case_s_probes_pass_the_lab_line_and_the_guard_s_refusals_and_fail_ev
         );
         assert_eq!(lane.read("evidence/exit.txt"), "124\n");
     }
+}
+
+/// Behind the lane case's last probe the lane appends the end line to lab-test.txt, the line by which it says
+/// that each of its lab commands returned 0, one line behind
+/// what the test command wrote, and it writes none in a run whose first or last probe failed or whose probe
+/// a deadline stopped: the log of such a run holds the test command's bytes alone. The line is the one the
+/// cases on the receipt's credit end a whole log with. The lane writes through no link left at the log's name
+/// and makes no file where the log is absent: each fails the lane with its own sentence, the link's target
+/// keeps its bytes, and no file stands at an absent log's name.
+#[test]
+fn the_lane_writes_the_end_line_behind_the_last_probe_alone_and_through_no_link() {
+    let end = crate::mount_cases::END;
+    let (ran, lane, _) = probes(RUNS, "", OWNER, BUILD, "");
+    assert_eq!(ran.code, Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lane.read("evidence/lab-test.txt"),
+        format!("{LAB_LOG}{end}\n")
+    );
+    let failing = [
+        (
+            "a first probe that fails",
+            RUNS,
+            "echo \"$LAB_LINE$PAIR\" >&2",
+            BUILD,
+        ),
+        (
+            "a last probe that fails",
+            RUNS,
+            OWNER,
+            "echo \"error: $GUARD\" >&2; exit 101",
+        ),
+        (
+            "a probe that its deadline stopped",
+            "deadline() { return 124; }",
+            OWNER,
+            BUILD,
+        ),
+    ];
+    for (row, deadline, owner, build) in failing {
+        let (ran, lane, _) = probes(deadline, "", owner, build, "");
+        assert_eq!(ran.code, Some(1), "{row}: {}{}", ran.stdout, ran.stderr);
+        assert_eq!(lane.read("evidence/lab-test.txt"), LAB_LOG, "{row}");
+    }
+    let unwritten = "::error::the lane could not write the end of its lab commands into lab-test.txt in the evidence";
+    let linked = "rm -f \"$EVIDENCE/lab-test.txt\"; ln -s \"$KEPT\" \"$EVIDENCE/lab-test.txt\"\n";
+    let (ran, lane, path) = probes(RUNS, linked, OWNER, BUILD, LAB_LOG);
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout).last().map(String::as_str),
+        Some(unwritten),
+        "{}",
+        ran.stdout
+    );
+    let target = fs::read_to_string(&path).expect("the kept file reads");
+    assert_eq!(target, LAB_LOG, "the lane wrote the link's target");
+    let kind = fs::symlink_metadata(lane.path("evidence/lab-test.txt")).expect("the link stands");
+    assert!(kind.file_type().is_symlink());
+    let (ran, lane, _) = probes(RUNS, "rm -f \"$EVIDENCE/lab-test.txt\"\n", OWNER, BUILD, "");
+    assert_eq!(ran.code, Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        lines_of(&ran.stdout).last().map(String::as_str),
+        Some(unwritten),
+        "{}",
+        ran.stdout
+    );
+    assert!(!lane.path("evidence/lab-test.txt").exists());
 }
 
 /// A probe's log is the step's, opened under `noclobber` behind a removal of its name, and the tool's verdict

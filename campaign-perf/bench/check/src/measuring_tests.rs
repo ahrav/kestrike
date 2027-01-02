@@ -136,7 +136,7 @@ fn launched() -> Launched {
 fn record_of(samples: &str) -> String {
     let digest = crate::sha256::hex(samples.as_bytes());
     format!(
-        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
+        "{{\"form\":1,\"exit\":0,\"compare\":\"whole\",\"clock\":\"scripted\",\"run\":\"r\",\"kind\":\"ebs\",\"seed\":3,\"workload_sha256\":\"ab\",\"shape\":{{\"sha256\":\"cd\"}},\"executable_sha256\":\"ef\",\"samples_sha256\":\"{digest}\"}}\n"
     )
 }
 
@@ -209,11 +209,137 @@ fn an_exit_0_with_a_fifo_in_the_samples_file_s_place_is_unknown_with_no_wait_for
 }
 
 #[test]
-#[should_panic(expected = "the measure run r exited")]
+fn an_exit_0_with_a_record_that_states_no_digest_beside_a_readable_samples_file_is_unknown() {
+    let scratch = Scratch::new("undated");
+    let digest = crate::sha256::hex(CLEAN.as_bytes());
+    let digest = format!(",\"samples_sha256\":\"{digest}\"");
+    for stated in ["", ",\"samples_sha256\":null"] {
+        kept(&scratch.0, CLEAN);
+        let record = record_of(CLEAN);
+        assert_eq!(record.matches(&digest).count(), 1, "{record}");
+        let record = record.replace(&digest, stated);
+        fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(0));
+        let refusal = ended.expect_err("a record with no digest is refused");
+        let wanted = "cell-record: the record states no digest of the samples file";
+        assert!(
+            refusal.contains("unknown") && refusal.ends_with(wanted),
+            "{stated:?}: {refusal}"
+        );
+    }
+}
+
+#[test]
 fn a_measure_exit_other_than_0_fails_by_an_assertion_over_a_clean_file() {
     let scratch = Scratch::new("exited");
     kept(&scratch.0, CLEAN);
-    let _ = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+    let record = record_of(CLEAN).replace("\"exit\":0", "\"exit\":1");
+    fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+    for code in [1, 3, 101] {
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(code << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion on the exit");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let wanted = format!("the measure run r exited exit status: {code}; its records stand in ");
+        assert!(said.starts_with(&wanted), "{code}: {said}");
+    }
+}
+
+#[test]
+fn an_exit_1_fails_by_the_assertion_beside_no_record_and_beside_a_record_of_exit_0_of_another_run()
+{
+    let scratch = Scratch::new("exited-unrecorded");
+    let other = record_of(CLEAN).replace("\"run\":\"r\"", "\"run\":\"s\"");
+    assert_ne!(other, record_of(CLEAN));
+    for (sampled, record) in [(false, None), (true, None), (true, Some(other))] {
+        if sampled {
+            fs::write(scratch.0.join("cell-samples"), CLEAN).expect("written");
+        }
+        if let Some(record) = &record {
+            fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        }
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(1 << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let wanted = "the measure run r exited exit status: 1; its records stand in ";
+        assert!(said.starts_with(wanted), "{sampled} {record:?}: {said}");
+    }
+}
+
+#[test]
+fn an_exit_other_than_0_over_a_record_of_exit_0_an_exit_2_and_a_signal_s_end_are_unknown() {
+    let scratch = Scratch::new("unknown-ends");
+    kept(&scratch.0, CLEAN);
+    for (raw, end) in [
+        (1 << 8, "exited exit status: 1 over its record of exit 0"),
+        (3 << 8, "exited exit status: 3 over its record of exit 0"),
+        (2 << 8, "exited 2, its refusal ahead of a run"),
+        (9, "ended with signal: 9 (SIGKILL)"),
+    ] {
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(raw));
+        let refusal = ended.expect_err("the outcome is unknown");
+        let wanted = format!("the measure run r {end}, and its outcome is unknown");
+        assert!(refusal.starts_with(&wanted), "{refusal}");
+    }
+    fs::write(scratch.0.join("cell-samples"), refused_get()).expect("written");
+    let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(1 << 8));
+    let refusal = ended.expect_err("samples of other bytes than the record states prove nothing");
+    let wanted = "the measure run r exited exit status: 1 over its record of exit 0";
+    assert!(refusal.starts_with(wanted), "{refusal}");
+}
+
+#[test]
+fn an_exit_101_or_127_beside_no_record_of_this_launch_is_unknown_and_its_reason_keeps_the_status() {
+    let scratch = Scratch::new("unknown-unrecorded");
+    let refused = record_of(CLEAN).replace("\"exit\":0", "\"exit\":1");
+    let other = refused.replace("\"run\":\"r\"", "\"run\":\"s\"");
+    assert_ne!(other, refused);
+    for (code, record) in [(101, None), (127, None), (101, Some(other))] {
+        if let Some(record) = &record {
+            fs::write(scratch.0.join(CELL_RECORD), record).expect("written");
+        }
+        let ended = judged(&launched(), &scratch.0, ExitStatus::from_raw(code << 8));
+        let refusal = ended.expect_err("the outcome is unknown");
+        let wanted = format!(
+            "the measure run r exited exit status: {code}, a status that the measure names for no end"
+        );
+        assert!(refusal.starts_with(&wanted), "{record:?}: {refusal}");
+    }
+}
+
+fn refused_get() -> String {
+    let hit = "[5,5,6,\"get\",1,8192,\"hit\"]\n";
+    assert_eq!(CLEAN.matches(hit).count(), 1);
+    CLEAN.replace(hit, &format!("{hit}[6,6,7,\"get\",2,8192,\"refused\"]\n"))
+}
+
+#[test]
+fn an_exit_1_or_3_over_a_record_of_exit_0_fails_by_the_assertion_where_the_record_s_samples_hold_a_refused_or_mismatched_get()
+ {
+    let scratch = Scratch::new("unknown-refused");
+    let steady = "{\"phase\":\"steady\",\"begin_us\":3}\n";
+    assert_eq!(CLEAN.matches(steady).count(), 1);
+    let row = format!("{steady}[3,3,4,\"get\",2,8192,\"mismatched\"]\n");
+    let mismatched = CLEAN.replace(steady, &row);
+    let refused = "the measure run r: 1 of the saturation's 2 get rows read refused or miss";
+    let unequal =
+        "the measure run r: 1 get rows read mismatched, the first at line 5 of its samples file";
+    for (samples, code, wanted) in [
+        (refused_get(), 1, refused),
+        (refused_get(), 3, refused),
+        (mismatched, 1, unequal),
+    ] {
+        kept(&scratch.0, &samples);
+        let state = scratch.0.clone();
+        let exited = ExitStatus::from_raw(code << 8);
+        let ended = std::panic::catch_unwind(move || judged(&launched(), &state, exited));
+        let refusal = ended.expect_err("the assertion on the rows");
+        let said = refusal.downcast_ref::<String>().map(String::as_str);
+        assert_eq!(said, Some(wanted), "exit {code}");
+    }
 }
 
 #[test]
@@ -354,7 +480,20 @@ fn a_missing_repeated_unknown_or_malformed_option_is_refused() {
 }
 
 #[test]
-fn a_saturation_with_hits_and_no_error_row_holds() {
+fn a_saturation_of_hits_alone_holds() {
+    let counted = Saturation {
+        gets: 5,
+        hits: 5,
+        errors: 0,
+        first_error: None,
+        ..Saturation::default()
+    };
+    hold("run", &counted);
+}
+
+#[test]
+#[should_panic(expected = "1 of the saturation's 5 get rows read refused or miss")]
+fn a_refused_or_missed_get_row_of_the_saturation_fails_the_assertion() {
     let counted = Saturation {
         gets: 5,
         hits: 4,
@@ -429,7 +568,11 @@ fn the_measure_command_sets_the_cell_s_names_and_removes_every_inherited_one() {
 
 #[test]
 fn each_kind_starts_its_own_word_of_the_measure() {
-    for (kind, word) in [(Kind::Ebs, "measure"), (Kind::Nvme, "kinds-measure")] {
+    for (kind, word) in [
+        (Kind::Ebs, "measure"),
+        (Kind::Nvme, "kinds-measure"),
+        (Kind::Hdd, "kinds-measure"),
+    ] {
         let measure = Path::new("/measure");
         let command = measure_command(measure, kind, &[], &[], std::iter::empty(), Stdio::null());
         assert_eq!(command.get_program(), measure);
@@ -655,8 +798,13 @@ fn the_kind_of_a_run_is_the_one_its_directory_s_workload_states() {
     let of = |inputs: &str| contract(&scratch.0, inputs, None).map(|found| found.kind);
     assert_eq!(of(BENCH), Ok(Kind::Ebs));
     assert_eq!(of(DISK_BENCH), Ok(Kind::Nvme));
+    fs::write(&workload, b"{\"kind\": \"hdd\"}\n").expect("written");
+    assert_eq!(of(DISK_BENCH), Ok(Kind::Hdd));
     for (text, part) in [
-        ("{\"kind\": \"hdd\"}", "\"hdd\""),
+        (
+            "{\"kind\": \"io2\"}",
+            "the workload's kind is \"io2\", and a unit runs ebs, nvme or hdd",
+        ),
         ("{}", "no kind"),
         ("{\"kind\": \"nvme\"", "not closed"),
         ("{\"kind\": \"nvme\", \"kind\": \"ebs\"}", "stands twice"),
@@ -1074,8 +1222,8 @@ if [ -e "$plan/samples" ]; then
       "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$KESTRIKE_CELL_RUN"
     tail -n +2 "$plan/samples"
   } > "$state/cell-samples"
-  printf '{"form":1,"exit":%s,"compare":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
-    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" \
+  printf '{"form":1,"exit":%s,"compare":"%s","clock":"%s","run":"%s","kind":"%s","seed":%s,"workload_sha256":"%s","shape":{"sha256":"%s"},"executable_sha256":"%s","samples_sha256":"%s"}\n' \
+    "$(cat "$plan/exit")" "$(cat "$plan/compare" 2> /dev/null || echo "$KESTRIKE_CELL_COMPARE")" "$KESTRIKE_CELL_CLOCK" \
     "$(cat "$plan/run" 2> /dev/null || echo "$KESTRIKE_CELL_RUN")" "${KESTRIKE_CELL_KIND-ebs}" "$KESTRIKE_CELL_SEED" \
     "$(digest "$KESTRIKE_CELL_WORKLOAD")" "$(digest "$(cat "$plan/shape" 2> /dev/null || echo "$KESTRIKE_CELL_SHAPE")")" \
     "$(cat "$plan/executable" 2> /dev/null || digest "$0")" "$(digest "$state/cell-samples")" > "$state/cell-record"
@@ -1088,7 +1236,8 @@ if [ -e "$plan/linger" ]; then
   exec 3<&0
   ( n=0; while [ ! -e "$plan/release" ] && [ "$n" -lt 600 ]; do sleep 0.1; n=$((n + 1)); done ) > /dev/null 2>&1 &
 fi
-exit "$(cat "$plan/exit")"
+if [ -e "$plan/signal" ]; then kill -s "$(cat "$plan/signal")" $$; fi
+exit "$(cat "$plan/status" 2> /dev/null || cat "$plan/exit")"
 "#;
 
 const ROOT: &str = "CAMPAIGN_PERF_STATE_ROOT";
@@ -1313,6 +1462,40 @@ fn a_reader_that_ends_behind_the_first_line_leaves_a_verified_run_at_128_and_nev
 }
 
 #[test]
+fn a_measure_that_a_signal_ends_or_that_exits_2_or_over_its_record_of_exit_0_leaves_verify_at_128_and_never_101()
+ {
+    for (plan, word, sampled, end) in [
+        ("signal", "KILL", true, "ended with signal: 9 (SIGKILL)"),
+        ("status", "2", false, "exited 2, its refusal ahead of a run"),
+        (
+            "status",
+            "1",
+            true,
+            "exited exit status: 1 over its record of exit 0",
+        ),
+    ] {
+        let cell = Cell::new("unknown-end");
+        cell.plan(0, sampled.then_some(CLEAN));
+        fs::write(cell.top.join("plan").join(plan), word).expect("written");
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(cell.status(&mut out, &mut err), 128, "{end}");
+        let runs = cell.runs();
+        let [state] = runs.as_slice() else {
+            panic!("the state root holds {runs:?}, not one run directory");
+        };
+        assert_eq!(shown(out), cell.first_line(state), "{end}");
+        assert_eq!(state.join(CELL_RECORD).is_file(), sampled, "{end}");
+        let reason = shown(err);
+        assert!(
+            reason.starts_with("check verify: the measure run check-"),
+            "{reason}"
+        );
+        let wanted = format!("{end}, and its outcome is unknown");
+        assert!(reason.contains(&wanted), "{reason}");
+    }
+}
+
+#[test]
 fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_the_measure_ends() {
     let inherited = "KESTRIKE_CELL_TARGETS";
     if std::env::var_os(inherited).is_none() {
@@ -1390,65 +1573,219 @@ fn a_verified_run_hands_the_measure_the_caller_s_cell_and_holds_the_lock_until_t
     assert_eq!(text(state.join("environment")), environment);
 }
 
+const EBS_RUN: &str = r#"measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=whole
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"whole","clock":"scripted","run":"<run>","kind":"ebs","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
+const NVME_RUN: &str = r#"kinds-measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=edges
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_KIND=nvme
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/nvme/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_VOLUME=vol-0
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/nvme/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"edges","clock":"scripted","run":"<run>","kind":"nvme","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
+const HDD_RUN: &str = r#"kinds-measure
+KESTRIKE_ALLOW_NO_IOMMU=1
+KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0
+KESTRIKE_CELL_BYTES=8192
+KESTRIKE_CELL_CLASS=characterization
+KESTRIKE_CELL_CLOCK=scripted
+KESTRIKE_CELL_COMMIT=0123456789abcdef0123456789abcdef01234567
+KESTRIKE_CELL_COMPARE=whole
+KESTRIKE_CELL_CYCLE=1
+KESTRIKE_CELL_DEVICE=/dev/nvme1n1
+KESTRIKE_CELL_KIND=hdd
+KESTRIKE_CELL_LIMIT_S=60
+KESTRIKE_CELL_RUN=<run>
+KESTRIKE_CELL_SEED=3
+KESTRIKE_CELL_SHAPE=<top>/campaign-perf/bench/shape.json
+KESTRIKE_CELL_STATE=<root>/<run>
+KESTRIKE_CELL_TOOLS=<top>/target/campaign-perf/kestrike-tools
+KESTRIKE_CELL_TOP=<top>
+KESTRIKE_CELL_VOLUME=vol0123456789abcdef0
+KESTRIKE_CELL_WC_MANIFEST=/m/wc.json
+KESTRIKE_CELL_WORKLOAD=<top>/campaign-perf/bench/workload.json
+commit 0123456789abcdef0123456789abcdef01234567
+source base-commit
+{"form":1,"exit":0,"compare":"whole","clock":"scripted","run":"<run>","kind":"hdd","seed":3,"workload_sha256":"<workload>","shape":{"sha256":"<shape>"},"executable_sha256":"<measure>","samples_sha256":"<samples>"}
+verify: run <run>: KESTRIKE_CELL_COMMIT 0123456789abcdef0123456789abcdef01234567 is the base commit CAMPAIGN_PERF_BASE_COMMIT names
+verify: run <run>: the saturation's 1 get rows hold 1 hits and no error row
+"#;
+
+const WHOLE: [&str; 2] = ["--compare", "whole"];
+
+const VOLUME: &str = "vol0123456789abcdef0";
+
 #[test]
-fn a_verified_run_of_a_local_disk_starts_its_word_with_the_disk_s_serial_and_the_cache_s_name() {
-    launched_on_a_disk(&[], "KESTRIKE_CELL_COMPARE=edges");
-    launched_on_a_disk(&["--compare", "whole"], "KESTRIKE_CELL_COMPARE=whole");
+fn a_run_of_kind_hdd_names_an_st1_volume_by_its_id_and_a_directly_attached_disk_by_its_serial() {
+    for added in [&[][..], &WHOLE] {
+        assert_eq!(words_of(&laid_run("hdd", BENCH, VOLUME, added)), HDD_RUN);
+    }
+    let short = "vol0123aBcD";
+    let pairs = [
+        (
+            "_ADMITTED_SERIAL=vol0123456789abcdef0\n",
+            "_ADMITTED_SERIAL=vol0123aBcD\n",
+        ),
+        ("_VOLUME=vol0123456789abcdef0\n", "_VOLUME=vol0123aBcD\n"),
+    ];
+    let found = words_of(&laid_run("hdd", BENCH, short, &[]));
+    assert_eq!(found, changed(HDD_RUN, &pairs));
+    let direct = |serial: &str| {
+        let admitted = format!("_ADMITTED_SERIAL={serial}\n");
+        let stated = format!("_SEED=3\nKESTRIKE_CELL_SERIAL={serial}\n");
+        let pairs = [
+            ("_ADMITTED_SERIAL=vol0123456789abcdef0\n", &*admitted),
+            ("_SEED=3\n", &stated),
+            ("_VOLUME=vol0123456789abcdef0\n", "_VOLUME=vol-0\n"),
+        ];
+        changed(HDD_RUN, &pairs)
+    };
+    for serial in ["AWS1F2E3D4C5B6A7980", "vol", "vol0123456789abcdeg0"] {
+        let found = words_of(&laid_run("hdd", BENCH, serial, &[]));
+        assert_eq!(found, direct(serial));
+    }
 }
 
-fn on_a_disk(added: &[&str]) -> (Cell, PathBuf, Options) {
-    let cell = Cell::new("disk");
-    let disk = cell.top.join(DISK_BENCH);
-    fs::create_dir_all(&disk).expect("made");
-    fs::write(disk.join(WORKLOAD), b"{\"kind\": \"nvme\"}\n").expect("written");
-    fs::write(disk.join(SHAPE), b"{}\n").expect("written");
+#[test]
+fn a_run_of_kind_hdd_with_no_serial_and_no_volume_id_is_refused_by_the_variable_s_name() {
+    for (stated, fault) in [
+        (None, "CAMPAIGN_PERF_VOLUME is unset"),
+        (Some(""), "which CAMPAIGN_PERF_VOLUME names otherwise"),
+    ] {
+        let (mut cell, options) = laid_run("hdd", BENCH, "", &[]);
+        cell.set("CAMPAIGN_PERF_VOLUME", stated);
+        let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
+        let refusal = ran.expect_err("a run on no named device");
+        assert!(refusal.contains(fault), "{refusal}");
+        assert!(cell.runs().is_empty(), "{stated:?}: a run started");
+    }
+}
+
+#[test]
+fn a_run_of_kind_ebs_and_one_of_kind_nvme_hold_each_word_of_their_command_and_records() {
+    for added in [&[][..], &WHOLE] {
+        assert_eq!(words_of(&laid_run("ebs", BENCH, VOLUME, added)), EBS_RUN);
+    }
+    let disk = |added: &[&str]| words_of(&laid_run("nvme", DISK_BENCH, VOLUME, added));
+    assert_eq!(disk(&[]), NVME_RUN);
+    let whole = changed(
+        NVME_RUN,
+        &[
+            ("_COMPARE=edges\n", "_COMPARE=whole\n"),
+            ("\"compare\":\"edges\"", "\"compare\":\"whole\""),
+        ],
+    );
+    assert_eq!(disk(&WHOLE), whole);
+}
+
+fn changed(words: &str, pairs: &[(&str, &str)]) -> String {
+    pairs.iter().fold(words.to_owned(), |words, (from, to)| {
+        assert_eq!(words.matches(from).count(), 1, "{from}");
+        words.replace(from, to)
+    })
+}
+
+fn laid_run(kind: &str, inputs: &str, serial: &str, added: &[&str]) -> (Cell, Options) {
+    let mut cell = Cell::new("kinds");
+    let bench = cell.top.join(inputs);
+    fs::create_dir_all(&bench).expect("made");
+    let workload = format!("{{\"kind\": \"{kind}\"}}\n");
+    fs::write(bench.join(WORKLOAD), workload).expect("written");
+    fs::write(bench.join(SHAPE), b"{}\n").expect("written");
+    sys_with(&cell.scratch, serial);
+    cell.set("CAMPAIGN_PERF_VOLUME", Some(serial));
     cell.plan(0, Some(CLEAN));
-    let words = "--inputs campaign-perf/nvme/bench --bytes 8192 --seed 3 --limit-s 60";
+    let words = format!("--inputs {inputs} --bytes 8192 --seed 3 --limit-s 60");
     let words = words.split(' ').chain(added.iter().copied());
     let words: Vec<String> = words.map(str::to_owned).collect();
     let options = Options::parse(&words).expect("the options read");
-    (cell, disk, options)
+    (cell, options)
+}
+
+fn words_of((cell, options): &(Cell, Options)) -> String {
+    let mut out = Vec::new();
+    let ran = verified(&cell.top, options, &cell.host, &mut out);
+    ran.expect("the run is verified");
+    let runs = cell.runs();
+    let [state] = runs.as_slice() else {
+        panic!("the state root holds {runs:?}, not one run directory");
+    };
+    let kept = ["arguments", "environment", RECORD, CELL_RECORD];
+    let kept = kept.map(|name| text(state.join(name))).concat();
+    let place = |path: &Path| path.to_str().expect("UTF-8").to_owned();
+    let digest = |path: PathBuf| crate::sha256::hex(text(path).as_bytes());
+    let bench = cell.top.join(&options.inputs);
+    let named = [
+        (digest(bench.join(WORKLOAD)), "<workload>"),
+        (digest(bench.join(SHAPE)), "<shape>"),
+        (crate::sha256::hex(STAND_IN.as_bytes()), "<measure>"),
+        (digest(state.join("cell-samples")), "<samples>"),
+        (place(&cell.top), "<top>"),
+        (place(&cell.root), "<root>"),
+        (
+            place(Path::new(state.file_name().expect("a name"))),
+            "<run>",
+        ),
+    ];
+    let words = kept + &shown(out);
+    (named.iter()).fold(words, |words, (held, name)| words.replace(held, name))
 }
 
 #[test]
 fn a_run_of_a_local_disk_whose_record_states_another_compare_than_its_launch_is_unknown() {
-    for (added, stated, launched) in [
-        (&["--compare", "whole"][..], "edges", "whole"),
-        (&[][..], "whole", "edges"),
-    ] {
-        let (cell, _, options) = on_a_disk(added);
+    for (added, stated, launched) in [(&WHOLE[..], "edges", "whole"), (&[], "whole", "edges")] {
+        let (cell, options) = laid_run("nvme", DISK_BENCH, VOLUME, added);
         fs::write(cell.top.join("plan").join("compare"), stated).expect("written");
         let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
         let refusal = ran.expect_err("another compare is refused");
         assert!(refusal.contains("its outcome is unknown"), "{refusal}");
         let fault = format!("the record is of another compare than {launched}");
         assert!(refusal.ends_with(&fault), "{refusal}");
-    }
-}
-
-fn launched_on_a_disk(added: &[&str], compare: &str) {
-    let (cell, disk, options) = on_a_disk(added);
-    let ran = verified(&cell.top, &options, &cell.host, &mut std::io::sink());
-    ran.expect("the run is verified");
-    let runs = cell.runs();
-    let [state] = runs.as_slice() else {
-        panic!("the state root holds {runs:?}, not one run directory");
-    };
-    assert_eq!(text(state.join("arguments")), "kinds-measure\n");
-    let environment = text(state.join("environment"));
-    for line in [
-        "KESTRIKE_CELL_KIND=nvme",
-        compare,
-        "KESTRIKE_CELL_SERIAL=vol0123456789abcdef0",
-        "KESTRIKE_CELL_ADMITTED_SERIAL=vol0123456789abcdef0",
-        "KESTRIKE_CELL_VOLUME=vol-0",
-        &format!("KESTRIKE_CELL_WORKLOAD={}", disk.join(WORKLOAD).display()),
-        &format!("KESTRIKE_CELL_SHAPE={}", disk.join(SHAPE).display()),
-    ] {
-        assert!(
-            environment.lines().any(|held| held == line),
-            "{environment}"
-        );
     }
 }
 
@@ -1533,6 +1870,39 @@ fn a_run_with_a_saturation_error_row_fails_verify_by_an_assertion() {
 }
 
 #[test]
+fn a_run_with_a_refused_or_missed_get_in_the_saturation_fails_verify_by_an_assertion_and_one_in_the_steady_phase_or_the_restart_passes()
+ {
+    let cell = Cell::new("refused-get");
+    let steady = ("{\"phase\":\"steady\",\"begin_us\":3}\n", "3,3,4");
+    let hit = ("[5,5,6,\"get\",1,8192,\"hit\"]\n", "6,6,7");
+    let restart = ("{\"phase\":\"restart\",\"begin_us\":8}\n", "8,8,9");
+    let laid = |(behind, times): (&str, &str), outcomes: &[&str]| {
+        assert_eq!(CLEAN.matches(behind).count(), 1, "{behind}");
+        let row = |outcome: &&str| format!("[{times},\"get\",2,8192,\"{outcome}\"]\n");
+        let rows: String = outcomes.iter().map(row).collect();
+        CLEAN.replace(behind, &format!("{behind}{rows}"))
+    };
+    for outcomes in [&["refused"][..], &["miss"], &["refused", "miss"]] {
+        cell.plan(0, Some(&laid(hit, outcomes)));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cell.run()));
+        let refusal = ended.expect_err("verify fails by an assertion");
+        let said = refusal.downcast_ref::<String>().expect("a message");
+        let (run, what) = said
+            .split_once(": ")
+            .expect("the run's name and the refusal");
+        assert!(run.starts_with("the measure run check-"), "{said}");
+        let (count, gets) = (outcomes.len(), outcomes.len() + 1);
+        let wanted = format!("{count} of the saturation's {gets} get rows read refused or miss");
+        assert_eq!(what, wanted);
+    }
+    for phase in [steady, restart] {
+        cell.plan(0, Some(&laid(phase, &["refused", "miss"])));
+        let counted = cell.run().expect("the units read no figure of the phase");
+        assert_eq!((counted.gets, counted.hits), (1, 1));
+    }
+}
+
+#[test]
 fn a_run_with_a_mismatched_get_in_the_steady_phase_the_saturation_or_the_restart_fails_verify_by_an_assertion_with_the_count_and_the_first_line()
  {
     let cell = Cell::new("refused-bytes");
@@ -1569,11 +1939,23 @@ fn a_run_with_a_mismatched_get_in_the_steady_phase_the_saturation_or_the_restart
 }
 
 #[test]
-#[should_panic(expected = "exited exit status: 3")]
-fn a_measure_that_exits_3_over_clean_samples_fails_verify_by_an_assertion() {
+#[should_panic(expected = "exited exit status: 1")]
+fn a_measure_that_exits_1_over_clean_samples_fails_verify_by_an_assertion() {
     let cell = Cell::new("refused-exit");
-    cell.plan(3, Some(CLEAN));
+    cell.plan(1, Some(CLEAN));
     let _ = cell.run();
+}
+
+#[test]
+fn a_measure_that_exits_3_over_clean_samples_leaves_verify_at_128_and_passes_no_run() {
+    let cell = Cell::new("unnamed-exit");
+    cell.plan(3, Some(CLEAN));
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(cell.status(&mut out, &mut err), 128);
+    let reason = shown(err);
+    let wanted = "exited exit status: 3, a status that the measure names for no end, and its outcome is unknown";
+    assert!(reason.contains(wanted), "{reason}");
+    assert_eq!(shown(out).lines().count(), 1, "the first line alone");
 }
 
 fn refused(cell: &Cell, wanted: &str) {

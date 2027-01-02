@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::dma::{DmaMode, DmaPolicy, DmaPort, DmaReport, NativeDma, OpenRoads, frames_held};
 use super::env::{Environment, Registrations};
+use super::named::Outside;
+use super::pin::{PinError, PinStep};
 use super::watchdog::Watchdog;
 use crate::storage::{BufferArena, Platform, RegistrationHold};
 
@@ -23,7 +25,7 @@ use crate::storage::{BufferArena, Platform, RegistrationHold};
 pub enum RegistrationStep {
     /// The observed IOVA, IOMMU and VFIO modes admit no posture under the policy.
     Mode,
-    /// The mode's step refused the host by [`frames_held`]: the posture is the
+    /// The mode's step refused the host by FRAME-HELD: the posture is the
     /// no-IOMMU one, and the kernel may move a huge page by itself.
     Frames(OpenRoads),
     /// No external memseg list is free, or the lock limit cannot cover an IOMMU mapping.
@@ -32,6 +34,10 @@ pub enum RegistrationStep {
     Address,
     /// In no-IOMMU mode, registration stops before frame lookup if the process's pin refuses the arena's range.
     Pin,
+    /// In no-IOMMU mode on a held start, registration stops before frame lookup if the arena's range does not
+    /// lie in a named file of the start's directory, the table of mappings does not read as far as the range,
+    /// or the start's list does not take it.
+    Outside(Outside),
     ExtmemRegister,
     SpdkRegister,
     /// `map` ran before, or the container refused the mapping.
@@ -80,6 +86,7 @@ impl RegistrationError {
         let capacity = match self.step {
             RegistrationStep::Capacity(capacity) => capacity,
             RegistrationStep::Frames(roads) => return format!("Frames: {roads}"),
+            RegistrationStep::Outside(outside) => return format!("Outside: {outside}"),
             _ => return format!("{self:?}"),
         };
         let list =
@@ -475,7 +482,16 @@ impl<'a> ArenaRegistration<'a> {
                 // A frame is the page's device address only while the pin holds the page there.
                 match port.pin(base, extent) {
                     Ok(own) => pinned = own,
-                    Err(code) => return refuse(hold, RegistrationStep::Pin, Some(code), None),
+                    Err(PinError {
+                        step: PinStep::Outside(outside),
+                        ..
+                    }) => {
+                        let step = RegistrationStep::Outside(outside);
+                        return refuse(hold, step, None, None);
+                    }
+                    Err(refused) => {
+                        return refuse(hold, RegistrationStep::Pin, Some(refused.code), None);
+                    }
                 }
                 match port.physical_addresses(base, page, pages) {
                     Ok(addresses) => {

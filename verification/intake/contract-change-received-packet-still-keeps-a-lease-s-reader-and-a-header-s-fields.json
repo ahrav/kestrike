@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-received-packet-still-keeps-a-lease-s-reader-and-a-header-s-fields",
+  "kind": "contract-change",
+  "changed": "The row RECEIVED-PACKET-STILL of docs/storage-assumptions.md named three readings of a received packet's buffer behind a check, of which two could serve changed bytes: an upload's fragment that the copy budget splits and a client's fragment copied behind its check. It now keeps two readings, a program's own read of a fragment from the lease that Client::take gives and the decode of a header's fields, and names what holds each body behind its copy. docs/agents/hosted-client.md states the client's order, the copy ahead of the digest and the sum.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row states a premise, and no record's invariant names it. The cases of net::late_write_tests, net::client_tests::late_writes and storage::writable_tests hold the two roads that left it."
+  }
+}

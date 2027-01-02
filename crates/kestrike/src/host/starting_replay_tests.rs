@@ -10,9 +10,9 @@
 //! answer to be the model's: the incarnation and the exit label of a start, the incarnation of a publish
 //! try and the time of a wake.
 //!
-//! A refused publish try is an injected refusal: [`World::hand_over`] holds the cell's lock across the try,
-//! as a take in progress would, and takes nothing. The model refuses a try wherever its scheduler chooses
-//! to, so a refusal stands in a trace where no take of the agent could hold the cell: in
+//! A refused publish try is an injected refusal: [`World::hand_over`] holds the cell's slots across the try,
+//! as a take in progress can hold the status's, and takes nothing. The model refuses a try wherever its
+//! scheduler chooses to, so a refusal stands in a trace where no take of the agent could hold the cell: in
 //! `abandoned_hand_over` both tries are refused while the predecessor's `Starting` status stays untaken,
 //! and a real take that held the cell there would have taken that status.
 //!
@@ -49,8 +49,15 @@ use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/starting.qnt");
+/// The model's `step`, whose eight choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet dt = Set(0, 1).oneOf()
+    nondet ok = Set(true, false).oneOf()
+    any {tick(dt), announce, serve, take, kill, leave(ok), handOver(ok), stop}
+  }";
 const STATE: &str = "startingCase::starting::st";
 const TRIES: u32 = 2;
 const BACKOFF: u64 = 1;
@@ -483,7 +490,7 @@ impl World {
             }
             published
         } else {
-            // An injected refusal: the replay holds the cell's lock across the try and takes nothing.
+            // An injected refusal: the replay holds the cell's slots across the try and takes nothing.
             let _held = self.cell.hold();
             self.cell.publish(status)
         };
@@ -739,16 +746,7 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
             replay(json, Driver::Faithful).unwrap_or_else(|error| panic!("{name}: {error}"));
         reached.extend(steps);
     }
-    assert!(
-        model.contains(
-            "    any {tick(dt), announce, serve, take, kill, leave(ok), handOver(ok), stop}\n"
-        ),
-        "the model's step chooses among other actions than the replay drives"
-    );
-    assert!(
-        model.contains("    nondet dt = Set(0, 1).oneOf()\n"),
-        "the model's step ticks by other amounts than the replay takes"
-    );
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let reached: Vec<(&str, &str)> = reached
         .iter()
         .map(|(act, res)| (act.as_str(), res.as_str()))
@@ -776,6 +774,13 @@ fn committed_starting_traces_replay_and_reach_every_action_and_outcome() {
             ("tick", "Wake"),
         ]
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn control_a_starting_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 /// The planted driver starts incarnation 2 at the tick of step 4 of `abandoned_hand_over`, where the first

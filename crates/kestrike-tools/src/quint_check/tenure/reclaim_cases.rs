@@ -222,10 +222,7 @@ pub fn reclaim_cases(
     runs: &[ReclaimRun],
     mutants: &[ReclaimMutant],
 ) -> Result<Vec<Case>, Refusal> {
-    let safety = format!(
-        "  val reclaimSafety = {}\n",
-        RECLAIM_INVARIANTS.join(" and ")
-    );
+    let safety = reclaim_safety();
     let mut cases = Vec::new();
     for (name, prefix, turns) in roots {
         let bound = bounded(&format!("tenure-reclaim-{name}-h3"), prefix.len(), *turns)?;
@@ -536,10 +533,7 @@ fn written(roots: &[ReclaimRoot], runs: &[ReclaimRun]) -> Result<Vec<Case>, Refu
 
 /// The family appends these cases after the reclaim cases, preserving their listed order.
 pub fn ready_cases() -> Result<Vec<Case>, Refusal> {
-    let safety = format!(
-        "  val reclaimSafety = {}\n",
-        RECLAIM_INVARIANTS.join(" and ")
-    );
+    let safety = reclaim_safety();
     let run = |name: &str, recipe: &[String], constants: &[(String, String)], end: &str| {
         let len = recipe.len();
         let extra = format!(

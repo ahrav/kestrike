@@ -4904,6 +4904,11 @@ fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_
             let dir = crate::scratch::own_dir(&std::env::temp_dir(), "acceptance-mark", 0o700);
             let report = std::fs::File::create(dir.join("out")).unwrap();
             shows("7\n");
+            // The mode ends at its claim, ahead of its check and of its environment: a read of the posture fails
+            // the case, and the process's one environment start is held, so a mode that went on would end with that
+            // stage's refusal.
+            let start = Environment::reserve()
+                .expect("the process's environment start is unspent ahead of the mode");
             let ended = on_standard_output(&report, || {
                 ordered(
                     setup.host(),
@@ -4911,13 +4916,16 @@ fn the_mode_over_a_marked_record_ends_refused_at_its_claim_where_another_volume_
                     || Ok::<_, String>(&setup.lock),
                     |lock, provenance, device, out| {
                         let host = setup.host();
-                        let observed = || DmaObserved::read(&crate::native::NativeDma);
+                        let observed = || -> DmaObserved {
+                            panic!("a mode that ends at its claim reads no posture")
+                        };
                         super::acceptance::opened(
                             host, lock, provenance, device, OFF.value, observed, out,
                         )
                     },
                 )
             });
+            drop(start);
             assert_eq!(ended, Ok(Judged::Refused), "the mode ends at its claim");
             let printed = std::fs::read_to_string(dir.join("out")).unwrap();
             assert!(
@@ -5041,19 +5049,25 @@ fn the_mode_prints_its_inputs_in_force_on_standard_error_ahead_of_a_claim_that_r
 ///
 /// The case holds the process's one environment start across the mode, so no initialization can be entered: a
 /// mode that went on to its environment would end with that stage's refusal. The mode's arena has no stand-in.
-/// The returned line separates the two orders only where the arena was asked ahead of the check and its map
-/// failed, as on a host with no hugepages; on a host with hugepages the case does not separate a check placed
+/// The returned line separates the two orders only where the arena was asked ahead of the check and failed, as
+/// it does on a host with no hugepages; on a host whose arena stands the case does not separate a check placed
 /// behind the arena.
 ///
+/// A premise stands ahead of the rows: the child's thread may use a CPU below the native environment's limit on a
+/// core's number. The mode asks for such a CPU behind its claim and ahead of its check, and a thread with none
+/// ends there in every row, with no read of the posture, which the case does not take for an end of a row.
+///
 /// In the third row the policy admits the posture: no guest IOMMU with VFIO in no-IOMMU mode, under the policy
-/// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host that
-/// maps none, and at its environment, whose one start the case holds, on a host that maps one. The row shows
-/// that the mode went on past the check and no more: the stages behind the check have no stand-in.
+/// that allows such a host. The mode goes on past its check, behind one read. It ends at its arena on a host
+/// whose arena fails, as on one with no hugepages, and at its environment, whose one start the case holds, on a
+/// host whose arena stands. The row shows that the mode went on past the check and no more: the stages behind
+/// the check have no stand-in.
 ///
 /// In the fourth row the policy allows the posture, and the reading shows a road on which the kernel moves a huge
 /// page. The mode ends at its check on the registration's own line for such a host, behind the same one read:
 /// the check holds FRAME-HELD to the seam's reading. A mode that read the host itself for that rule would pass it
-/// on a host that shows no such road, and go on to its arena.
+/// on a host that shows no such road, and end on the posture's line, since the rule of the address modes refuses
+/// a reading that holds a road.
 #[test]
 fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_the_host_s_posture()
 {
@@ -5074,6 +5088,14 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
             };
             let device = Named::of(&nvme).unwrap().marked(mark);
             let locks = setup.host().under_root(Path::new(DEVICE_LOCKS));
+            let allowed = crate::storage::CpuSet::current()
+                .expect("premise: the child's affinity mask reads");
+            let limit = spdk_sys::RTE_MAX_LCORE as usize;
+            assert!(
+                allowed.cpus().any(|cpu| cpu < limit),
+                "premise: the child's thread may use a CPU below {limit}, the native environment's limit on a \
+                 core's number: the mode asks for one ahead of its check, and ends there without one"
+            );
             let physical = DmaObserved {
                 guest_iommu: Some(false),
                 vfio_no_iommu: Some(true),
@@ -5134,7 +5156,7 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                 let observed = || {
                     reads.set(reads.get() + 1);
                     assert!(
-                        DeviceLock::acquire(&locks, BDF).is_err(),
+                        claimed(&locks, BDF),
                         "{row}: the mode reads the posture under its device claim"
                     );
                     shown
@@ -5163,6 +5185,7 @@ fn the_mode_ends_ahead_of_its_arena_where_its_policy_admits_no_address_mode_for_
                             Err(Unjudged::Error(stage))
                                 if stage.starts_with("arena: ")
                                     || stage.starts_with("the start's directory under the hugepage pool ")
+                                    || stage.starts_with("the hugepage pool ")
                                     || stage.starts_with("environment: AlreadyInitialized")
                         ),
                         "{row}: the mode goes on past its check to its arena or its environment: {ended:?}"

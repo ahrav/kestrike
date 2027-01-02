@@ -725,6 +725,7 @@ fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
     let owner = cpus();
     let one = CpuSet::from_cpus(&[owner.cpus().next().expect("a CPU")]).unwrap();
     let store = seeded();
+    let confirm = confirm(&store);
     started_on(&store, one, |lane| {
         let (first, begun, release) = listing();
         lane.list(first).expect("the first listing");
@@ -736,7 +737,7 @@ fn store_jobs_complete_while_a_listing_s_call_runs_on_the_lister_s_thread() {
         );
         assert_eq!((lane.outstanding(), lane.is_idle()), (0, false));
         lane.submit(view()).unwrap();
-        lane.submit(confirm(&store)).unwrap();
+        lane.submit(confirm).unwrap();
         for wanted in ["view", "confirm"] {
             let done = lane.wait().expect("a completion beside the listing");
             assert_eq!(named(&done), wanted);
@@ -1146,7 +1147,7 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(lane.monitors(), None, "the sent copy is not yet adopted");
-        assert_eq!(lane.tally(), started);
+        assert_eq!(lane.standing().outcomes, started);
         assert!(matches!(
             lane.poll(),
             Some(Done::View {
@@ -1161,7 +1162,7 @@ fn a_threaded_lane_reads_the_monitors_its_adopted_completion_carried() {
             started.total(Tallied::Unavailable) + 1,
             "the copy counts the View's unavailable read"
         );
-        assert_eq!(lane.tally(), monitors.outcomes);
+        assert_eq!(lane.standing(), monitors);
         let client = lane.end();
         assert_eq!(
             monitors,

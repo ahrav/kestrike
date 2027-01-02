@@ -133,6 +133,23 @@ pub(crate) trait Levels {
 pub(crate) struct Retired<'a> {
     pub bits: &'a [u64],
     pub summary: &'a [u64],
+    /// One bit for each `1 << root_shift(summary.len())` summary words in a row, so 64 bits stand for them all. A
+    /// clear bit says that its words are zero. The writer of a summary bit sets it, and a scan that reads all of a
+    /// set bit's words and finds zeroes clears it: a cleared summary bit leaves it set, so that no return of a slot
+    /// reads the other words.
+    pub root: &'a mut u64,
+}
+
+/// The binary logarithm of the summary words that one root bit stands for, over `words` of them.
+#[inline(always)]
+fn root_shift(words: usize) -> u32 {
+    words.next_power_of_two().ilog2().saturating_sub(6)
+}
+
+/// The root bit that stands for summary word `group` of `words`.
+#[inline(always)]
+pub(crate) fn root_bit(group: usize, words: usize) -> u64 {
+    1 << (group >> root_shift(words))
 }
 
 impl Levels for Retired<'_> {
@@ -148,10 +165,28 @@ impl Levels for Retired<'_> {
 
     #[inline(always)]
     fn first_marked(&mut self, groups: Range<usize>) -> Option<(usize, u64)> {
-        let first = groups.start;
-        let words = &self.summary[groups];
-        let (at, marks) = first_nonzero(words, |word| *word)?;
-        Some((first + at, marks))
+        let shift = root_shift(self.summary.len());
+        let mut from = groups.start;
+        while from < groups.end {
+            let ahead = *self.root & (u64::MAX << (from >> shift));
+            if ahead == 0 {
+                return None;
+            }
+            let bit = ahead.trailing_zeros() as usize;
+            let (first, end) = (bit << shift, (bit + 1) << shift);
+            let (start, stop) = (from.max(first), end.min(groups.end));
+            if start >= stop {
+                return None;
+            }
+            if let Some((at, marks)) = first_nonzero(&self.summary[start..stop], |word| *word) {
+                return Some((start + at, marks));
+            }
+            if start == first && stop == end.min(self.summary.len()) {
+                *self.root &= !(1 << bit);
+            }
+            from = end;
+        }
+        None
     }
 }
 
@@ -602,6 +637,7 @@ pub(crate) mod tests {
                     &mut Retired {
                         bits: &bits,
                         summary: &summary,
+                        root: &mut { u64::MAX },
                     },
                     start,
                     end,
@@ -649,6 +685,7 @@ pub(crate) mod tests {
             let mut levels = Retired {
                 bits: &bits,
                 summary: &summary,
+                root: &mut { u64::MAX },
             };
             let (mut funds, mut found) = (Counted::unbounded(), Vec::new());
             let walked = walk(
@@ -693,6 +730,7 @@ pub(crate) mod tests {
             let mut levels = Retired {
                 bits: &bits,
                 summary: &summary,
+                root: &mut { u64::MAX },
             };
             let mut short = Counted::new(funded);
             let Seek::Short(at) = seek(&mut levels, 5, SLOTS, &mut short) else {
@@ -793,6 +831,7 @@ pub(crate) mod tests {
                 let mut retired = Retired {
                     bits: &bits,
                     summary: &summary,
+                    root: &mut { u64::MAX },
                 };
                 let found = seek(&mut retired, start, end, &mut funds);
                 assert_eq!((found, funds.probes), oracle, "retired {start}..{end}");
@@ -833,6 +872,7 @@ pub(crate) mod tests {
                 let mut levels = Retired {
                     bits: &bits,
                     summary: &summary,
+                    root: &mut { u64::MAX },
                 };
                 walk(
                     &mut Every {
@@ -866,6 +906,7 @@ pub(crate) mod tests {
             let mut levels = Retired {
                 bits: &bits,
                 summary: &summary,
+                root: &mut { u64::MAX },
             };
             let mut found = Vec::new();
             let walked = walk(
@@ -922,6 +963,7 @@ pub(crate) mod tests {
             let mut levels = Retired {
                 bits: &bits,
                 summary: &summary,
+                root: &mut { u64::MAX },
             };
             let mut short = Counted::new(funded);
             let Seek::Short(at) = seek(&mut levels, 5, LARGE, &mut short) else {
@@ -949,5 +991,32 @@ pub(crate) mod tests {
                 "{funded} funded: a resumed walk reads the summary of the group it enters alone"
             );
         }
+    }
+
+    /// A table of 14,400,000 slots has 3,516 summary words, and a root bit stands for 64 of them. The scan passes the
+    /// words of a clear bit, where this case plants a mark that no writer leaves there. It clears the bit of words it
+    /// read whole and found zero, keeps one it read in part, and keeps the one with the member.
+    #[test]
+    fn a_scan_of_a_large_table_reads_the_words_of_the_set_root_bits_alone() {
+        const SLOTS: usize = 14_400_000;
+        let member = 40 * 64 * GROUP_SLOTS;
+        let (bits, mut summary) = retired_levels_of(SLOTS, &[member]);
+        assert_eq!(summary.len(), 3_516, "premise: the table's summary words");
+        summary[10 * 64 + 3] = 1;
+        let mut root = 1 << 3 | 1 << 40 | 1 << 54;
+        let mut scan = |groups: std::ops::Range<usize>| {
+            let mut levels = Retired {
+                bits: &bits,
+                summary: &summary,
+                root: &mut root,
+            };
+            let found = levels.first_marked(groups);
+            (found, root)
+        };
+        let (member, last) = (1 << 40, 1 << 54);
+        assert_eq!(scan(5..3_516), (Some((2_560, 1)), member | last));
+        assert_eq!(scan(3_457..3_516), (None, member | last));
+        assert_eq!(scan(2_561..3_516), (None, member));
+        assert_eq!(scan(0..2_560), (None, member));
     }
 }

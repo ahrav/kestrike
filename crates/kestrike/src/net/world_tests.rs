@@ -1095,6 +1095,7 @@ fn poll_owner(
 ) {
     let before = owner.report();
     owner.poll(now);
+    owner.assert_writes_counted();
     let report = owner.report();
     let tried = report.maintained > before.maintained
         || report.maintenance_refused > before.maintenance_refused;
@@ -3064,6 +3065,18 @@ pub(crate) fn files_holding(
     Ok(holding)
 }
 
+/// Whether the running test executable holds `needle`, across the edge of two
+/// blocks of its file as well.
+pub(crate) fn executable_holds(needle: &[u8]) -> std::io::Result<bool> {
+    let (mut held, mut found) = (Vec::new(), false);
+    crate::exact_child::executable_blocks(|block| {
+        held.extend_from_slice(block);
+        found |= memchr::memmem::find(&held, needle).is_some();
+        held.drain(..held.len().saturating_sub(needle.len().saturating_sub(1)));
+    })?;
+    Ok(found)
+}
+
 /// The draws a mixed run makes before its scene: the index key pair, then
 /// the owner's and both clients' boot nonces, each actor launched first.
 pub(super) fn setup_draws(
@@ -3895,7 +3908,7 @@ fn a_generated_upload_publishes_and_a_later_get_reads_its_bytes() {
 /// events in different orders.
 #[test]
 fn equal_time_events_run_in_distinct_orders_across_roots() {
-    let at_start: Vec<Vec<Candidate>> = (1..=8)
+    let at_start: Vec<Vec<Candidate>> = (1..=64)
         .map(|root| {
             let ran = mixed(&upload_profile(root), UPLOAD_PLAN, published_then_read);
             let start = ran

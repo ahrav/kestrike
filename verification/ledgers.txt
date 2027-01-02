@@ -1,4 +1,5 @@
 formal/ledger.json
 verification/checkpoint-recovery/ledger.json
 verification/invariants/ledger.json
+verification/recovery-and-handoff/ledger.json
 verification/service/ledger.json

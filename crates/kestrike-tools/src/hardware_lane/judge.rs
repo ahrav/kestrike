@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 use super::constants::manifest_path;
 use super::error::Error;
-use super::manifest::{read_checked, read_whole};
+use super::manifest::{read_checked, read_open};
 use super::profile::judge_profile;
 use super::record::{keyed, listed, member, recorded_row, shaped};
 use super::shape::{self, Fault, index_by, kind};
@@ -246,8 +246,9 @@ const OPTIONS: [Opt; 5] = [
 
 /// `args` holds the arguments after `judge`: `--profile` (required), `--manifest` (by default
 /// `<top>/scripts/hardware-profiles.json`), `--revision` and one or more receipt paths. `judge` reads
-/// the manifest once, calls `registry` once with its `profiles`, reads and decodes each receipt whole
-/// as UTF-8 JSON in order, looks the profile up, and calls `revision` where `--revision` is absent or
+/// the manifest once, calls `registry` once with its `profiles`, reads each receipt within the
+/// judge's budget of a receipt and decodes it as UTF-8 JSON, in the order of the paths, looks the
+/// profile up, and calls `revision` where `--revision` is absent or
 /// empty. It then judges the receipts with [`judge_profile`] under that revision. Where that judgment
 /// leaves no reason, `judge` reads the files of each role's run beside its receipt, in the order of
 /// the receipt paths, and the first defect of each receipt is a reason: a case's standard output or
@@ -345,15 +346,18 @@ const OPTIONS: [Opt; 5] = [
 /// refusal to `err`
 /// and returns 2; `-h` writes the help to `out` and returns 0. The caller gives `registry` and
 /// `revision` for the checkout at `top`. `judge` opens each receipt path of `args`, and the
-/// `--manifest` path or `manifest_path(top)`, through any links, and reads each file whole, so the
+/// `--manifest` path or `manifest_path(top)`, through any links. It reads the manifest whole, with
+/// no bound, and each receipt within the judge's budget of a receipt, so the
 /// caller passes paths whose files it trusts. It resolves each receipt's path once, ahead of the read
 /// of its bytes, to the receipt's file behind every link: the receipt's own directory is the
 /// directory that holds that file, whatever directory a link to it stands in. Where the path
 /// resolves, a link on the receipt's own path or the working directory changed behind that read
 /// moves no later read; where it does not resolve, the judge reads the spelling it was given. A
 /// link at a transcript's or the log's name is followed when that file is opened. It reads each
-/// transcript and each observer's log whole at the places that file's path, the receipt's
-/// `episode` and the `id`s of its cases name, with no bound on a transcript's size, so the caller
+/// transcript and each observer's log at the places that file's path, the receipt's
+/// `episode` and the `id`s of its cases name, each within the judge's budget of its kind, and a
+/// log or a transcript past its budget leaves the profile uncredited, as a receipt past its
+/// budget is a rejected input; the caller
 /// trusts the receipt's directory and the directory `observer` beside it as well: a receipt copied
 /// beside another run's files is held to those files, and a pair of transcripts copied beside a
 /// receipt that stands alone in its directory is credited where it prints what the receipt
@@ -483,7 +487,7 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     })?;
     let (places, receipts): (Vec<PathBuf>, Vec<Value>) = paths
         .iter()
-        .map(|path| read_receipt(path))
+        .map(|path| read_receipt(path, run_files::RECEIPT_BYTES))
         .collect::<Result<Vec<_>, Text>>()?
         .into_iter()
         .unzip();
@@ -525,30 +529,33 @@ fn judged<E: fmt::Display, R: fmt::Display>(
     Ok((0, text!(profile, ": credited on platform row ", row)))
 }
 
-/// `read_receipt` resolves `path` once, reads the file at that place whole with [`read_whole`], as
-/// [`read_checked`] reads the manifest, and decodes its bytes as strict UTF-8 holding one JSON
-/// document. It returns the place beside the document: the pure POSIX spelling of `path`, which
-/// [`read_whole`] opens, made canonical, so that it names the receipt's file behind every link, or
+/// `read_receipt` resolves `path` once, opens the file at that place through the opener of the
+/// run's other files, `regular` of `run_files`, which does not wait on a FIFO's writer and takes a
+/// regular file alone, reads at most one byte past `most` of it with [`read_open`] and decodes its
+/// bytes as strict UTF-8
+/// holding one JSON document. It returns the place beside the document: the pure POSIX spelling of
+/// `path`, made canonical, so that it names the receipt's file behind every link, or
 /// that spelling as it stands where it does not resolve, as the path of no file and a pipe under
 /// `/dev/fd` do not, so that no path this judge read before it resolved one is refused for the
-/// resolution. The bytes are read through that place, and the caller reads the run's files from
+/// resolution. A descriptor of a regular file under `/dev/fd` resolves to that file's own path
+/// and is read and judged from there; a pipe there is no regular file and is refused. The bytes
+/// are read through that place, and the caller reads the run's files from
 /// it: where the path resolves, a link on the receipt's own path or the working directory changed
 /// behind this call moves neither read. A link at a transcript's or the log's name is followed
 /// when that file is opened. The sentence of a receipt that cannot be read or decoded names `path`
-/// as it was given.
-fn read_receipt(path: &OsString) -> Result<(PathBuf, Value), Text> {
+/// as it was given, and so does the sentence of a receipt of more than `most` bytes, of which no
+/// part is decoded.
+fn read_receipt(path: &OsString, most: usize) -> Result<(PathBuf, Value), Text> {
     let named = Text::from_os(path).repr();
-    let unread = |error: io::Error| {
-        text!(
-            "the receipt ",
-            named,
-            " cannot be read: ",
-            error.to_string()
-        )
-    };
+    let unread = |cause: String| text!("the receipt ", named, " cannot be read: ", cause);
     let spelled = PathBuf::from(OsString::from_vec(paths::pure_os(path.as_bytes())));
     let place = fs::canonicalize(&spelled).unwrap_or(spelled);
-    let bytes = read_whole(&place, close).map_err(unread)?;
+    let file = run_files::regular(&place).map_err(unread)?;
+    let bytes = read_open(file, most, close).map_err(|error| unread(error.to_string()))?;
+    if bytes.len() > most {
+        let long = format!(" is longer than {most} bytes");
+        return Err(text!("the receipt ", named, long));
+    }
     let text = std::str::from_utf8(&bytes).map_err(|error| {
         text!(
             "the receipt ",

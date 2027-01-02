@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::super::super::cell::commands::{self, Seen, own_euid};
 use super::super::super::cell::exercise::{Ended, Exercise, end_record, record_name, start_record};
 use super::super::super::cell::inputs::Base;
+use super::super::super::cell::ledger::LEDGER;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::{FORM, Opened};
 use super::super::super::cell::pattern::Pattern;
@@ -18,13 +19,14 @@ use super::super::super::cell::rules::{Arm, Opening};
 use super::super::super::cell::sim::{CYCLE, RUN};
 use super::super::super::cell::state;
 use super::super::super::cell::tools::hex;
-use super::super::check::{Witness, check_by, check_command, connected, listened};
+use super::super::check::{Witness, check_by, check_command, checked_for, connected, listened};
 use super::super::commands_tests::{FIRST_BOOT, rebooted};
 use super::super::crash::{STOOD, Timing, checking};
 use super::super::crash_tests::{Cycle, fill, tagged, tenure_over, untouched};
 use super::super::instants::{Given, LISTED, line};
 use super::super::owner_tests::{Doubled, shape};
 use super::super::successor::{Report, Row};
+use super::checks_tests::{OTHER, restated, untried};
 use super::commands::{overwrite, pending, readback, successor};
 use super::desk::Armed;
 use super::disk::{Kept, Recorder};
@@ -35,7 +37,7 @@ use super::disk_tests::{
 use super::fence::{Command, Fence, Issuer, Kind};
 use super::form::{Form, lodged};
 use super::form_tests::{accepted, enters};
-use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback};
+use super::records::{ASK, Act, Of, Overwrite, Pending, Raw, Readback, Reread};
 use super::verdict::{Taken, Taking};
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::evidence::{Pair, Registrant};
@@ -377,7 +379,7 @@ impl<'a> Opens<'a> {
 }
 
 /// The bytes of a Report of the generation `generation` and the reservation's type `kind`, with one registrant.
-fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
+pub(super) fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
     let registrant = Registrant {
         cntlid: 1,
         holder,
@@ -389,7 +391,7 @@ fn listing(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Vec<u8> {
 }
 
 /// What a record states for a Report of [`listing`].
-fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
+pub(super) fn listed(generation: u32, kind: u8, (pair, holder): (Pair, bool)) -> Value {
     json!({"generation": generation, "type": kind, "rows": [row(pair, holder)]})
 }
 
@@ -405,8 +407,8 @@ fn noted(kind: &str, keys: [Option<u64>; 2], status: Option<u16>, report: Value)
 /// The disk states each reservation command of the open in its order, with the keys of its payload and its raw
 /// status, gives each Report that succeeded its rows, and counts a Report behind the gate pass as a serving one.
 /// The first of those that does not show the own pair holding, in a listing under the owner's limits, stands under
-/// `lost` and no later one replaces it. A Report of the open is noted with no look at the desk, which a turn of the
-/// owner can hold.
+/// `lost` and no later one replaces it, not one that lists the own pair no more behind one that still did. A Report of
+/// the open is noted with no look at the desk, which a turn of the owner can hold.
 #[test]
 fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_with_no_own_hold() {
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -452,6 +454,15 @@ fn the_fence_record_holds_each_command_of_the_open_and_the_first_serving_report_
     opening.reported(&mut buffer, &encode_report(0, &[]));
     expected["lost"] = json!({"at_us": at_us, "report": listed(7, 2, gone)});
     assert_eq!(opening.states(2), expected);
+
+    let mut opening = Opens::new(&arena);
+    passed(&mut opening.disk);
+    let displaced = (own(), false);
+    opening.reported(&mut buffer, &listing(7, 2, displaced));
+    let at_us = STEPPED_US.get();
+    opening.reported(&mut buffer, &listing(8, 2, gone));
+    let lost = json!({"at_us": at_us, "report": listed(7, 2, displaced)});
+    assert_eq!(opening.states(1)["lost"], lost);
 }
 
 /// The bytes of a Report come with no token, and one pick can bring the terminals of two. Each listing stays with the
@@ -503,6 +514,195 @@ fn two_reports_of_one_pick_each_keep_the_listing_of_their_own_buffer() {
     assert_eq!(fence["serving"], 1, "a serving Report over the same buffer");
 }
 
+/// The fence of a takeover from a former that serves: a Report of the former's hold, the own Register, the
+/// Preempt-and-Abort that names the former's key, and a Report of the own hold alone. Each row takes one thing from it. A
+/// rule that read a restart's preempt, a preempt of any key or of a host with no registration, any holder ahead of it or
+/// a former that stays registered behind it would pass one of them, and so would one that took a second change of the
+/// reservation between the two Reports. A first Report that lists the own pair already needs
+/// no Register. The sequence of a restart is none of this rule's, and this one none of a restart's.
+#[test]
+fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
+    let whole = || {
+        let report = |rows| command(Kind::Report, (None, None), Some(rows));
+        vec![
+            report(vec![row(foreign(), true)]),
+            command(Kind::Register, (None, Some(own())), None),
+            command(Kind::PreemptAndAbort, (Some(own()), Some(foreign())), None),
+            report(vec![row(own(), true)]),
+        ]
+    };
+    let former = Issuer::from(foreign());
+    let judged = |change: &dyn Fn(&mut Vec<Command>)| {
+        let mut commands = whole();
+        change(&mut commands);
+        fence(commands).took(own(), &former)
+    };
+    let refused = |what: &str| Err(format!("the fence of start 2 holds no {what}"));
+    assert_eq!(judged(&|_| ()), Ok(()));
+    let preempt = "Preempt-and-Abort that names the former's key and succeeded";
+    let ahead = "Report ahead of its Preempt-and-Abort that shows the former's pair alone holding";
+    let behind = "last Report that shows the own pair alone holding";
+    let left = "last Report with no registration of the former";
+    let unregistered = "registration of the own pair ahead of its Preempt-and-Abort";
+    assert_eq!(judged(&|all| drop(all.remove(2))), refused(preempt));
+    let conflicted = |all: &mut Vec<Command>| all[2].status = Some(Raw::Nvme(262));
+    let how = ": its command 3, PreemptAndAbort, ended with Nvme(262)";
+    assert_eq!(judged(&conflicted), refused(&format!("{preempt}{how}")));
+    type Change<'c> = &'c dyn Fn(&mut Vec<Command>);
+    let failed = |all: &mut Vec<Command>| all[1].status = Some(Raw::Nvme(262));
+    let how = ": its command 2, Register, ended with Nvme(262)";
+    assert_eq!(judged(&failed), refused(&format!("{unregistered}{how}")));
+    let changes: [(Change<'_>, &str); 19] = [
+        (&|all| drop(all.remove(1)), unregistered),
+        (&|all| all[1].report = all[0].report.clone(), unregistered),
+        (
+            &|all| all[1].current = Some(own().key.encode()),
+            unregistered,
+        ),
+        (
+            &|all| all[1].next = Some(foreign().key.encode()),
+            unregistered,
+        ),
+        (&|all| all[1].issuer = foreign().into(), unregistered),
+        (&|all| all.swap(0, 1), unregistered),
+        (&|all| all[2].next = Some(own().key.encode()), preempt),
+        (
+            &|all| all[2].current = Some(foreign().key.encode()),
+            preempt,
+        ),
+        (&|all| all[2].issuer = foreign().into(), preempt),
+        (&|all| all[2].kind = Kind::PreemptEnded, preempt),
+        (&|all| drop(all.remove(0)), ahead),
+        (
+            &|all| all[0].report.as_mut().unwrap().rows[0].holder = false,
+            ahead,
+        ),
+        (
+            &|all| all[0].report.as_mut().unwrap().rows = vec![row(own(), true)],
+            ahead,
+        ),
+        (&|all| all[0].issuer = foreign().into(), ahead),
+        (&|all| drop(all.pop()), behind),
+        (
+            &|all| all[3].report.as_mut().unwrap().rows = vec![row(foreign(), true)],
+            behind,
+        ),
+        (
+            &|all| {
+                all[3]
+                    .report
+                    .as_mut()
+                    .unwrap()
+                    .rows
+                    .push(row(foreign(), false))
+            },
+            left,
+        ),
+        (
+            &|all| {
+                let host_id = hex(&[7; 16]);
+                let moved = Row {
+                    host_id,
+                    ..row(foreign(), false)
+                };
+                all[3].report.as_mut().unwrap().rows.push(moved);
+            },
+            left,
+        ),
+        (
+            &|all| {
+                let rekeyed = Row {
+                    key: (3 << 32) | 3,
+                    ..row(foreign(), false)
+                };
+                all[3].report.as_mut().unwrap().rows.push(rekeyed);
+            },
+            left,
+        ),
+    ];
+    for (at, (change, what)) in changes.into_iter().enumerate() {
+        assert_eq!(judged(change), refused(what), "row {at}");
+    }
+    // Another granted change of the reservation on either side of the preempt is none of a takeover's, and one that the
+    // device refused changed nothing. One with no terminal, or with a status that is no answer to such a command, may have
+    // been granted.
+    let others = [
+        (Kind::Acquire, (Some(own()), None)),
+        (Kind::PreemptAndAbort, (Some(own()), Some(own()))),
+        (Kind::PreemptEnded, (Some(own()), Some(foreign()))),
+        (Kind::Register, (Some(own()), Some(own()))),
+    ];
+    for (kind, keys) in others {
+        for at in [2, 3] {
+            let beside = |status: Option<Raw>| {
+                judged(&|all| {
+                    let mut other = command(kind, keys, None);
+                    other.status = status;
+                    all.insert(at, other);
+                })
+            };
+            let holds = |ended: &str| {
+                Err(format!(
+                    "the fence of start 2 holds {ended} {kind:?} beside its Preempt-and-Abort between the two Reports"
+                ))
+            };
+            let granted = beside(Some(Raw::Nvme(0)));
+            assert_eq!(granted, holds("a granted"), "{kind:?} at {at}");
+            for unanswered in [None, Some(Raw::Kernel(0)), Some(Raw::Unsent)] {
+                let judged = beside(unanswered);
+                assert_eq!(judged, holds("an unanswered"), "{kind:?} at {at}");
+            }
+            assert_eq!(beside(Some(Raw::Nvme(262))), Ok(()), "{kind:?} at {at}");
+        }
+    }
+    // A registrant of a third host that holds nothing is no row of the former's.
+    let third = Row {
+        host_id: hex(&[7; 16]),
+        key: (3 << 32) | 3,
+        ..row(foreign(), false)
+    };
+    for at in [0, 3] {
+        let beside = |all: &mut Vec<Command>| {
+            all[at].report.as_mut().unwrap().rows.push(third.clone());
+        };
+        assert_eq!(judged(&beside), Ok(()), "command {at}");
+    }
+    let already = |all: &mut Vec<Command>| {
+        let first = all[0].report.as_mut().unwrap();
+        first.rows.push(row(own(), false));
+        all.remove(1);
+    };
+    assert_eq!(judged(&already), Ok(()), "registered ahead of its Report");
+    // A row that no driver's Report states is no evidence that the former is gone: another spelling of its host, a host
+    // cut short, one that is no hexadecimal, and one key under two hosts.
+    let host = "0a".repeat(16);
+    let hosted = Issuer {
+        host_id: host.clone(),
+        key: foreign().key.encode(),
+    };
+    let named = |host_id: &str| Row {
+        host_id: host_id.to_owned(),
+        key: (3 << 32) | 3,
+        ..row(foreign(), false)
+    };
+    let spelled = |rows: &[Row]| {
+        let mut report = whole()[3].report.clone().unwrap();
+        report.rows = rows.to_vec();
+        report.lists_none_of(&hosted)
+    };
+    assert!(spelled(&[row(own(), true), named(&"0b".repeat(16))]));
+    for other in [host.to_uppercase(), host[..30].to_owned(), "zz".repeat(16)] {
+        assert!(!spelled(&[row(own(), true), named(&other)]), "{other}");
+    }
+    let shared = Row {
+        key: own().key.encode(),
+        ..named(&"0b".repeat(16))
+    };
+    assert!(!spelled(&[row(own(), true), shared]));
+    assert!(fence(whole()).preempted(own()).is_err());
+    assert!(fence(restart()).took(own(), &former).is_err());
+}
+
 /// The open ends at the gate pass of the own pair alone: a gate of another pair, which a driver leaves without effect,
 /// and a call that unwinds leave its commands noted as before. A command that the driver took ahead of an unwind is
 /// noted with its later status, and one that the driver refused is not.
@@ -547,9 +747,9 @@ fn the_open_s_commands_are_noted_until_the_own_pair_s_gate_and_through_an_unwoun
 }
 
 /// What a command of a tenure gave: its exit and its output.
-type Run = (i32, String);
+pub(super) type Run = (i32, String);
 
-fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
+pub(super) fn ran(command: impl FnOnce(Timing<'_>, &mut Vec<u8>) -> i32) -> Run {
     let mut out = Vec::new();
     let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
     let exit = command(timing, &mut out);
@@ -624,14 +824,14 @@ fn reaching(exercise: &Exercise, arm: Arm, taking: Option<Form>, ordinal: u64) -
 
 type Checked = (i32, Option<Value>, Value);
 
-fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
+pub(super) fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
     let text = state::read(dir, &record_name(kind, ordinal)).unwrap();
     text.map(|text| serde_json::from_str(&text).unwrap())
 }
 
 /// `without` runs `act` while the record of `kind` stands as `change` leaves it, or gone for a null value, and puts
 /// the record back behind it.
-fn without<T>(
+pub(super) fn without<T>(
     dir: &Path,
     (kind, ordinal): (&str, u64),
     change: &dyn Fn(&str) -> Option<String>,
@@ -648,9 +848,16 @@ fn without<T>(
     done
 }
 
-/// `unequal` is the record `text` with its first equal extent stated as unequal.
-fn unequal(text: &str) -> Option<String> {
-    Some(text.replacen("\"equal\":true", "\"equal\":false", 1))
+/// `unequal` is the record `text` with another byte read in its first extent.
+pub(super) fn unequal(text: &str) -> Option<String> {
+    let row = |row: &mut Reread| (row.equal, row.differs) = (false, Some(OTHER));
+    if let Ok(mut record) = serde_json::from_str::<Overwrite>(text) {
+        row(&mut record.extents[0].read);
+        return Some(line(&record));
+    }
+    let mut record: Readback = serde_json::from_str(text).unwrap();
+    row(&mut record.extents[0]);
+    Some(line(&record))
 }
 
 /// `closing` has a disk of the start 1 write the closing record of a stream of which its driver took the first `taken`
@@ -666,6 +873,8 @@ fn closing(cycle: &Cycle, taken: usize) -> String {
         dir: dir.to_owned(),
         base: cycle.base().clone(),
         ordinal: 1,
+        form: Form::Own,
+        former: true,
         ends: FIRST,
         clock: stepped,
         patience_us: 0,
@@ -730,7 +939,7 @@ fn left(text: &str, terminals: &[(DeviceStatus, u64)], outstanding: u64) -> Opti
 fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_extents_that_differ()
 {
     // The rows below that the arm `event` withholds. It judges the last five.
-    const WITHHELD: usize = 31;
+    const WITHHELD: usize = 33;
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let arena = shape().arena(TestPlatform::heap(4096));
@@ -842,7 +1051,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             let ordinals = [from, to].map(|ordinal| format!("\"ordinal\":{ordinal}"));
             let text = text.replacen(&ordinals[0], &ordinals[1], 1);
             let text = text.replacen(&digests[from - 1], &digests[to - 1], 1);
-            text.replacen(&sessions[from - 1], &sessions[to - 1], 1)
+            let text = text.replacen(&sessions[from - 1], &sessions[to - 1], 1);
+            match serde_json::from_str::<Overwrite>(&text) {
+                Ok(record) => line(&restated(record)),
+                Err(_) => text,
+            }
         };
         let another = |text: &str| {
             let stated = sessions
@@ -884,6 +1097,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(line(&record))
         };
         let unasked = |text: &str| Some(lacking(text, "asked_wait_us"));
+        let stored = |text: &str| {
+            let mut record: Pending = serde_json::from_str(text).unwrap();
+            record.store_files = Some(Some(Vec::new()));
+            Some(line(&record))
+        };
         let renamed = |text: &str| {
             let mut record: Readback = serde_json::from_str(text).unwrap();
             record.overwrite_ask += 1;
@@ -892,6 +1110,11 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         let further = |text: &str| {
             let mut record: Overwrite = serde_json::from_str(text).unwrap();
             record.of.ask += 2;
+            Some(line(&record))
+        };
+        let undigested = |text: &str| {
+            let mut record: Overwrite = serde_json::from_str(text).unwrap();
+            record.extents[2].sha256 = record.extents[1].sha256.clone();
             Some(line(&record))
         };
         let relaunched = |text: &str| {
@@ -905,6 +1128,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             Some(start_record(&exercise.base, 1, FIRST_BOOT, clock, true))
         };
         let rows: [((&str, u64), Change<'_>); WITHHELD + 5] = [
+            (("overwrite", 2), &undigested),
+            (("pending", 1), &stored),
             (("fence", 2), &gone),
             (("fence", 2), &conflict),
             (("pending", 1), &gone),
@@ -954,7 +1179,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             exercise.arm = arm;
             let result = json!({"ok": ok, "reason_code": code});
             let report = json!({"result": result});
-            let taken = Taken::of(&exercise, 2, given_by(Form::Own));
+            let taken = Taken::of(&exercise, 2, given_by(Form::Own), None);
             let (_, verdict) = taken.ruled(report, Ok((result, "{}".to_owned())));
             verdict.map(|(result, _)| result["reason_code"].clone())
         };
@@ -1129,6 +1354,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     let gone = vanished.2["no_result"].as_str().unwrap();
     assert!(gone.starts_with("cell-readback.2 was listed"), "{gone}");
     let named: [&str; WITHHELD] = [
+        "cell-overwrite.2 does not state the four named extents",
+        "cell-pending.1 states store_files",
         "cell-fence.2 does not stand",
         "PreemptAndAbort",
         "pending record",
@@ -1175,8 +1402,8 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
 /// host, in each form: the check asks no fence record and keeps the standing verdict, and the report states the
 /// records that stand. Where the overwrite record states an unequal extent, the check fails that tenure as
 /// `check:overwrite`, with no fence record and no former behind it. The arm `event` withholds the result of the same
-/// tenure of the form `self`. For the two other forms, whose successor is the second host's, that arm and the command
-/// `successor` exit 2, publish no report and ask for nothing.
+/// tenure. In the two forms whose successor is the second host's the reason is the event, which is not `successor`, and
+/// the command `successor` exits 2, publishes no report and asks for nothing.
 #[test]
 fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_unequal_extent() {
     for form in [Form::Own, Form::Foreign, Form::Refused] {
@@ -1202,6 +1429,8 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
                 (0, Some(json!("check:overwrite"))),
                 "{form:?}"
             );
+            let (exit, none, _) = without(dir, ("overwrite", 1), &untried, check);
+            assert_eq!((exit, none), (1, None), "{form:?}: a read never tried");
             let control = check();
             let stood = standing(dir, ASK, 1);
             let fence = ran(|timing, out| successor(exercise, by, issued(), timing, out));
@@ -1216,10 +1445,15 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
         let (exits, (control, result, report), ((event, withheld, behind), fence)) = done;
         let refused = if form == Form::Own { 1 } else { 2 };
         assert_eq!(fence, (refused, String::new()), "{form:?}");
-        assert_eq!(behind["result"].is_null(), form == Form::Own, "{form:?}");
+        assert_eq!(behind["result"], Value::Null, "{form:?}");
+        let event_told = behind["no_result"]
+            .as_str()
+            .unwrap()
+            .contains("KESTRIKE_CELL_EVENT");
+        assert_eq!(event_told, form != Form::Own, "{behind}");
         assert_eq!(
             (exits, control, event),
-            ([0; 3], 0, refused),
+            ([0; 3], 0, 1),
             "{form:?}: {report}"
         );
         assert_eq!(
@@ -1235,6 +1469,41 @@ fn the_control_arm_judges_one_tenure_of_each_form_by_the_standing_rules_and_an_u
     }
 }
 
+/// The second host starts behind the line of `pending`, so `pending` tells ahead of it a reading that bounds no rows of the
+/// cycle's ledger: one with a torn row behind the last whole one, and one of another cycle's rows. No later command would
+/// give such a cycle a result.
+#[test]
+fn pending_prints_no_line_over_bytes_that_are_no_whole_rows_of_the_cycle() {
+    for torn in [true, false] {
+        let cycle = Cycle::new();
+        let (exercise, ledger) = (&cycle.exercise, cycle.dir().join(LEDGER));
+        let own = format!("\"cycle\":{}", cycle.base().cycle);
+        let given = Given {
+            takeover: Some(Form::Foreign),
+            ..OWN
+        };
+        let by = (own_euid(), Form::Foreign);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+        let commands = |_: &AtomicBool| {
+            assert_eq!(fill(exercise, &given), (0, String::new()));
+            let whole = std::fs::read_to_string(&ledger).unwrap();
+            let laid = match torn {
+                true => format!("{whole}{{\"seq\""),
+                false => whole.replacen(&own, "\"cycle\":999", 1),
+            };
+            assert_ne!(laid, whole);
+            std::fs::write(&ledger, laid).unwrap();
+            let asked = ran(|timing, out| pending(exercise, by, shape().bytes, timing, out));
+            std::fs::write(&ledger, whole).unwrap();
+            asked
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (_, asked, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+        assert_eq!(asked, (1, String::new()), "torn: {torn}");
+    }
+}
+
 /// A hit with other bytes is a failure whatever the takeover's records show: with no record standing the verdict of
 /// rule 1 or 2 is kept beside the refusal, and any other verdict is withheld. A withheld verdict takes the count of its
 /// carried misses with it, which the report states beside a verdict alone, and leaves an earlier refusal.
@@ -1246,7 +1515,7 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
         let result = json!({"ok": ok, "reason_code": code});
         let report = json!({"result": result, "refused": refused, "missed_carried": 1});
         let clock = "{}".to_owned();
-        Taken::of(exercise, 1, given_by(Form::Own)).ruled(report, Ok((result, clock)))
+        Taken::of(exercise, 1, given_by(Form::Own), None).ruled(report, Ok((result, clock)))
     };
     for code in ["check:1", "check:2"] {
         let (report, verdict) = ruled(false, code, Value::Null);
@@ -1416,17 +1685,74 @@ fn a_later_start_that_has_stated_no_form_leaves_the_armed_check_at_the_start_tha
     assert_eq!(report["no_result"], "the last start left no open record");
 }
 
-/// The successor of the forms `foreign` and `refused` is the second host's, and the refusal names the word. The gated
-/// check of the writes record refuses every word, ahead of its other variables.
+/// The command itself over an armed cycle whose judged start stands behind a killed one, under the word of a
+/// replacement. The cell's check has a publisher there and refuses no takeover's cycle by itself, and that start filled
+/// nothing, so the two seams that the command hands it are all that ends the check: it exits 2, prints nothing and leaves
+/// no report. A command that handed the bare seams would dial the owner, which has ended here, and exit 1, as a cycle of no
+/// form does. The first tenure's fill is the crash exercise's, which asks for the owner's record and so leaves two
+/// records of a crash exercise at start 1, its ask and the owner's answer: the case takes both away, so that the
+/// check's refusal of a crash exercise's record does not end it ahead of its seams, under the word and with none. The
+/// command needs the host's PID namespace, and the case returns with no row where the process runs in
+/// another one.
 #[test]
-fn the_first_host_s_successor_and_check_refuse_the_forms_of_the_second_host() {
-    let owned = |form| super::commands::first_host(form);
-    assert_eq!([None, Some(Form::Own)].map(owned), [Ok(()), Ok(())]);
-    let named = |word: &str| format!("KESTRIKE_CELL_TAKEOVER: {word}: ");
-    for form in [Form::Foreign, Form::Refused] {
-        let refused = owned(Some(form)).unwrap_err();
-        assert!(refused.starts_with(&named(form.word())), "{refused}");
+fn the_gated_check_s_command_ends_a_replacement_s_check_over_an_armed_cycle_at_its_own_seams() {
+    let host = super::super::super::cell::binding::Host::system();
+    if host.in_initial_pid_namespace().ok() != Some(true) {
+        eprintln!("skipped: the command's rows need the host's PID namespace");
+        return;
     }
+    for (takeover, expected) in [(Some(Form::Own), 2), (None, 1)] {
+        let cycle = Cycle::new();
+        let (exercise, base) = (&cycle.exercise, cycle.base());
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, mut doubled) = (roomy(&arena), Doubled::new());
+        let given = Given { takeover, ..OWN };
+        let commands = |kill: &AtomicBool| {
+            let filled = fill(exercise, &given);
+            kill.store(true, Ordering::Release);
+            filled
+        };
+        let rigs = (&mut rig, &mut doubled);
+        let (_, filled, _) = tenure_over(&cycle, rigs, (1, &given), untouched(), commands);
+        assert_eq!(filled, (0, String::new()));
+        for kind in ["ask", "instant"] {
+            std::fs::remove_file(cycle.dir().join(record_name(kind, 1))).unwrap();
+        }
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        rig.grant = Some(12);
+        let rigs = (&mut rig, &mut doubled);
+        let (second, ..) = tenure_over(&cycle, rigs, (2, &given), untouched(), |_| ());
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        let words = [
+            ("RUN", base.run.clone()),
+            ("CYCLE", base.cycle.to_string()),
+            ("DEVICE", "/dev/nvme1n1".to_owned()),
+            ("BYTES", base.bytes.to_string()),
+            ("STATE", cycle.dir().to_str().unwrap().to_owned()),
+            ("LIMIT_S", "2".to_owned()),
+            ("WC_MANIFEST", "/etc/kestrike/wc.json".to_owned()),
+            ("WORKLOAD", exercise.workload.to_str().unwrap().to_owned()),
+            ("SEED", exercise.seed.to_string()),
+            ("KEYS", exercise.keys.to_string()),
+            ("EVENT", "replace".to_owned()),
+        ];
+        let var = |name: &str| {
+            let short = name.strip_prefix("KESTRIKE_CELL_")?;
+            let (_, value) = words.iter().find(|(word, _)| *word == short)?;
+            Some(value.into())
+        };
+        let mut out = Vec::new();
+        let exit = checked_for(&var, (own_euid(), (0, &host)), &mut out);
+        assert_eq!((exit, out.as_slice()), (expected, &[][..]), "{takeover:?}");
+        assert_eq!(standing(cycle.dir(), "check", 2), None, "{takeover:?}");
+    }
+}
+
+/// The gated check of the writes record refuses every word of a takeover, ahead of its other variables.
+#[test]
+fn the_gated_check_of_the_writes_record_refuses_each_word_of_a_takeover() {
+    let named = |word: &str| format!("KESTRIKE_CELL_TAKEOVER: {word}: ");
     for word in ["self", "foreign", "refused", "another"] {
         let var = |name: &str| (name == "KESTRIKE_CELL_TAKEOVER").then(|| word.into());
         let refused = super::commands::unarmed(&var).unwrap_err();

@@ -25,13 +25,24 @@ const PREFIX: &str = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc-dddddddddddd-eeeeee
 
 const DECLARATION: &str = concat!(
     "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"},\n",
-    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"},\n",
+    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "  \"url\": \"https://example.invalid/node-linux-x64.tar.xz\",\n",
+    "  \"aarch64\": {\"sha256\": \"bbbbbbbbbbbb\", \"install\": \"ffffffffffff\",\n",
+    "   \"url\": \"https://example.invalid/node-linux-arm64.tar.xz\"}},\n",
     " \"apalache\": {\"sha256\": \"cccccccccccc\", \"url\": \"https://example.invalid/apalache\",\n",
     "  \"version\": \"0.0.0\"},\n",
     " \"quint\": {\"sha256\": \"dddddddddddd\", \"url\": \"https://example.invalid/quint\",\n",
     "  \"install\": \"eeeeeeeeeeee\"},\n",
     " \"workers\": 1}\n",
 );
+
+/// `tlc_prefix` names the cache entry `0000000000000000-1111111111111111` for this declaration.
+const TLC_DECLARATION: &str = concat!(
+    "{\"java\": {\"sha256\": \"0000000000000000\", \"url\": \"https://example.invalid/jdk\"},\n",
+    " \"jar\": {\"sha256\": \"1111111111111111\", \"url\": \"https://api.github.com/jar\"}}\n",
+);
+
+const JAR: &str = "home/.cache/kestrike-tlc/0000000000000000-1111111111111111/tla2tools.jar";
 
 /// The lane removes these files of an earlier run before its tools step.
 const EARLIER: [&str; 10] = [
@@ -77,6 +88,10 @@ case "$1 $2 $3" in
 esac
 case "$1 $2 $3" in
   "scripts/tool.sh judge-quint installed") exit 0 ;;
+  "scripts/tool.sh judge-tlc installed")
+    [ -z "${STUB_JAR_DIFFERS:-}" ] || { echo "judge-tlc: the jar $7 differs" >&2; exit 2; }
+    exit 0 ;;
+  "scripts/tool.sh quint-check compiled") echo "$*" >> "$STUB_CALLS.compiled"; exit "${STUB_COMPILED:-0}" ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
     echo quint-shard-1-42-1; exit 0 ;;
@@ -105,6 +120,7 @@ case "$1 $2" in
     echo runner >> "$STUB_CALLS"
     printf 'replay tools: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
+    printf 'TLA+ tools: %s\n' "${TLA_TOOLS_JAR-unset}"
     [ -z "${STUB_LOCK:-}" ] || printf '# resolved\n' >> "$STUB_LOCK"
     [ -z "${STUB_SOURCE:-}" ] || { mkdir -p "${STUB_SOURCE%/*}" && : > "$STUB_SOURCE"; }
     [ -z "${STUB_RECEIVED:-}" ] || printf '%s\n' "${CARGO_PROFILE_DEV_OPT_LEVEL-}" "${CARGO_PROFILE_DEV_DEBUG-}" \
@@ -206,7 +222,7 @@ fn built(lane: &Lane, root: &Path) -> (PathBuf, PathBuf) {
 }
 
 #[test]
-fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
+fn the_runner_takes_the_lanes_own_tools_build_and_declared_jar_over_inherited_ones() {
     for words in [&["quint"][..], &["quint", "1"]] {
         let lane = Lane::new();
         let root = rooted(&lane, true);
@@ -215,7 +231,9 @@ fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
             written(&evidence.join(name), "earlier\n");
         }
         let mut command = quint(&lane, &root, words);
-        command.env("KESTRIKE_REPLAY_TOOLS", lane.path("foreign-tools"));
+        command
+            .env("KESTRIKE_REPLAY_TOOLS", lane.path("foreign-tools"))
+            .env("TLA_TOOLS_JAR", lane.path("foreign.jar"));
         let step = lane.run(command);
         assert_eq!(step.code, Some(0), "{words:?}: {}", shown(&step));
         assert_eq!(lane.read("evidence/quint.exit"), "0\n", "{words:?}");
@@ -225,11 +243,97 @@ fn the_runner_takes_the_lanes_own_tools_build_over_an_inherited_one() {
         let (directory, binary) = built(&lane, &root);
         assert_eq!(
             lane.read("evidence/quint.txt"),
-            format!("replay tools: {}\nexecutable\n", binary.display()),
+            format!(
+                "replay tools: {}\nexecutable\nTLA+ tools: {}\n",
+                binary.display(),
+                fs::canonicalize(lane.path(JAR))
+                    .expect("the jar resolves")
+                    .display()
+            ),
             "{words:?}"
         );
         assert!(absent(&directory), "{words:?}: the lane removes its build");
     }
+}
+
+/// One start a run compares the TLA+ texts with their Quint modules: a single run's and the first shard's,
+/// with the Quint that the runner gets and a directory of the lane's own tools build. The second shard starts
+/// no comparison. A text that differs ends its own run or shard ahead of the models.
+#[test]
+fn a_run_and_the_first_shard_alone_compare_the_tla_texts_ahead_of_the_models() {
+    let rows = [
+        (&["quint"][..], true),
+        (&["quint", "0"], true),
+        (&["quint", "1"], false),
+    ];
+    for (words, compares) in rows {
+        for differs in [false, true] {
+            let lane = Lane::new();
+            let root = rooted(&lane, true);
+            let mut command = quint(&lane, &root, words);
+            command.env("STUB_COMPILED", if differs { "1" } else { "0" });
+            let step = lane.run(command);
+            let row = format!("{words:?}, differs: {differs}: {}", shown(&step));
+            let started = lane.path("calls.compiled");
+            let started = (!absent(&started)).then(|| read(&started));
+            assert_eq!(started.is_some(), compares, "{row}");
+            if let Some(started) = &started {
+                assert_eq!(started.lines().count(), 1, "{row}: {started}");
+            }
+            if compares && differs {
+                assert_eq!(step.code, Some(1), "{row}");
+                assert_eq!(calls(&lane), "identity\ntools\n", "{row}");
+                let failure = "quint-compiled failed; see quint-compiled.txt in the evidence\n";
+                assert_eq!(lane.read("evidence/failure.txt"), failure, "{row}");
+            } else {
+                assert_eq!(step.code, Some(0), "{row}");
+                assert!(calls(&lane).starts_with(REACHED), "{row}");
+                if let Some(started) = started {
+                    let argv = lane.read("evidence/quint.argv");
+                    let quint = argv.lines().nth(4).expect("the runner's --quint");
+                    let (directory, _) = built(&lane, &root);
+                    let directory = directory.display();
+                    let expected = format!(
+                        "scripts/tool.sh quint-check compiled --quint {quint} --output {directory}/compiled\n"
+                    );
+                    assert_eq!(started, expected, "{row}");
+                }
+            }
+        }
+    }
+}
+
+/// The lane takes the words of its usage alone. The judge's reader takes a number in further spellings, so one
+/// of the first shard would run that shard's models with no comparison ahead of them.
+#[test]
+fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence() {
+    for word in ["00", "+0", " 0", "0_0", "2", "0\n"] {
+        let lane = Lane::new();
+        let root = rooted(&lane, true);
+        written(&lane.path("evidence/results.json"), "earlier\n");
+        let step = lane.run(quint(&lane, &root, &["quint", word]));
+        assert_eq!(step.code, Some(2), "{word:?}: {}", shown(&step));
+        assert_eq!(step.stderr, "usage: rust-lane.sh quint [0|1|join]\n");
+        assert_eq!(calls(&lane), "", "{word:?}");
+        assert_eq!(lane.read("evidence/results.json"), "earlier\n");
+    }
+}
+
+#[test]
+fn a_cached_jar_that_differs_from_its_declaration_ends_the_quint_lane_ahead_of_its_build() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_JAR_DIFFERS", "1").env_remove("GH_TOKEN");
+    let step = lane.run(command);
+    assert_eq!(step.code, Some(1), "{}", shown(&step));
+    assert_eq!(calls(&lane), "identity\n");
+    let failure = lane.read("evidence/failure.txt");
+    assert!(
+        failure.contains("the lane starts nothing of the cached TLC install"),
+        "{failure}"
+    );
+    assert!(absent(&lane.path("evidence/quint.argv")));
 }
 
 #[test]
@@ -392,10 +496,20 @@ const IDENTITY: [&str; 8] = [
     "core.hooksPath=",
 ];
 
+fn declared_jar(lane: &Lane, root: &Path) {
+    directory(&root.join("verification/tlc"), 0o700);
+    fs::write(root.join("verification/tlc/expected.json"), TLC_DECLARATION)
+        .expect("the declaration of the TLA+ tools");
+    let jar = lane.path(JAR);
+    directory(jar.parent().expect("the jar has a parent"), 0o700);
+    fs::write(jar, "").expect("the jar");
+}
+
 fn rooted_at(lane: &Lane, name: &str, installed: bool) -> PathBuf {
     let root = lane.path(name);
     directory(&root.join("verification/quint"), 0o700);
     fs::write(root.join("verification/quint/expected.json"), DECLARATION).expect("the declaration");
+    declared_jar(lane, &root);
     fs::write(root.join("Cargo.lock"), "# tracked\n").expect("the lock file");
     fs::write(lane.path("gitconfig"), "").expect("the scratch configuration");
     git(lane, &root, &["init", "--quiet", "--template="]);
@@ -586,10 +700,17 @@ fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
         let sha256 = hexdigest(format!("{archive}\n").as_bytes());
         names.push(sha256[..12].to_owned());
         plant(&lane.path("trees").join(archive), program, tool == unpacked);
-        format!(
-            r#""{tool}": {{"sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}"}}"#,
-            manifest(program, false)
-        )
+        let pin = |archive: &str| {
+            format!(
+                r#""sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}""#,
+                manifest(program, false)
+            )
+        };
+        if tool == "node" {
+            let [x64, arm64] = ["x64", "arm64"].map(|own| pin(&format!("node-linux-{own}.tar.xz")));
+            return format!(r#""{tool}": {{{x64}, "aarch64": {{{arm64}}}}}"#);
+        }
+        format!(r#""{tool}": {{{}}}"#, pin(archive))
     });
     names.push(manifest(".bin/quint", false)[..12].to_owned());
     let entry = lane
@@ -661,6 +782,30 @@ fn a_cached_quint_install_that_differs_from_its_declaration_is_refused_with_noth
                 manifest(program, false)
             )
         );
+    }
+}
+
+/// The cached trees are as the registry declares them, and its Node.js archives are of a third architecture, so
+/// the host has no pin: the lane takes nothing of the cache and fetches nothing.
+#[test]
+fn a_cached_quint_install_is_taken_under_a_pin_of_the_host_s_architecture_alone() {
+    let kept = cached(Some("none"), "none");
+    let path = kept.root.join("verification/quint/expected.json");
+    let declared = read(&path);
+    let foreign = declared.replace("-linux-x64.", "-linux-s390x.");
+    let foreign = foreign.replace("-linux-arm64.", "-linux-s390x.");
+    assert_ne!(foreign, declared);
+    fs::write(&path, foreign).expect("the declaration is written");
+    for word in ["quinttools", "quint"] {
+        let (step, starts) = kept.run(word);
+        assert_eq!(step.code, Some(1), "{word}: {}", shown(&step));
+        assert!(
+            shown(&step).contains("no whole Node.js pin for this host"),
+            "{word}: {}",
+            shown(&step)
+        );
+        assert_eq!(starts, None, "{word}");
+        assert_eq!(calls(&kept.lane), "", "{word}");
     }
 }
 
@@ -822,6 +967,8 @@ fn a_quint_install_that_cannot_clear_or_replace_its_cache_entry_ends_at_that_com
         executable(&kept.lane.bin().join("tar"), UNPACKED);
         let mut startup = None;
         if program == "mount" {
+            fs::remove_dir_all(kept.lane.path("home/.cache/kestrike-tlc"))
+                .expect("the Quint entry stands alone");
             startup = mounting(&kept.lane, on);
             if startup.is_none() {
                 continue;
@@ -1105,7 +1252,7 @@ fn the_tools_build_stands_under_a_starting_directory_whose_name_ends_in_a_line_f
     let lead = format!("replay tools: {}/quint-tools.", target.display());
     assert!(runner.starts_with(&lead), "{runner:?}");
     assert!(
-        runner.ends_with("/stub-host/debug/kestrike-tools\nexecutable\n"),
+        runner.contains("/stub-host/debug/kestrike-tools\nexecutable\n"),
         "{runner:?}"
     );
     assert!(absent(&lane.path("root")));

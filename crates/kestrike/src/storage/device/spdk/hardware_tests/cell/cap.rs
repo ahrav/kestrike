@@ -98,9 +98,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_read(token, device, memory) }?;
         commanded(1);
-        (self.out).asked(token, device.byte_len(), || {
-            self.disk.geometry().queue_depth
-        });
+        (self.out).asked(token, device, || self.disk.geometry().queue_depth);
         Ok(())
     }
 
@@ -114,9 +112,7 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         // SAFETY: For an admitted `device`, the caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         unsafe { self.disk.submit_write(token, device, memory) }?;
         commanded(1);
-        (self.out).sent(token, device.byte_len(), || {
-            self.disk.geometry().queue_depth
-        });
+        (self.out).sent(token, device, || self.disk.geometry().queue_depth);
         Ok(())
     }
 
@@ -147,6 +143,8 @@ unsafe impl<D: Disk> Disk for Capped<D> {
         self.out.polled(&mut self.disk, sink);
         commanded(room.saturating_sub(sink.remaining()));
     }
+
+    super::binding::forward_reaping_pick!();
 
     fn admit_medium(&mut self, gate: &Fenced) {
         self.disk.admit_medium(gate);

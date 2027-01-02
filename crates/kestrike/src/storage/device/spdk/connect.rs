@@ -20,12 +20,12 @@ use super::disk::drive::{Leased, Lent};
 use super::disk::{SpdkAttachError, SpdkConfig, SpdkDisk};
 use super::native::Native;
 use crate::bind::{DeviceLock, Host, Metadata, OwnerLock};
-use crate::failover::evidence::Pair;
 use crate::failover::record::LocalRecord;
 use crate::native::{
     ArenaRegistration, Kept, RegistrationError, Reserved, Supervisor, Unregistered, Watchdog,
     write_signals_blocked,
 };
+use crate::storage::device::evidence::Pair;
 use crate::storage::device::{
     CommandTable, DeviceAcceptance, Disk, QuiesceProgress, QuiesceStatus, ReservationLimits,
     SubmitRefusal,
@@ -150,7 +150,7 @@ pub fn connect_single_restart<'l, N: Native>(
     config: SpdkConfig,
     held: (
         LocalRecord,
-        crate::failover::records::Reach,
+        crate::storage::device::Reach,
         &crate::bind::NvmeBinding,
     ),
     limits: ReservationLimits,
@@ -178,7 +178,7 @@ impl FreshAdmission {
         self.authority.mapped()
     }
 
-    pub(crate) fn pair(&self) -> crate::failover::evidence::Pair {
+    pub(crate) fn pair(&self) -> crate::storage::device::evidence::Pair {
         self.authority.pair()
     }
 
@@ -215,7 +215,7 @@ pub fn admit_fresh(
     lock: &OwnerLock,
     metadata: &dyn Metadata,
     config: SpdkConfig,
-    reach: crate::failover::records::Reach,
+    reach: crate::storage::device::Reach,
 ) -> Result<FreshAdmission, SpdkAttachError> {
     admitted_over(host, lock, metadata, (config, reach), None)
 }
@@ -249,7 +249,7 @@ pub fn admit_lent(
     if !config.is_valid() {
         return Err(SpdkAttachError::Config);
     }
-    if reach == crate::failover::records::Reach::Shared {
+    if reach == crate::storage::device::Reach::Shared {
         return Err(SpdkAttachError::Authority(AdmissionError::Binding));
     }
     let authority = lock
@@ -322,7 +322,7 @@ pub fn connect_single_fresh<'l, N: Native>(
     metadata: &dyn Metadata,
     registration: &mut ArenaRegistration<'_>,
     admitted: FreshAdmission,
-    reach: crate::failover::records::Reach,
+    reach: crate::storage::device::Reach,
     limits: ReservationLimits,
 ) -> SingleConnected<SpdkDisk<'l, N>> {
     let (authority, config) = admitted.opened();
@@ -606,6 +606,10 @@ pub(super) fn proven<N: Native>(
 ) -> Result<crate::native::DeviceStopped, StopUnproven> {
     let stopping = Instant::now();
     while disk.quiesce() != QuiesceStatus::Stopped {
+        #[cfg(test)]
+        if STOP_EXPIRED.take() {
+            return Err(StopUnproven::Disable);
+        }
         if stopping.elapsed() > patience {
             return Err(StopUnproven::Disable);
         }
@@ -816,6 +820,8 @@ pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+    /// Whether this thread's next look at a stop that is still pending finds its patience at an end.
+    pub(crate) static STOP_EXPIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";

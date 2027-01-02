@@ -417,3 +417,83 @@ fn a_fragment_the_full_checker_refuses_is_checked_in_its_hand_over() {
         });
     }
 }
+
+/// Four fragments' verdicts come back in one turn, and the one at `place` is of a frame that fails its whole check. A run's first fragment is settled whole and those behind it against its header, so each place gives the counts of a lone verdict: a changed body and a sequence sent twice are refused alone, once each, and the genuine frame then publishes the upload; a body checksum restated under true tags ends the upload.
+#[test]
+fn a_frame_refused_inside_a_run_of_verdicts_counts_as_a_lone_one_does() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fails {
+        Changed,
+        Repeated,
+        Restated,
+    }
+    for fails in [Fails::Changed, Fails::Repeated, Fails::Restated] {
+        for place in 0..4 {
+            scene(&PRINCIPALS, |mut scene| {
+                let case = format!("{fails:?} at place {place}");
+                let object = payload(4 * FRAGMENT_LEN as usize, 90 + place as u64);
+                let (at, serial) = ready_upload(&mut scene, &object);
+                let mut frames: Vec<_> = (0..4)
+                    .map(|index| scene.fragment(at, serial, &object, index))
+                    .collect();
+                let whole = scene.sealed(1, &frames[place].0, &frames[place].1, |_| {});
+                let twin = (place + 3) % 4;
+                if fails == Fails::Repeated {
+                    // The fragment settled first holds the sequence, so the later of the two is the repeated one.
+                    frames[place].0.sequence = frames[twin].0.sequence;
+                }
+                let held = hold_verdicts();
+                for (index, (header, body)) in frames.iter().enumerate() {
+                    let mut datagram = scene.sealed(1, header, body, |_| {});
+                    match fails {
+                        Fails::Changed if index == place => datagram[BODY_AT + 77] ^= 1,
+                        Fails::Restated if index == place => datagram = restated(&scene, &datagram),
+                        _ => {}
+                    }
+                    scene.nets[1].borrow_mut().inject(1, &datagram);
+                    scene.turns(2);
+                }
+                let counted = |scene: &Scene<'_, '_>| {
+                    [
+                        DropReason::Unauthenticated,
+                        DropReason::Session,
+                        DropReason::Body,
+                    ]
+                    .map(|reason| dropped(scene, reason))
+                };
+                let before = counted(&scene);
+                assert_eq!(scene.live(), 1, "{case}: premise: every verdict is out");
+                drop(held);
+                scene.turns(6);
+                let after = counted(&scene);
+                let counts: [u64; 3] = std::array::from_fn(|at| after[at] - before[at]);
+                let errors: Vec<_> = scene.replies(1).iter().filter_map(error).collect();
+                let expected = match fails {
+                    Fails::Changed => ([1, 0, 0], vec![]),
+                    Fails::Repeated => ([0, 1, 0], vec![]),
+                    Fails::Restated => ([0, 0, 1], vec![Status::IntegrityError]),
+                };
+                assert_eq!((counts, errors), expected, "{case}");
+                if fails == Fails::Restated {
+                    scene.turns(20);
+                    assert!(!scene.visible(5), "{case}: nothing is published");
+                    return;
+                }
+                assert!(!scene.visible(5), "{case}: a fragment is missing");
+                let missing = match (fails, place) {
+                    // Fragment 3 comes back behind fragment 0, which then holds the sequence.
+                    (Fails::Repeated, 0) => scene.sealed(1, &frames[3].0, &frames[3].1, |bytes| {
+                        bytes[64..72].copy_from_slice(&whole[64..72]);
+                        reseal(bytes);
+                    }),
+                    _ => whole,
+                };
+                scene.nets[1].borrow_mut().inject(1, &missing);
+                scene.turns(20);
+                let kinds: Vec<_> = scene.replies(1).iter().map(|reply| reply.kind).collect();
+                assert!(kinds.contains(&Kind::PutResult), "{case}: {kinds:?}");
+                assert_eq!(scene.fetch(5), object, "{case}");
+            });
+        }
+    }
+}

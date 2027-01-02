@@ -16,7 +16,8 @@
 //!   the key are that directory's lab store's, so two state directories on one host give two writer boots
 //!   of one host number, each under its own directory's key and with its own volume's statuses, and
 //!   neither report is the whole host's.
-//! - LOCAL-ALONE: the agent is given what the shell took from the volume's cell (COUNT-ONCE), the shell's
+//! - LOCAL-ALONE: the agent receives the value the shell took from the volume's cell (COUNT-ONCE), the cell's
+//!   answer to `StatusCell::unstarted`, the shell's
 //!   notice of a child whose statuses it does not read (LATEST-INSTALLED) and the volume's count of recovery
 //!   attempts (ATTEMPTS-SINCE-BOOT), and no more: no
 //!   sync, no heartbeat and no probe message, an untrusted detector clock and the unavailable host sample.
@@ -27,9 +28,10 @@
 //!   no heartbeat, probe, message or repair demand,
 //!   and the agent writes no ownership, durability or fencing state.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
-//!   both slots of the cell reach the agent in one turn, a status of an incarnation ahead of the final
-//!   status that follows it. The shell is the cell's one taker, and a status reaches the agent by this take
-//!   alone, so the agent's order of incarnations orders every status of the supervised volume.
+//!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
+//!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a
+//!   status reaches the agent by this take alone, so the agent's order of incarnations orders every status
+//!   of the supervised volume.
 //! - COUNT-ONCE: the turn that builds the agent's inputs takes the cell's count of the status frames the
 //!   shell refused for their link version (`StatusCell::take_other_version`) and hands it over. The take
 //!   empties the count, so the agent sums each such frame once, and a report states the sum since its
@@ -53,14 +55,21 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
-//!   failed writes stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   kept it as a tenure's last status one of whose counts that `Agent::kept_counts` of `host::agent` names
+//!   stands above what a sealed report carried for that tenure. The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
 //!   status of the volume names a tenure, or until it is older than the restart grace from its receipt,
 //!   whichever comes first: its entry can stand in no report, and in more than one while the row also
-//!   holds the status fresh.
+//!   holds the status fresh. A tenure's kept last status stands apart from its volume's row too, and in
+//!   the next sealed report its entry takes the row's place, where the row by then holds the successor's
+//!   status. The agent keeps it from the turn on which a status of another tenure or incarnation took the
+//!   row, and not from its receipt: until a sealed report carried an entry of its tenure, until a later
+//!   kept last status of the volume replaces it, until the agent is told that the volume's record was
+//!   erased (`Agent::erased`), or until it is older than the restart grace from that turn, whichever comes
+//!   first. A later status of the volume that names a tenure leaves it in place, and so does a later
+//!   final status, whose own entry waits for the report behind the one that carries the kept last status.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not
@@ -208,7 +217,7 @@ fn wall_us() -> u64 {
 
 /// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT),
 /// kept apart from the statuses that said them.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Attempts {
     /// The newest incarnation whose status carried a count, with the highest count it carried.
     newest: Option<(Incarnation, u32)>,
@@ -253,7 +262,7 @@ impl Attempts {
 /// The supervisor's host agent with its report writer (ONE-AGENT).
 pub(super) struct Sealer {
     agent: Agent,
-    attempts: Attempts,
+    attempts: Vec<Attempts>,
     /// The time the agent's last turn named for its next work, and `None` ahead of its first turn and where
     /// that turn named none (DUE-TURN).
     due_us: Option<u64>,
@@ -261,7 +270,7 @@ pub(super) struct Sealer {
     failed: bool,
     /// The supervised volume with the running child's incarnation, from the shell's first refusal of a frame
     /// of that child for its link version until a turn of the agent took it.
-    unread: Option<(VolumeId, Incarnation)>,
+    unread: Vec<(VolumeId, Incarnation)>,
 }
 
 #[cfg(test)]
@@ -306,10 +315,10 @@ impl Sealer {
         match built {
             Ok(agent) => Ok(Self {
                 agent,
-                attempts: Attempts::default(),
+                attempts: Vec::new(),
                 due_us: None,
                 failed: false,
-                unread: None,
+                unread: Vec::new(),
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
@@ -320,7 +329,7 @@ impl Sealer {
     /// version. The next call of [`Sealer::turn`] gives the agent the notice (`Inputs::unread` of
     /// `host::agent`), whatever else that call finds.
     pub(super) fn unread(&mut self, volume: VolumeId, incarnation: Incarnation) {
-        self.unread = Some((volume, incarnation));
+        self.unread.push((volume, incarnation));
     }
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
@@ -337,29 +346,43 @@ impl Sealer {
     /// install that succeeded (LATEST-INSTALLED).
     pub(super) fn turn(
         &mut self,
-        cell: &StatusCell,
+        cells: &[(VolumeId, &StatusCell)],
         record: &mut Record,
         now_us: u64,
     ) -> Result<(), Unsealed> {
-        let first = cell.take();
-        let idle = first.is_none() && self.unread.is_none();
+        self.attempts.resize(cells.len(), Attempts::default());
+        let twice = |(_, cell): &(VolumeId, &StatusCell)| {
+            let first = cell.take();
+            [first, first.and_then(|_| cell.take())]
+        };
+        let takes: Vec<[Option<Status>; 2]> = cells.iter().map(twice).collect();
+        let idle = takes.iter().flatten().all(Option::is_none) && self.unread.is_empty();
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
         }
         if record.emptied() {
-            self.agent.erased(record.volume());
+            cells
+                .iter()
+                .for_each(|(volume, _)| self.agent.erased(*volume));
         }
-        let second = first.and_then(|_| cell.take());
-        let taken: Vec<Status> = first.into_iter().chain(second).collect();
-        for status in &taken {
-            self.attempts.count(&self.agent, status);
+        let mut taken: Vec<Status> = Vec::new();
+        for (takes, attempts) in takes.iter().zip(&mut self.attempts) {
+            for status in takes.iter().flatten() {
+                attempts.count(&self.agent, status);
+                taken.push(*status);
+            }
         }
+        let unread = std::mem::take(&mut self.unread);
+        let attempts: Vec<_> = self.attempts.iter().filter_map(Attempts::total).collect();
+        let refused = cells.iter().map(|(_, cell)| cell.take_other_version());
+        let unstarted = cells.iter().map(|(_, cell)| u64::from(cell.unstarted()));
         let inputs = Inputs {
             statuses: &taken,
             wall_us: wall_us(),
-            other_version_statuses: cell.take_other_version(),
-            unread: self.unread.take(),
-            attempts: self.attempts.total(),
+            other_version_statuses: refused.fold(0, u64::saturating_add),
+            unstarted_owners: Some(unstarted.sum()),
+            unread: &unread,
+            attempts: &attempts,
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);

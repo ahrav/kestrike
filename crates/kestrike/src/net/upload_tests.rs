@@ -1934,6 +1934,72 @@ fn a_data_frame_past_the_send_sequence_counts_as_dropped() {
 }
 
 #[test]
+fn a_supply_copies_sums_and_digests_a_fragment_in_one_pass_and_the_first_seal_reads_no_byte_of_it()
+{
+    use crate::isa_witness::{Kernel, detected, runs};
+    let passes = || {
+        [
+            Kernel::PolyvalCopy,
+            Kernel::PolyvalCrc,
+            Kernel::PolyvalPmull,
+        ]
+        .map(runs)
+    };
+    let since = |before: [usize; 3]| {
+        let now = passes();
+        [0, 1, 2].map(|at| now[at] - before[at])
+    };
+    let one_pass =
+        cfg!(target_endian = "little") && detected!(aarch64: "neon", "aes", "sha3", "crc").present;
+    for len in [8192, 5_000] {
+        scene(&PRINCIPALS, |mut scene| {
+            let object = payload(len, 43);
+            let id = upload(&mut scene, 6, &object, 30_000_000);
+            drive(&mut scene, 4);
+            let before = passes();
+            assert_eq!(scene.clients[0].supply(id, 0, &object), Ok(len));
+            let supplied = since(before);
+            let before = passes();
+            assert_eq!(scene.clients[0].poll(scene.turn * 100).sent, 1, "{len}");
+            let sealed = since(before);
+            if one_pass {
+                assert_eq!(supplied[0], 1, "{len}: {supplied:?}");
+                assert_eq!(sealed, [0; 3], "{len}");
+            }
+            drive(&mut scene, 40);
+            assert_eq!(
+                scene.clients[0].put_outcome(id),
+                Some(UploadOutcome::Published)
+            );
+            assert!(scene.clients[0].retire(id));
+            assert_eq!(scene.fetch(6), object);
+        });
+    }
+}
+
+#[test]
+fn a_byte_changed_in_a_source_slot_behind_its_supply_ends_the_upload_and_publishes_nothing() {
+    for at in [0, 4_000, 8_191] {
+        scene(&PRINCIPALS, |mut scene| {
+            let object = payload(8192, 47);
+            let id = upload(&mut scene, 6, &object, 30_000_000);
+            assert_eq!(scene.clients[0].supply(id, 0, &object), Ok(8192));
+            let mut slots = scene.clients[0].sources().iter();
+            let slot = slots.position(|slot| slot.piece().is_some());
+            scene.clients[0].change_source(slot.expect("the fragment's slot"), at);
+            drive(&mut scene, 400);
+            assert_eq!(
+                scene.clients[0].put_outcome(id),
+                Some(UploadOutcome::Failed(Status::IntegrityError)),
+                "byte {at}: {:?}",
+                scene.owner.report().dropped_by
+            );
+            assert!(!scene.visible(6), "byte {at}");
+        });
+    }
+}
+
+#[test]
 fn an_upload_streams_its_fragments_and_publishes_the_exact_bytes() {
     for len in [8192, 3 * 8192 - 100, 6 * 8192] {
         scene(&PRINCIPALS, |mut scene| {

@@ -618,15 +618,18 @@ impl Day {
     }
 
     fn take_over(&mut self) {
-        let records = self.records();
-        let declared = self.declared(&records);
-        for record in records {
+        for record in self.records() {
             let number = record.shard.get();
-            let fenced = || marked(&self.cell.volume(number), record.owner);
-            if !self.nominated(&record, &declared) || !fenced() {
+            let volume = self.cell.volume(number);
+            let waits = |&named: &Host| {
+                named != record.owner && !self.quiet(named) && volume.enrolled(named).is_some()
+            };
+            let Some(successor) = record.standby.filter(waits) else {
+                continue;
+            };
+            if !marked(&volume, record.owner) {
                 continue;
             }
-            let successor = record.standby.unwrap();
             let mut client = owner_client(self.cell.store());
             let read = client.read::<ShardRecord>(Key::Shard(shard(number)));
             let read = read.unwrap();
@@ -850,10 +853,9 @@ fn a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_
 }
 
 #[test]
-fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_stands_on_four_hosts_and_none_is_taken_over()
- {
-    let held = End::Stands(State::Held, Some(Reason::OwnerNotServing));
-    assert_eq!(shown_late(0), (held, 4, 0, 16));
+fn control_with_no_zone_hold_a_fault_that_shows_at_300_s_takes_out_the_owners_beside_four_hosts() {
+    let halted = End::Halted(Reason::Takeover);
+    assert_eq!(shown_late(0), (halted, 4, 16, 0));
 }
 
 #[test]

@@ -11,7 +11,7 @@ use super::tests::{
     Filling, fill_bytes_until, fill_step, log_open, periods, records, rewrite, unnamed_volume,
 };
 use super::view_tests::{Events, Listing};
-use super::{CaptureRefusal, Duties, NamedVersion, Open, Uncaptured};
+use super::{CaptureRefusal, Duties, NamedVersion, Open, PassEnd, Uncaptured, Unpublished};
 use crate::failover::fresh::tests as fresh_tests;
 pub(super) use crate::failover::fresh::tests::shard_now as shard_record;
 use crate::failover::records::{
@@ -370,7 +370,7 @@ impl<'k> GetRun<'k> {
 }
 
 /// The kind of `pass` and of its unit command, for the per-turn transition check.
-fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
+pub(super) fn step_of(pass: &Pass) -> (u8, Option<Unit>) {
     match pass {
         Pass::Idle => (0, None),
         Pass::Walking { .. } => (1, None),
@@ -1303,7 +1303,7 @@ fn saved(((store, media), _): &Left, durable: u64) -> [Vec<(u8, bool)>; 2] {
     let inserts = records.iter().filter_map(|record| match record {
         SuffixRecord::Insert(entry) => Some(pair(entry)),
         SuffixRecord::Replace { new, .. } => Some(pair(new)),
-        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) => None,
+        SuffixRecord::Remove { .. } | SuffixRecord::Move(_) | SuffixRecord::Short { .. } => None,
     });
     [rows.iter().map(pair).collect(), inserts.collect()]
 }
@@ -3976,6 +3976,121 @@ fn a_cold_tenure_under_fills_starts_its_first_pass_when_its_open_settles() {
     });
 }
 
+/// The duties ask by time whether a publication is due ahead of the log: of a hundred turns a microsecond apart the
+/// first reads the log, and then every twentieth does, which is the one that ends the rest.
+#[test]
+fn turns_a_microsecond_apart_read_the_log_for_a_publication_ahead_in_every_twentieth() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let (asked, mut read) = (Cell::new(false), Vec::new());
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, stop| {
+                    if asked.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    if exit.is_some() || !settled || asked.replace(true) {
+                        return exit;
+                    }
+                    ahead_turns();
+                    for at in 1..=100 {
+                        assert_eq!(duties.turn(owner, now + at), None, "turn {at}");
+                        let (kept, ran, _) = ahead_turns();
+                        read.extend((kept + ran > 0).then_some(at));
+                    }
+                    None
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(read, [1, 21, 41, 61, 81]);
+    });
+}
+
+/// The projection of a pass prices a turn by the time between two turns, which is a microsecond here, and the turns
+/// that rest from reading the log count in it: a price from the turns that read alone is 20.
+#[test]
+fn a_turn_of_a_microsecond_is_priced_at_one_where_nineteen_of_twenty_turns_read_no_log() {
+    use super::step_tests::{Churn, idle};
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        duties.margin_only = false;
+        duties.periods.view_us = 500;
+        let storage = stage.storage;
+        let (mut churn, mut prices, mut last) = (Churn::new(), Vec::new(), 0);
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    let from = if settled { last + 1 } else { now };
+                    last = now;
+                    for at in from..=now {
+                        if let Some(exit) = duties.turn(owner, at) {
+                            return Some(exit);
+                        }
+                    }
+                    if settled {
+                        churn.step(owner, storage, now);
+                        let price = duties.capture.as_ref().unwrap().turn_us;
+                        prices.extend((price > 0).then_some(price));
+                    }
+                    (prices.len() == 100).then_some(Exit::Stopped)
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(prices, [1; 100]);
+    });
+}
+
+/// A roll that waits for its tenure's age holds back the pass that an owed publication asks for while the tenure's own
+/// checkpoint stands within the log's reach. It does so a microsecond behind a reading of the log too, where a turn
+/// that rests would start the pass, as the last turn shows with no roll due.
+#[test]
+fn a_roll_that_waits_holds_an_owed_pass_a_microsecond_behind_a_reading_of_the_log() {
+    use super::step_tests::idle;
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000))
+            .rolling(super::roll_tests::deadline(), u64::MAX);
+        duties.margin_only = false;
+        let storage = stage.storage;
+        let mut idles = Vec::new();
+        let (served, _) = crate::host::serve::tests::inline(|| {
+            stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let settled = published(&duties) > 0 && idle(&duties) && log_open(storage);
+                    if exit.is_some() || !settled || !idles.is_empty() {
+                        return exit.or((!idles.is_empty()).then_some(Exit::Stopped));
+                    }
+                    ahead_turns();
+                    assert_eq!(duties.turn(owner, now + 20), None);
+                    let (kept, ran, _) = ahead_turns();
+                    assert_eq!(kept + ran, 1, "the turn reads the log");
+                    duties.capture.as_mut().unwrap().publish_due = true;
+                    for (at, due) in [(21, true), (22, false)] {
+                        duties.roll_due = due;
+                        assert_eq!(duties.turn(owner, now + at), None);
+                        idles.push(idle(&duties));
+                    }
+                    None
+                },
+            )
+        });
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(idles, [true, false]);
+    });
+}
+
 /// A cold open under a time ceiling that is already due as the open settles, and shorter than one view period,
 /// sets the first publication due all the same: the pass that starts on that turn serves it, where the ceiling
 /// alone would start a pass that serves none, and the owner's entry reads the publication owed on each turn until
@@ -5426,13 +5541,20 @@ fn a_publish_conditions_on_a_newer_view_of_the_tenure() {
     });
 }
 
+/// Each of the two passes leaves its end behind, the refused one among them. The case reads the log's head, the
+/// residents and the turn's time itself where a pass starts and where it ends, and a FILL's block lands while the
+/// first pass runs. An end that named the refused pass published, gave the head for the cut, or counted the residents
+/// at its end differs from what the case read.
 #[test]
 fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_commits() {
     staged_over(warm_volume_certified(0), |mut stage| {
         let mut duties = capture_duties(&stage);
-        let store = stage.store.clone();
+        let (store, storage) = (stage.store.clone(), stage.storage);
         let mut written = false;
         let mut refused = None;
+        let (mut filling, mut filled): (Filling<'_>, _) = (None, None);
+        let (mut stood, mut expected) = (None, Vec::new());
+        let head = || storage.with_suffix(|log| log.head()).unwrap();
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -5443,18 +5565,48 @@ fn a_publish_that_loses_its_condition_to_a_write_back_is_followed_by_one_that_co
             |owner, now| {
                 let exit = duties.turn(owner, now);
                 let capture = duties.capture.as_ref().unwrap();
-                if !written && matches!(capture.pass, Pass::Proving { .. }) {
+                let idle = matches!(capture.pass, Pass::Idle);
+                if !idle && stood.is_none() {
+                    stood = Some((now, head(), residents(storage) as u64));
+                } else if idle && let Some((began, cut, objects)) = stood.take() {
+                    expected.push(PassEnd {
+                        capture: expected.len() as u32 + 1,
+                        published: match expected.is_empty() {
+                            true => Err(Unpublished::Refused),
+                            false => Ok(()),
+                        },
+                        began_us_ago: now - began,
+                        cut,
+                        log: Some((head(), region() / 2)),
+                        objects,
+                    });
+                }
+                if !idle && filled.is_none() {
+                    filled = fill_step(owner, storage, &mut filling, 9);
+                    (storage.with_suffix(|log| log.flush_due(u64::MAX))).expect("a live suffix");
+                }
+                if !written && filled.is_some() && matches!(capture.pass, Pass::Proving { .. }) {
                     replaced_record(&store, |_| {});
                     written = true;
                 }
                 refused = refused.or(capture.refusal);
-                ended.set(capture.published == 1 && matches!(capture.pass, Pass::Idle));
+                ended.set(capture.published == 1 && idle);
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
         let condition = StoreError::Refused(Refusal::Condition);
         assert_eq!(refused, Some(WriteRefused::Store(condition)));
+        assert_eq!(filled, Some(Ok(())));
+        assert_eq!(duties.pass_ends().collect::<Vec<_>>(), expected);
+        let [first, second] = expected[..] else {
+            panic!("a refused pass and then a published one: {expected:?}");
+        };
+        assert!(
+            first.log.is_some_and(|(head, _)| head > first.cut),
+            "premise: {first:?}"
+        );
+        assert_eq!(second.cut, shard_record(&stage.store).cut);
         assert_eq!(duties.open, Open::Opened, "the owner serves on");
     });
 }
@@ -6188,12 +6340,13 @@ fn cut_units(cut: &Cut, tenure: (crate::net::ownership::Shard, u64)) -> Vec<Box<
 }
 
 #[test]
-fn a_walk_over_a_pool_that_shares_tail_pages_ends_with_a_cut_of_form_2_and_over_any_other_of_form_0()
+fn a_walk_over_a_pool_that_writes_shared_tail_pages_ends_with_a_cut_of_form_2_and_over_any_other_of_form_0()
  {
     use super::capture::{Walked, walk_turn};
     use crate::storage::device::BlockWrite;
-    for (shared, form) in [(false, 0), (true, 2)] {
-        let units = crate::storage::capture_pass_sharing(shared, |storage, counter| {
+    let pools = [((false, false), 0), ((true, false), 0), ((true, true), 2)];
+    for (tables_and_right, form) in pools {
+        let units = crate::storage::capture_pass_sharing(tables_and_right, |storage, counter| {
             let mut cut = Cut::new();
             loop {
                 match walk_turn(storage, EngineBudget::unlimited(), (counter, 3), cut) {

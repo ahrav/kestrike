@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-journal-command-model-a-failed-command-strays-each-block",
+  "kind": "contract-change",
+  "changed": "The reference of suffix-journal-command-model said that a command of two blocks which ends in another way than a posted success strays its first block alone. quint/suffix.qnt gains abandonRun(n), the terminal of such a command: an attempt of each block strays and may still land, and each block stays pending for the retry of the whole command. The record's transition names the step, and its invariant gains the run failedRunLandsInPart: the second block's attempt alone lands, the host is lost, and the load takes the hole at the first block for the tail, reports no damage and serves. The limit is cut from the reference.",
+  "property_action": {
+    "action": "none",
+    "reason": "The four properties of the record stand as they read, and safety holds over the search behind the second lap with the new step: suffix-completed-safety reaches 505,106 distinct states. The step's control, failed-run-keeps-the-ring, breaks HistoryNotReused and stands in suffix-ring-model, which holds that property for a turning tenure."
+  }
+}

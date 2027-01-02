@@ -4233,12 +4233,20 @@ fn a_loop_with_no_fence_that_reads_no_record_of_the_spare_writes_the_shard_recor
     a_second_loop_with_no_fence_writes_the_barrier(Behind::Unread);
 }
 
+#[test]
+fn a_hold_beside_an_unread_record_whose_write_back_loses_to_a_parked_flip_is_lost_by_name() {
+    a_second_loop_with_no_fence_writes_the_barrier(Behind::Lost);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Behind {
     Nothing,
     Spent,
     Hold,
     Unread,
+    /// The second loop reads no record of the spare, the receipt is held, and the parked flip commits ahead of the
+    /// hold's write-back.
+    Lost,
 }
 
 fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
@@ -4263,12 +4271,12 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
         if let Some((spare, _)) = stood {
             world.volume(spare, super::warning());
         }
-        if last.get() == Behind::Unread {
+        if matches!(last.get(), Behind::Unread | Behind::Lost) {
             quiet.borrow_mut().unread = spare.map(Key::Volume);
         }
         let directory = Ok(cell.fixture.directory());
         let theirs = second.survey(directory, &mut cell.fixture.world, cell.now_us);
-        if last.get() == Behind::Hold {
+        if matches!(last.get(), Behind::Hold | Behind::Lost) {
             latch_hold(cell.store().clone())();
         }
         let world = &mut cell.fixture.world;
@@ -4301,6 +4309,19 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     cell.fixture.world.attach(lost.active, owner);
     let before = shard_commits(&cell);
     last.set(behind);
+    if behind == Behind::Lost {
+        let released = Rc::new(RefCell::new(Vec::new()));
+        let (seen, store) = (released.clone(), cell.store().clone());
+        let lands: Box<dyn FnOnce()> = Box::new(move || seen.borrow_mut().extend(store.release()));
+        *hook.borrow_mut() = Some((Key::Shard(shard(1)), lands));
+        let (waited, _) = second_turn(&mut cell);
+        assert!(matches!(released.borrow()[..], [Written::Committed(_)]));
+        assert!(flipped(&cell, &lost) && super::receipt(&cell, 1).unwrap().held);
+        let lost_hold = Some(Verdict::Alarm(Reason::Step(ReconcileError::HoldLost)));
+        assert_eq!(waited, lost_hold);
+        assert_ne!(second_turn(&mut cell).0, lost_hold, "stated once");
+        return;
+    }
     let (waited, fenced) = second_turn(&mut cell);
     let barred = shard_commits(&cell);
     assert_eq!(
@@ -4311,7 +4332,7 @@ fn a_second_loop_with_no_fence_writes_the_barrier(behind: Behind) {
     let expected = match behind {
         Behind::Spent => Some(Verdict::Wait(Reason::Budget)),
         Behind::Nothing | Behind::Hold => Some(Verdict::Alarm(Reason::Fence)),
-        Behind::Unread => None,
+        Behind::Unread | Behind::Lost => None,
     };
     assert_eq!(
         waited, expected,
@@ -4408,6 +4429,9 @@ enum Span {
     /// The second loop decides five seconds into the tick of its first barrier and one second into each later
     /// tick, and its last survey lies the span behind the survey of the first barrier.
     Offset,
+    /// The second loop holds `Dated`'s settle time and decides one second into the tick of its first barrier and nine
+    /// seconds into each later tick.
+    Slowed,
 }
 
 /// The times, behind the first barrier, of each later barrier that the second loop wrote, and whether the peer's
@@ -4418,7 +4442,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     let quiet = Faults::default();
     let (hook, after) = (Hook::default(), After::default());
     let bounds = match span {
-        Span::Dated => {
+        Span::Dated | Span::Slowed => {
             let mut config = cell.bounds.config().clone();
             config.detach_settle_us += 5 * S;
             config.validate().unwrap()
@@ -4463,6 +4487,8 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         Span::Dated => Some(Some(cell.now_us + 6 * S)),
         Span::Offset if first => Some(Some(cell.now_us + 5 * S)),
         Span::Offset => Some(Some(cell.now_us + S)),
+        Span::Slowed if first => Some(Some(cell.now_us + S)),
+        Span::Slowed => Some(Some(cell.now_us + 9 * S)),
         _ => None,
     };
     let first = dated(&cell, true);
@@ -4483,7 +4509,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
     cell.fixture.world.attach(lost.active, owner);
     cell.now_us += TICK_US;
     let last = match span {
-        Span::Ticks | Span::Dated => listed + SETTLE_US,
+        Span::Ticks | Span::Dated | Span::Slowed => listed + SETTLE_US,
         Span::Gap | Span::Late(_) => listed + SETTLE_US - 3 * TICK_US,
         Span::Offset => listed + SETTLE_US - 2 * TICK_US,
     };
@@ -4492,7 +4518,7 @@ fn standing_barrier(span: Span) -> (Vec<u64>, bool) {
         let commits = shard_commits(&cell);
         let at = cell.now_us - barred_at;
         let later = match span {
-            Span::Dated | Span::Offset => dated(&cell, false),
+            Span::Dated | Span::Offset | Span::Slowed => dated(&cell, false),
             Span::Late(later) if at == SETTLE_US - 4 * TICK_US => {
                 Some(later.map(|us| barred_at + us))
             }
@@ -4759,6 +4785,17 @@ fn a_barrier_is_dated_by_the_reading_ahead_of_its_write() {
 fn a_barrier_dated_behind_its_survey_counts_its_span_from_that_survey_as_well() {
     assert_eq!(
         standing_barrier(Span::Offset),
+        (vec![SETTLE_US - 3 * TICK_US], false)
+    );
+}
+
+/// The survey at 270 s lies inside the span of 275 s behind the first barrier's survey, and the loop decides there
+/// 278 s behind the first write's reading, so it writes the barrier again. The wrong rule this rejects counts from
+/// the survey alone and writes it at 280 s.
+#[test]
+fn a_barrier_s_span_counts_the_time_that_the_loop_decides_behind_its_survey() {
+    assert_eq!(
+        standing_barrier(Span::Slowed),
         (vec![SETTLE_US - 3 * TICK_US], false)
     );
 }

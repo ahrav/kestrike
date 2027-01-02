@@ -515,61 +515,66 @@ const WAITLESS: Read = (State::Held, Some(Reason::Enrolling));
 #[test]
 fn beside_a_restarted_host_without_its_standby_entry_a_wave_admits_the_restarts_of_one_window() {
     let window = (WINDOW_OF_THREE_TICKS_US / TICK_US) as usize;
-    let mut released = 0;
-    for hosts in [8, 24, 96] {
-        for layout in [Layout::Paired, Layout::BareCanary, Layout::Pool] {
-            for flight in [1, 2, 5] {
-                for onset in [Onset::Landing, Onset::Release, Onset::Done] {
-                    let cell = Cell {
-                        hosts,
-                        layout,
-                        onset,
-                        flight,
-                        ..INSIDE_THE_WINDOW
-                    };
-                    let read = beside(cell, Shape::Unlisted);
-                    let name = format!(
-                        "{hosts} hosts, {layout:?}, a restart lands {flight} ticks behind its admission, {onset:?}"
-                    );
-                    let (lack, before) = read.lack.unwrap();
-                    let unreleased = onset == Onset::Landing && flight < window;
-                    let beyond =
-                        usize::from(onset != Onset::Done && !unreleased && flight <= window);
-                    assert_eq!(
-                        read.admitted,
-                        before + beyond,
-                        "{name}: the gate ended {:?} with {} shards whose standby does not wait",
-                        read.last,
-                        read.unserved
-                    );
-                    let paired = match layout {
-                        Layout::BareCanary => 2,
-                        _ => 1,
-                    };
-                    let restarts = match onset {
-                        Onset::Done => hosts as usize / 2,
-                        _ if unreleased => paired,
-                        _ => paired + 1 + beyond,
-                    };
-                    let from = match onset {
-                        Onset::Done => lack,
-                        _ => lack + unheld(cell),
-                    };
-                    assert_eq!(read.admitted, restarts, "{name}");
-                    let (last, held) = match unreleased {
-                        true => (UNVERIFIED, None),
-                        false => (WAITLESS, Some((from, Reason::Enrolling))),
-                    };
-                    assert_eq!((read.last, read.held), (last, held), "{name}");
-                    if !unreleased {
-                        assert_eq!(read.alarm, Some(from + ALARM_TICKS), "{name}");
-                        released += 1;
-                    }
+    let zones: Vec<_> = [8, 24, 96]
+        .into_iter()
+        .flat_map(|hosts| {
+            [Layout::Paired, Layout::BareCanary, Layout::Pool].map(|layout| (hosts, layout))
+        })
+        .collect();
+    let released = crate::failover::sim::on_threads(zones.len(), |at| {
+        let (hosts, layout) = zones[at];
+        let mut released = 0;
+        for flight in [1, 2, 5] {
+            for onset in [Onset::Landing, Onset::Release, Onset::Done] {
+                let cell = Cell {
+                    hosts,
+                    layout,
+                    onset,
+                    flight,
+                    ..INSIDE_THE_WINDOW
+                };
+                let read = beside(cell, Shape::Unlisted);
+                let name = format!(
+                    "{hosts} hosts, {layout:?}, a restart lands {flight} ticks behind its admission, {onset:?}"
+                );
+                let (lack, before) = read.lack.unwrap();
+                let unreleased = onset == Onset::Landing && flight < window;
+                let beyond = usize::from(onset != Onset::Done && !unreleased && flight <= window);
+                assert_eq!(
+                    read.admitted,
+                    before + beyond,
+                    "{name}: the gate ended {:?} with {} shards whose standby does not wait",
+                    read.last,
+                    read.unserved
+                );
+                let paired = match layout {
+                    Layout::BareCanary => 2,
+                    _ => 1,
+                };
+                let restarts = match onset {
+                    Onset::Done => hosts as usize / 2,
+                    _ if unreleased => paired,
+                    _ => paired + 1 + beyond,
+                };
+                let from = match onset {
+                    Onset::Done => lack,
+                    _ => lack + unheld(cell),
+                };
+                assert_eq!(read.admitted, restarts, "{name}");
+                let (last, held) = match unreleased {
+                    true => (UNVERIFIED, None),
+                    false => (WAITLESS, Some((from, Reason::Enrolling))),
+                };
+                assert_eq!((read.last, read.held), (last, held), "{name}");
+                if !unreleased {
+                    assert_eq!(read.alarm, Some(from + ALARM_TICKS), "{name}");
+                    released += 1;
                 }
             }
         }
-    }
-    assert_eq!(released, 63);
+        released
+    });
+    assert_eq!(released.into_iter().sum::<usize>(), 63);
 }
 
 #[test]

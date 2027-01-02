@@ -13,13 +13,13 @@ use super::row::{Arm, Run, Verdict};
 use super::row_copy::Scratch;
 use super::row_receipt::refusal;
 use super::row_workspace::{
-    Build, CONCISE, LIBRARY, Rerun, borne, entries, housed, inherited, listing, pin, rerun,
-    rerunnable, stepped, unlocked, unrerunnable, workflow,
+    Build, CONCISE, LIBRARY, Rerun, borne, entries, housed, inherited, pin, rerun, rerunnable,
+    stepped, surveyed, unlocked, unrerunnable, workflow,
 };
 use crate::environ::{self, Environ};
 use crate::json::{Text, Value};
 use crate::python::hexdigest;
-use crate::tools::cargo_config::{LIMIT, merged};
+use crate::tools::cargo_config::LIMIT;
 use crate::tools::weaken_orderings::{TERM, loom_entries};
 
 #[cfg(test)]
@@ -126,13 +126,9 @@ fn overridden(config: &Value) -> Option<String> {
     })
 }
 
-fn configured(environ: &Environ, tree: &Path, at: &str) -> Result<(), Fault> {
-    let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
-    let config = merged(environ, tree.as_os_str(), stable, LIMIT).map_err(|unread| {
-        refusal(format!(
-            "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so no LOOM_ entry of its env table is ruled out: {unread}"
-        ))
-    })?;
+fn configured(environ: &Environ, copy: &Scratch<'_>, at: &str) -> Result<(), Fault> {
+    let ruled = "no LOOM_ entry of its env table is ruled out";
+    let config = copy.config(environ, LIMIT, at, ruled)?;
     match overridden(&Value::Object(config)) {
         Some(why) => Err(refusal(format!("{at}: {why}"))),
         None => Ok(()),
@@ -257,14 +253,21 @@ impl Arm for Loom {
             environ::set(&mut environ, name, pin(&stated, name)?.into());
         }
         let tree = copy.tree();
-        unlocked(&environ, &tree)?;
+        unlocked(&environ, copy)?;
         let stopped = bracketed(
-            |at| configured(&environ, &tree, at),
+            |at| configured(&environ, copy, at),
             || stepped(copy, &environ, &HOSTED_STEPS, Some(module), true),
         )?;
         if stopped.is_some() {
             return Ok(stopped);
         }
+        // The reading behind the lane follows the comparison of `stepped`, and the receipt names
+        // the commit, so the copy is held to it once more behind the last child ahead of the receipt.
+        // The comparison starts Git in the copy, so the copy's own identity is asked for behind it
+        // too, ahead of the reads by its name.
+        copy.stands()?;
+        copy.unchanged()?;
+        copy.stands()?;
         let checkout = Checkout::read(&tree)?;
         let (job, module) = (Text::from(LOOM), Text::from(module));
         let revision = Text::from(run.commit);
@@ -297,8 +300,7 @@ impl Arm for Loom {
         if mutant {
             reruns(run, package)?;
         }
-        let listed = Scratch::within(run.top, run.environ, run.commit, |copy| listing(run, copy))?;
-        let listing = match listed {
+        let listing = match surveyed(run)? {
             Ok(listing) => listing,
             Err(interrupted) => return Ok(Err(interrupted)),
         };

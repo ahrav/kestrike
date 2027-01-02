@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-reconciler-status-codec-bounded-labelled-and-authenticated-writes-report-schema-15",
+  "kind": "contract-change",
+  "changed": "Three records of verification/obligations.json. The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a writer of report schema 14 and link version 15 beside a reader to schema 15 and version 16. The writer now seals schema 15 and the link writes version 16, whose layouts and unknown values the record already states, so a sealed report of 128 entries is 89,579 bytes, and an agent seals the entry of a version-16 status with the members it carries. The format table admits none with a build that reads to schema 14, and admits the build before this one, which writes the two earlier forms and reads both. The invariant of reconciler-status-codec-bounded-labelled-and-authenticated, which writes out the list of breaks of the format table, gains the link step from 15 to 16 and the report step from 14 to 15. The invariant of alarm-catalog-controls-and-reference-evaluator, whose clause on the byte rows ended at schema 14, names 15 beside 13 and 14 and schema 16 as the one that the reader refuses.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change moves the two versions that a build writes to ones its zone's readers already take; ReportBounded, ClosedLabels and ReportsConferNoAuthority stand as the records state them. The records' standing cases carry it: fields_and_fixtures reads the contract's three sealed reports of schema 15, whose 95 bytes and tags were worked outside the crate from the fixtures as they stood, and landed::this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema holds the builds on both sides of the step."
+  }
+}
