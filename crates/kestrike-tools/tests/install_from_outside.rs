@@ -680,9 +680,11 @@ impl<'a> Tree<'a> {
     /// with the exit code of a word of its tool, and the words at its head give its end by a signal
     /// as an exit "with 128 plus the signal's number", which is also the code it ends with where a
     /// signal ends the job that runs `record`. A signal that ends the script's shell leaves no code.
-    /// The script names the record's digest `recorded` and the install's digest `install`, which is
-    /// another, and leaves the record as `stood` and the install's build record as it held it ahead
-    /// of the call.
+    /// One line of what the script says names the two digests, and it gives each its role in the
+    /// words of the script's refusal: the stored digest `recorded` to the record, "records headers
+    /// with digest", and the measured digest `install`, which is another, to the install, "this
+    /// install's headers digest". The script leaves the record as `stood` and the install's build
+    /// record as it held it ahead of the call.
     #[track_caller]
     fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
         assert_ne!(
@@ -701,13 +703,18 @@ impl<'a> Tree<'a> {
             ran.status,
             prefix.display()
         );
+        let naming: Vec<&str> = refusal
+            .lines()
+            .filter(|line| line.contains(recorded) || line.contains(install))
+            .collect();
+        let roles = [
+            format!("records headers with digest {recorded}"),
+            format!("this install's headers digest {install}"),
+        ];
         assert!(
-            refusal.contains(recorded),
-            "record does not name the record's digest {recorded}: {refusal}"
-        );
-        assert!(
-            refusal.contains(install),
-            "record does not name the install's digest {install}: {refusal}"
+            matches!(naming[..], [line] if roles.iter().all(|role| line.contains(role))),
+            "record names the two digests otherwise than on one line that gives {recorded} to the \
+             record and {install} to the install: {refusal}"
         );
         same(
             &self.record(),
