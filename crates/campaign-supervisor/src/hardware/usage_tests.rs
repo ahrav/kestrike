@@ -69,7 +69,7 @@ fn a_completed_run_alone_exits_0_and_a_held_run_alone_exits_4() {
 /// The README's example builds the tools and the library's tests ahead of its first run. The two
 /// commands are the launcher's and Cargo's words, of which the reader takes none: the usage holds
 /// each once, whole between two backquotes, and every other word of it is held to the reader's
-/// options.
+/// options. A space takes the place of each, so a word that touches it stays a word of its own.
 #[test]
 fn the_usage_names_the_options_the_reader_admits_and_no_other() {
     let example = readme_example().lines();
@@ -89,7 +89,7 @@ fn the_usage_names_the_options_the_reader_admits_and_no_other() {
         let whole = format!("`{build}`");
         let found = usage.matches(&whole).count();
         assert_eq!(found, 1, "the usage holds {whole} {found} times");
-        usage = usage.replacen(&whole, "", 1);
+        usage = usage.replacen(&whole, " ", 1);
     }
     let named: BTreeSet<&str> = usage
         .split(|byte: char| !(byte.is_ascii_lowercase() || byte == '-'))
@@ -202,12 +202,11 @@ const STOPPED: &str = "held: process group N stopped until an operator contains 
 /// What each text says behind [`STOPPED`], in this order: the prohibition, directly behind it, that
 /// the line's absence clears nothing, the stop of the host that no guest's shutdown comes ahead of,
 /// what holds where nobody can make one, and last the clearing.
-const BEHIND: [&str; 7] = [
+const BEHIND: [&str; 6] = [
     "`, end no process of group N",
     "The absence of that line clears nothing",
     "take the host out of use",
-    "stop the instance from outside, and skip the guest's shutdown: on EC2 the member `SkipOsShutdown`",
-    "`Force` alone asks the guest to shut down first",
+    "stop the instance from outside, and skip the guest's shutdown: on EC2 the member `SkipOsShutdown` of `StopInstances`, set to true. `Force` alone asks the guest to shut down first",
     "Where you can make no such stop, leave the host out of use and the group as it is",
     "Clear the custody directory",
 ];

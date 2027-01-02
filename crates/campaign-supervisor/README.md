@@ -2772,11 +2772,12 @@ the host first:
    such a device stopped, so take the host out of use. Copy what you
    have read to storage off the host, since a stop can lose it. Then
    stop the instance from outside, and skip the guest's shutdown: on EC2
-   the member `SkipOsShutdown` of `StopInstances`. `Force` alone asks
-   the guest to shut down first, as an ordinary stop does. A shutdown or
-   a reboot can end processes first, those of group N too, while the
-   device may still write into the memory they free. Where you can make
-   no such stop, leave the host out of use and the group as it is.
+   the member `SkipOsShutdown` of `StopInstances`, set to true. `Force`
+   alone asks the guest to shut down first, as an ordinary stop does. A
+   shutdown or a reboot can end processes first, those of group N too,
+   while the device may still write into the memory they free. Where you
+   can make no such stop, leave the host out of use and the group as it
+   is.
    The custody directory and the state directory have to outlive the stop.
    The marker of an episode's fault holds across boots only on storage that
    survives one, so where it is gone behind a new boot, that is no release.
