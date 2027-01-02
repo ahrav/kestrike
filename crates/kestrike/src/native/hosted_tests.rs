@@ -6127,6 +6127,9 @@ struct Order {
     /// its closure's return, and so behind its send, while its task still
     /// stands under `/proc`.
     exited: AtomicBool,
+    /// Whether the stream was dropped. With no number published it was
+    /// dropped unwritten, by a helper that ran no job, and no send comes.
+    dropped: AtomicBool,
 }
 
 /// Says, where it is dropped, that its thread has come to its exit.
@@ -6195,6 +6198,9 @@ impl std::io::Write for Handed {
 
 impl Drop for Handed {
     fn drop(&mut self) {
+        if let Some(order) = &self.order {
+            order.dropped.store(true, Ordering::SeqCst);
+        }
         // The case has gone on where it failed: its end of the channel is closed then.
         let _ = self.dropped.send(std::thread::current().id());
     }
@@ -6274,6 +6280,11 @@ fn state_of(text: &str) -> std::io::Result<char> {
 /// A task that is missing with no such word was never the helper's, and
 /// a state that was not read is neither a sleep nor an exit: the step
 /// panics on each, by its own words, and the case fails.
+///
+/// NO NUMBER IS PUBLISHED by a helper that runs no job: it drops the
+/// job, and the stream with it, unwritten. The step ends on that drop,
+/// since no send comes; while neither a number nor the drop stands, the
+/// helper has not come to its write, and the step waits.
 fn waited(
     order: &Arc<Order>,
     state: fn(i32) -> std::io::Result<Option<char>>,
@@ -6283,21 +6294,23 @@ fn waited(
         order.waited.store(true, Ordering::SeqCst);
         let sent = reaches(|| {
             let helper = order.helper.load(Ordering::SeqCst);
+            if helper == 0 {
+                return order.dropped.load(Ordering::SeqCst);
+            }
             let sending = order.sending.load(Ordering::SeqCst);
-            helper != 0
-                && match state(helper) {
-                    Ok(Some('Z' | 'X')) => true,
-                    Ok(Some(state)) => sending && state == 'S',
-                    Ok(None) => {
-                        let exited = order.exited.load(Ordering::SeqCst);
-                        assert!(
-                            exited,
-                            "the helper's task is missing, and the helper has not said that it exited"
-                        );
-                        true
-                    }
-                    Err(unread) => panic!("the helper's state is unread: {unread}"),
+            match state(helper) {
+                Ok(Some('Z' | 'X')) => true,
+                Ok(Some(state)) => sending && state == 'S',
+                Ok(None) => {
+                    let exited = order.exited.load(Ordering::SeqCst);
+                    assert!(
+                        exited,
+                        "the helper's task is missing, and the helper has not said that it exited"
+                    );
+                    true
                 }
+                Err(unread) => panic!("the helper's state is unread: {unread}"),
+            }
         });
         assert!(sent, "the helper neither stands in its send nor has exited");
     })
@@ -6386,6 +6399,37 @@ fn a_helper_whose_task_is_missing_with_no_word_of_its_exit_fails_the_starter_s_s
     let order = Arc::new(Order::default());
     order.helper.store(i32::MAX, Ordering::SeqCst);
     waited(&order, thread_state)();
+}
+
+/// A helper that runs no job publishes no number: it could not block the
+/// three write signals, so it drops the job, and the stream with it,
+/// unwritten. The starter's step ends on that drop and waits for no
+/// number, the starter's wait reads no result, and the stream is dropped
+/// by the helper's thread.
+///
+/// The case rejects a step that waits for a helper's number whatever the
+/// helper did: it stands until its bound and fails a case whose helper
+/// ran nothing.
+#[test]
+fn a_helper_that_runs_no_job_publishes_no_number_and_ends_the_starter_s_step() {
+    let starter = std::thread::current().id();
+    let order = Arc::new(Order::default());
+    let (dropped, drops) = mpsc::channel();
+    let handed = Handed {
+        order: Some(Arc::clone(&order)),
+        dropped,
+    };
+    let mut slot: Option<Stream> = Some(Box::new(handed));
+    HANDOFF.set(Some(waited(&order, thread_state)));
+    UNBLOCKED.set(true);
+    let bound = Duration::from_secs(5);
+    let untaken = printed(&mut slot, "READY\n".to_owned(), bound).map_err(|error| error.kind());
+    assert_eq!(untaken, Err(std::io::ErrorKind::TimedOut));
+    assert!(slot.is_none(), "the stream does not come back");
+    assert!(order.waited.load(Ordering::SeqCst), "the step ran");
+    assert_eq!(order.helper.load(Ordering::SeqCst), 0, "no write ran");
+    let dropper = drops.recv_timeout(DEADLINE).expect("the stream's drop");
+    assert_ne!(dropper, starter, "the starter dropped the stream");
 }
 
 /// THE STATE IS ONE CHARACTER: the field behind a thread's name, which
