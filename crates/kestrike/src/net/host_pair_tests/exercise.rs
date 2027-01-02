@@ -2834,3 +2834,123 @@ fn the_state_word_is_held_to_the_directory_the_configuration_names() {
     assert!(absent.starts_with("KESTRIKE_OWNER_CONFIG="), "{absent}");
     assert!(absent.ends_with(" does not load: File(Open)"), "{absent}");
 }
+
+/// Lays a stand-in for a program of an owner-side case at `path`: a shell text that writes `name` and
+/// the run's words as one line to the file `log` and then runs the body that `bodies` gives for the
+/// run's first word. A word that `bodies` does not name ends at status 0 with nothing printed.
+fn stand_in(
+    path: &std::path::Path,
+    (name, log): (&str, &std::path::Path),
+    bodies: &[(&str, &str)],
+) {
+    let arms: String = (bodies.iter())
+        .map(|(word, body)| format!("{word})\n{body};;\n"))
+        .collect();
+    let log = log.display();
+    let text = format!(
+        "#!/bin/sh\nprintf '%s %s\\n' '{name}' \"$*\" >> '{log}'\ncase \"$1\" in\n{arms}esac\n"
+    );
+    crate::bind::fixture::executable_beside(path, &text, || {});
+}
+
+/// The two owner-side cases run their words in one order and print their lines in one order. Each runs
+/// in a process of its own with a serve time of no seconds, over stand-ins that this case lays for the
+/// lab build, the default build and the bind program, each of which logs its runs. The first case runs
+/// the default build's `start` with the bind program alone, the lab build's `start` with the bind
+/// command, `stop`, and the release with the state directory and the volume of the readiness line. The
+/// second runs no default build, and `kill` and then `supervised-restart` between its `start` and its
+/// `stop`. Each prints its `observe:` lines and its readiness line in the order of those acts and ends
+/// with the mappings file gone. A case that stopped ahead of its restart's reading, that released ahead
+/// of its stop or that ran a word twice would leave another log.
+#[test]
+fn the_two_owner_side_cases_run_their_words_and_print_their_lines_in_one_order() {
+    use crate::host::config::tests::{Scratch, VALID, edited};
+
+    let scratch = Scratch::new("exercise-owner-side");
+    let at = |name: &str| scratch.path(name).display().to_string();
+    let (state, log) = (at("state"), scratch.path("log"));
+    std::fs::create_dir(&state).unwrap();
+    let config = edited(VALID, "state", Some(&state));
+    let config = scratch.file("owner.conf", config.as_bytes(), 0o600);
+    let config = config.display().to_string();
+    let mappings = format!("{state}/{}", crate::bind::MAPPINGS_NAME);
+    let (owner, default, bind) = (at("owner"), at("default"), at("bind"));
+    let bound = "bind status=0 line=bound Mappings { boot: 7 }";
+    let serving = "start volume=vol-0a incarnation=2 serving_us=1150";
+    let note = "kill volume=vol-0a incarnation=2 pid=41 start_us=9 before_us=20 after_us=21";
+    let restart = "supervised-restart volume=vol-0a killed=2 successor=3 signal_sent_us=20..21";
+    let started = format!(": > '{mappings}'\necho '{bound}'\necho '{serving}'");
+    let (killed, restarted) = (format!("echo '{note}'"), format!("echo '{restart}'"));
+    let owned = [
+        ("start", started.as_str()),
+        ("kill", killed.as_str()),
+        ("supervised-restart", restarted.as_str()),
+    ];
+    stand_in(std::path::Path::new(&owner), ("owner", &log), &owned);
+    let refuses = [("start", "exit 2")];
+    stand_in(std::path::Path::new(&default), ("default", &log), &refuses);
+    let release = format!("rm '{mappings}'\necho released");
+    let releases = [("--release", release.as_str())];
+    stand_in(std::path::Path::new(&bind), ("bind", &log), &releases);
+    let command = format!("{bind} --state-dir {state}");
+    let words = [
+        ("KESTRIKE_OWNER_BINARY", owner.as_str()),
+        ("KESTRIKE_OWNER_DEFAULT_BINARY", default.as_str()),
+        ("KESTRIKE_OWNER_CONFIG", config.as_str()),
+        ("KESTRIKE_OWNER_BIND", command.as_str()),
+        ("KESTRIKE_OWNER_STATE", state.as_str()),
+        ("KESTRIKE_SERVE_SECONDS", "0"),
+    ];
+    let words = words.map(|(name, value)| (name, std::ffi::OsStr::new(value)));
+    let start = format!("owner start --config {config} -- {command}\n");
+    let stop = format!(
+        "owner stop --config {config}\nbind --release --state-dir {state} --volume vol-0a\n"
+    );
+    let probe = format!("default start --config {config} -- {bind}\n");
+    let kill =
+        format!("owner kill --config {config}\nowner supervised-restart --config {config}\n");
+    let observed = |line: &str| format!("observe: {line}");
+    let readiness = format!("owner supervised and serving: {serving}");
+    let release = observed("release status 0 with the verdict released and no mappings file");
+    let serves = (
+        "net::host_pair_tests::exercise::the_supervised_owner_serves_its_time_and_releases_its_volume",
+        format!("{probe}{start}{stop}"),
+        vec![
+            observed("default-build status 2 and nothing on standard output"),
+            observed(bound),
+            readiness.clone(),
+            release.clone(),
+        ],
+    );
+    let kills = (
+        "net::host_pair_tests::exercise::the_supervised_owner_restarts_behind_a_kill_and_releases_its_volume",
+        format!("{start}{kill}{stop}"),
+        vec![
+            observed(bound),
+            readiness,
+            observed(note),
+            observed(restart),
+            release,
+        ],
+    );
+    for (case, ran, printed) in [serves, kills] {
+        let _ = std::fs::remove_file(&log);
+        let child = exact_child::ExactChild::spawn_under("/usr/bin/env", &[], case, &words);
+        let child = child.expect("the child starts");
+        let (outcome, said) = child.finish_observed(Instant::now() + Duration::from_secs(60));
+        assert!(
+            matches!(outcome, exact_child::Outcome::Completed { .. }),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), ran, "{case}");
+        let lines = |line: &&String| {
+            line.starts_with("observe: ") || line.starts_with("owner supervised and serving")
+        };
+        let said: Vec<&String> = said.iter().filter(lines).collect();
+        assert_eq!(said, printed.iter().collect::<Vec<_>>(), "{case}");
+        assert!(
+            !std::path::Path::new(&mappings).exists(),
+            "{case}: the mappings file stands"
+        );
+    }
+}
