@@ -112,13 +112,17 @@ fn formats() -> [String; 9] {
 }
 
 /// `kestrike-soak format-set` prints the set the soak program's build declares, under the SHA-256 of its own
-/// file, and exits 0 with an empty environment: it reads no variable, names no mappings file and reaches no
-/// device, and the inspector's `format-compare` reads the set. A copy that may not read its own file prints
+/// file, and exits 0 with an empty environment, in which no variable, no mappings file and no device is
+/// named to it, and the inspector's `format-compare` reads the set. A copy that may not read its own file prints
 /// no set and ends 2. A word behind `format-set` other than `--version` and `-V`, which answer the version,
 /// is refused with status 2, no set and the program's one line for a word it does not take, which quotes
 /// that word, also where the line cannot be written, on a device that takes no byte and at the process's
 /// file size limit. `format-set` takes precedence over `KESTRIKE_DEVICE_ACCEPTANCE=1`: the run prints the
-/// same set and exits 0 with an empty standard error. Ahead of that run the first run's text is held to
+/// same set and exits 0 with an empty standard error. The equal set shows what the word printed beside the
+/// variable, and not that the program read no variable: no run here observes a read. Each run of the case
+/// starts in a working directory of its own that holds no entry, the run beside the variable among them,
+/// and the directory holds none behind the run, so a word that left a file where the variable is set fails
+/// the case. Ahead of the run beside the variable the first run's text is held to
 /// [`declared_set`], whose digest the case computes over the executable's bytes, so both runs are held to the
 /// one executable's digest by a hash made outside the program and outside the helper. `build` ends 2 with an
 /// empty standard output and, on standard error, the line that quotes it. The help tells a line of the word
@@ -131,11 +135,14 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let set = format_set_word::printed_set(soak, "kestrike-soak");
     format_set_word::read_by_format_compare(env!("CARGO_BIN_EXE_kestrike-inspect").as_ref(), &set);
     format_set_refusal::ends_2_where_standard_error_takes_no_byte(soak);
+    let started = format_set_word::working_directory();
     let refused = Command::new(soak)
         .env_clear()
+        .current_dir(&started)
         .args(["format-set", "format-set"])
         .output()
         .unwrap();
+    format_set_word::left_empty(&started, "format-set with a word behind it");
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(refused.stdout, b"");
     assert_eq!(
@@ -159,9 +166,11 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     let selected = Command::new(soak)
         .env_clear()
         .env("KESTRIKE_DEVICE_ACCEPTANCE", "1")
+        .current_dir(&started)
         .arg("format-set")
         .output()
         .unwrap();
+    format_set_word::left_empty(&started, "format-set beside KESTRIKE_DEVICE_ACCEPTANCE=1");
     assert_eq!(
         (
             selected.status.code(),
@@ -174,9 +183,12 @@ fn format_set_prints_the_soak_program_s_set_and_reads_no_variable() {
     );
     let unknown = Command::new(soak)
         .env_clear()
+        .current_dir(&started)
         .arg("build")
         .output()
         .unwrap();
+    format_set_word::left_empty(&started, "the word build");
+    fs::remove_dir(&started).unwrap();
     assert_eq!(
         (
             unknown.status.code(),
@@ -1706,7 +1718,9 @@ fn mode_command(mode: &str, mappings: &Path, receipt: &Path) -> Command {
 /// `-V`, which answer the version at any place among the words, behind `format-set` as well. No row changes
 /// the standing receipt, the mappings file or the state directory, which holds no owner lock behind it; with
 /// no word the same variables take that lock. The set of `format-set` is the text the same executable prints
-/// under an empty environment, so no variable of either mode changes what the word prints. The refused rows
+/// under an empty environment, so no variable of either mode changes what the word prints; the equal text
+/// does not show that the program read no variable. Each row starts in a working directory of the case's own
+/// that holds no entry, and the directory holds none behind the row. The refused rows
 /// around the word hold a word behind it, the word behind `--help` and `-h`, its spelling in another case,
 /// behind two dashes and one letter short, the word with a byte that is no UTF-8, and the word `build`, which
 /// the program does not take.
@@ -1761,11 +1775,14 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
         fs::write(&record, RECORD).unwrap();
         fs::write(&receipt, STANDING).unwrap();
         let stand = entries(&dir);
+        let started = format_set_word::working_directory();
         for (words, answer) in rows {
             let output = mode_command(mode, &record, &receipt)
+                .current_dir(&started)
                 .args(words.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
                 .output()
                 .unwrap();
+            format_set_word::left_empty(&started, &format!("{mode} {words:?}"));
             seen.push((
                 (mode, words),
                 output.status.code(),
@@ -1799,9 +1816,11 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
             ];
             for words in lines {
                 let output = mode_command(mode, &record, &receipt)
+                    .current_dir(&started)
                     .args(words)
                     .output()
                     .unwrap();
+                format_set_word::left_empty(&started, &format!("{mode} {words:?}"));
                 version::assert_answer("kestrike-soak", &formats(), &output, &(mode, words));
                 assert_eq!(
                     (
@@ -1815,6 +1834,7 @@ fn a_word_of_the_command_line_ends_both_modes_ahead_of_the_mappings_the_receipt_
                 );
             }
         }
+        fs::remove_dir(&started).unwrap();
         let wordless = mode_command(mode, &record, &receipt).output().unwrap();
         assert_eq!(
             (

@@ -76,7 +76,7 @@ pub fn not_run(reason: &str) {
 }
 
 /// Holds `dir`, the working directory of the start `what`, which has just ended, to holding no entry.
-fn left_empty(dir: &Path, what: &str) {
+pub fn left_empty(dir: &Path, what: &str) {
     let left: Vec<_> = (fs::read_dir(dir).unwrap())
         .map(|entry| entry.unwrap().file_name())
         .collect();
