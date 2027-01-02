@@ -1097,7 +1097,7 @@ fn the_build_hands_the_library_the_patch_set_of_the_linked_install_s_build_recor
     let handed = |digest: Option<&str>, stated: &str| {
         let built = warm.cargo(&["build"], digest, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
-        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = script_lines(&built.script.unwrap().out);
         let lines = std::fs::read_to_string(lines).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         assert!(
@@ -1312,7 +1312,7 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
     let lines = |ran: &Ran, line: &str| ran.stderr.lines().filter(|l| l.contains(line)).count();
     let written = || {
         let mut written = Vec::new();
-        for entry in std::fs::read_dir(warm.target.join("release/build")).unwrap() {
+        for entry in std::fs::read_dir(warm.target.join("release/build/spdk-sys")).unwrap() {
             let out = entry.unwrap().path().join("out");
             for name in ["link-plan.txt", "archives", "libspdk_sys_shim.a"] {
                 written.extend(out.join(name).exists().then(|| out.join(name)));
@@ -1430,7 +1430,7 @@ fn the_build_hands_the_library_whether_the_linked_ena_driver_defines_each_mark()
     let handed = |measure: &str| {
         let built = warm.cargo(&["build"], measure, None);
         assert!(built.passed, "{measure} builds:\n{}", built.stderr);
-        let lines = built.script.unwrap().out.with_file_name("output");
+        let lines = script_lines(&built.script.unwrap().out);
         let lines = std::fs::read_to_string(lines).unwrap();
         let marks = [
             ("STATISTICS", STATISTICS),
@@ -5794,6 +5794,12 @@ fn json_strings(line: &str, member: &str) -> Vec<String> {
 
 /// `Script` holds the output directory, link lines and link search paths that Cargo reports for this
 /// crate's build script.
+/// The lines a build script printed stand in `run/stdout` beside its `out` directory.
+#[cfg(not(spdk_sys_asan))]
+fn script_lines(out: &Path) -> PathBuf {
+    out.with_file_name("run").join("stdout")
+}
+
 #[cfg(not(spdk_sys_asan))]
 struct Script {
     out: PathBuf,
@@ -5842,9 +5848,9 @@ impl Script {
     }
 
     /// Cargo reruns a build script for a watched path whose modification time is later than that
-    /// of the run's `output` file, which Cargo sets to the script's start.
+    /// of the run's `run/stdout` file, which Cargo sets to the script's start.
     fn started(&self) -> std::time::SystemTime {
-        let output = self.out.with_file_name("output");
+        let output = script_lines(&self.out);
         let started = std::fs::metadata(&output).and_then(|found| found.modified());
         started.unwrap_or_else(|error| std::panic!("{}: {error}", output.display()))
     }
@@ -6502,7 +6508,7 @@ fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_modu
     std::fs::write(&module, copied).unwrap();
     let built = warm.cargo(&["build"], None::<&str>, None);
     assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
-    let lines = built.script.unwrap().out.with_file_name("output");
+    let lines = script_lines(&built.script.unwrap().out);
     let lines = std::fs::read_to_string(lines).unwrap();
     let handed = |variable: &str| {
         let lead = std::format!("cargo::rustc-env={variable}=");
@@ -7160,7 +7166,7 @@ fn a_library_named_by_its_archive_s_path_and_bare_gives_no_digest_and_builds() {
         let built = warm.cargo(&["build"], None::<&str>, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let script = built.script.expect("the script runs");
-        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&script.out)).unwrap();
         let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
         let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
         let own = |lib: &String| lib.contains("kestrike_both_row");
@@ -7343,7 +7349,7 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let script = built.script.unwrap();
         let out = &script.out;
-        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(out)).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         let held = lines.lines().any(|held| held == line);
         assert!(held, "{entry}, measured {measured}: {lines}");
@@ -7371,7 +7377,7 @@ fn an_entry_under_a_bare_library_s_archive_name_gives_a_digest_only_as_an_archiv
         let built = warm.cargo(&["build"], measure.as_str(), None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let out = built.script.unwrap().out;
-        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&out)).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         assert!(
             lines.lines().any(|held| held == line),
@@ -7511,7 +7517,7 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         let built = warm.cargo(&["build"], measure.as_deref(), None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let script = built.script.expect("the script runs");
-        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&script.out)).unwrap();
         let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
         let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
         (digest.map(String::from), script)
@@ -7593,7 +7599,7 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         inode(&read),
         "the copy is a link to the archive"
     );
-    let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+    let lines = std::fs::read_to_string(script_lines(&script.out)).unwrap();
     for watched in [&read, &copy] {
         let line = std::format!("cargo::rerun-if-changed={}", watched.display());
         assert!(lines.lines().any(|held| held == line), "{line}: {lines}");
@@ -7648,7 +7654,7 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
         published,
         "the entries made in `lib` ran no script"
     );
-    let lines = again.script.unwrap().out.with_file_name("output");
+    let lines = script_lines(&again.script.unwrap().out);
     let lines = std::fs::read_to_string(lines).unwrap();
     let withheld = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
     assert!(lines.lines().any(|line| line == withheld), "{lines}");
@@ -7688,7 +7694,7 @@ fn a_directory_of_bare_copies_that_the_build_cannot_clear_is_neither_used_nor_pu
         let built = warm.cargo(&["build"], None, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let script = built.script.expect("the script runs");
-        let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&script.out)).unwrap();
         let handed = "cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES=";
         let digest = lines.lines().find_map(|line| line.strip_prefix(handed));
         let own = script.libs.iter().find(|lib| lib.contains("kestrike_"));
@@ -7773,7 +7779,7 @@ fn an_archive_of_a_bare_name_that_appears_in_the_libdir_reruns_the_script_with_n
         let built = warm.cargo(&["build"], None::<&str>, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let out = built.script.unwrap().out;
-        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&out)).unwrap();
         (lines, inode(&out.join("link-plan.txt")))
     };
     let handed = |lines: &str, stated: &str| {
@@ -7879,7 +7885,7 @@ fn a_share_switched_to_a_tree_outside_the_prefix_and_back_reruns_the_script_each
         let built = warm.cargo(&["build"], None::<&str>, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let out = built.script.unwrap().out;
-        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&out)).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         assert!(
             lines.lines().any(|held| held == line),
@@ -7925,7 +7931,7 @@ fn an_archive_exchanged_for_a_link_to_an_older_file_outside_the_prefix_gives_no_
         let built = warm.cargo(&["build"], None::<&str>, None);
         assert!(built.passed, "the install's copy builds:\n{}", built.stderr);
         let out = built.script.unwrap().out;
-        let lines = std::fs::read_to_string(out.with_file_name("output")).unwrap();
+        let lines = std::fs::read_to_string(script_lines(&out)).unwrap();
         let line = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={stated}");
         assert!(
             lines.lines().any(|held| held == line),

@@ -3739,7 +3739,7 @@ fn the_build_script_watches_each_hashed_file() {
     let output = Path::new(env!("OUT_DIR"))
         .parent()
         .expect("the script's output directory stands in its build directory")
-        .join("output");
+        .join("run/stdout");
     let text =
         fs::read_to_string(&output).unwrap_or_else(|error| panic!("{}: {error}", output.display()));
     let watched: BTreeSet<&str> = text

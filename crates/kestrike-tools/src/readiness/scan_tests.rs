@@ -779,7 +779,8 @@ fn the_recorded_tables_refuse_a_malformed_or_repeated_entry() {
 }
 
 #[test]
-fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_leaves_unassigned() {
+fn the_lowercasing_differs_from_the_interpreter_s_at_115_code_points_unicode_13_leaves_unassigned()
+{
     let lowered = lowered(lowercasing("changed")).unwrap_or_else(|why| panic!("{why}"));
     let assigned = ranges(lowercasing("assigned"), false).unwrap_or_else(|why| panic!("{why}"));
     let mut differing = Vec::new();
@@ -797,13 +798,13 @@ fn the_lowercasing_differs_from_the_interpreter_s_at_95_code_points_unicode_13_l
             differing.push(code);
         }
     }
-    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
-    assert_eq!(differing.len(), 95);
+    assert_eq!(char::UNICODE_VERSION, (18, 0, 0));
+    assert_eq!(differing.len(), 115);
     assert!(differing.contains(&0xa7c0));
 }
 
 #[test]
-fn a_sigma_takes_another_form_than_the_interpreter_s_beside_610_code_points() {
+fn a_sigma_takes_another_form_than_the_interpreter_s_beside_809_code_points() {
     let (medial, assigned) = (
         ranges(lowercasing("medial"), true).unwrap_or_else(|why| panic!("{why}")),
         ranges(lowercasing("assigned"), false).unwrap_or_else(|why| panic!("{why}")),
@@ -816,8 +817,8 @@ fn a_sigma_takes_another_form_than_the_interpreter_s_beside_610_code_points() {
             differing.push(u32::from(character));
         }
     }
-    assert_eq!(char::UNICODE_VERSION, (17, 0, 0));
-    assert_eq!(differing.len(), 610);
+    assert_eq!(char::UNICODE_VERSION, (18, 0, 0));
+    assert_eq!(differing.len(), 809);
     let assigned: Vec<u32> = differing
         .into_iter()
         .filter(|&code| within(&assigned, code))
