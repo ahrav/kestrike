@@ -880,6 +880,89 @@ mod tests {
         );
     }
 
+    /// The judgment of reclaimed work reads each client's engine at the
+    /// probed owner for its request census, apart from its receive
+    /// reservations. The witness is a request that the census alone holds:
+    /// an upload begun at client 1's engine of owner 0, under the driver,
+    /// and cancelled before any frame of it left. The engine decides it
+    /// not started and nothing retires it, so it keeps a slot of the
+    /// census and, being no get, no receive reservation; and client 1's
+    /// engine takes no part in the reads of uploads and source slots,
+    /// which are client 0's. With both sessions standing and no operation
+    /// issued, owner 0 reads reclaimed. Behind the plant client 1's engine
+    /// holds one request and no reservation, client 0's engine holds no
+    /// request, no reservation, no upload and no source slot in use, and
+    /// owner 0 reads unreclaimed, which ends a healed probe of it under
+    /// the resource rule. A judgment that read the reservations and left
+    /// the census out would read owner 0 reclaimed: a get that an engine
+    /// keeps holds a reservation as well, so the kept get's case cannot
+    /// tell that judgment from this one.
+    #[test]
+    fn a_request_that_an_engines_census_alone_holds_leaves_its_owner_unreclaimed() {
+        let draws = Rc::new(RefCell::new(Chooser::record(1, &[])));
+        let cells = two_declared_cells(&draws);
+        stands_drawn(
+            cells,
+            (OWNER, &PRINCIPALS),
+            TWO_CELLS,
+            |mut stands, drivers| {
+                let nets = [0, 1].map(|client| -> Vec<_> {
+                    (stands.iter())
+                        .map(|stand| Rc::clone(&stand.nets[client]))
+                        .collect()
+                });
+                let mut clients = Clients::new(drivers, nets);
+                let mut turn = 0;
+                while !(clients.active(0, 0) && clients.active(1, 0)) {
+                    assert!(turn < 5_000, "both clients hold a session with owner 0");
+                    let now = turn * LINK_TURN_US;
+                    for stand in &mut stands {
+                        stand
+                            .nets
+                            .iter()
+                            .for_each(|net| net.borrow_mut().advance(turn));
+                        stand.control.tick(64);
+                        stand.owner.poll(now);
+                    }
+                    clients.turn(0, now);
+                    clients.turn(1, now);
+                    turn += 1;
+                }
+                let now = turn * LINK_TURN_US;
+                assert!(
+                    clients.reclaimed(0),
+                    "the premise: owner 0 holds nothing of finished work ahead of the plant"
+                );
+                let engine = clients.drivers[1].client_of_mut(0);
+                let id = engine
+                    .put(key(KEY_NUMBER_BASE), CacheVersion(0), now, WAIT_US)
+                    .expect("client 1's engine takes the upload");
+                engine.cancel(id);
+                let held = |clients: &Clients<'_>, client: usize| {
+                    let engine = clients.drivers[client].client_of(0);
+                    let (census, _) = engine.admission_state();
+                    (census.active + census.draining, engine.reserved())
+                };
+                assert_eq!(
+                    held(&clients, 1),
+                    (1, 0),
+                    "the premise: client 1's engine holds one request and no receive reservation"
+                );
+                let uploader = clients.drivers[0].client_of(0);
+                let unused = (uploader.sources().iter())
+                    .all(|slot| slot.piece().is_none() && !slot.device_held());
+                assert!(
+                    held(&clients, 0) == (0, 0) && uploader.live_uploads() == 0 && unused,
+                    "the premise: client 0's engine holds no request, no reservation, no upload and no source slot in use"
+                );
+                assert!(
+                    !clients.reclaimed(0),
+                    "a request that the census alone holds leaves owner 0 unreclaimed"
+                );
+            },
+        );
+    }
+
     /// A client turn counts the datagrams the links took from its driver's
     /// sends and none that a link refused. Client 0's links are bound to no
     /// copied byte, so each refuses the HELLO that its engine offers, as the
