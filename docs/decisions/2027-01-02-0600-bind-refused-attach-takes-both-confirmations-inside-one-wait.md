@@ -7,7 +7,12 @@ makes no release. The runbook's revision is 194.
 
 This corrects the third condition of the entry of 2026-12-27 in
 [Decisions](../DECISIONS.md) that opens "Step 4 of
-`docs/runbooks/failover/RB-bind-volume.md` routes every refusal". Every other
+`docs/runbooks/failover/RB-bind-volume.md` routes every refusal". The same
+entry's later sentence "The confirmation, the account and the vouch are asked
+at entry and come inside the step's one clock, which runs from the print of
+the refusal with `{bind_wait}` as its unit;" holds for the account and the
+vouch, and for the two confirmations the one `{bind_wait}` behind the
+refusal's print stands in its place. Every other
 condition of that entry stands as written, and so does the decision of
 2027-01-01 on
 [the hand-back and the vouch](2027-01-01-2229-bind-hand-back-holds-attachments-and-vouch-runs-from-bound.md).

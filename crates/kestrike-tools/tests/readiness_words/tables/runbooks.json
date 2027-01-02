@@ -228,6 +228,17 @@
    "order": ["verdict=refused reason=SpdkAttachError::Geometry`", "Any other refusal, each a refusal of the host's state"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "docs/runbooks/failover/RB-bind-volume.md",
+   "region": [{"step": "3", "field": "Deviation"}],
+   "in": ["Only where the two lines were read and state a geometry an attach accepts, make the release as step 4 makes the release behind a refused attach, under each of its conditions, with this line in the place of `ExtendedReportUnsupported`: a custody notice of the owner, or an owner process that still runs, bars it, as step 4's Deviation states, the owner's operator's confirmation and account, and the vouch for the directory, come as step 4 asks them, each inside the bound that step 4's Timeout gives it, and every result of the release goes where that step sends it, by the confirmed time of its return first."],
+   "out": ["come as step 4 asks them, inside its clock's bound"]},
+  {"case": "the_decision_on_the_two_confirmations_behind_a_refused_attach_gives_them_one_wait_behind_the_refusal_s_print",
+   "document": "docs/decisions/2027-01-02-0600-bind-refused-attach-takes-both-confirmations-inside-one-wait.md",
+   "region": [{"flat": true}],
+   "in": ["Step 4 of `docs/runbooks/failover/RB-bind-volume.md` makes its one release only where the owner's operator's confirmation of both facts is in hand by one `{bind_wait}` behind the refusal's print. A confirmation that comes later makes no release.",
+          "The same entry's later sentence \"The confirmation, the account and the vouch are asked at entry and come inside the step's one clock, which runs from the print of the refusal with `{bind_wait}` as its unit;\" holds for the account and the vouch, and for the two confirmations the one `{bind_wait}` behind the refusal's print stands in its place.",
+          "- **The time.** \"where the two are not confirmed within `{bind_wait}`: run no release\". Step 4 counts that wait from the refusal's print, as step 3's Deviation counts each confirmation it waits for."]},
+  {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
+   "document": "docs/runbooks/failover/RB-bind-volume.md",
    "region": [{"section": "## What has been run"}],
    "in": [
           "The repository records 0 volumes grown behind a bind, 0 such refusals read on a host, and 0 releases or binds behind one."
