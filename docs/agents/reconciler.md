@@ -4952,9 +4952,10 @@ status turns `impaired`, raises no firing of its own. `host-silent`,
 quiet, and a firing of one of those three that stands when the service
 starts again stays standing under the next run's hold, since a status
 under the hold ends nothing. A stop and a start of the unit that put a
-run back under that hold go only as
+run back under that hold go only by the person named for the zone's
+starts and behind the read of each other unit of the zone, both as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start. A start over a directory that lists a host
+states them. A start over a directory that lists a host
 in the zone puts the hold back for that run. So the zone's first
 directory lists the zone's hosts, and where the service started ahead of
 them, a stop and a start of the unit behind the first install that lists
@@ -5739,9 +5740,11 @@ of shadow-utils 4.9 exits 0 on it and writes one line into each of
 the one name, the shell `/sbin/nologin`, a locked password, and no home
 directory made.
 
-The enable that ends a takeover goes only as
+The enable that ends a takeover goes only by the person named for the
+zone's starts and behind the read of each other unit of the zone, both
+as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start.
+states them.
 
 On a host that takes a zone over from another host, two acts come ahead of
 the install. First stop and disable the unit on that host, or show that host
@@ -6214,9 +6217,11 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
-The enable below also starts the unit: it goes only as
+The enable below also starts the unit: it goes only by the person named
+for the zone's starts and behind the read of each other unit of the
+zone, both as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start.
+states them.
 
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
@@ -6368,9 +6373,10 @@ read one format of the configuration file, that run takes the installed
 file and the order goes on here. Where they read different formats, the
 file changes with the executable, and the next paragraph states the order
 from this run to the start. Each restart and each start of this upgrade
-and of its way back goes only as
+and of its way back goes only by the person named for the zone's starts
+and behind the read of each other unit of the zone, both as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-rules for a zone's start. Place the new file with
+states them. Place the new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
 with `Text file busy`. Bring the new build's unit file where it differs,

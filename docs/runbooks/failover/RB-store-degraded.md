@@ -1005,8 +1005,10 @@ them.
   R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
   to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
   records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
-  `TableId` it recorded. The enable and the start of this return go only as
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules for a zone's start. Decide the
+  `TableId` it recorded. The enable and the start of this return go only by the person named for the zone's starts and
+  behind the read of each other unit of the zone, both as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states them; this step's order and
+  its own hold stand as they are. Decide the
   return from the table, jobs, state and exit records before either act. If the
   table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the

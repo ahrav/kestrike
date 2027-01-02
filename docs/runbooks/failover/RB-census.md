@@ -376,8 +376,10 @@
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
   stands: remove the proposed file, release `{directory_lock}` and resume the deploy dispatch from the stop that
   this step set.
-- **Action:** by the rule of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) for a
-  zone's start, which the restart of this step and each start of its put-back take, write the proposed configuration
+- **Action:** the restart of this step and each start of its put-back go only by the person named for the zone's
+  starts and behind the read of each other unit of the zone, both as
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states them; write the proposed
+  configuration
   into a new file of mode 0600 beside `{config}`, which no start
   reads: the copy with `population_cap` set to the approved cap, or with the member removed so the service takes
   the directory's shard count at its start. Compare the proposed file with the copy and with the approved cap: the

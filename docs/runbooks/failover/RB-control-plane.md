@@ -1032,17 +1032,20 @@
   which hides a silenced one: `status-absent` does not fire while the other still seals.
   `{escalation_owner}` names one person for the starts of the zone's reconcilers, in the deployment's record of the
   zone's reconciler units, read at its own place and not from a copy: nobody else starts or enables a unit of the
-  zone, and no run of the program by hand is offered on a deployed zone. That person sends one command at a time: none
-  while his last start or enable is not read to its end, as the start rule of this step or the return of
-  [step R1 of RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) reads it.
-  Another person is named only behind the first one's own words in that record, that each of his commands is read to
-  its end and that he sends no more; a time that passed ends nothing. The read above of each other unit also prints
-  `-p Job` and `-p UnitFileState`, and nothing is started where a `Job` is not empty or `UnitFileState` reads anything
-  but `disabled`: escalate to `{escalation_owner}` with what was read, and change no other unit. An enable takes this
-  paragraph and the read ahead of it as a start does. The read is no lock. `disabled` shows no removal that outlives a
-  crash and no other way by which the unit can start, and an enabled unit also starts at a boot, with no read ahead of
-  it. Two people who each take themselves for the named one can still start twice, since the program holds no claim on
-  its zone, and an old copy of the record does not show that it is old.
+  zone, and no run of the program by hand is offered on a deployed zone. That person sends one start or enable at a
+  time: none while his last one is not read to its end, as the start rule of this step or the return of
+  [step R1 of RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) reads it; the
+  commands that read it to its end, and those of its own step that start and enable nothing, are no such command.
+  Another person is named only behind the first one's own words in that record, that each of his starts and enables is
+  read to its end and that he sends no more; a time that passed ends nothing. The read above of each other unit also
+  prints `-p Job` and `-p UnitFileState`, and nothing is started where a `Job` is not empty or `UnitFileState` reads
+  anything but `disabled`: escalate to `{escalation_owner}` with what was read, and change no other unit. An enable
+  takes this paragraph and the read ahead of it as a start does. The read is no lock. `disabled` shows no removal that
+  outlives a crash and no other way by which the unit can start, and an enabled unit also starts at a boot, with no
+  read ahead of it. Two people who each take themselves for the named one can still start twice, since the program
+  holds no claim on its zone, and an old copy of the record does not show that it is old. Where the named person is
+  gone without those words, this step names no second one: nothing is started, and the matter goes to whoever owns the
+  deployment's record.
   Ahead of the branches
   by exit status, read which file the next start runs: hold the SHA-256 of the file at
   the path that `systemctl show -p ExecStart kestrike-reconciler` prints as `path=`, which `sha256sum` prints

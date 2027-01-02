@@ -2239,8 +2239,9 @@ sets a `retired` host to another state: part 4 ends at exit 2 with a line that h
 wrong value went in with the zone's first file, the right file goes in as a first file again, behind a stop of the
 unit. `{oncall}` runs this and `{approver}` approves it. Take it only where `{host_change_record}` names one install
 for this zone, the first file's, and `directory_held` of the unit's own document reads the version and the SHA-256 of
-that install. In every other case escalate. Its start, item 4, goes only as
-[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) rules for a zone's start.
+that install. In every other case escalate. Its start, item 4, goes only by the person named for the zone's starts and
+behind the read of each other unit of the zone, both as
+[RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) states them.
 
 1. Stop the unit (`sudo systemctl stop kestrike-reconciler`) and read `ActiveState=inactive`. The zone has no loop until
    step 4, so a shard whose owner fails meanwhile waits for it.
