@@ -4360,6 +4360,51 @@ fn a_shell_text_in_a_file_whose_name_ends_rs_is_read_line_by_line_and_a_line_is_
     );
 }
 
+/// A shell is installed under its name with a version behind it as well, as `ksh93`, and a
+/// file that names one in its first line is a shell text and a shell file. The name is the
+/// interpreter's alone: a directory ahead of it and a word handed to it may hold a shell's
+/// name and a version and name no shell, so the last three files stay Rust sources, in which
+/// the bare name is no form. A rule that reads the name as it stands passes the first four
+/// files, and one that sets the digits aside behind each piece of the line refuses the last
+/// three.
+#[test]
+fn a_shell_with_a_version_behind_its_name_makes_a_file_whose_name_ends_rs_a_shell_text() {
+    let start = "python3 --version";
+    let shells = [
+        ("tools/probe.rs", "#!/usr/bin/ksh93\npython3 --version\n"),
+        ("tools/a.rs", "#!/usr/bin/env bash-5.2\npython3 --version\n"),
+        (
+            "tools/b.rs",
+            "#! /usr/bin/env -S A=b /opt/zsh5.9 -e\npython3 --version\n",
+        ),
+        (
+            "tools/c.rs",
+            "#!/usr/bin/env -S 'ksh2020' -e\npython3 --version\n",
+        ),
+    ];
+    let expected = shells.map(|(path, _)| {
+        [
+            starting(path, start),
+            Finding::Shell(path.as_bytes().to_vec()),
+        ]
+    });
+    assert_eq!(tree(&shells), expected.concat());
+    assert_eq!(
+        tree(&[
+            ("tools/d.rs", "#!/opt/ksh93/bin/tool\npython3 --version\n"),
+            (
+                "tools/e.rs",
+                "#!/usr/bin/env -S cargo -Zscript --features hash2\npython3 --version\n"
+            ),
+            (
+                "tools/f.rs",
+                "#!/usr/bin/env -S tool --hash256\npython3 --version\n"
+            )
+        ]),
+        []
+    );
+}
+
 /// The compiler reads no token of an interpreter line, so a shell text in a file whose name
 /// ends in `.rs` can be a Rust source as well, and the line scan takes an attribute's line of
 /// it, which opens with `#`, for a comment. So the two readings of a Rust source read such a

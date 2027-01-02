@@ -63,13 +63,33 @@ fn names(first: &[u8]) -> bool {
 }
 
 /// `shell` returns `true` if `path` ends in `.sh` or `first` is a script's, by [`script`], and a
-/// token after its `#!` ends in `sh`. `shell` splits tokens at ASCII whitespace, `/`, `=`, and
-/// quote marks. Either
+/// token after its `#!` ends in `sh` or its interpreter is a shell by [`versioned`]. `shell`
+/// splits tokens at ASCII whitespace, `/`, `=`, and quote marks. Either
 /// shebang token (`wish` or `--flush`) satisfies the suffix test.
 pub fn shell(path: &[u8], first: &[u8]) -> bool {
     let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'/' | b'=' | b'\'' | b'"');
     let named = || first[2..].split(cut).any(|piece| piece.ends_with(b"sh"));
-    path.ends_with(b".sh") || (script(first) && named())
+    path.ends_with(b".sh") || (script(first) && (named() || versioned(&first[2..])))
+}
+
+/// `versioned` tells whether the interpreter that `line`, a script's first line behind its `#!`,
+/// names is a shell with or without a version: whether the last part of its path ends in `sh`
+/// once the digits, dots and hyphens at its end are set aside, as `ksh93` and `bash-5.2` do. The
+/// interpreter is the first word or, where the last part of that word is `env`, the first one
+/// behind it that neither opens with `-` nor holds `=`. So a directory ahead of the name and a
+/// word handed to the interpreter count for nothing here, and neither does a name behind an `-S`
+/// with no space or behind the argument of another option of `env`.
+fn versioned(line: &[u8]) -> bool {
+    let cut = |byte: &u8| byte.is_ascii_whitespace() || matches!(byte, b'\'' | b'"');
+    let handed = |word: &[u8]| word.starts_with(b"-") || word.contains(&b'=');
+    let mut words = line.split(cut).filter(|word| !word.is_empty());
+    let mut word = words.next().unwrap_or_default();
+    if word.rsplit(|&byte| byte == b'/').next() == Some(b"env") {
+        word = words.find(|word| !handed(word)).unwrap_or_default();
+    }
+    let part = |byte: &&u8| byte.is_ascii_digit() || matches!(byte, b'.' | b'-');
+    let version = word.iter().rev().take_while(part).count();
+    word[..word.len() - version].ends_with(b"sh")
 }
 
 /// `workflow` tells whether the file at `path` is read as a workflow's: a `.yml` or `.yaml` file
