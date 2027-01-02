@@ -126,6 +126,15 @@ a marked sentence.
   words than today's: how many store calls a start spends, whose mark names both the
   older clause and the one thing that the ruling changes in it, and what a start
   checks of its reply ring, whose words come with a later change.
+- **Eight records on who may serve and on what an acknowledged INVALIDATE rests.**
+  Three readers of three makers ruled on four older rules, and all four stand. Two
+  come back in the code, each with a cure for the fault that it was turned for, and
+  carry the mark that they are not kept: an owner answers a repeat of an acknowledged
+  INVALIDATE with no page write only on its own coverage write, and a Report that
+  gave no answer in time ends the owner's window at once. Two carry the mark "turned
+  without a ruling" and are judged again: in which builds a first start that was cut
+  off is taken up, and how long the owner of a replaced volume can serve older bytes.
+  Until then no claim rests on the later words of one.
 - **Three older clauses of three further records stay out,** by a reader of one
   maker and the agreement of two others. That the cases of
   `a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone`

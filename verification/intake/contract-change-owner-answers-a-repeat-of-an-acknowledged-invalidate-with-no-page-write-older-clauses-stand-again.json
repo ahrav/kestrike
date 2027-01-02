@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-owner-answers-a-repeat-of-an-acknowledged-invalidate-with-no-page-write-older-clauses-stand-again",
+  "kind": "contract-change",
+  "changed": "The record owner-answers-a-repeat-of-an-acknowledged-invalidate-with-no-page-write. Three places of the invariant, each an older clause that a change of 2026-12-27 turned ahead of any ruling. Three readers of three makers ruled on it on 2027-01-02, and it stands again with the mark that the code does not keep it: an owner answers a repeat of an acknowledged INVALIDATE with no page write only where the value that its own coverage write committed with an acknowledged reply holds the entry, with no re-read and no fence write since. Today the value of its own acknowledged fence write counts as well, so behind a restart or a takeover the first repeat gets no write of the new tenure. The clause was turned for a fault, repeats behind a restart that were answered late since the owner wrote each page once more, so the change that carries it writes pages side by side within a bound and exact coverage in its compact form, and answers the repeats of a page by one write where the older clauses allow it. A fourth place, the case of a successor's owner, says now, with the two cases that lean on the same value, that it states what the code does.",
+  "property_action": {
+    "action": "none",
+    "reason": "The record's own invariant states each clause, and no test, control or judge changes: an older clause stands again beside what the code does, or gives way by the ruling of three readers of three makers."
+  }
+}
