@@ -5,7 +5,7 @@ use crate::failover::poll_tests::volume as volume_of;
 use crate::failover::reconcile::{ReconcileError, Reconciler};
 use crate::failover::records::{
     CodecError, CoveragePage, ERA, Layout, LayoutRefusal, MIN_ERA, Namespace, Reach, Record,
-    ShardRecord, VolumeState,
+    ShardRecord, SmallPages, VolumeState,
 };
 use crate::failover::sim::{host, instance_of_host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -317,6 +317,61 @@ fn a_single_reach_creation_that_names_no_instance_is_refused_conflict_before_any
             "{reach:?}"
         );
         assert_eq!(store.0.borrow().asked(), 0, "{reach:?}");
+    }
+}
+
+#[test]
+fn a_page_under_20467_bytes_is_refused_ahead_of_any_request_where_the_shard_has_two_pages_or_more()
+{
+    let sized = |pages, cap| ShardRecord {
+        pages: NonZeroU16::new(pages).unwrap(),
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..creation(Reach::Shared)
+    };
+    for (pages, cap, entries) in [(2, 3_091, 64), (2, 20_466, 425), (2_400, 20_466, 425)] {
+        let small = SmallPages {
+            pages: NonZeroU16::new(pages).unwrap(),
+            entries,
+            least: 426,
+        };
+        let words = format!(
+            "{pages} coverage pages of {entries} entries each, under the least of 426: raise the page size, or give the same room to fewer pages"
+        );
+        assert_eq!(small.to_string(), words);
+        let refusal = StoreError::Codec(CodecError::SmallPages(small));
+        let store = Shared::new();
+        let first = act(&store, sized(pages, cap));
+        assert_eq!(first, Err(refusal.into()), "{pages} pages of {cap} bytes");
+        let shard = provisioner(store.clone()).create_shard_witnessed(sized(pages, cap));
+        assert_eq!(shard.map(drop), Err(refusal.into()));
+        assert_eq!(store.0.borrow().asked(), 0, "{pages} pages of {cap} bytes");
+    }
+    for (pages, cap) in [(1, 211), (2, 20_467), (2_400, 20_467)] {
+        let record = sized(pages, cap);
+        assert_eq!(act(&Shared::new(), record), Ok(record), "{pages} of {cap}");
+    }
+}
+
+/// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4.
+#[test]
+fn a_shard_of_one_page_that_holds_no_empty_page_is_refused_ahead_of_any_request() {
+    let sized = |cap| ShardRecord {
+        page_cap: NonZeroU32::new(cap).unwrap(),
+        ..paged(Reach::Shared, 1, 0)
+    };
+    let refusal = Err(StoreError::Codec(CodecError::Field).into());
+    for (cap, expected) in [(1, refusal), (18, refusal), (19, Ok(sized(19)))] {
+        let stores = [Shared::new(), Shared::new()];
+        let first = act(&stores[0], sized(cap));
+        let shard = provisioner(stores[1].clone()).create_shard_witnessed(sized(cap));
+        let shard = shard.map(|read| *read.value());
+        assert_eq!(
+            (first, shard),
+            (expected, expected),
+            "one page of {cap} bytes"
+        );
+        let asked = stores.map(|store| store.0.borrow().asked() > 0);
+        assert_eq!(asked, [expected.is_ok(); 2], "one page of {cap} bytes");
     }
 }
 
