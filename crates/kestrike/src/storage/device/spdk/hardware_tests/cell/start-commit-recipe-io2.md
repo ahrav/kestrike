@@ -204,6 +204,12 @@ in this file or beside it.
   the build script of `spdk-sys` reads in the place of `/usr/local/lib/pkgconfig`. A host whose
   toolchain or native install stands elsewhere than those defaults names the place by its variable, and
   a caller that holds none of the three starts the same children as before.
+  The start tree's build script takes an install where the digest of its headers is the one that the start
+  tree's own record states, and the present tree's script takes such an install at another prefix as well.
+  So an install that the present tree builds on can end this build with `the installed headers (digest
+  <digest>) differ from the ones <record> records`: the caller then names the start commit's own install by
+  `SPDK_PKG_CONFIG_PATH`. The tool `start-form-overlays` shows nothing of this, since it states the digest
+  of the install it finds in the start tree's record.
   So no variable of the caller's environment reaches a build but those six, and the command line needs
   no `env -i`: the launcher starts the tool in the caller's environment and sets no variable of its own
   for it, and the environment the tool gives its children is what holds every other variable out. The
