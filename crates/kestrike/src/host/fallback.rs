@@ -136,7 +136,9 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// It uses the verdict stored in [`Unbrought::verdict`] and calls no [`decide`]. A [`Verdict::Drop`] issues at most
 /// one [`Client::drop_checkpoint`] call conditioned on that read's version. That call requires an owner in custody,
 /// [`Exit::Held`] at the owner's tenure, and a stored read that names a checkpoint under the owner's shard, active
-/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. A
+/// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`]. The
+/// verdict counts beside the read it was taken over alone: a stored read that differs from that read, or that
+/// equals it and carries another store's instance, returns [`Fallback::Kept`] with no request to any store. A
 /// drop whose `Client::drop_checkpoint` call returns `Ok` or `Err(StoreError::Log)` records the refusal, the cause
 /// and the owner's tenure in `recovery` with [`RecoveryStatus::fell_back`] when the owner reports a load's refusal and
 /// its cause. Both results follow a clear that the store acknowledged and the client adopted in memory, and
@@ -309,10 +311,13 @@ where
     if record.checkpoint.is_none() || !read.names_tenure(session) {
         return Fallback::Kept;
     }
-    // The equality leaves the store instance out, and none can differ here: outside the cases `fall_back` alone
-    // hands a verdict on, the one `ended_short` saved over a clone of this owner's stored read, and nothing
-    // writes that read between the owner's start-up and `take_named` above.
-    let verdict = (decided.filter(|decided| decided.read == *read)).map(|decided| decided.verdict);
+    // A saved verdict counts beside the read it was taken over alone: equal in key, version and value, and of one
+    // store instance, which the equality of two reads leaves out. `Unbrought::custody` is public, so another owner
+    // can stand beside the verdict that `ended_short` saved, with a stored read of another store that holds the
+    // record at the same version and value. The fallback then keeps and sends no request.
+    let verdict = decided
+        .filter(|decided| decided.read == *read && decided.read.of_one_store(read))
+        .map(|decided| decided.verdict);
     #[cfg(test)]
     let reread = (planted() == Some(Plant::FreshRead))
         .then(|| client.read::<ShardRecord>(crate::storage::store::Key::Shard(record.shard)))

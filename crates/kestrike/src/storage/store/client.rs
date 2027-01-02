@@ -414,6 +414,12 @@ impl<R> Read<R> {
     pub fn into_value(self) -> R {
         self.value
     }
+
+    /// Whether `self` and `other` carry the instance of one store. The equality of two reads leaves the instance
+    /// out, so a holder that must not take one store's read for another's asks this beside it.
+    pub(crate) fn of_one_store(&self, other: &Self) -> bool {
+        self.instance == other.instance
+    }
 }
 
 /// A `Naming` identifies an acknowledged shard-record read, sent at `sent_at`, whose record names the tenure's shard,

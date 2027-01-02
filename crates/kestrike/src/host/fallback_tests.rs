@@ -1681,6 +1681,105 @@ fn a_read_of_another_shard_at_the_same_tenure_drops_nothing() {
     });
 }
 
+/// A store that holds what the store it stands over holds, under the same namespace, and reports another
+/// instance, as two store directories of one namespace do.
+struct Apart(Shared);
+
+impl Store for Apart {
+    fn read(
+        &mut self,
+        key: &Key,
+    ) -> Result<Option<crate::storage::store::Item>, crate::storage::store::Unavailable> {
+        self.0.read(key)
+    }
+
+    fn write(
+        &mut self,
+        key: &Key,
+        write: &crate::storage::store::Write,
+    ) -> crate::storage::store::Outcome {
+        self.0.write(key, write)
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.0.namespace()
+    }
+
+    fn instance(&self) -> crate::storage::store::Instance {
+        crate::storage::store::Instance::directory(1, 7)
+    }
+
+    fn limit(&self, key: &Key) -> usize {
+        self.0.limit(key)
+    }
+
+    fn request_us(&self) -> Option<u64> {
+        self.0.request_us()
+    }
+}
+
+/// A saved verdict counts beside the read it was taken over alone. `Unbrought::custody` is public, so an owner
+/// whose stored read comes from another store can stand beside the verdict the bring-up saved. Two stores hold
+/// the shard's record at one version and value, and the reads of the two compare equal. The verdict `Drop` was
+/// saved over the first store's read; beside the second store's read the fallback answers `Kept`, sends no
+/// request to either store, and the second store's record keeps its bytes, though the fallback's client stands
+/// over the second store and would commit the drop. The first store's own read beside the same verdict then
+/// drops.
+#[test]
+fn a_verdict_saved_over_one_store_s_read_drops_nothing_beside_an_equal_read_of_another_store() {
+    let (store, media, _) = warm_volume_with(true);
+    let registry = own_holds();
+    let gate = HostGate::qualified();
+    let key = Key::Shard(crate::storage::store_tests::shard());
+    let none = || crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    incarnation((&store, &registry, &media), |brought, read, _, given| {
+        let Err(unbrought) = brought else {
+            panic!("the damaged load reached Live");
+        };
+        let read = read.expect("a restart returns its committed read");
+        let decided = unbrought.decided().expect("the bring-up's verdict");
+        assert_eq!(
+            decided.verdict(),
+            Verdict::Drop,
+            "premise: the saved verdict drops"
+        );
+        let second = copy_of(&store);
+        let mut other = Client::open(Apart(second.clone()), MemLog::default()).unwrap();
+        let foreign = other
+            .read::<ShardRecord>(key)
+            .expect("the second store's read");
+        assert!(
+            foreign == *read && !foreign.of_one_store(read),
+            "premise: the two stores' reads are equal in key, version and value, and of two instances"
+        );
+        let stood = second.0.borrow().current(&key).cloned();
+        let asked = (store.0.borrow().asked(), second.0.borrow().asked());
+        unbrought.name(foreign);
+        let fallen = fall_back(&gate, unbrought, &mut other, given, &mut none());
+        let sent = (store.0.borrow().asked(), second.0.borrow().asked());
+        let kept = second.0.borrow().current(&key).cloned() == stood;
+        assert_eq!(
+            (fallen, sent, kept, other.alarm()),
+            (
+                Fallback::Kept,
+                asked,
+                true,
+                crate::storage::store::Alarm::Clear
+            ),
+            "the verdict of the first store's read beside the second store's equal read: the fallback's answer, \
+             the requests each store has received, whether the second store's record keeps its bytes, and the \
+             alarm of the second store's client"
+        );
+        unbrought.name(read.clone());
+        unbrought.decide(decided);
+        let fallen = fall_back(&gate, unbrought, &mut client(&store), given, &mut none());
+        assert!(
+            matches!(fallen, Fallback::Dropped(_)),
+            "the first store's own read beside its verdict: {fallen:?}"
+        );
+    });
+}
+
 pub(super) fn overlong_volume() -> (Shared, Media) {
     let end = crate::storage::warm_sim::region() + 1;
     let (store, media, _) = warm_volume_holding((1, end), false, |replace, _| vec![replace]);
