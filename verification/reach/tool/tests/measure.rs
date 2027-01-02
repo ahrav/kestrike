@@ -1799,6 +1799,72 @@ fn a_sweep_given_the_manifest_of_the_default_counts_stops_the_script_before_the_
     }
 }
 
+/// A stand-in for Cargo that builds as Cargo does: the program goes into the target directory that
+/// the environment names, and the message names it there.
+const BUILDING: &str = r#"#!/bin/sh
+if [ "$1" = build ]; then
+  built=${CARGO_TARGET_DIR:?}/release
+  mkdir -p "$built" && cp "$REACH_FIXTURE/bin/campaign" "$built/campaign" || exit 1
+  printf '{"reason":"compiler-artifact","target":{"name":"campaign"},"executable":"%s/campaign"}\n' \
+    "$built"
+fi
+"#;
+
+/// What a second checkout's build does to the target directory that the caller's environment
+/// names: it puts its own supervisor at the one's path, by a rename as Cargo's link step leaves a
+/// new file there. A start of that program writes a line to `others` and fails.
+const SECOND_CHECKOUT: &str = r#"#!/bin/sh
+mkdir -p "$REACH_FIXTURE/shared/release" || exit 1
+printf '#!/bin/sh\necho "$*" >> "$REACH_FIXTURE/others"\nexit 3\n' > "$REACH_FIXTURE/shared/second.$$"
+chmod 755 "$REACH_FIXTURE/shared/second.$$"
+mv "$REACH_FIXTURE/shared/second.$$" "$REACH_FIXTURE/shared/release/campaign"
+"#;
+
+/// Two checkouts share the target directory of the caller's environment, and the second one
+/// builds its supervisor there while the run goes on: behind the script's own build, or behind
+/// its first start of the supervisor. Each start of the run, the archive's and the three freezes',
+/// is of the program that the script built.
+#[test]
+fn each_start_of_the_supervisor_is_of_the_one_that_the_script_built() {
+    for behind in ["the build", "the first start"] {
+        let host = Host::new("supervisor");
+        host.stand_in("cargo", BUILDING);
+        host.stand_in("second-checkout", SECOND_CHECKOUT);
+        let second = "\"$REACH_FIXTURE/bin/second-checkout\" || exit 1";
+        let own = "echo \"$1\" >> \"$REACH_FIXTURE/own\"";
+        let start = if behind == "the build" {
+            host.ahead_of("campaign-executable", second);
+            own.to_owned()
+        } else {
+            format!("{own}\n{second}")
+        };
+        let program = CAMPAIGN.replacen("#!/bin/sh\n", &format!("#!/bin/sh\n{start}\n"), 1);
+        host.stand_in("campaign", &program);
+        let output = host
+            .measure("count", None)
+            .env("CARGO_TARGET_DIR", host.root.join("shared"))
+            .output()
+            .expect("the script runs");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let read = |name: &str| std::fs::read_to_string(host.root.join(name));
+        assert!(
+            read("shared/release/campaign").is_ok_and(|text| text.contains("others")),
+            "premise: the second checkout built: {stderr}"
+        );
+        assert!(
+            !host.root.join("others").exists(),
+            "{behind}: the script started the second checkout's supervisor: {stderr}"
+        );
+        assert_eq!(output.status.code(), Some(0), "{behind}: {stderr}");
+        assert_eq!(
+            read("own").expect("the supervisor's starts"),
+            "sim\nsweep\nsweep\nsweep\n",
+            "{behind}"
+        );
+        assert_eq!(host.temporary(), [] as [&str; 0], "{behind}");
+    }
+}
+
 /// The launcher waits in a command substitution for a child that sleeps
 /// 120 seconds. The filename in `held` identifies the sleeping child
 /// because `exec` preserves the shell's PID.
@@ -3124,6 +3190,29 @@ fn a_signal_to_the_script_s_group_at_the_answer_s_directory_leaves_no_directory(
     assert_eq!(ended(&mut host, 60), Some(143));
     assert_eq!(host.temporary(), [] as [&str; 0], "the answer's directory");
     assert!(!host.root.join("state").exists());
+}
+
+/// A signal to the script's group while Cargo builds the supervisor ends the script with the
+/// signal's code and leaves nothing of the build's own directory.
+#[test]
+fn a_signal_to_the_script_s_group_at_the_supervisor_s_build_leaves_no_directory() {
+    for (name, signal, code) in SIGNALS {
+        let mut host = Host::new(&format!("building-{name}"));
+        let held = "mkdir -p \"$CARGO_TARGET_DIR/release\" && : > \"$CARGO_TARGET_DIR/release/part\"\n  \
+                    : > \"$REACH_FIXTURE/held/$$\" && exec sleep 120";
+        host.stand_in(
+            "cargo",
+            &format!("#!/bin/sh\nif [ \"$1\" = build ]; then\n  {held}\nfi\n"),
+        );
+        let mut command = host.measure("count", None);
+        started(&mut host, &mut command, name);
+        let script = host.script.as_ref().expect("the script");
+        assert_eq!(host.temporary().len(), 1, "premise: {name}");
+        assert!(send_to_group(signal, script), "{name}");
+        assert_eq!(ended(&mut host, 60), Some(code), "{name}");
+        assert_eq!(host.temporary(), [] as [&str; 0], "{name}");
+        assert!(!host.root.join("state").exists(), "{name}");
+    }
 }
 
 /// On the calling thread, `seeks` installs a filter that reports each `lseek(fd, 0, SEEK_CUR)` of

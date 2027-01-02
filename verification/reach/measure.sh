@@ -44,13 +44,13 @@ if [[ -R TMOUT || -R answer || -R archive || -R bash || -R batch_seconds || -R c
   -R checkout || -R commit || -R extent || -R family || -R first || -R firsts || -R flags ||
   -R here || -R holder || -R holder_PID || -R host || -R last || -R line || -R lines || -R long ||
   -R long_set || -R messages || -R name || -R out || -R processors || -R profile ||
-  -R profiles || -R reach || -R recovery || -R report || -R restarted || -R restarts || -R root ||
-  -R scratch || -R sites || -R state || -R status || -R stop || -R tool_seconds || -R tools ||
-  -R width || -R workers || -R xargs ]] ||
+  -R profiles || -R program || -R reach || -R recovery || -R report || -R restarted ||
+  -R restarts || -R root || -R scratch || -R sites || -R state || -R status || -R stop ||
+  -R tool_seconds || -R tools || -R width || -R workers || -R xargs ]] ||
   ! builtin unset -v answer archive bash batch_seconds campaign checkout commit extent family \
     first firsts flags here holder holder_PID host last line lines long long_set messages name \
-    out processors profile profiles reach recovery report restarted restarts root scratch sites \
-    state status stop tool_seconds tools width workers xargs 2> /dev/null; then
+    out processors profile profiles program reach recovery report restarted restarts root \
+    scratch sites state status stop tool_seconds tools width workers xargs 2> /dev/null; then
   trap "" PIPE XFSZ
   builtin printf '%s\n' "measure.sh: a name that the script assigns is a name reference or a read-only variable" >&2 2> /dev/null || :
   exit 2
@@ -148,13 +148,7 @@ if grep -q '^ambiguous ' <<< "$sites"; then
   exit 2
 fi
 
-# The build uses the workspace lockfile the commit tracks and, under
-# `--locked`, ends with an error where the manifests ask for more than that
-# file holds. The archive records the lockfile it used. The `TOOL_SECONDS`
-# bound of `campaign-executable` starts after the `campaign-supervisor`
-# build finishes. `mktemp` creates the output directory with mode 0700.
-messages=$(cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
-
+# `mktemp` creates the output directory with mode 0700.
 answer=
 stop=
 report=
@@ -186,6 +180,15 @@ trap 'trap : HUP INT TERM
 # `mktemp` runs with HUP, INT and TERM ignored, so a signal to the script's
 # group leaves it to print the name of the directory it made.
 answer=$(trap "" HUP INT TERM; mktemp -d --tmpdir measure.XXXXXXXXXX)
+# The build uses the workspace lockfile the commit tracks and, under
+# `--locked`, ends with an error where the manifests ask for more than that
+# file holds. The archive records the lockfile it used. Another checkout's
+# build can replace the program in a target directory that the two share, so
+# the supervisor is built into a directory of this run's own. The
+# `TOOL_SECONDS` bound of `campaign-executable` starts after the build
+# finishes.
+messages=$(CARGO_TARGET_DIR="$answer/target" CARGO_BUILD_BUILD_DIR="$answer/target" \
+  cargo build --locked --release -p campaign-supervisor --message-format=json-render-diagnostics)
 # The launcher's descriptors 3 and 4 are the stop end and the status end.
 # Inherited jobserver flags can identify those same descriptors as jobserver
 # endpoints.
@@ -230,7 +233,9 @@ if ! builtin mapfile -t lines 2> /dev/null < "$answer/campaign" || ((${#lines[@]
   trap "" HUP INT TERM
   exit 125
 fi
-campaign=${lines[0]}
+# The descriptor keeps the program readable behind the removal of its
+# directory.
+exec {program}< "${lines[0]}"
 command rm -rf -- "$answer"
 answer=
 trap - EXIT HUP INT TERM
@@ -238,6 +243,11 @@ trap - EXIT HUP INT TERM
 mkdir -p "$(dirname "$state")" "$(dirname "$scratch")"
 mkdir -m 0700 "$state"
 mkdir -m 0700 "$scratch"
+# Each start of the supervisor is of this copy.
+campaign="$scratch/campaign"
+cat <&"$program" > "$campaign"
+exec {program}<&-
+chmod 0700 "$campaign"
 mkdir "$scratch/build" "$scratch/probe" "$scratch/prof" "$scratch/out" "$scratch/manifests"
 archive="$state/archive"
 env -u CARGO_ENCODED_RUSTFLAGS RUSTFLAGS="$flags" \

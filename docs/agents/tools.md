@@ -4699,7 +4699,12 @@ and the answer's directory stays. The answer of
 `campaign-executable` goes to a file in a directory that `mktemp` makes with mode 0700 under `TMPDIR`,
 ahead of `STATE` and `SCRATCH`. `mktemp` runs with the three signals ignored, so a signal to the
 script's group leaves it to print the name of the directory it made, which the exit trap then
-removes. The script reads the answer of the tool alone, reads the file behind an
+removes. Ahead of that start Cargo builds the supervisor into the same directory, which the script names as
+Cargo's target and build directory whatever the caller's environment names, so no other checkout's build
+puts a program in its place. Behind the answer the script opens the program, removes the directory, and
+copies the program from that descriptor into `SCRATCH` once it has made `STATE` and `SCRATCH`; each start of
+the supervisor is of that copy. A signal to the script alone during the build runs its trap once Cargo has
+ended. The script reads the answer of the tool alone, reads the file behind an
 answer of 0 and attempts the removal of the directory at each exit it makes, so a process that holds the
 start's standard output holds no script behind the supervisor's exit. The exit's removal is an
 attempt: where it fails, `rm`'s line stands on standard error, the directory stays and the script
