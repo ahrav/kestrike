@@ -681,11 +681,15 @@ configuration, and no command ends by that signal.
   status stands whether or not that line went out, and the line is a best
   effort: a process that cannot prepare the writer of its line, or whose
   standard error does not take it, prints none. Where the startup's step
-  for the core limit or for the file size signal's action fails, the program first
-  writes that step's line, `kestrike-reconciler: core limit: <error>` or
-  `kestrike-reconciler: signal handlers: <error>`, to standard error
+  for the file size signal's action fails, or its step for the core limit
+  fails for another cause than a hard limit of zero, the program first
+  writes that step's line, `kestrike-reconciler: signal handlers: <error>` or
+  `kestrike-reconciler: core limit: <error>`, to standard error
   and exits 1 once that write returns,
-  with no set, for this word as for every command. A word
+  with no set, for this word as for every command. Under a hard limit of
+  zero that the process may not raise, the limit stays zero and the
+  startup goes on ([Deployment](#deployment) states what that limit
+  leaves), so this word prints its set with no line of the limit. A word
   behind `format-set` is a refused command line: exit 2 with the usage and
   no set, except `--version` and `-V`, which answer the version. The set
   is the one the command's build declares, under the digest of the file
@@ -841,9 +845,11 @@ configuration, and no command ends by that signal.
   ([The sealed status's schema](#the-sealed-statuss-schema)). It exits 2
   for a refused command line or configuration. A start that ends ahead of
   the word ends otherwise: the CPU check exits 126 with its line, a start
-  that cannot set the core limit or the file size signal's action exits 1
+  whose step for the file size signal's action fails, or whose step for
+  the core limit fails for another cause than a hard limit of zero, exits 1
   with that step's line, and `sudo` ends by its own status with a line of
-  its own. Use what standard output holds behind an exit 0 alone, and
+  its own. Under a hard limit of zero that the process may not raise, the
+  start goes on to the word with no line of the limit. Use what standard output holds behind an exit 0 alone, and
   discard it behind every other exit.
 - `report` validates the same files, reads the directory file once more
   for its report keys, which a loaded configuration does not keep, and

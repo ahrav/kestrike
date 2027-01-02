@@ -435,6 +435,17 @@
   },
   {
    "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
+   "document": "docs/agents/reconciler.md",
+   "region": [{"section": "## Commands"}],
+   "in": ["Where the startup's step for the file size signal's action fails, or its step for the core limit fails for another cause than a hard limit of zero, the program first writes that step's line, `kestrike-reconciler: signal handlers: <error>` or `kestrike-reconciler: core limit: <error>`, to standard error and exits 1 once that write returns, with no set, for this word as for every command.",
+          "Under a hard limit of zero that the process may not raise, the limit stays zero and the startup goes on ([Deployment](#deployment) states what that limit leaves), so this word prints its set with no line of the limit.",
+          "the CPU check exits 126 with its line, a start whose step for the file size signal's action fails, or whose step for the core limit fails for another cause than a hard limit of zero, exits 1 with that step's line, and `sudo` ends by its own status with a line of its own.",
+          "Under a hard limit of zero that the process may not raise, the start goes on to the word with no line of the limit."],
+   "out": ["Where the startup's step for the core limit or for the file size signal's action fails",
+           "that cannot set the core limit or the file size signal's action exits 1"]
+  },
+  {
+   "case": "the_reconciler_unit_bounds_a_core_at_one_byte_and_a_dump_stays_on_its_host",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "1", "field": "Deviation"}],
    "in": ["Every other exit 1 is a failure ahead of the word, a first line of `sudo`'s own, which step 2's fourth read tells, or a start whose step for the file size signal's action failed or whose step for the core limit failed for another cause than a hard limit of zero, under which the start goes on and no exit 1 follows from the limit; an exit 126 is the CPU check, whose line step 2's read names."],
