@@ -308,10 +308,11 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
     }
 }
 
-/// A startup file can hold a name readonly, can have `local` take a value or an attribute of its caller's, and can put a
-/// function in the place of `local`. The separator is not changed for the names of the inputs, and the filter starts from
-/// nothing of the caller's: a text that would quote its first bar and an attribute that would turn the names to another
-/// case change nothing. Beside each of these an ignored fixture is refused by its name, below the second input for the
+/// A startup file can hold a name readonly, can have `local` take a value or an attribute of its caller's, can make a
+/// path mode of Git a name reference to an input, and can put a function in the place of `local`. The separator is not
+/// changed for the names of the inputs, and the filter starts from nothing of the caller's: a text that would quote its
+/// first bar and an attribute that would turn the names to another case change nothing, and the reference goes without the
+/// input it leads to. Beside each of these an ignored fixture is refused by its name, below the second input for the
 /// separator and below the first for the others. Where a local name is readonly, and where such a function leaves the
 /// list of the inputs empty beside a Git that answers, the read ends as where Git fails. Each state stands ahead of the
 /// lane's start, and then between its start and its check.
@@ -333,6 +334,12 @@ fn a_start_up_file_s_state_leaves_the_names_of_the_inputs_whole_or_ends_the_read
         (
             "attribute",
             "shopt -s localvar_inherit\ndeclare -u input",
+            "src/held",
+            true,
+        ),
+        (
+            "reference",
+            "declare -n GIT_LITERAL_PATHSPECS='package_inputs[0]'",
             "src/held",
             true,
         ),

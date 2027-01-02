@@ -138,8 +138,9 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 }
 
 /// A record's cases are rerun in the record's order under the package and the target of the
-/// lane's own entry, and in no other lane's, and no case of its controls is. A target that the entry names as the crate is the
-/// package's library, as the lane's script selects it, whatever integration test shares the name.
+/// lane's own entry, and in no other lane's, and no case of its controls is. A target that the entry
+/// names as the crate, with `-` replaced by `_`, is the package's library, as the lane's script
+/// selects it, whatever integration test shares the name.
 /// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
 /// case's id holds the row's expected text, the one whose test needs tools that the lane's
 /// script puts in place, whatever that test's id, each other record that lists that test, alone or

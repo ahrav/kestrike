@@ -10,9 +10,10 @@ way. Reason: records of this lane state claims on seeded histories that no
 - **The recipe is typed, as in the arms of `workspace`, `loom` and `tlc`.** The
   steps are those of the checkout's workflow; a row judged at an older commit
   runs today's steps. A case holds the text to the hosted job: it fails on a
-  change of the job's lines ahead of its first step named `Evidence`, its
-  steps, conditions, runner and environment among them, of the
-  workflow's own keys, and of the names in its `env` block. The pins and the
+  change of the job's lines ahead of its first step named `Evidence`, apart
+  from the checkout action's pin, its steps, conditions, runner and
+  environment among them, of the workflow's own keys, and of the names in
+  its `env` block. The pins and the
   counts of Cargo's jobs and of test threads are read from the judged commit's
   workflow. Reason: a reader of the job's lines was tried in the text's place,
   and each form of YAML that it learned to refuse left another that it passed,

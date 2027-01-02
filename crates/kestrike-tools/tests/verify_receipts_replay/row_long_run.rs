@@ -2,12 +2,12 @@
 //! fixture of [`super::row`] with that job in the workflow, its `qualified` entry in the inventory, one
 //! record of the lane in the catalog, and the lane's own run in the place of the recorded one. The texts
 //! below name the first job, and the second's checkout and evidence are the same with its name in that
-//! place.
+//! place, plus the declared members and their output lines.
 //!
 //! The lane's target is the package's integration test, whose two cases are ignored, as the
 //! repository's own lane has its own. A rerun that builds another target, or builds over the
 //! workspace's packages, ends with no verdict on the mutant. In a rerun that leaves `--ignored`
-//! out the second case passes, so the mutant reads as survived.
+//! out the stand-in reports a pass, so the mutant would read as survived.
 
 use std::fs;
 use std::path::Path;

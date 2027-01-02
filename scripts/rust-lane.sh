@@ -853,10 +853,12 @@ unmounted() {
 # directory has Git walk and list the whole directory, caches among it, so the lines are held to the four names.
 # The filter for them starts empty and is built without a change of `IFS`, which a startup file can hold readonly.
 # `localvar_inherit` would hand a local name the caller's own value and its case or integer attribute, so it goes off
-# ahead of them; an exported name stays exported. Each caller reads the function in a subshell, which its `exit` ends. A
-# local name that the startup file holds readonly, a path mode of Git that does not unset, a list or a filter that is
-# empty, a `grep` that fails, which ends above 1, and an input that the shell cannot hand it read nothing, as a Git that
-# fails does. The function trusts the shell's own builtins, and the `grep` and the `git` of the search path.
+# ahead of them; an exported name stays exported. A path mode of Git can be a name reference, which `unset` would follow
+# to an input of the list, so each reference goes itself ahead of the values. Each caller reads the function in a
+# subshell, which its `exit` ends. A local name that the startup file holds readonly, a path mode of Git that keeps a
+# reference or a value, a list or a filter that is empty, a `grep` that fails, which ends above 1, and an input that
+# the shell cannot hand it read nothing, as a Git that fails does. The function trusts the shell's own builtins, and the
+# `grep` and the `git` of the search path.
 commit_changes() {
   shopt -u localvar_inherit
   {
@@ -867,7 +869,10 @@ commit_changes() {
       && local package_inputs=(src tests Cargo.toml build.rs)
   } || exit 1
   named=
-  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS || exit 1
+  unset -n GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS && unset -v GIT_{LITERAL,GLOB,NOGLOB,ICASE}_PATHSPECS \
+    && [[ ! -R GIT_LITERAL_PATHSPECS && ! -R GIT_GLOB_PATHSPECS && ! -R GIT_NOGLOB_PATHSPECS && ! -R GIT_ICASE_PATHSPECS &&
+      -z ${GIT_LITERAL_PATHSPECS+set}${GIT_GLOB_PATHSPECS+set}${GIT_NOGLOB_PATHSPECS+set}${GIT_ICASE_PATHSPECS+set} ]] \
+    || exit 1
   if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
     asked=()
     for entry in "$1"/crates/{.*,*}; do

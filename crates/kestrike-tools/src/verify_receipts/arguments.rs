@@ -72,15 +72,15 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     lane's run, the library's for lib; a target that HEAD's package does not hold, or whose\n\
     test executable's name a second tested target of the package bears, or a tested target of\n\
     another package of HEAD's workspace, or that scripts/test-inventory.json does not list for\n\
-    the package, or lists for another as well, is exit 2. The rules on an executable's name\n\
-    that two targets bear are the workspace lane's alone. A run of exact tests, stored or\n\
-    live, reads HEAD's targets from Cargo in a\n\
+    the package, or lists for another as well, is exit 2. The checks on an executable's name\n\
+    that two targets bear do not apply to the single target that long-run or search-nightly\n\
+    selects. A run of exact tests, stored or live, reads HEAD's targets from Cargo in a\n\
     scratch copy, so it needs a TMPDIR that the caller alone controls and cargo on the search\n\
     path. The mutant run takes a test by its package and target, the library as lib or an\n\
-    integration test of the package, and no other kind of target. It reruns a record's test in\n\
-    the one tested target of its package whose test executable bears the name that\n\
-    scripts/test-inventory.json lists the test under, read from Cargo as well: a name that no\n\
-    tested target of the package bears, or more than one, is exit 2.\n\
+    integration test of the package, and no other kind of target. For the job workspace it\n\
+    reruns a record's test in the one tested target of its package whose test executable bears\n\
+    the name that scripts/test-inventory.json lists the test under, read from Cargo as well: a\n\
+    name that no tested target of the package bears, or more than one, is exit 2.\n\
     A module keys the records and the receipts of the jobs loom, genmc, kani and tlc, and the\n\
     judge of a row of one names it: a keyed job with no module or an empty one, another job\n\
     with a module, and --module given twice are exit 2 ahead of the receipt's placement, of the\n\
