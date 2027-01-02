@@ -107,19 +107,34 @@ What a caller sees, each a change of behavior:
 
   A stop of the owner program that does not return follows the host's
   policy for a stop that is not proven, and neither the incarnation's
-  result nor its store client returns to the run. On a host whose IOMMU
-  contains the devices the process writes its line, which ends
+  result nor its store client returns to the run. The custody of an
+  unwind stands behind an exit that unwound, which holds no proof that
+  the store cycle named no end (CYCLE-ENDS-THE-RUN of `run/tenure.rs`),
+  so each such hold is made as behind an end of the cycle: its line
+  names its cause and then says
+  `cycle: the cycle's end is not proven: the next start follows a reset`.
+  On a host whose IOMMU contains the devices the process writes its
+  line, which ends
   `the process keeps its custody: the host's IOMMU contains its devices, so end the process`,
   and parks for good. On a host that the configuration lists
   (`no_iommu=1`) and whose start read no such IOMMU, the process writes
   its line, which ends
   `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none`,
-  and ends with status 13 with no ordinary release: the start's files
-  and the mark of the boot stay. Each of these lines is written best
-  effort: a stream that takes no line changes neither the hold nor the
-  status.
+  and ends with status 9, the status of a cycle's end, with no ordinary
+  release: the start's files and the mark of the boot stay, and the
+  supervisor starts no child behind that status until an operator has
+  made the reset. Two holds keep status 13. One is a hold of the same
+  stop behind another custody, a volume or an owner that kept its
+  driver. The other is the hold of the port's supervisor, with the cause
+  `a stop of the dataplane stayed unproven or passed its deadline`: it
+  stands where the ENA port's own stop fails or a stop passes its
+  deadline, it reads no custody, and so it ends with status 13 behind
+  the custody of an unwind as well, with no word of a reset. Each of
+  these lines is written best effort: a stream that takes no line
+  changes neither the hold nor the status.
   `docs/runbooks/failover/RB-hold-device.md` routes an operator by those
-  two line ends as it stands. No alarm row and no runbook line changes.
+  two line ends, and its row of the ended process states the status 9
+  of this hold beside the status 13. No alarm row changes.
 
 What stays: an end whose connect never ran hands no custody of a disk and,
 where it does not park, runs no stop; an end whose connect returned an

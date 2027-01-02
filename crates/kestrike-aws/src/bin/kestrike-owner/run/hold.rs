@@ -88,12 +88,18 @@ impl Unproven {
 /// What holds the process behind a stop of the run that is not proven: [`Unproven`] in a run, whose hold
 /// never returns, and in a case a double that leaves by an unwind.
 pub(crate) trait Holds {
-    fn hold(&self, why: &str) -> !;
+    /// The hold of a stop that is not proven, with the status of a device that was left ([`End::Left`]).
+    fn hold(&self, why: &str) -> ! {
+        self.hold_as(End::Left, why)
+    }
+
+    /// The hold whose process, where it ends, ends with the status of `end`.
+    fn hold_as(&self, end: End, why: &str) -> !;
 }
 
 impl Holds for Unproven {
-    fn hold(&self, why: &str) -> ! {
-        Unproven::hold(self, why)
+    fn hold_as(&self, end: End, why: &str) -> ! {
+        Unproven::hold_as(self, end, why)
     }
 }
 

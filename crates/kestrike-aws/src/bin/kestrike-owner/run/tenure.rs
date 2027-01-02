@@ -161,6 +161,7 @@ use kestrike::storage::{
 };
 
 use super::clock::Clocks;
+use super::exits::End;
 use super::hold::{Holds, Unproven};
 use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
 use super::stage::Stage;
@@ -365,6 +366,11 @@ impl<'b, 'e> Carries for Burst<'b, EnaPort<'e>> {
     }
 }
 
+/// What a run's line says of a cycle whose end is not proven (CYCLE-ENDS-THE-RUN): the run's last line
+/// (`start::closed`), and the line of a hold behind the custody of an unwind ([`stop_held`]).
+pub(crate) const UNPROVEN: &str =
+    "cycle: the cycle's end is not proven: the next start follows a reset";
+
 /// The run's one stop of the custody its incarnation handed it (STOP-ORDER): the halt of the disk side, then
 /// the stop of the transport's port, and that stopped port.
 ///
@@ -378,11 +384,25 @@ impl<'b, 'e> Carries for Burst<'b, EnaPort<'e>> {
 /// Where the stage holds none, a release or a connect took the handle and dropped its driver unstopped, and
 /// where the custody carries no transport an owner's shutdown dropped it: neither has a proven stop, and
 /// the process is held with no halt and no stop of the port.
+///
+/// The custody of an unwind stands behind an exit that unwound, which holds no proof that the cycle named no
+/// end (CYCLE-ENDS-THE-RUN). Each hold behind that custody, the one above and the hold behind its halt or
+/// its port's stop that is not proven, is therefore made with the cycle's status, and its line says
+/// [`UNPROVEN`] behind its cause: a process that ends there ends as behind an end of the cycle, with its
+/// files and the mark of the boot left, and its supervisor starts no child ahead of a reset. A hold behind
+/// every other custody keeps the status of a device that was left.
 fn stop_held<D: Disk, T: Carries>(
     held: Held<'_, '_, '_, LinuxPlatform, D, T>,
     stage: &impl Halts<D>,
     hold: &impl Holds,
 ) -> T::Port {
+    let unwound = matches!(held, Held::Unwound(_));
+    let keep = |cause: &str| -> ! {
+        match unwound {
+            true => hold.hold_as(End::Cycle, &format!("{cause}; {UNPROVEN}")),
+            false => hold.hold(cause),
+        }
+    };
     let (handed, transport) = match held {
         Held::Driver { disk, transport } => (Some(Halting::Driver(disk)), transport),
         Held::Table { table, transport } => (Some(Halting::Table(table)), transport),
@@ -397,17 +417,17 @@ fn stop_held<D: Disk, T: Carries>(
         Held::Owner(_) => hold.hold("an owner that did not shut down keeps its driver"),
         Held::Unwound(transport) => match (stage.take(), transport) {
             (Some(pending), Some(transport)) => (Some(Halting::Pending(pending)), transport),
-            _ => hold.hold("a release or a connect that unwound left no proven stop"),
+            _ => keep("a release or a connect that unwound left no proven stop"),
         },
     };
     if let Some(handed) = handed
         && let Err(cause) = stage.halt(handed)
     {
-        hold.hold(&cause);
+        keep(&cause);
     }
     let mut port = transport.into_port();
     if !T::stop(&mut port) {
-        hold.hold("the port's stop stayed unproven");
+        keep("the port's stop stayed unproven");
     }
     port
 }

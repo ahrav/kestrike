@@ -2674,10 +2674,17 @@ fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_d
 /// with no sleep, and one that returns behind one slice of a longer bound each fail it.
 ///
 /// The composition's stop itself is held here under the custody of an unwind, by the rows of
-/// [`the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port`].
+/// [`the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port`], and the one line of a process
+/// that such a stop keeps by the case's child ([`kept_under_an_unwound_custody`]).
 #[test]
 fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period() {
     the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port();
+    child::run_through(
+        alone,
+        STOP_CASE,
+        Duration::from_secs(60),
+        kept_under_an_unwound_custody,
+    );
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let stop = AtomicBool::new(false);
     let unslept = |_: Duration| panic!("a standby's wait is ended, not slept");
@@ -2728,9 +2735,55 @@ fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_wait
     assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
 }
 
-/// What the hold of a case leaves by: a payload of this module alone, so that no other unwind of a stop reads
-/// as a hold.
-struct Hold(String);
+/// The case whose child is kept by the run's own hold, inside the stop that the run installs.
+const STOP_CASE: &str = "run::tests::a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period";
+
+/// What a run's line says of a cycle whose end is not proven.
+const UNPROVEN_CYCLE: &str = "cycle: the cycle's end is not proven: the next start follows a reset";
+
+/// CYCLE-ENDS-THE-RUN on a host whose IOMMU contains the devices, where the run's hold keeps the process: the
+/// stop that the run installs, under the custody of an unwind and over the run's own hold, in the two rows of
+/// a connect that unwound. Behind the take of the stage's handle the kept process's one line names the
+/// unwind, and ahead of it, where the halt of the handle fails, the halt's cause; each says behind its cause
+/// that the cycle's end is not proven and that the next start follows a reset, ends with the kept process's
+/// words, and is recorded as the line of a custody. A stop whose hold leaves those words out, so that the
+/// operator who ends the process reads of no reset, fails each row.
+fn kept_under_an_unwound_custody() {
+    one_case_child();
+    let rows = [
+        (
+            "a release or a connect that unwound left no proven stop",
+            None,
+            Ok(()),
+        ),
+        (
+            "the halt stayed unproven",
+            Some("the stage's handle"),
+            Err("the halt stayed unproven"),
+        ),
+    ];
+    for (cause, handle, halts) in rows {
+        let (kept, recorded) = kept_lines(move || {
+            drop(installed_stop(
+                Some(&Unproven::Parks),
+                true,
+                Some(true),
+                handle,
+                halts,
+            ));
+        });
+        let line = format!(
+            "kestrike-owner: run: {cause}; {UNPROVEN_CYCLE}; the process keeps its custody: the host's IOMMU \
+             contains its devices, so end the process\n"
+        );
+        assert_eq!(kept, line, "{cause}");
+        assert_eq!(recorded, format!("custody {kept}"), "{cause}");
+    }
+}
+
+/// What the hold of a case leaves by: the status it was asked to end the process with and its cause, in a
+/// payload of this module alone, so that no other unwind of a stop reads as a hold.
+struct Hold(u8, String);
 
 /// The hold of a case. A run's hold never returns; this one notes, at its entry, how many of the values that
 /// the stop was handed have been dropped by then, and leaves by an unwind that carries [`Hold`].
@@ -2740,9 +2793,9 @@ struct Unwinds<'c> {
 }
 
 impl Holds for Unwinds<'_> {
-    fn hold(&self, why: &str) -> ! {
+    fn hold_as(&self, end: End, why: &str) -> ! {
         self.entered.set(Some(self.drops.get()));
-        std::panic::resume_unwind(Box::new(Hold(why.to_owned())))
+        std::panic::resume_unwind(Box::new(Hold(end.status(), why.to_owned())))
     }
 }
 
@@ -2814,15 +2867,24 @@ impl<'c> Carries for Carried<'c> {
     }
 }
 
-/// What the stop that the run installs did under the custody of an unwind, over a recording stage and a
-/// recording transport: the calls in their order; its end, a return with the stopped port in its place or
-/// the cause of its hold; and how many of the values it was handed had been dropped at the hold's entry.
-/// An unwind of the stop that is no hold fails the case by name.
-fn installed_stop_of_an_unwound_custody(
+/// How the stop of a case ended: by its return, or by a hold with the status it asked for and its cause.
+type StopEnd = Result<(), (u8, String)>;
+
+/// What the stop that the run installs did over a recording stage and a recording transport, under the
+/// custody of an unwind where `unwound` and under that of a connect that never ran where not: the calls in
+/// their order; its end, a return with the stopped port in its place or the status and the cause of its
+/// hold; and how many of the values it was handed had been dropped at the hold's entry. An unwind of the
+/// stop that is no hold fails the case by name.
+///
+/// The hold is the case's own, which leaves by an unwind, or `run`, the hold of a run: behind a stop that
+/// holds, that one ends the process or parks the calling thread for good, and the call does not return.
+fn installed_stop(
+    run: Option<&Unproven>,
+    unwound: bool,
     transport: Option<bool>,
     handle: Option<&'static str>,
     halts: Result<(), &'static str>,
-) -> (Vec<&'static str>, Result<(), String>, Option<u32>) {
+) -> (Vec<&'static str>, StopEnd, Option<u32>) {
     type Custody<'a, 'c> = kestrike::host::incarnation::Held<
         'a,
         'a,
@@ -2850,9 +2912,23 @@ fn installed_stop_of_an_unwound_custody(
         counted: Unkept(&drops),
     });
     let carried = transport.is_some();
-    let held: Custody<'_, '_> = kestrike::host::incarnation::Held::Unwound(transport);
-    let stop = installed(&parking, &stage, &stopped, &hold);
-    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop(held)));
+    let held: Custody<'_, '_> = match unwound {
+        true => kestrike::host::incarnation::Held::Unwound(transport),
+        false => kestrike::host::incarnation::Held::Transport(
+            transport
+                .expect("premise: the custody of a connect that never ran carries its transport"),
+        ),
+    };
+    let ended = match run {
+        Some(run) => {
+            let stop = installed(&parking, &stage, &stopped, run);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop(held)))
+        }
+        None => {
+            let stop = installed(&parking, &stage, &stopped, &hold);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stop(held)))
+        }
+    };
     let ended = match ended {
         Ok(Ok(())) => {
             assert_eq!(
@@ -2876,7 +2952,7 @@ fn installed_stop_of_an_unwound_custody(
                     u32::from(carried),
                     "premise: the case's unwind drops the transport once, so the count is live"
                 );
-                Err(hold.0)
+                Err((hold.0, hold.1))
             }
             Err(other) => {
                 let text = other.downcast_ref::<String>().map(String::as_str);
@@ -2906,18 +2982,29 @@ fn installed_stop_of_an_unwound_custody(
 /// - A stop of the port that is not proven behind a proven halt holds the process with its cause.
 /// - A custody with no transport, as an owner's shutdown that unwound leaves, holds the process.
 ///
+/// CYCLE-ENDS-THE-RUN: the custody of an unwind stands behind an exit that unwound, so each of those holds is
+/// asked to end the process with the status of a cycle's end, 9, and its cause is followed by the words of a
+/// cycle whose end is not proven. A last row holds the other side: under the custody of a connect that never
+/// ran, a halt that fails holds the process with the status of a device that was left, 13, and the halt's
+/// cause alone.
+///
 /// Each hold is entered with nothing of what the stop was handed dropped: a run's hold keeps those values
 /// for good, and the case's hold reads the count of drops at its entry.
 ///
 /// A stop that holds the process for every custody of an unwind fails the first row, and so do a stop that
 /// asks its stage for no handle and one that returns the port with no stop of it. A stop that drops the
 /// transport ahead of its hold fails a row of a hold at the count, and a stop that leaves by an unwind of
-/// its own in the place of the hold fails it by name.
+/// its own in the place of the hold fails it by name. A stop that holds behind the custody of an unwind
+/// with the status of a device that was left, behind which a supervisor starts the next child with no
+/// reset, fails each of the four hold rows at the status, and one that gives every hold the cycle's status
+/// fails the last row.
 fn the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port() {
     const HANDLE: Option<&str> = Some("the stage's handle");
     const UNWOUND: &str = "a release or a connect that unwound left no proven stop";
+    let cycle = |cause: &str| Err((9, format!("{cause}; {UNPROVEN_CYCLE}")));
+    let unwound = |transport, handle, halts| installed_stop(None, true, transport, handle, halts);
     assert_eq!(
-        installed_stop_of_an_unwound_custody(Some(true), HANDLE, Ok(())),
+        unwound(Some(true), HANDLE, Ok(())),
         (
             vec![
                 "take",
@@ -2931,21 +3018,21 @@ fn the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port() {
         "ahead of the take"
     );
     assert_eq!(
-        installed_stop_of_an_unwound_custody(Some(true), None, Ok(())),
-        (vec!["take"], Err(UNWOUND.to_owned()), Some(0)),
+        unwound(Some(true), None, Ok(())),
+        (vec!["take"], cycle(UNWOUND), Some(0)),
         "behind the take"
     );
     assert_eq!(
-        installed_stop_of_an_unwound_custody(Some(true), HANDLE, Err("the halt stayed unproven")),
+        unwound(Some(true), HANDLE, Err("the halt stayed unproven")),
         (
             vec!["take", "halt the stage's handle"],
-            Err("the halt stayed unproven".to_owned()),
+            cycle("the halt stayed unproven"),
             Some(0)
         ),
         "a halt that fails"
     );
     assert_eq!(
-        installed_stop_of_an_unwound_custody(Some(false), HANDLE, Ok(())),
+        unwound(Some(false), HANDLE, Ok(())),
         (
             vec![
                 "take",
@@ -2953,15 +3040,30 @@ fn the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port() {
                 "take the port",
                 "stop the port"
             ],
-            Err("the port's stop stayed unproven".to_owned()),
+            cycle("the port's stop stayed unproven"),
             Some(0)
         ),
         "a stop of the port that is not proven"
     );
     assert_eq!(
-        installed_stop_of_an_unwound_custody(None, None, Ok(())),
-        (vec!["take"], Err(UNWOUND.to_owned()), Some(0)),
+        unwound(None, None, Ok(())),
+        (vec!["take"], cycle(UNWOUND), Some(0)),
         "no transport"
+    );
+    assert_eq!(
+        installed_stop(
+            None,
+            false,
+            Some(true),
+            HANDLE,
+            Err("the halt stayed unproven")
+        ),
+        (
+            vec!["take", "halt the stage's handle"],
+            Err((13, "the halt stayed unproven".to_owned())),
+            Some(0)
+        ),
+        "a halt that fails behind a connect that never ran"
     );
 }
 
@@ -3886,10 +3988,29 @@ fn a_panic_s_place_and_message_are_kept_as_one_line() {
     assert_eq!(kept(&whole), uncut);
 }
 
+/// The one line of a kept process and the line that records it. `holds` runs on a thread of this one-case
+/// child, which its hold parks for good, and the child reads the two lines from pipes that stand as standard
+/// error and as standard output for those writes.
+fn kept_lines(holds: impl FnOnce() + Send + 'static) -> (String, String) {
+    let (said, saying) = io::pipe().expect("a pipe");
+    let (shown, showing) = io::pipe().expect("a pipe");
+    let first = |stream: &io::PipeReader| {
+        let mut line = String::new();
+        let read = io::BufReader::new(stream).read_line(&mut line);
+        read.expect("the kept process's line");
+        line
+    };
+    let _said = swapped(saying.as_fd(), io::stderr().as_fd());
+    let _shown = swapped(showing.as_fd(), io::stdout().as_fd());
+    std::thread::spawn(holds);
+    (first(&said), first(&shown))
+}
+
 /// A child that keeps a panic as the process's own `run` does: it sets the process's quiet hook and contains
 /// one panic. The run's end then offers the kept text ahead of its last line, and a kept process's one line
 /// holds it between its cause and its last words. The kept process is a thread of the child that `hold`
-/// parks for good; the child reads its line from a pipe that stands as standard error for that write.
+/// parks for good; the child reads its line from a pipe that stands as standard error for that write
+/// ([`kept_lines`]).
 fn panicking() {
     one_case_child();
     quiet_panics();
@@ -3899,20 +4020,7 @@ fn panicking() {
     let lines = patient(io::sink(), err.clone()).expect("the handoffs");
     let status = finished(End::Rerun, "ended rerun", lines);
     let ended = err.text();
-    let (said, saying) = io::pipe().expect("a pipe");
-    let (shown, showing) = io::pipe().expect("a pipe");
-    let first = |stream: &io::PipeReader| {
-        let mut line = String::new();
-        let read = io::BufReader::new(stream).read_line(&mut line);
-        read.expect("the kept process's line");
-        line
-    };
-    let (kept, recorded) = {
-        let _said = swapped(saying.as_fd(), io::stderr().as_fd());
-        let _shown = swapped(showing.as_fd(), io::stdout().as_fd());
-        std::thread::spawn(|| -> () { Unproven::Parks.hold("a stop stayed unproven") });
-        (first(&said), first(&shown))
-    };
+    let (kept, recorded) = kept_lines(|| Unproven::Parks.hold("a stop stayed unproven"));
     // The default hook again, so that an assertion that fails below prints.
     drop(std::panic::take_hook());
     let text = "panicked at crates/kestrike-aws/src/bin/kestrike-owner/run/tests.rs:";
@@ -4417,6 +4525,20 @@ fn leaving() {
                 return Custody::Released(());
             }
             "controller" => unproven.hold("the controller's stop stayed unproven"),
+            "taken" => drop(installed_stop(
+                Some(&unproven),
+                true,
+                Some(true),
+                None,
+                Ok(()),
+            )),
+            "halt" => drop(installed_stop(
+                Some(&unproven),
+                true,
+                Some(true),
+                Some("the stage's handle"),
+                Err("the halt stayed unproven"),
+            )),
             "twice" => {
                 let second = unproven.clone();
                 std::thread::spawn(move || Parked(second).contain());
@@ -4439,24 +4561,38 @@ fn leaving() {
 }
 
 /// The card's stop, by the supervisor's containment, and the controller's stop, by the tenure's own hold, on a listed host.
+///
+/// CYCLE-ENDS-THE-RUN, in the rows `taken` and `halt`: the stop that the run installs, under the custody of
+/// an unwind and over the run's own hold, behind the take of the stage's handle and ahead of it with a halt
+/// that fails. The process ends with the status of a cycle's end, 9, behind which the supervisor starts no
+/// child, its line says behind the cause that the cycle's end is not proven and that the next start follows
+/// a reset, and its files and the mark stay as behind every other row. A stop that ends such a process with
+/// the status of a device that was left, 13, behind which the supervisor starts the next child with no
+/// reset, fails both rows at the status.
 #[test]
 fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_listed_host() {
     if child::is_child(LEFT_CASE) {
         return leaving();
     }
     let card = "a stop of the dataplane stayed unproven or passed its deadline";
+    let unwound =
+        format!("a release or a connect that unwound left no proven stop; {UNPROVEN_CYCLE}");
+    let halted = format!("the halt stayed unproven; {UNPROVEN_CYCLE}");
     let rows = [
-        ("late", Some(card), None),
-        ("card", Some(card), Some(BOOT)),
-        ("twice", Some(card), Some(BOOT)),
+        ("late", 13, Some(card), None),
+        ("card", 13, Some(card), Some(BOOT)),
+        ("twice", 13, Some(card), Some(BOOT)),
         (
             "controller",
+            13,
             Some("the controller's stop stayed unproven"),
             Some(BOOT),
         ),
-        ("unread", None, Some(BOOT)),
+        ("unread", 13, None, Some(BOOT)),
+        ("taken", 9, Some(unwound.as_str()), Some(BOOT)),
+        ("halt", 9, Some(halted.as_str()), Some(BOOT)),
     ];
-    for (row, why, marked) in rows {
+    for (row, ended, why, marked) in rows {
         let (files, state, _) = lab_host(&format!("run-left-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -4468,7 +4604,13 @@ fn a_stop_that_is_not_proven_ends_the_process_with_its_files_and_the_mark_on_a_l
         let child::Outcome::Failed { status, stderr, .. } = &outcome else {
             panic!("{row}: {outcome:?}");
         };
-        assert_eq!(status.code(), Some(13), "{row}: {outcome:?}");
+        assert_eq!(status.code(), Some(ended), "{row}: {outcome:?}");
+        assert_eq!(
+            super::exits::exited(ended, None).last,
+            ended == 9,
+            "{row}: the supervisor starts no child behind a cycle's end, and the next one behind a device \
+             that was left"
+        );
         if let Some(why) = why {
             let last = [
                 "kestrike-owner: run: the library's line".to_owned(),

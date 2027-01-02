@@ -121,7 +121,7 @@ use super::hold::{Parked, Unproven, in_reach};
 use super::lines::{Lines, kept_panic, kept_places, quiet_panics, written};
 use super::ranges::{Composed, given_back, undone};
 use super::stage::Stage;
-use super::tenure::{Cycle, Outcome, Parts, incarnation};
+use super::tenure::{Cycle, Outcome, Parts, UNPROVEN, incarnation};
 
 const HOLDER_BYTES: u64 = 2 << 20;
 
@@ -1250,10 +1250,10 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             }
             let ended = match cycle {
                 Cycle::Whole => return (End::of(&exit, left.as_ref()), line),
-                Cycle::Ended(ended) => ended.to_string(),
-                Cycle::Unproven => "cycle: the cycle's end is not proven".to_owned(),
+                Cycle::Ended(ended) => format!("{ended}: the next start follows a reset"),
+                Cycle::Unproven => UNPROVEN.to_owned(),
             };
-            line.push_str(&format!("; {ended}: the next start follows a reset"));
+            line.push_str(&format!("; {ended}"));
             (End::Cycle, line)
         }
     }
