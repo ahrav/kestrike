@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "641a64cb0a9b967b76d2dc37768089f07d5776913ba0dffc90fbcd7e19ce5d42",
+  "gamedays_sha256": "bdc440d6c42bfdc4d3a5d5c9e7ee5df3f51dbbaff68ac612f567145fc2245bcd",
   "runbooks_sha256": "b2d9b3ae92989f1f5a74a4d804b9718a1f49d851f3d6dbfc8b400f6c50f9f3a8",
   "alarms_sha256": null
  },
@@ -364,7 +364,7 @@
    "excluded": {}
   },
   "control-plane-outage": {
-   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; where the loop's marks of a lost host already stand, or the provider's answers for the last of them came before and its write still lands, the named standby takes that host's shards over without the control plane; every other host lost under the outage keeps its shards by record and their volumes, unserved, so that while the deny stands a user of such a shard gets no answer from the cache and reads the origin, and a standby takes them over only once the loop's calls answer again and it has fenced that host",
+   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; where the fence of a shard's active volume stands complete, the loop's mark of the lost owner there and, for every other host but the named standby, its latest entry there gone or marked, or nothing left of it there but detach and gone events, or where the provider's answers for the last mark of that fence came before and its write still lands, the named standby takes that shard over, by the takeover's own checks and without the control plane; every other shard whose owner is lost under the outage stays on its record and its volume, unserved, so that while the deny stands a user of it gets no answer from the cache and reads the origin, and a standby takes it over only once the loop's calls answer again and that volume's fence is complete",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,
@@ -372,7 +372,7 @@
    "excluded": {}
   },
   "reconciler-stop": {
-   "meaning": "with the zone reconciler stopped no volume is created; where the loop's marks of a lost host already stand, or the last of them, sent before, still lands, each named standby still takes its shard over on the surviving volume; every other lost host's shards wait unserved on their volumes, so that while the reconciler is stopped a user of such a shard gets no answer from the cache and reads the origin, and no standby takes one over until the reconciler returns; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences each lost host whose shards still wait, their standbys take over, and standby repair resumes",
+   "meaning": "with the zone reconciler stopped no volume is created; where the fence of a shard's active volume stands complete, the loop's mark of the lost owner there and, for every other host but the named standby, its latest entry there gone or marked, or nothing left of it there but detach and gone events, or where the last mark of that fence, sent before, still lands, the named standby still takes that shard over on the surviving volume, by the takeover's own checks; every other shard whose owner is lost waits unserved on its record and its volume, so that while the reconciler is stopped a user of it gets no answer from the cache and reads the origin, and no standby takes it over until the reconciler returns; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it completes the fence of each volume whose shard still waits, their standbys take over, and standby repair resumes",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,

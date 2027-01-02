@@ -22,6 +22,9 @@ Limits:
   change, so the `get` behind that `put` passes a miss of the fill set. That
   `put` need not be the first one behind the move: a fresh start's first
   `put` has no earlier one to compare with and shows no change.
+- An exact read that fails on `Missing` shows that an object is not there, and
+  not why: on a sound cache an object that expired, that a purge removed or
+  that was evicted reads the same.
 - `check requests` keeps its rule and passes a miss of the fill set under
   each event arm. It reads a status, which does not say whether the `fill`
   ran behind the change, and no pair joins the status for it.

@@ -6,7 +6,11 @@ when it is read behind the attempt to send the question, the request
 driver shows each endpoint of the slot that then reads as not holding the
 route an unrouted refusal. One whose record reads up goes down, and its
 next opening falls due one opening time behind the showing at the latest.
-Any other record stays as it is. `Router::show_standbys` of
+`Unrouted` itself changes no record that is down or opening, which is the rule
+of that signal and not of the slot. Where the shared route moves between the
+reads, an endpoint so shown can leave up as one that held the route, and the
+ordinary standby recovery then hastens the slot's other records
+(`Router::signal`, `recover`, `qualifies`). `Router::show_standbys` of
 `crates/kestrike/src/net/driver/router.rs` holds the rule. It asks the
 router's own test for the route, shows the signal that exists, and adds no
 timer, no schedule and no configuration field.
@@ -32,12 +36,29 @@ For a caller:
   of them: 24, 9 and 25 ms under the program's values. The handshake comes
   on top. The bound holds where no get and no put makes a question due
   beside the purges: such a question shows nothing while the purge that
-  waits is younger than the first wait, and it starts the 24 ms anew.
+  waits is younger than the first wait, and it starts the 24 ms anew. Turns
+  are punctual where the caller turns the driver at each time at which a
+  question or an opening falls due. The time that `Driver::turn` returns does
+  not name the first question of an invalidate that the same turn sent: it is
+  the earliest of the others, that invalidate's own deadline among them. So a
+  caller that turns at returned times alone can come back at that deadline with
+  no question asked.
 - The successor's READY settles no earlier purge by itself. A purge that was
   sent and still waits ends `Failed` once its own endpoint's poll withholds
   the session, which can be one turn behind the READY, where its deadline, a
-  cancel or a matching acknowledgement does not come first. A fresh purge
-  can go to the successor.
+  cancel or a matching acknowledgement does not come first. That ending
+  needs a session of the former owner that is still active at that turn and that
+  the route's move withholds first. Where the session ended ahead of it, as one
+  whose send sequence a later send spent, the purge ends by its deadline, by a
+  cancel or at a later activation of its own endpoint. A purge that was sent
+  is sent to no second owner, and no acknowledgment of the successor ends it;
+  its own deadline can outlast the takeover.
+- A purge submitted behind the READY, while it is live and no equal one of its
+  key and interval is pending at the successor, is offered to it while the route
+  and the session stand, and is acknowledged by a matching INVALIDATED that the
+  client takes while the purge is pending. Behind an equal one that waits there
+  for its coverage page it stays unsent, and can end so at its deadline or by a
+  cancel.
 - The question itself changes nothing of the session that asks. The
   questions' schedule, and what a get, a put and a cancel show the policy,
   stay as they were. The purge is sent once and ends `Acknowledged` on the
@@ -132,9 +153,9 @@ invalidates", in the paragraph on a successor on another host:
   first submit behind it was."
 - "So no deadline of a purge rides out a takeover: [...]"
 
-Three cases show them false, in this order. In the first, the former owner's
-endpoint is polled ahead of the successor's, so the purge that waits there ends
-one turn behind the READY, and a deadline or a cancel of that turn comes first.
+Three cases show them false. In the first, the former owner's endpoint is
+polled ahead of the successor's, so the purge that waits there ends one turn
+behind the READY, and a deadline or a cancel of that turn comes first.
 In the second, a purge that waited unsent behind an equal one goes to the
 successor in the READY's turn and is acknowledged there under the deadline that
 it had ahead of the takeover. In the third, the successor serves and writes the
@@ -149,3 +170,38 @@ What a service loses against the former sentences: the READY is no receipt. The
 service cannot take the READY's turn as the end of each purge that it sent ahead
 of it, a purge that it submitted ahead of it as one that no owner acknowledged,
 or a first submit behind it as done. It reads each purge's own ending.
+
+### What opens while a client is quiet
+
+Both stood in `docs/agents/hosted-client.md`:
+
+- Under "The slot's declared shard", in the item "The fault ends without a new
+  start": "An idle client opens nothing, except behind a rekey's commit, which
+  opens a session with each endpoint, and while its slot recovers a standby
+  behind the leaving of its serving endpoint: the driver then opens a session
+  with each other endpoint of the slot within one opening time of that leaving,
+  and again one opening time behind each READY of that endpoint that the slot
+  cannot use, with no request to trigger it, until an endpoint of the slot holds
+  the shard's route (the module text of
+  `crates/kestrike/src/net/driver/mod.rs`)."
+- Under "A service that only invalidates", in the limit "The question finds a
+  successor only where one answers with a later tenure": "There a further
+  invalidate alone opens no session again; the `Handle` has no call that does,
+  and a process starts one runtime."
+
+One case shows an opening that only waiting purges ask for. Four purges wait at
+a live owner whose page write is slow, no request is refused, and their
+questions open the standby:
+
+- `net::driver_tests::owners::a_standby_beside_a_live_owners_slow_page_write_is_opened_by_every_other_question_of_a_purge`
+
+The case holds the openings while the purges wait. Such an opening falls due one
+opening time behind its question, and the session policy's due tick reads the
+time alone (`decide` of `crates/kestrike/src/net/driver/policy.rs`). So it can
+also come behind the purge's end, with its retries.
+
+Reason: the cure of a client that only invalidates needs an opening that no
+refused request asks for.
+
+What a user pays against the former sentences: handshakes to a standby, also
+while the client is idle.

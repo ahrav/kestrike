@@ -31,12 +31,13 @@ control-plane calls are denied. They promise one behind that:
   rules when it starts again. An owner that comes back with the reconciler can
   serve again on its own host while the shard's record names it and its attach
   has not ended, which is right and is no takeover.
-- The run records two times for each of those shards and bounds neither: from
-  its host's stop to the standby's first hit on it at the attempt of its
-  takeover, and from the deny's end or the reconciler's return to its takeover.
-  The first is unobserved where the run recorded no such hit. An activation
-  stands ahead of the device's readiness and of the warm load, so it does not
-  show service.
+- The run records two times for each of those shards: from its host's stop to the
+  standby's first hit on it at the attempt of its takeover, and from the deny's
+  end or the reconciler's return to its takeover. Neither has a target of its
+  own, and the completed repair is still due within the re-enrollment drain,
+  which bounds the takeover that stands ahead of it. The first is unobserved
+  where the run recorded no such hit. An activation stands ahead of the device's
+  readiness and of the warm load, so it does not show service.
 - A takeover whose marks stood complete ahead of the deny or of the reconciler's
   stop, or whose last mark the loop had sent by its stop, or had every provider
   answer for by the deny, is no part of the claim. The mark's write follows its
@@ -61,15 +62,15 @@ neither list nor detach. The former texts said that the standby takes over in
 both cases, so a correct system failed the game day, and the readiness record
 promised a takeover that the code refuses.
 
-The cost: while no loop acts, a lost host's shards are served by nobody and
-their clients read the origin. Nothing bounds that time. It ends where the
-owner serves again on its own host, which it can while the shard's record names
-it and its attach has not ended, or behind the deny's end or the
-reconciler's return once the fence has taken its own time. The alarms of that
-time name the zone and no shard, and each has a window of its own: a stopped
-loop can raise `status-late` and `status-absent`, a denied one
-`instances-unread` and `volumes-unread`. GD-7 takes the unbounded wait out of
-its claim by name.
+The cost: while no loop acts, a shard whose owner is lost and whose active
+volume's fence is not complete is served by nobody, and its clients read the
+origin. Nothing bounds that time. It ends where the owner serves again on its
+own host, which it can while the shard's record names it and its attach has not
+ended, or behind the deny's end or the reconciler's return once the fence has
+taken its own time. The alarms of that time name the zone and no shard, and
+each has a window of its own: a stopped loop can raise `status-late` and
+`status-absent`, a denied one `instances-unread` and `volumes-unread`. GD-7
+takes the unbounded wait out of its claim by name.
 
 The fence asks more of the loop than its calls. It ends the attach of a
 shard's owner only where the named standby's host reads live and that host's
@@ -113,8 +114,9 @@ the reconciler's return, for each shard that the stopped host owned or stood by
 for. For a shard that the host owned, the fence and the takeover stand ahead of
 the repair in that time. The drain's budget is null today, and whoever sets it
 has to hold the fence, the takeover and the repair in it. The two times that the
-run records for a shard that the host owned have no bound of their own. The
-repair has one, the drain.
+run records for a shard that the host owned have no target of their own, and the
+completed repair is still due within the drain, which bounds the takeover that
+stands ahead of it.
 
 No code changes. Each item of the two classes keeps its id, kind, source, floor
 and grade, each package keeps its count of prerequisites, and every package
@@ -166,10 +168,17 @@ attach stands live in the volume's record, and a stopped loop ends no attach:
 - `net::takeover_history_tests::fleet::degraded_tests::a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal`
 - `failover::takeover::tests::a_takeover_refuses_unfenced_while_the_predecessor_holds_a_live_attach`
 
-The former texts are false of a host whose marks are missing. Where the loop's
-marks of a lost host already stand, or the last of them still lands, the named
-standby takes its shards over with no further act of the loop, and the two
-meanings ask for that takeover. A third case shows it:
+The former texts are false of a shard whose active volume's fence is not
+complete. The fence is a fact of one volume and not of a host: one lost host can
+own two shards on two volumes, one fenced and one not. And on one volume another
+displaced host can stand unmarked beside the lost owner, where the takeover
+refuses `Unfenced` as well. A third case shows that:
+
+- `failover::takeover::tests::step_1_refuses_unfenced_while_one_displaced_host_is_unmarked_and_passes_a_gone_entry`
+
+Where the fence of a shard's active volume already stands complete, or its last
+mark still lands, the named standby takes that shard over with no further act of
+the loop, and the two meanings ask for that takeover. A fourth case shows it:
 
 - `failover::takeover::tests::a_takeover_proceeds_once_the_mark_stands_and_keeps_the_predecessors_pair`
 
@@ -179,5 +188,6 @@ no case: the marks then decide (`Takeover::listing_refuses` in
 `crates/kestrike/src/failover/takeover.rs`).
 
 What is lost against the former texts: while the deny stands or the reconciler
-is stopped, a user of a shard of such a host gets no answer from the cache and
-reads the origin, and nothing bounds that time.
+is stopped, a user of a shard whose owner is lost and whose active volume's
+fence is not complete gets no answer from the cache and reads the origin, and
+nothing bounds that time.
