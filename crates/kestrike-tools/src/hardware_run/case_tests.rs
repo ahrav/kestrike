@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use super::super::entry::{Prepared, RoleHost, cases, object};
 use super::super::held::{Held, held};
-use super::super::kill::tests::{Cue, Group, answered, fifo, kinds, parsed, until, writer};
+use super::super::kill::tests::{Cue, Group, alone, answered, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
 use super::super::role::{Execution, Halt};
@@ -287,10 +287,14 @@ pub(crate) fn run(execution: &mut Execution<'_>, bench: &Bench) -> Ran {
         Some(lane) => lane.held().to_vec(),
         None => Vec::new(),
     };
+    // The guard binds a row's group only where the process of that number is the bench's own
+    // case, by the stand-in's path in its command line: a row that names another number
+    // signals nobody.
+    let own = format!("{}/exe", bench.root());
     let _groups: Vec<Group> = held
         .iter()
         .filter(|(group, _)| *group != 0)
-        .map(|(group, _)| Group::new(*group))
+        .filter_map(|(group, _)| Group::late(*group, &own))
         .collect();
     let entry = match execution.section().get("cases") {
         Some(Value::Array(entries)) => match entries.as_slice() {
@@ -1408,16 +1412,15 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
     let place = &bench.place;
     thread::scope(|scope| {
         scope.spawn(|| {
-            let mut identity = writer(&boot);
-            identity.write_all(&line).expect("the identity is written");
-            drop(identity);
+            // Each answer stays until the lane's read has taken it ([`answered`]).
+            answered(writer(&boot), &line);
             let marked = || {
                 let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();
                 place.markers().iter().find_map(group)
             };
             until("the lane marks the case's group", || marked().is_some());
             let pid = marked().expect("the group's marker stands");
-            let mut identity = writer(&boot);
+            let identity = writer(&boot);
             if dead {
                 let leader = libc::pid_t::try_from(pid).expect("a PID is positive");
                 // SAFETY: `kill` takes no pointer, and this process holds the leader unreaped,
@@ -1428,11 +1431,10 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
                     held(pid).ok() == Some(Held::Ended(-libc::SIGKILL))
                 });
             }
-            identity.write_all(&line).expect("the identity is written");
-            drop(identity);
+            answered(identity, &line);
             // The ending step reads the kill marker back ahead of passing the fence's hold on
             // to it, and that reading takes the boot identity once more, behind the marker's
-            // write. The answer stays until that reading has taken it ([`answered`]).
+            // write.
             until("the lane writes the kill marker", || {
                 place.markers().iter().any(|name| name == "killed-e1.json")
             });
@@ -1453,6 +1455,10 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
 /// member beside an exit of -9 for the declared kill credits both arms.
 #[test]
 fn a_kill_role_whose_leader_had_ended_ahead_of_the_lane_s_kill_is_failed() {
+    const NAME: &str = "a_kill_role_whose_leader_had_ended_ahead_of_the_lane_s_kill_is_failed";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
     assert!(!mark(&document(), "kill-ended").is_empty());
     let ended = |ran: &Ran| match ran.get("killed") {
         Value::Object(killed) => {

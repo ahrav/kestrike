@@ -876,6 +876,11 @@ fn a_withheld_kill_holds_the_next_admission_where_no_cause_could_be_written() {
 /// marker alone, which goes with the member, and the sweep starts its first role.
 #[test]
 fn a_survivor_whose_direct_containment_is_refused_holds_the_next_admission() {
+    const NAME: &str = "a_survivor_whose_direct_containment_is_refused_holds_the_next_admission";
+    if !crate::hardware_run::kill::tests::alone(module_path!(), NAME) {
+        return;
+    }
+    crate::hardware_run::kill::tests::adopting();
     let ended = survivor_refused("sweep-survivor-fenced");
     let why = unstopped(&unread_at_the_close(ended.bench.root()));
     fenced(&ended, Some(&why));

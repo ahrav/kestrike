@@ -7,7 +7,7 @@ use std::path::Path;
 use std::thread;
 
 use super::super::case::tests::{Bench, Ran, locked, log, opened_twice, profile, run, waits};
-use super::super::kill::tests::{Cue, Group, answered, fifo, until, writer};
+use super::super::kill::tests::{Cue, Group, adopting, alone, answered, fifo, until, writer};
 use super::super::lane::tests::BOOT;
 use super::super::role::{Ending, Execution, UNCREDITED};
 use super::super::supervise::NOTICE_END;
@@ -132,6 +132,11 @@ fn a_leader_that_ended_under_the_close_in_a_held_group_records_its_wait_status()
 /// so appending `killed` fails after SIGKILL.
 #[test]
 fn a_kill_whose_event_the_log_refuses_ends_the_role_as_a_fault_with_the_group_s_marker_left() {
+    const NAME: &str =
+        "a_kill_whose_event_the_log_refuses_ends_the_role_as_a_fault_with_the_group_s_marker_left";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
     let bench = Bench::new(
         "ending-marker",
         profile(r#"{"ready":"READY","kill":0}"#, "{}"),
@@ -148,19 +153,17 @@ fn a_kill_whose_event_the_log_refuses_ends_the_role_as_a_fault_with_the_group_s_
     let ran = thread::scope(|scope| {
         scope.spawn(move || {
             let line = format!("{BOOT}\n");
-            let mut sentinel = writer(&boot);
-            sentinel.write_all(line.as_bytes()).expect("the identity");
-            drop(sentinel);
+            // Each answer stays until the lane's read has taken it (`answered`).
+            answered(writer(&boot), line.as_bytes());
             until("the lane marks the case's group", || {
                 group_marker(&place.markers()).is_some()
             });
-            let mut kill = writer(&boot);
+            let kill = writer(&boot);
             garbled(&log);
-            kill.write_all(line.as_bytes()).expect("the identity");
-            drop(kill);
+            answered(kill, line.as_bytes());
             // The ending step reads the kill marker back ahead of passing the fence's hold on
             // to it, and that reading takes the boot identity once more, behind the marker's
-            // write. The answer stays until that reading has taken it (`answered`).
+            // write.
             until("the lane writes the kill marker", || {
                 place.markers().iter().any(|name| name == "killed-e1.json")
             });
@@ -1647,8 +1650,14 @@ pub(crate) fn survivor_refused(label: &str) -> Finished {
         let (group, member) = set.join().expect("the set-up ends");
         (ran, group, member)
     });
-    // The thread that alone waits for the case binds the guard, behind the run.
+    // The thread that alone waits for the case binds the guard, behind the run. The case
+    // runs in a process of its own that is a subreaper, so the member that the reaped
+    // leader left is a child of this process, which alone can wait for it.
     let bound = Group::late_member(group, member, &stand_in(&bench));
+    assert!(
+        bound.is_some(),
+        "the member is bound as a child of this process"
+    );
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let halt = ran
         .halt
@@ -1692,6 +1701,11 @@ fn held_group(group: u32) -> String {
 /// gone nothing holds the host.
 #[test]
 fn a_survivor_whose_direct_containment_is_refused_leaves_the_host_held() {
+    const NAME: &str = "a_survivor_whose_direct_containment_is_refused_leaves_the_host_held";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
+    adopting();
     let ended = survivor_refused("ending-survivor-refused");
     let device = unproven_custody(&unstopped(&unread_at_the_close(ended.bench.root())));
     assert_eq!(ended.ran.halt, Some(2), "{:?}", ended.ran.failure);

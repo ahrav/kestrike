@@ -34,28 +34,36 @@ const BROOD: &str = r#"sleep 600 & echo READY; read line < "$CUE"; exit 0"#;
 /// holds the leader as an unreaped child, so the open record names that one process, whatever
 /// process holds its number later. On drop, while that record still reads, which it does until
 /// the leader is reaped, the PID names that group: the group gets SIGKILL, which also ends a
-/// stopped member, and `Group` polls `waitpid` for the leader until it reaps the leader,
-/// encounters an error, or reaches [`LIMIT`]. Behind a reap of the leader the drop sends
-/// nothing: the number can by then name a child that another case of the test process started.
+/// stopped member, and `Group` polls `waitpid` for the process it bound until it reaps that
+/// process, encounters an error, or reaches [`LIMIT`]. Behind a reap of the bound process the
+/// drop sends nothing: the number can by then name a child that another case of the test
+/// process started.
 pub(crate) struct Group {
     group: u32,
+    /// The process whose record the guard holds and for which alone its drop waits: the
+    /// leader, or a member that this process holds as an unreaped child of its own.
+    bound: u32,
     record: File,
-    /// What the drop does with the group's number where the leader's record still reads.
-    sink: fn(libc::pid_t),
+    /// What the drop does with the group's number and the bound process's number where the
+    /// bound process's record still reads.
+    sink: fn(libc::pid_t, libc::pid_t),
 }
 
 /// The sink of a `Group` that ends what it holds: SIGKILL to the group, then a poll of `waitpid`
-/// for the leader until it is reaped, an error comes back or [`LIMIT`] is reached.
-fn ended_by_sigkill(group: libc::pid_t) {
-    // SAFETY: `killpg` takes two integers. The caller read the leader's record just now, so the
-    // leader is an unreaped child of this process, and `group` names the group the test started.
+/// for the bound process until it is reaped, an error comes back or [`LIMIT`] is reached. It
+/// waits by the bound process's own number and by no other: the number of a leader that was
+/// reaped can name another child of this process.
+fn ended_by_sigkill(group: libc::pid_t, bound: libc::pid_t) {
+    // SAFETY: `killpg` takes two integers. The caller read the bound process's record just
+    // now, so that process is an unreaped child of this process and a member of `group`,
+    // and `group` names the group the test started.
     unsafe { libc::killpg(group, libc::SIGKILL) };
     let begun = Instant::now();
     while begun.elapsed() < LIMIT {
         let mut status = 0;
-        // SAFETY: `waitpid` writes only `status`, a live local; `group` is the PID of a child
+        // SAFETY: `waitpid` writes only `status`, a live local; `bound` is the PID of a child
         // of this process that no other value waits on.
-        let reaped = unsafe { libc::waitpid(group, &mut status, libc::WNOHANG) };
+        let reaped = unsafe { libc::waitpid(bound, &mut status, libc::WNOHANG) };
         if reaped != 0 {
             return;
         }
@@ -69,6 +77,7 @@ impl Group {
         let pid = libc::pid_t::try_from(group).expect("a pid fits pid_t");
         Self {
             group,
+            bound: group,
             record: crate::process::tests::open_record(pid),
             sink: ended_by_sigkill,
         }
@@ -89,14 +98,23 @@ impl Group {
 
     /// `late_member` binds the process `member` of the group `group` as [`Group::late`] binds
     /// a leader, for a group whose leader has ended and left that member: it binds the member
-    /// only where its command line holds `token` and its record names `group` as its group.
-    /// The drop signals `group` while the member's record still reads: a process keeps the
-    /// number of its group in use for as long as it stands, so the number names that group.
+    /// only where its command line holds `token`, its record names `group` as its group and
+    /// this process as its parent. A member of a leader that was reaped has this process for
+    /// its parent only where this process is a subreaper, as a case that runs [`alone`] and
+    /// calls [`adopting`] is: it
+    /// then stands unreaped until this process waits for it, so its record reads until the
+    /// guard's drop, the number of its group stays in use until then, and the drop waits for
+    /// the member by the member's own number. A member that another process would reap
+    /// binds nothing, and nobody is signalled.
     pub(crate) fn late_member(group: u32, member: u32, token: &str) -> Option<Self> {
         Self::late_to((group, member), token, ended_by_sigkill)
     }
 
-    fn late_to((group, bound): (u32, u32), token: &str, sink: fn(libc::pid_t)) -> Option<Self> {
+    fn late_to(
+        (group, bound): (u32, u32),
+        token: &str,
+        sink: fn(libc::pid_t, libc::pid_t),
+    ) -> Option<Self> {
         let entry = File::open(format!("/proc/{bound}")).ok()?;
         let within = |name: &std::ffi::CStr| {
             let flags = libc::O_RDONLY | libc::O_CLOEXEC;
@@ -117,13 +135,19 @@ impl Group {
         let mut record = within(c"stat")?;
         let mut fields = String::new();
         record.read_to_string(&mut fields).ok()?;
-        // The group stands third behind the command, behind the state and the parent.
+        // The parent stands second behind the command, behind the state, and the group third.
         let (_, fields) = fields.rsplit_once(") ")?;
-        if fields.split(' ').nth(2)? != group.to_string() {
+        let mut fields = fields.split(' ').skip(1);
+        let parent = fields.next()?;
+        if fields.next()? != group.to_string() {
+            return None;
+        }
+        if bound != group && parent != std::process::id().to_string() {
             return None;
         }
         Some(Self {
             group,
+            bound,
             record,
             sink,
         })
@@ -135,8 +159,43 @@ impl Drop for Group {
         if crate::process::tests::released(&self.record) {
             return;
         }
-        (self.sink)(libc::pid_t::try_from(self.group).expect("a pid fits pid_t"));
+        let number = |pid: u32| libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+        (self.sink)(number(self.group), number(self.bound));
     }
+}
+
+/// `alone` runs the calling case `name` of `module` in a process of its own and returns
+/// whether this process is that one. In the process that libtest started with other cases it
+/// starts the test executable once more for the one case, waits for it under the rerun's
+/// limit, requires that it passed, and returns false: the caller returns at once. In the
+/// process of the one case it returns true.
+///
+/// A case that answers a lane's reads of a FIFO runs so: no other case forks beside it, so
+/// no process between its fork and its `exec` holds a copy of the reader of an earlier read,
+/// an open for writing that succeeds shows the lane's own read under way, and what the
+/// writer gives is not dropped with a stranger's descriptor. A read that no writer answers
+/// ends with the rerun's limit, which kills the process of the one case.
+pub(crate) fn alone(module: &str, name: &str) -> bool {
+    const START: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_ALONE";
+    if crate::restart::started_again(START).is_some() {
+        return true;
+    }
+    let command = std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    crate::restart::rerun(command, module, name, START);
+    false
+}
+
+/// `adopting` makes this process a subreaper, for a case that runs [`alone`] and leaves a
+/// member behind a reaped leader: the member becomes a child of this process, which alone
+/// can wait for it ([`Group::late_member`]). Each other orphan of the case's groups becomes
+/// one as well and stands unreaped until this process ends, so a case whose lane counts the
+/// members of a group behind their end does not call it.
+pub(crate) fn adopting() {
+    let zero: libc::c_ulong = 0;
+    // SAFETY: `PR_SET_CHILD_SUBREAPER` takes an unsigned long flag and three unused unsigned
+    // longs, and changes no memory of this process.
+    let set = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, zero + 1, zero, zero, zero) };
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// `Cue` is a FIFO that this process holds open for reading and writing. A leader's read of a line
@@ -530,7 +589,7 @@ fn at_the_marker_of(label: &str, meanwhile: &Meanwhile, logged: bool) -> Marked 
     }
     let (status, acted) = thread::scope(|scope| {
         scope.spawn(|| {
-            let mut identity = writer(&boot);
+            let identity = writer(&boot);
             match meanwhile {
                 Meanwhile::Nothing => {}
                 Meanwhile::Signal => interrupt.record(libc::SIGTERM),
@@ -552,7 +611,8 @@ fn at_the_marker_of(label: &str, meanwhile: &Meanwhile, logged: bool) -> Marked 
                 }
             }
             let line = format!("{BOOT}\n");
-            identity.write_all(line.as_bytes()).expect("the identity");
+            // The answer stays until the marker's read has taken it.
+            answered(identity, line.as_bytes());
         });
         lane.kill(
             &served.case,
@@ -593,6 +653,11 @@ fn killed_at_the_marker(label: &str) {
 
 #[test]
 fn a_signal_recorded_during_the_marker_s_write_withholds_the_kill_and_removes_the_marker() {
+    const NAME: &str =
+        "a_signal_recorded_during_the_marker_s_write_withholds_the_kill_and_removes_the_marker";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
     killed_at_the_marker("kill-signal-control");
     let withheld = at_the_marker("kill-signal", &Meanwhile::Signal);
     assert_eq!(withheld.status, None);
@@ -618,6 +683,11 @@ fn a_signal_recorded_during_the_marker_s_write_withholds_the_kill_and_removes_th
 
 #[test]
 fn a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_marker() {
+    const NAME: &str =
+        "a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_marker";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
     killed_at_the_marker("kill-ended-control");
     let ended = at_the_marker("kill-ended", &Meanwhile::GroupEnds);
     assert_eq!(ended.status, Some(0), "the leader's own exit status stands");
@@ -637,6 +707,11 @@ fn a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_ma
 /// stores the kill alike in both arms leaves no `ended`.
 #[test]
 fn a_leader_that_ended_ahead_of_the_kill_s_send_stands_in_what_the_lane_stores_of_the_kill() {
+    const NAME: &str =
+        "a_leader_that_ended_ahead_of_the_kill_s_send_stands_in_what_the_lane_stores_of_the_kill";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
     let running = at_the_marker("kill-leader-control", &Meanwhile::Nothing);
     let Some(Value::Object(killed)) = running.entry.get("killed") else {
         panic!("the kill is recorded in {:?}", running.entry);
@@ -883,13 +958,15 @@ fn a_kill_the_log_cannot_record_stands_in_the_entry_and_fails_the_role() {
 }
 
 thread_local! {
-    /// The numbers that the sink [`noted`] was given on this thread.
-    static NOTED: std::cell::RefCell<Vec<libc::pid_t>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// The numbers that the sink [`noted`] was given on this thread: the group's and the bound
+    /// process's.
+    static NOTED: std::cell::RefCell<Vec<(libc::pid_t, libc::pid_t)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// A sink for a [`Group`] that records the group's number and signals nobody.
-fn noted(group: libc::pid_t) {
-    NOTED.with(|noted| noted.borrow_mut().push(group));
+/// A sink for a [`Group`] that records the group's number and the bound process's, and
+/// signals nobody.
+fn noted(group: libc::pid_t, bound: libc::pid_t) {
+    NOTED.with(|noted| noted.borrow_mut().push((group, bound)));
 }
 
 /// A child of this test in a group of its own that waits on its standard input, which the
@@ -932,7 +1009,11 @@ fn a_late_binding_of_a_case_s_group_signals_no_process_that_is_not_the_case() {
     let number = libc::pid_t::try_from(case.id()).expect("a pid fits pid_t");
     let bound = Group::late_to((case.id(), case.id()), mark, noted).expect("a live case binds");
     drop(bound);
-    assert_eq!(taken(), [number], "a live case that is bound is ended");
+    assert_eq!(
+        taken(),
+        [(number, number)],
+        "a live case that is bound is ended"
+    );
     let bound = Group::late_to((case.id(), case.id()), mark, noted).expect("a live case binds");
     case.kill().expect("the case is killed");
     case.wait().expect("the case is reaped");
@@ -954,6 +1035,91 @@ fn a_late_binding_of_a_case_s_group_signals_no_process_that_is_not_the_case() {
     assert_eq!(held(other.id()).ok(), Some(Held::Running));
     other.kill().expect("the other child is killed");
     other.wait().expect("the other child is reaped");
+}
+
+/// The double binds a member that a reaped leader left only where the member is a child of
+/// this process, and waits for it by the member's own number. The case runs [`alone`] and
+/// calls [`adopting`], so
+/// this process is a subreaper. A leader in a group of its own starts a member whose command
+/// line holds the test's mark. While the leader lives the member is the leader's child, and
+/// the double binds nothing. Behind the leader's reap the member is this process's child: the
+/// double binds it and, dropped, gives its sink the group's number and the member's, once.
+/// With the sink that ends what it holds, the drop then reaps the member by the member's
+/// own number: the member's state reads as gone to this process.
+///
+/// The case rejects a double that binds a member whose parent is another process, and one
+/// that waits by the number of the reaped leader, which the sink then holds in the place of
+/// the member's.
+#[test]
+fn a_member_behind_a_reaped_leader_binds_as_a_child_of_this_process_and_is_waited_for_by_its_own_number()
+ {
+    use std::os::unix::process::CommandExt;
+    const NAME: &str = "a_member_behind_a_reaped_leader_binds_as_a_child_of_this_process_and_is_waited_for_by_its_own_number";
+    if !alone(module_path!(), NAME) {
+        return;
+    }
+    adopting();
+    let place = Place::new("kill-late-member");
+    let mark = place.scratch.0.join("exe");
+    let mark = mark.to_str().expect("the scratch path is UTF-8");
+    let written = place.scratch.0.join("member");
+    let taken = || NOTED.with(|noted| std::mem::take(&mut *noted.borrow_mut()));
+    // The member reads the leader's standard input, which this test holds open, through a
+    // descriptor of its own: a shell gives a background command no standard input.
+    let script = format!(
+        "exec 3<&0; /bin/sh -c 'read line <&3' '{mark}' & echo $! > '{}'; read line",
+        written.display()
+    );
+    let mut leader = std::process::Command::new("/bin/sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .expect("the leader starts");
+    // The wait for the leader closes the handle it holds of the leader's standard input;
+    // this one keeps the member's read open behind it.
+    let _input = leader.stdin.take();
+    until("the leader writes its member's pid", || {
+        fs::read_to_string(&written).is_ok_and(|pid| pid.ends_with('\n'))
+    });
+    let member = fs::read_to_string(&written).expect("the member's pid reads");
+    let member: u32 = member.trim().parse().expect("the member's pid is a number");
+    let line = format!("/proc/{member}/cmdline");
+    until("the member shows its own command line", || {
+        fs::read(&line)
+            .is_ok_and(|line| line.windows(mark.len()).any(|part| part == mark.as_bytes()))
+    });
+    let group = leader.id();
+    assert!(
+        Group::late_to((group, member), mark, noted).is_none(),
+        "a member that another process would reap binds nothing"
+    );
+    leader.kill().expect("the leader is killed");
+    leader.wait().expect("the leader is reaped");
+    let parent = || {
+        let record = fs::read_to_string(format!("/proc/{member}/stat")).ok()?;
+        let (_, fields) = record.rsplit_once(") ")?;
+        fields.split(' ').nth(1).map(str::to_owned)
+    };
+    until("the member is a child of this process", || {
+        parent() == Some(std::process::id().to_string())
+    });
+    let bound = Group::late_to((group, member), mark, noted).expect("the member binds");
+    drop(bound);
+    let number = |pid: u32| libc::pid_t::try_from(pid).expect("a pid fits pid_t");
+    assert_eq!(
+        taken(),
+        [(number(group), number(member))],
+        "the sink gets the group's number and the member's, and not the leader's twice"
+    );
+    assert_eq!(held(member).ok(), Some(Held::Running));
+    let bound = Group::late_member(group, member, mark).expect("the member binds");
+    drop(bound);
+    assert_eq!(
+        held(member).ok(),
+        Some(Held::Gone),
+        "the drop reaped the member by the member's own number"
+    );
 }
 
 /// Whether each of the two files that hold the host for a case whose kill the lane sends, the
