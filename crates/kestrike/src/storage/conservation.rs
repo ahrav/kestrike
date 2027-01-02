@@ -468,10 +468,11 @@ impl Holdings {
             free: _,
             metadata: _,
         } = self.raw;
+        let phases = [reserved, resident, retired];
         let held = (self.payload_units - free_units) * IO_UNIT as u64;
-        if self.charged != Some([reserved, resident, retired])
-            || (reserved + resident + retired + waste) as u64 != held
-        {
+        // Each phase comes off the held bytes by a checked step, so phases above them leave nothing and no sum wraps.
+        let left = (phases.iter()).try_fold(held, |left, &bytes| left.checked_sub(bytes as u64));
+        if self.charged != Some(phases) || left != Some(waste as u64) {
             return Err(Fault::RawHeld);
         }
         if let Some(pair) = self.bound.windows(2).find(|pair| pair[0] == pair[1]) {

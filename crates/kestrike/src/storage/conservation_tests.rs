@@ -143,7 +143,7 @@ fn unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units() 
 /// passing.
 #[test]
 fn each_edited_snapshot_fails_by_its_own_fault() {
-    let cases: [(&str, Edit, Fault); 41] = [
+    let cases: [(&str, Edit, Fault); 43] = [
         (
             "an unreadable snapshot",
             |holdings, _| holdings.unreadable = Some(GATE),
@@ -269,6 +269,21 @@ fn each_edited_snapshot_fails_by_its_own_fault() {
         (
             "a waste term off by one byte",
             |holdings, _| holdings.raw.waste += 1,
+            Fault::RawHeld,
+        ),
+        (
+            "a waste term at its largest value",
+            |holdings, _| holdings.raw.waste = usize::MAX,
+            Fault::RawHeld,
+        ),
+        (
+            "phases that sum to one byte above the held ones beside the waste that wraps the sum to them",
+            |holdings, _| {
+                let reserved = 7 * super::IO_UNIT - 5800 + 1;
+                holdings.charged = Some([reserved, 5700, 100]);
+                holdings.raw.reserved = reserved;
+                holdings.raw.waste = usize::MAX;
+            },
             Fault::RawHeld,
         ),
         (
