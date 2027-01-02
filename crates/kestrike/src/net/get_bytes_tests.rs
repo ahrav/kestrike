@@ -353,6 +353,7 @@ fn a_get_whose_record_passes_the_whole_limit_reads_while_no_other_read_is_out() 
 }
 
 const RECORD: u64 = 49 * 512;
+const SMALL_RECORD: u64 = 3 * 512;
 
 fn held_at_the_device(scene: &mut Scene<'_, '_>, remaining_ms: u32) -> (Header, CommandToken) {
     let get = Header {
@@ -526,5 +527,159 @@ fn a_client_of_two_places_reads_a_small_and_a_large_object_from_an_owner_that_gr
             "the large object"
         );
         assert_eq!(pressures(&scene), 0, "no GET met a pressure status");
+    });
+}
+
+/// The turn's walk over the GETs that wait reads the list of the large records first, so the bytes a large read
+/// gives back seat the large GET that waited for them. An owner that read the small list first would seat the
+/// small GET in those bytes, and the large one would wait on behind every small GET that came.
+#[test]
+fn the_bytes_a_large_read_gives_back_seat_the_large_get_that_waits_ahead_of_the_small_one() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        bounded(&mut scene, RECORD + 1_000);
+        scene.refresh(0);
+        scene.refresh(1);
+        let (_, token) = held_at_the_device(&mut scene, 30_000);
+        let small = offer(&mut scene, 1, 0, SMALL);
+        let large = offer(&mut scene, 0, 1, LARGE);
+        assert_eq!(
+            scene.owner.get_waits(),
+            [1, 1],
+            "premise: beside a record of 25,088 bytes under 26,088, a large GET and a small one wait"
+        );
+        scene.control.release(token);
+        let mut sent = [Vec::new(), Vec::new()];
+        for _ in 0..40 {
+            scene.turns(1);
+            sent[0].extend(scene.sent(0));
+            sent[1].extend(scene.sent(1));
+            if scene.owner.get_waits() != [1, 1] {
+                break;
+            }
+        }
+        assert_eq!(
+            (scene.owner.get_waits(), scene.owner.gets_out().1),
+            ([0, 1], RECORD),
+            "the large GET took the bytes, and the small one, whose 1,536 bytes pass the limit beside it, waits"
+        );
+        assert_eq!(
+            answers(&sent[1], &small, Kind::Data),
+            0,
+            "the small GET has read nothing yet"
+        );
+        for _ in 0..40 {
+            scene.turns(1);
+            sent[0].extend(scene.sent(0));
+            sent[1].extend(scene.sent(1));
+        }
+        assert_eq!(
+            (
+                answers(&sent[0], &large, Kind::Data) > 0,
+                answers(&sent[1], &small, Kind::Data) > 0,
+                scene.owner.get_waits()
+            ),
+            (true, true, [0, 0]),
+            "both read in the end"
+        );
+        assert_eq!(pressures(&scene), 0, "no GET met a pressure status");
+    });
+}
+
+/// A small GET waits in a list of its own: the bytes that fit it seat it in the turn that finds them free, while a
+/// large GET that came before it still waits. An owner whose walk ended where the large list stopped would hold
+/// every small GET behind the large one.
+#[test]
+fn a_small_get_that_waits_is_seated_in_the_bytes_that_fit_it_beside_a_large_get_that_still_waits() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        bounded(&mut scene, RECORD + 2_000);
+        scene.refresh(0);
+        scene.refresh(1);
+        let (_, token) = held_at_the_device(&mut scene, 30_000);
+        offer(&mut scene, 1, 0, SMALL);
+        assert_eq!(
+            scene.owner.gets_out(),
+            (2, RECORD + SMALL_RECORD, 3),
+            "premise: the small record of 1,000 bytes of body in 3 sectors reads beside the large one, on one buffer"
+        );
+        let large = offer(&mut scene, 0, 1, LARGE);
+        let small = offer(&mut scene, 1, 1, SMALL);
+        assert_eq!(
+            scene.owner.get_waits(),
+            [1, 1],
+            "premise: a second large record and a second small one pass 27,088 bytes"
+        );
+        let mut sent = [Vec::new(), Vec::new()];
+        for _ in 0..40 {
+            scene.turns(1);
+            sent[0].extend(scene.sent(0));
+            sent[1].extend(scene.sent(1));
+            if scene.owner.get_waits() != [1, 1] {
+                break;
+            }
+        }
+        assert_eq!(
+            scene.owner.get_waits(),
+            [1, 0],
+            "the first small read ended at the device and the second took its bytes"
+        );
+        scene.turns(8);
+        sent[0].extend(scene.sent(0));
+        sent[1].extend(scene.sent(1));
+        assert_eq!(
+            (
+                answers(&sent[1], &small, Kind::Data) > 0,
+                answers(&sent[0], &large, Kind::Data),
+                answers(&sent[0], &large, Kind::Error),
+                scene.owner.get_waits()
+            ),
+            (true, 0, 0, [1, 0]),
+            "the small GET reads while the large one waits, unanswered"
+        );
+        scene.control.release(token);
+    });
+}
+
+/// A GET that is cancelled while it waits for its bytes leaves its list at its release, wherever it stands in it.
+/// An owner that left it there until the walk reached it would fill the list behind a GET that cannot be seated,
+/// and would answer the next GET of that client with a pressure status.
+#[test]
+fn a_get_cancelled_while_it_waits_leaves_its_list_however_often_its_client_asks_again() {
+    scene_with(WIDER, &PRINCIPALS, |mut scene: Scene<'_, '_>| {
+        bounded(&mut scene, LIMIT);
+        scene.refresh(0);
+        scene.refresh(1);
+        let (_, token) = held_at_the_device(&mut scene, 30_000);
+        offer(&mut scene, 1, 0, LARGE);
+        let other = last_read(&scene.control).expect("premise: the second GET starts its read");
+        scene.control.hold(other);
+        offer(&mut scene, 0, 1, LARGE);
+        let mut asked = offer(&mut scene, 1, 1, LARGE);
+        assert_eq!(
+            scene.owner.get_waits(),
+            [2, 0],
+            "premise: two records stand at the device and two GETs wait"
+        );
+        let (mut most, before) = (0, accepted(&scene));
+        for again in 1..=u64::from(WIDER.request_slots) + 1 {
+            cancel(&mut scene, 1, &asked);
+            asked = scene.get(1, request(1, GENERATION + again), LARGE);
+            scene.inject(1, &asked);
+            scene.polls(2);
+            most = most.max(scene.owner.get_waits()[0]);
+        }
+        let sent = scene.sent(1);
+        assert_eq!(
+            (
+                most,
+                answers(&sent, &asked, Kind::Error),
+                pressures(&scene),
+                accepted(&scene) - before
+            ),
+            (2, 0, 0, 0),
+            "the list held two GETs at each of the seven asks, and none was answered with an ERROR, met a \
+             pressure status or started a read"
+        );
+        scene.control.release(token);
+        scene.control.release(other);
     });
 }

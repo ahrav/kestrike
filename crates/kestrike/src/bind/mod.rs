@@ -492,6 +492,7 @@ mod reading_order_tests;
 mod record_create;
 #[cfg(test)]
 mod record_exchange_tests;
+mod record_identity;
 mod record_reads;
 #[cfg(test)]
 mod record_reads_tests;
@@ -500,6 +501,8 @@ mod record_removal_tests;
 pub(crate) mod record_step;
 #[cfg(test)]
 pub(crate) mod refusal_marker_tests;
+#[cfg(test)]
+mod release_identity_tests;
 #[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
@@ -608,7 +611,7 @@ pub(crate) use binder::private_canonical_outside_proc;
 pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault, StateDirRefusal,
-    Unruled, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
+    Unruled, Unshown, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
@@ -681,6 +684,7 @@ pub(crate) use owners_root::recorded_owners;
 pub(crate) use owners_root::recorded_volumes;
 pub use owners_root::{OwnerPlace, RootRule, drive_above};
 pub(crate) use record_create::Taken;
+pub use record_identity::RecordIdentity;
 pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 #[cfg(test)]
 pub(crate) use replay_control::ahead_of;

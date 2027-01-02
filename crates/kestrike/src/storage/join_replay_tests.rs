@@ -79,7 +79,7 @@ use std::sync::atomic::Ordering;
 
 use serde_json::Value;
 
-use super::capture_replay_tests::{self as capture, SLOTS, digest, int, parsed};
+use super::capture_replay_tests::{self as capture, SLOTS, int, parsed};
 use super::checkpoint::tests::{SESSION, open_suffix_under_refused_bounds, read};
 use super::checkpoint::{PossiblyNamed, SuffixBounds, certain_end};
 use super::device::BufferArena;
@@ -104,6 +104,7 @@ use super::{DELTA_REPLAY_PLANT, DeltaReplayPlant, IO_UNIT, ServingAuthority, Ses
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, NamedCheckpoint};
 use crate::failover::retire::Target;
 use crate::index::{IndexConfig, Prefetch};
+use crate::replay_trace::digest;
 
 /// One witness of the projection: its committed trace, the steps the trace records and the SHA-256 of its recipe, the
 /// compact JSON text of the array under `#meta`.

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 132 |
+| Revision | 139 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` for observations. The registrant removal (step F2) needs `{oncall}` and `{approver}`, and its issuer is a serving owner's poll, which no production binary runs: `TBD - BLOCKS EXECUTION`. The enable-I/O decision and its approver (step V4): `TBD - BLOCKS EXECUTION`, since no owner ruling names either. |
 | Highest effect and overlays | IRREVERSIBLE, TWO-PERSON-REQUIRED among the classified steps (step F2, the registrant removal); every other classified step READ-ONLY; the effect of step V4 reads `TBD - BLOCKS EXECUTION`; the actions of steps F0, F1, F2 and V4 read `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes; `{approver}` observes step F2. Step V4 has no executor or observer until an owner ruling names its decision. |
-| Verification | A hold that ends: the owner entry reads `serving` on a later report, or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner entry reads `serving`. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner's entry reads `serving`. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the holding host's entry, where one holds, reads as step D1 recorded it, and that entry decides that the hold stands: record whatever blocker the shard's row then reads, since `DeviceFailureHold`, or `StandbySilent` on a row that RB-zone-return referred, gives way to `MoveBound` or `OwnerNotReady` while the host still holds, both of which the plan reads ahead of the device guard (`Zone::assess` in `failover/zone_loop/plan.rs`). |
+| Verification | A hold that ends: the owner passes [the serving check](README.md#the-serving-check), or the shard record names its standby after a takeover; the shard's row in `status.json` no longer reads the blocker `DeviceFailureHold` and shows no `Replacing` state. The owner entry alone does not show it: while a slot host or every remaining candidate holds, the row keeps the blocker beside an owner that serves. A hold on a host other than the owner (step D1's Deviation) that ends: the row no longer reads the blocker `DeviceFailureHold` on a later tick, and no report of the holding host keeps an entry of phase held for the shard and its active volume. An impairment that cleared (step V1): the same active volume reads status `ok` and state `in-use`, as step V1 reads them, no replacement started, and the owner passes the serving check. An impaired volume that a flip left behind (step V1's Deviation): the shard record names another active volume at a later generation, and the new owner passes the serving check. A path that ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation: the shard record and the volume record read as before, the owner entry reads as step V1, step V2 or the hold's step read it (its hold; `serving` for an impaired volume whose owner still serves; for a hold on another host or on none, step D1's Deviation, what step D1 read: no entry, an entry short of `serving`, or `serving`), and the escalation or the provider case is recorded. For step D1's Deviation the holding host's entry, where one holds, reads as step D1 recorded it, and that entry decides that the hold stands: record whatever blocker the shard's row then reads, since `DeviceFailureHold`, or `StandbySilent` on a row that RB-zone-return referred, gives way to `MoveBound` or `OwnerNotReady` while the host still holds, both of which the plan reads ahead of the device guard (`Zone::assess` in `failover/zone_loop/plan.rs`). |
 | Escalation | `{escalation_provider}` for the volume; `{escalation_owner}` for the hold. |
 | Entry points | `hold-device` (page), `hold-recorded-holder` (page), `connect-slow` (ticket: [a host ID step past the driver limit](#a-host-id-step-past-the-driver-limit)), `command-unanswered` (ticket), the blocker `DeviceFailureHold` and the state `VolumeImpaired` in `status.json`, and the referral of [RB-zone-return](RB-zone-return.md#step-2-confirm-nothing-was-replaced) for a device-failure hold that a host's report shows behind the blocker `StandbySilent`, with the host, the shard and the volume of the entry it read. The row `owner-unstarted` of [RB-route-device](RB-route-device.md#decision-table) opens [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot), with the host. |
 | Evidence | Report entries, `status.json` rows, the EC2 volume status reply and the provider case id, in `{evidence_store}`. |
@@ -35,8 +35,10 @@ decision retains it, and a rule of its own (`loss::single_reach`) replaces its d
 Alarm `hold-device`: a restart refused at a device check (`driver`, `ready`, `host-id`, `first-report`,
 `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved`, `geometry-mismatch`) and holds (`next = hold`). The hold requests
 no flip, retains the volume and ends by one of these events: a rerun after the fault cleared, the named standby's
-takeover (the host's health bit reads false while the restart holds and the record names a standby on another
-host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
+takeover (the host's health bit reads false if the agent's last accepted sync names this host owner of the shard with
+this volume active and a standby on another host, the role has no takeover mark, and the agent counts the status it
+kept for the role as held or silent), the fresh-host attach to the retained volume, or a replacement on control-plane
+evidence of actual volume
 loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
 attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build and a lab build of the measuring program no sequence reaches
 the device acceptance record, so no hold stands on that record's refusal.
@@ -54,19 +56,20 @@ the device acceptance record, so no hold stands on that record's refusal.
   final status with the entry of that check, where its refusal names a record at `E` above 0 (`held_status` in
   `recover.rs`). The host agent seals that entry from its latch through the next incarnation's `Starting` status,
   for at most the restart grace (the host agent's HELD-RESTART-LATCH), so a fault that stands across reruns inside
-  that grace keeps one entry in every report and fires `hold-device` once. The grace counts from the first
+  that grace keeps one entry in every report, but for one that [leaves it out](README.md#an-entry-that-a-report-leaves-out), and fires `hold-device` once where every accepted report of that time carries it. The grace counts from the first
   `Starting` status labelled held that the agent takes behind the latched status, or from the notice that the
   supervisor of a lab build gives its agent of a later incarnation's first status it refuses for its link
   version, where the agent takes that notice first (no default build gives one), until the agent takes the next
   final status. A refused run longer than that grace
   ends the latch, and so do reruns that together outlast it where the agent takes no final status of the first
   of them, because the cell replaced that status untaken or its hand-over was abandoned. The page fires again
-  only where an accepted report of the host seals without the entry
-  between the latch's end and the next final refusal the agent takes. Where no report seals in that gap, which a report period
-  longer than the gap allows, every report carries the entry and the page fires once, so a missing repeat page
+  only where an accepted report of the host holds no match for that shard and volume ahead of one that does: between the latch's
+  end and the next final refusal the agent takes, or, while the latch stands, in a report that leaves it out. Where no
+  report seals in that gap, which a report period
+  longer than the gap allows, and none leaves the entry out, every report carries it and the page fires once, so a missing repeat page
   does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
-  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
-  from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
+  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: the Expected
+  invariant states what does.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker
@@ -79,14 +82,23 @@ the device acceptance record, so no hold stands on that record's refusal.
   and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` or
   `unfenced` of another kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
   `recorded-holder` of kind `lineage` is a device hold and raises this blocker, not one of an `unheld` or
-  `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
+  `unverified` withdrawal or of a recovery check `unheld` (no entry with either withdrawal or that check raises
+  `DeviceFailureHold` through `device_hold`), and not the diagnostic entry of an
   unknown bump, which reads `RestartHeld` while its host reads live, nor the diagnostic entry of an unsent bump, nor
   an entry that reads `entries.metadata` `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise
   matches the final entry of a bring-up held on such a load (`entries.phase` held, owner role, activated tenure,
   `entries.ended` held, zero served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is
   `completed` or `null` and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are
-  all `null`, all remaining fields as in an unobserved entry for this shard and volume), which raises no
-  `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
+  all `null`, and the field checks below), which raises no `DeviceFailureHold`. For this shard and volume, do not test
+  `entries.ended_exit`, `entries.recovery.kind`, `entries.recovery.attempts` or `entries.recovery.age_us` for this
+  match. Compare the remaining fields not specified above with an unobserved entry. Require `false` for
+  `entries.withheld`, `entries.quarantine`, `entries.flip`, `entries.spent` and `entries.captures.side_list`. Require
+  `unavailable` for `entries.enumeration`, `entries.watermark`, `entries.attaches`, `entries.invalidations`,
+  `entries.suffix.blocks`, `entries.recovery_io.peak`, `entries.holdings.free_units` and every gauge in
+  `entries.pressure` and `entries.coverage`. The remaining optional values must be `null`, including
+  `entries.clock_class`. A field such as `entries.checkpoint` is null as a whole; in `entries.times`, `entries.store`,
+  `entries.put_refusals` and `entries.get_refusals`, check each member for `null`. For every other host the planner
+  reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
   `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
   state `NoCandidate` a host with a live attach or a pinned, fence-marked ended attach in the active volume's record
@@ -107,7 +119,7 @@ the device acceptance record, so no hold stands on that record's refusal.
 
   | What the reads show | Where this step sends it |
   | --- | --- |
-  | The shard record names another owner of the alarm's volume at the same generation, or holds a later generation | The page is stale: record the successor, confirm that its entry reads `serving`, and stop (the Deviation) |
+  | The shard record names another owner of the alarm's volume at the same generation, or holds a later generation | The page is stale: record the successor, confirm that it passes [the serving check](README.md#the-serving-check), and stop (the Deviation) |
   | A host other than the owner holds: its entry for the shard and active volume reads `entries.phase` held and is a device hold other than a restart's sealed refusal at check `bump`, `coverage` or `confirm` | Record that host's entry and check and read its next reports, as the Deviation directs; the rows below are for the owner's entry |
   | The owner's entry reads `entries.flip` true | The Deviation of [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard), which routes the state `RetirementRequested`; step D2 does not run |
   | The owner's entry for the active volume reads `entries.metadata` `unformatted`, or `first-format-held` fired on an entry of the active volume | [A volume whose first format is held back](RB-blocker.md#a-volume-whose-first-format-is-held-back) of RB-blocker: the zone loop keeps the shard with that owner; step D2 does not run, and open no provider case for it |
@@ -191,8 +203,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   meets and where the entry goes. On this tree no output routes, and the entry goes to that section's escalation:
   retain the volume, open no provider case for it, and escalate to `{escalation_owner}` with the entry.
   Any other check outside the
-  ten above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
-  for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
+  ten above, such as `bump` with a store label or `coverage`, names no device step: the shard's row can name another
+  blocker instead of `DeviceFailureHold`. The planner's test for a device hold matches every held entry but a recorded
+  holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown or unsent bump, and one that reads `entries.metadata`
   `collided`
   or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final held-load form in the Target
@@ -208,12 +221,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
-- **Expected invariant:** the shard record names the same `(g, owner)`; where the record names a standby on
-  another host, `health` reads `unhealthy` from the next incarnation's `Starting` status or once the ended
-  process is silent past the restart grace, as the Precondition states, and can read healthy ahead of both,
-  except where the owner's entry matches the
-  final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
-  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
+- **Expected invariant:** the shard record names the same `(g, owner)`. `health` reads `unhealthy` exactly while a role
+  of the host, this one or another, meets three conditions: the agent's last accepted sync names the host owner of
+  the shard with that volume active and a standby on another host; the role has no takeover mark; and the agent reads
+  it [held, silent or unreported](RB-blocker.md#the-health-bit-of-a-host), by the status it kept for the role, as the
+  next incarnation's `Starting` status labelled held, or, with none kept, by a wait past the restart grace. The final
+  held-load form in the Target proof replaces no kept status.
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
@@ -244,11 +257,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   generation: a takeover ended the hold before this read; its write names the new owner, consumes one `E` and keeps
   `g` (`failover/takeover.rs`). The shard record holds a later generation: a flip to the spare ended the hold, the
   flip of a replacement's activation or of a served retirement request, and the alarm's volume is no longer the
-  shard's active volume. In both cases record the successor's `(g, owner, E)`, confirm on a later report that the new
-  owner's entry reads `serving`, and stop; the page is stale. A warm load refused with a cause the cold fallback
-  covers reopens cold at the next incarnation
-  ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): the refusing tenure clears the
-  named checkpoint and the next incarnation's record names none.
+  shard's active volume. In both cases record the successor's `(g, owner, E)`, confirm that the new
+  owner passes [the serving check](README.md#the-serving-check), and stop; the page is stale. Where it does not within `{recovery_wait}`, open
+  [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. A warm load refused with a cause
+  the cold fallback covers can be followed by a cold bootstrap
+  ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): where the refusing tenure's clear of
+  the named checkpoint commits, a bootstrap that an incarnation reaches over the cleared record is cold.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the owner's entry and host part; for the blocker also the row and each holding host's entry; for
@@ -274,7 +288,7 @@ the device acceptance record, so no hold stands on that record's refusal.
   while it still runs, on a sync that supports the latch no longer, on an agent restart and, on a lab host, on a cut of the supervisor's record file (step D1's
   Precondition), so an absent entry is no
   evidence that the hold ended. Read the shard record's `E` and the owner's entry on each following report
-  until the entry reads `serving`, or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
+  until the owner passes [the serving check](README.md#the-serving-check), or the timeout passes. A rerun that refuses at `driver`, `geometry-mismatch` or `ready` before
   its bump leaves `E` unchanged; only a `ready` refusal of the mint behind the bump
   (`SingleReachCheck::Mint`) raises it, so read the reruns from the entry and not from `E`.
 - **Expected invariant:** a rerun that bumps moves `E`, so a nomination of an earlier `E` refuses `Stale`; the
@@ -287,8 +301,10 @@ the device acceptance record, so no hold stands on that record's refusal.
   `begin` parks it with check `records` ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). The mappings
   can have changed behind that read: first compare the record's reach with the device the holding host's
   mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). On that
-  host `kestrike-inspect plan --config <file>`, with the owner's configuration file, prints the recorded kind
-  behind `kind=` and not the PCI identity. The read of the host's
+  host `kestrike-inspect plan --config <file>`, with the owner's configuration file and, where it states several
+  owners, `--owner <k>`, prints the recorded kind
+  behind `kind=` and not the PCI identity, where the file plans over that mapping. A refusal holds no kind: it goes into
+  the escalation and says nothing of the record. The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
   `{escalation_owner}` with the entry and the record's reach. Where they agree, or the mappings cannot be read,
@@ -572,7 +588,7 @@ its command and its approver.
 - **Action:** read the owner's entry on each report for 399 s behind the first refusal. The supervisor starts
   each rerun by itself, 1 to 8 s behind the refusal, and a rerun whose Host Identifier command passes the limit
   again refuses 30 s or more behind its start; one that reads back another identifier refuses without that wait.
-  An entry that reads `serving` shows a start that came through with no act, and the hold is over. An entry that
+  An owner that passes [the serving check](README.md#the-serving-check) shows a start that came through with no act, and the hold is over. An entry that
   still reads `host-id` past the 399 s goes to
   [step H2](#step-h2-escalate-with-the-owners-unit-running). Where the record names a standby on another host, the
   host's health bit reads false from the rerun's `Starting` status, and the standby's takeover ends the hold
@@ -616,7 +632,7 @@ its command and its approver.
 - **Expected invariant:** the volume stays active, retained and attached to the owner's host, and this step
   changes no record and no attachment. A standby's enrollment and a takeover write the records by themselves.
 - **Timeout:** none.
-- **Deviation:** the owner's entry reads `serving` on a later report: a start came through, and the hold is
+- **Deviation:** the owner passes [the serving check](README.md#the-serving-check): a start came through, and the hold is
   over; record its time behind the first refusal. The shard record names another owner at a later `E`: a
   takeover ended the hold; record the successor and stop.
 - **Retry or reconcile:** the reads may repeat.
@@ -660,7 +676,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
 - **Deviation:** the shard record names another owner of the alarm's volume at the same generation: a takeover
   ended the hold, and its write keeps `g`. The shard record holds a later generation: a flip to the spare ended
   it, and the alarm's volume is no longer the shard's active volume. In both cases record the successor's
-  `(g, owner, E)`, confirm its entry reads `serving`, and stop. `E`
+  `(g, owner, E)`, confirm that it passes [the serving check](README.md#the-serving-check), and stop; where it does not
+  within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. `E`
   approaches `ATTEMPTS_MAX` (`budget-attempts` tickets at 90 %): escalate to
   `{escalation_owner}`; step 1 of the restart refuses `Exhausted` at the bound and asks for a retirement. `E` stays
   where it was across reruns while the row keeps firing: the arm refused before its bump at a full table; go to
@@ -829,8 +846,9 @@ the driver, and no host report carries it. A serving owner's entry shows the req
   reservation, while the record-named owner holds short of `serving`, while that owner is withdrawn with a
   retirement request, and above `N_reg` under every tenure.
 - **Target proof:** first the issuer, which `EndedPreempt` leaves to its caller: a shard record read right before
-  the removal names the issuing host owner, and that host's entry reads `serving` at the record's `(g, E)`, so the
-  issuer is the serving owner past its fencing boundary. Then a Report read right before the removal, and a volume
+  the removal names the issuing host owner, and that owner passes [the serving check](README.md#the-serving-check) behind that read, at the record's tenure `(g, 2E)`. The check names the tenure that reported service. What qualifies
+  that owner to issue the removal is its own poll whose verdict continues, past its fencing boundary, and no report and
+  no listing of registrants stands in for it. Then a Report read right before the removal, and a volume
   record read after that Report, show what `EndedPreempt::resolve` requires (`storage/device/reservation.rs`):
   the Report counts at most `N_reg` registrants; the record-named owner's pair is the
   sole holder of the type-2 reservation, with one record of its own; the key step F1 named is another key than the
@@ -920,11 +938,11 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
   another active volume at a later generation: a flip to the spare moved the shard, the flip of a replacement's
   activation, where a `Replacing` row ends, or of a served retirement request, and the volume of this step is no
   longer the shard's active volume. Record the successor's `(g, owner, E)`, add these reads to the provider case of
-  step V3 where one is open, confirm on a later report that the new owner's entry reads `serving`, and stop; an entry
-  that reads another phase past `{recovery_wait}` goes by RB-blocker step 1. The impairment cleared, at this step or
+  step V3 where one is open, confirm that the new owner passes [the serving check](README.md#the-serving-check), and stop; where it
+  does not within `{recovery_wait}`, open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the shard. The impairment cleared, at this step or
   on a later pass through it: the row no longer reads `VolumeImpaired`, `describe-volume-status` reads `ok` and
   `describe-volumes` the state `in-use`, a shard record read now still names the same active volume, a read of
-  `replacement#<shard>` made now shows no receipt of a later generation, and the owner entry reads `serving` on a report issued after these reads:
+  `replacement#<shard>` made now shows no receipt of a later generation, and the owner passes [the serving check](README.md#the-serving-check) on reports issued after these reads:
   record them, and make these reads once more on the thirtieth status behind the first clear one or later. The row
   `shard-blocked` raises no second ticket for an impairment that returns ahead of it. Clear again: close the provider
   case of step V3 with both sets of reads, and stop; steps V2 to V4 do not run. Impaired again: this step starts over
@@ -972,9 +990,13 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Effect:** READ-ONLY
 - **Precondition:** step V1.
 - **Target proof:** the owner entry of the active volume.
-- **Action:** read `entries.serving`, `entries.read_defects`, `entries.flip`, `entries.recovery`, `entries.ended`
-  and `entries.metadata`.
-- **Expected invariant:** the owner serves or holds; it does not retire the volume on impairment evidence alone.
+- **Action:** in a report of the owner's host read the shard's entry of the active volume, whatever tenure it names
+  and also where it names none, as a parked fresh acquisition's does: `entries.read_defects`, `entries.flip`,
+  `entries.recovery`, `entries.ended` and `entries.metadata`. Where
+  `entries.metadata` reads `collided` or `metadata-failed`, also read `entries.retention` and every other field that
+  the final held-load form in step D1's Target proof names. For the decision whether the owner serves take
+  [the serving check](README.md#the-serving-check), which alone asks for the record's tenure.
+- **Expected invariant:** the owner passes the check, or its entry reads a hold; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
 - **Deviation:** the entry reads a retirement request, in one of three forms: open
   [RB-retirement](RB-retirement.md) for the first two, and
@@ -1225,8 +1247,8 @@ no command on this tree: `TBD - BLOCKS EXECUTION`.
 An owner's start reads the mark of the boot, the entry `cell-unstopped` of its state directory, under the
 directory's owner lock (`bind/boot_mark.rs`). On a host that its configuration lists as one that may run with no
 IOMMU (`no_iommu=1`), the start lays the mark ahead of its dataplane and lifts it behind an end that left no device
-in reach of memory, so an owner that was killed leaves a mark that holds the running boot's id. The next start of
-that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
+in reach of memory, so an owner that was killed between the two leaves a mark that holds the running boot's id. The
+next start of that boot proves each function that its mappings record quiet (`storage/device/spdk/marked_start.rs`): under the bound
 claim of the recorded device entry it disables the volume's controller while its bus mastering reads off
 and reads it back as stopped, it proves the recorded network function as the passage below states, and
 it removes the mark behind both. A start whose proofs removed the mark ends there, with status 10 and the line
@@ -1415,7 +1437,7 @@ child of several owners: each `status` line of the record ends in `shard=`.
 
 The last line of a run that reached the bring-up opens `kestrike-owner: run: the owners of the drive ended:` or
 `kestrike-owner: run: the start of the owners is refused:`. A start that ends ahead of the bring-up prints its cause
-behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end it was:
+behind `kestrike-owner: run:`, with status 1, 2 or 10. The status names the end:
 
 | Exit status | What ended the process | What follows |
 | --- | --- | --- |
@@ -1423,9 +1445,9 @@ behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end
 | 1 | The start was refused ahead of the first owner. It took no device, or each device is shown stopped. | The supervisor's next start. |
 | 2 | The command line, the configuration or the key file is refused, or the build does not serve the drive. No device was taken. | Correct what the line names and start the unit by hand: it starts nothing behind status 2. |
 | 3 | No owner starts again in this process, or the host's table has no room for what an owner's end kept mapped. A line of that owner names the sum. | The supervisor's next start, which starts every owner. |
-| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range did not end within 30 s of its stop, where a write of the owner failed, and where the owner gave no status for 60 s and did not end within 30 s of its stop. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
+| 6 | The drive closed: its controller was lost, or it closed for one owner. That is where a command of the owner's range does not end within 30 s of its stop, where a write of the owner fails, and where an owner that has served gives no status for 60 s and does not end within 30 s of its stop, each counted by the loop's turns. A line above the last names that owner by its index (`unanswered`, `unwritten` and `silent` of `host/several.rs`). Behind an owner that gave no status the last line names it too: `the owners of the drive ended: owner <k> said no status for 60 s and did not end within 30 s of its stop, so the drive closed`. | The supervisor's next start. |
 | 8 | A line of the run was not written whole. The line ahead of the last one names the end. | The act of that end, and a report to `{escalation_owner}` that the unit's stream took no whole line. |
-| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | The operator's `reset`. It empties the store of every owner of the drive and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
+| 9 | An owner's store cycle ended. That owner started no more, and the others served until the process ended. | First keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}`; then the operator's `reset`. It empties the store of every owner of the drive, the supervisor's record and the local records in the drive's root and in each `owner.<k>`. Ahead of the next start, do for every range of the drive the two acts that [RB-activation](RB-activation.md) states ahead of a new cycle: stop each client of the earlier cycle, and wipe the range's metadata prefix. Then start the unit by hand, since it starts nothing behind status 9. That start makes each range's first records. Over a range that was not wiped it opens `refused MetadataOutcome::OtherDevice`, and that owner parks and serves nothing. |
 | 10 | The mark of the boot ended the start ahead of its bring-up: the start's proofs lifted the mark, or the mark stands. | The act that the line states: the next start where it holds `the next start goes on`, else the reboot, as [the section on the mark](#a-start-that-the-mark-of-the-boot-refuses) says. |
 | 13, or a parked process | A device is not shown stopped, or a step unwound. The line ends `a device is left in reach of memory` ahead of the act. Where a store cycle ended too, the status is 9 in the place of 13. | The act that the line states, by [the table below](#an-owner-that-prints-no-stop-is-shown-of). Behind status 9, the act of the row above first. |
 
@@ -1449,10 +1471,14 @@ memory run one owner behind another, and the drive's controller stops behind the
 The longest road through the bounds is a drive that proves its stop late: 366 s plus 60 s for each owner, which is
 486 s for 2 owners, 606 s for 4 and 846 s for 8. The two rows with no bound come on top.
 
-The owner's unit is set for one owner. It ends the process by a kill 40 s behind the stop (`TimeoutStopSec`), which is
-shorter than each sum, so a stop with a drive that answers late ends by that kill. On a host with an IOMMU the next
-start serves. On a host with no IOMMU the kill leaves the mark of the boot: the next start lifts it and ends, and the
-start behind that one serves. Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
+The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
+shorter than each sum, so a stop that still runs then ends by that kill. On a host with an IOMMU the next
+start goes on to its ordinary admission where no mark of this boot stands. On a host with no IOMMU a kill
+leaves the mark of the boot where the process had written it and had not lifted it. Where no mark stands, the next
+start is an ordinary one. Where it stands, the next start lifts it where its proofs hold, and ends; a pool file that it
+could not remove stays on the host. The start behind that one is an ordinary start, which the host's free pages can
+still refuse. Where the mark still stands behind it, the act is the one that the
+start's line names ([the section on the mark](#a-start-that-the-mark-of-the-boot-refuses)). Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
 drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
 for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. The rows are
 bounds and no times seen: over a scripted drive and scripted cards the stop of two owners took 12 to 13 ms in 20
@@ -1482,6 +1508,36 @@ other way leaves its files, whether a start follows it or not: by SIGKILL, by th
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
 commands that the ended owner left open name those pages.
 
+Such a start checks where each range lies that it lets into a device's reach, and lists it. Where it holds a range
+at its frames, an arena or a page that the native library maps, it reads the process's table of mappings and lets the
+range in only where every byte of it lies in a shared mapping of a file that the start's directory names at that
+moment, in the directory itself or in one of its `owner.<k>` directories. Each range that it lets in stands in the file
+`held-pages` of the start's directory. Its first line reads `held start <pid> <directory>`, and each further line is
+one part of a range that lies in one mapping: its addresses, its offset in its file and the file's name below the
+directory, in hexadecimal, and the text ends at the file's first zero byte. The list is one page of the pool, taken
+ahead of the first check and the first frame read, and it goes with the start's other files. A range that the check
+refuses is refused at its hold, with nothing pinned and no frame read: the initialization returns the first such
+refusal of a page of the library that stands at the library's return, a registration refuses its arena, and the
+line holds `step: Outside(`, or `registration: Outside` where the soak tool's registration refuses, with the range's
+addresses and what the kernel reads there; a list that the start
+cannot lay ends it with `step: List`, and a table of mappings that does not open with `step: Mappings`.
+
+The list speaks for a held start alone: an owner's, and a run of the soak tool, which holds its start under an owner's
+lock as an owner does. A hosted client, a cell and the test builds take no named file, so nothing installs the check
+for them and they write no list. The check holds nothing against a writer with the owner's user or root, a cleaner of
+temporary files or a last unmount of the pool, since nothing seals a file, and nothing against a frame that the host
+moves behind the end of the process. A killed start's pages stay while four things hold:
+
+| What holds | Who shows it |
+| --- | --- |
+| The mapping is shared | The start's check, of each range where it holds the range. |
+| The name stays | The start's check, where it holds the range; behind that, the next start removes the names only behind its proofs of quiet devices. |
+| Nobody cuts the file | No program of the owner truncates a held file or punches a hole in one ahead of those proofs. Nothing stops another hand. |
+| The pool stays mounted | A start reads that its directory stands on the pool's file system, with the arena's page size, and that each file stands on the directory's device. That the mount stays is the host's setup. |
+
+The check and the list change nothing of what the next start does behind an end that is not proven: it proves the
+devices quiet or asks for the reboot, as this section and [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) state.
+
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
@@ -1501,11 +1557,11 @@ Three things follow for a person.
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
   short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
-  arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
+  arena of 21 on the one host that was read, and the start's list takes one page more, so lay the pool for all three. Each end of an owner by a kill keeps that many pages until a start lifts the mark or the host boots, so the pool needs them once more for each such end that no start has cleared. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
-  out at the native library's own memory. A line that holds `Environment(Unprobed {` gives the library's own last
+  out at the native library's own memory, or at the start's list, whose line holds `step: List` with `code: 12`, or with `code: 14` where the page is refused at its fault. A line that holds `Environment(Unprobed {` gives the library's own last
   words and the count of free pages: the library ended ahead of its first call of a device's driver, so the start
   removed its files and its mark, and the next start needs more free pages and no reboot. Where files of an ended owner stand beside such a line, the reboot that
   [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds
@@ -1536,7 +1592,7 @@ release held behind one, and a start or an incarnation that unwound print a line
 
 | The line ends | What it means | What it asks |
 | --- | --- | --- |
-| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
+| `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none` | The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices. The process has ended, as a killed owner ends: each page that a device was given lies in a file of this start. The end removes neither the files nor the mark, and the next start goes by what it finds. Status 13 is the end inside the owner's stop, at a deadline or behind an unwind; a start that was refused ends with status 1, and an incarnation whose release was held with its own status. `kestrike-owner status` shows the end by that status. | Nothing ahead of the next start, which runs the proof of quiet devices where the mark stands. Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset. Keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}` ahead of the `reset`, which empties that record and the shard's store records; the line says so ahead of these words. Where that start is refused by the mark, the reboot, by the request of [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot). Where the line holds `the probe:`, the words behind it are the driver's own: for a want of memory, or a count of free pages near zero on the run's last line, give the pool more pages first. |
 | `this process keeps the memory that the function can write: the host's IOMMU contains the function, so end the process`, or `the process keeps its custody: the host's IOMMU contains its devices, so end the process` | The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says. The process is parked for good: its unit reads active, and it serves nothing. For an owner, `kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line. The IOMMU lets the devices write this process's own memory alone, and takes that away with the process. No stop request ends it. | The end of the process, by a kill or by the timeout of its unit's stop, and its next start. No reboot. |
 | `that owner's own line behind this one states the act` | The function is one owner's of [several that share a drive](#one-owner-of-several-that-share-a-drive). The process goes on, and its other owners serve until their own next ends. | The act in that owner's next line, which opens `owner <k> ended with a device`. |
 | `this process keeps the memory that the function can write: send it no signal, and ask for a reboot of the host by a platform reset` | A program that holds no named files, as a hosted client, is parked for good on a host with no IOMMU. A mark of the boot can be lifted by a next start whose proof passes; this process can not. | The reboot, by step M1's request, with this line. Until then leave the process, its files and the mark. A reboot of the host's system signals the process itself, and on one host its kill came about 6 s ahead of the new kernel: for those seconds only the kernel's own reset of the function, which comes with the end of the process, stands between the function and pages that the host uses again. A forced stop of the instance sends the process nothing, and it loses the bytes of a disk that leaves with its instance. |

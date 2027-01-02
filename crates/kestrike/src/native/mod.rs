@@ -47,15 +47,21 @@
 //!   which a stop and a failed start both run and which ends with the arena
 //!   unmapped. A release stage that refuses ends that path as [`Held`]:
 //!   behind an unproven stop no pool releases, no undo is attempted and the
-//!   arena stays mapped. A release held behind a port's stop that stayed
-//!   unproven or an
-//!   expired teardown watchdog returns once the supervisor's `contain`
-//!   returns, so under a supervisor that parks it does not return. One held
+//!   arena stays mapped. Where the release's own stop of the port asks the
+//!   supervisor, the release returns only if that `contain` returns. Where
+//!   the release reaches the port's stop with the port lost, that stage
+//!   returns unproven, with the device untouched and the supervisor asked
+//!   for nothing again. A release held behind an expired teardown watchdog
+//!   cannot return before the watchdog's worker has ended, behind a
+//!   `contain` that returned or unwound on that thread, and an expiry
+//!   interrupts no call in flight. Under a supervisor that parks, a
+//!   release that asks or waits so does not return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
 //!   function its environment was allowed asks nothing and returns, and
 //!   so does one held where a start whose caller claimed its network
-//!   function attached no port and that claim's stop was not shown. A
+//!   function attached no port and that claim's stop, or the function's
+//!   reset behind it, was not shown. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -142,6 +148,9 @@
 //!   functions, which writes a function only where the start is shown to
 //!   control it and reads it where not, and for a start whose caller
 //!   claimed its network function through the claim's own stop of that
+//!   function, behind which it resets the function through the port of
+//!   the start's environment that holds it and reads the reset back, or
+//!   is held there, as it is where no port of that environment holds the
 //!   function; the environment's finish reaches
 //!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
@@ -149,8 +158,9 @@
 //!   exit, frees those queues. It is no verified clear of bus mastering,
 //!   and an orderly exit promises neither a reset nor a stop of the
 //!   device's writes. What ends
-//!   an ENA function's writes is a reset: its own, which a port's stop and
-//!   the release's stop of the allowed functions make, or the kernel's at
+//!   an ENA function's writes is a reset: its own, which a port's stop,
+//!   the release's stop of the allowed functions and, under a claim, the
+//!   release's reset behind the claim's stop make, or the kernel's at
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
 //!   backing before VFIO's close disables bus mastering, an orderly exit
@@ -162,9 +172,12 @@
 //!   function ahead of its bring-up and has the function's bus mastering
 //!   shown off with no request of its own pending, once where its bring-up
 //!   returns. Where its
-//!   registration or its port's attach refuses, the bring-up's release
-//!   asks that at its port's stop stage, ahead of everything it gives
-//!   back, and is held there where it is not shown. At every other end the
+//!   registration or its port's attach refuses, and where a refused page
+//!   hold left its environment live and not ready, the bring-up's release
+//!   asks that at its port's stop stage, and the function's reset read
+//!   back behind it, ahead of everything it gives
+//!   back, and is held there where either is not shown, as where no port
+//!   of its environment holds the function. At every other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage
@@ -253,6 +266,9 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+mod named;
+#[cfg(test)]
+mod named_tests;
 #[cfg(test)]
 mod owner_ports_tests;
 mod pci;
@@ -332,6 +348,7 @@ pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+pub use named::{DeviceNumber, LIST as HELD_PAGES, Outside, Reading};
 #[cfg(test)]
 pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
