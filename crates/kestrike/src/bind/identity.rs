@@ -37,7 +37,9 @@ use super::behind_open::Opened;
 use super::binder::Walked;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
-use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_evidence};
+use super::held_directory::{
+    HeldDirectory, Place, entry_of, link_target, opened_path, reopened_evidence,
+};
 use super::host::{
     ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
     volume_id_of,
@@ -2804,16 +2806,7 @@ impl Host {
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
         let accepted = self.accepted(&mounts, entry)?;
-        let mut walk = match pinned {
-            Ok(pinned) => pinned,
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-                let (above, name) = HeldDirectory::split(entry)?;
-                let above = HeldDirectory::duplicate(self.held(above)?.as_fd())?;
-                above.pinned(name)?;
-                return Err(io::Error::other("the entry's lookup ended at no object"));
-            }
-            Err(unread) => return Err(unread),
-        };
+        let mut walk = pinned?;
         let mut looks = Vec::with_capacity(walk.entries.len());
         for kept in &walk.entries {
             looks.push(self.looked(kept)?);
@@ -2830,6 +2823,19 @@ impl Host {
         let resolved = &walk.entries[end].path;
         if !accepted.holds(&looks, from) || !self.stands(&mounts, entry, resolved, stood) {
             return Err(io::Error::other("a mount covers the entry"));
+        }
+        if let Some(name) = &walk.missed {
+            // The walk stopped on a name that its own directory lacks, and that directory passed both
+            // rules above as the walk's end. Behind the verdict the name is looked up once more in that
+            // directory's kept descriptor: absent still is the kernel's absence, and a name that stands
+            // by then came behind the walk.
+            let above = &walk.entries[end].held;
+            return Err(
+                match entry_of(above, name, libc::O_PATH | libc::O_NOFOLLOW) {
+                    Ok(_) => io::Error::other("the entry's lookup ended at no object"),
+                    Err(absent) => absent,
+                },
+            );
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));

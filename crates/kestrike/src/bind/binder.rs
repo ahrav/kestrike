@@ -69,7 +69,9 @@ use super::eni::{
     NetState, Sighting, one_station, replay_order, respells_tos,
 };
 use super::group::GroupError;
-use super::held_directory::{HeldDirectory, entry_of, link_target, opened_path, parent_of};
+use super::held_directory::{
+    HeldDirectory, entry_of, link_target, opened_path, parent_of, past_pin,
+};
 use super::host::{
     ATTRIBUTE_BYTES, Host, InstanceMark, Kernel, batch, rereads_name_after_number, serial_of,
     volume_id_of,
@@ -1290,13 +1292,16 @@ fn canonical_where(
 /// the walk took, the entry it opened for the name, and `count` is the number of those names. `resolved`
 /// holds, for each of them behind which the walk took another, the entry at which the path up to that name
 /// was resolved, its links followed to their end: the walk's current directory when the next one was taken.
-/// `stopped` is the step that ended the walk ahead of its last name.
+/// `stopped` is the step that ended the walk ahead of its last name, and `missed` is the name of that step
+/// where the step was the open of a name that the directory held above it lacks, with whether the name is
+/// one of the path as spelled: the one step whose `ENOENT` is a lookup's answer.
 struct Steps {
     walk: Resolution,
     named: Vec<usize>,
     resolved: Vec<usize>,
     count: usize,
     stopped: Option<Untrusted>,
+    missed: Option<(OsString, bool)>,
 }
 
 /// Walks `state_dir` from the root directory, or from the working directory for a path that is not absolute:
@@ -1328,6 +1333,7 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
     let mut named = Vec::with_capacity(pending.len());
     let mut resolved = Vec::with_capacity(pending.len());
     let mut stopped = None;
+    let mut missed = None;
     while let Some((name, marked)) = pending.pop() {
         // The path as spelled up to the name taken last is resolved, and the walk stands at its end.
         if marked && !named.is_empty() {
@@ -1340,6 +1346,13 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
                     true => PathFault::Unread,
                     false => PathFault::Unresolved,
                 };
+                let lookup = matches!(
+                    Path::new(&name).components().next(),
+                    Some(Component::Normal(_))
+                );
+                if lookup && error.kind() == io::ErrorKind::NotFound {
+                    missed = Some((name, marked));
+                }
                 stopped = Some(unexamined(fault, error));
                 break;
             }
@@ -1361,6 +1374,7 @@ fn stepped(state_dir: &Path, keep: bool) -> Result<Steps, Untrusted> {
         resolved,
         count,
         stopped,
+        missed,
     })
 }
 
@@ -1376,32 +1390,49 @@ pub(super) struct Walked {
 pub(super) struct Walk {
     /// The entries in the walk's order.
     pub(super) entries: Vec<Walked>,
-    /// For each name of the path as spelled, the index of the entry at which the path up to that name was
-    /// resolved, its links followed to their end. The last is the walk's end, whose path is the resolved
-    /// name and whose descriptor pins the object.
+    /// For each name of the path as spelled that the walk resolved, the index of the entry at which the path
+    /// up to that name was resolved, its links followed to their end. The last is the walk's end, whose path
+    /// is the resolved name and whose descriptor pins the object, or the directory that lacks
+    /// [`missed`](Self::missed).
     pub(super) resolved: Vec<usize>,
+    /// Where the walk stopped on a name of the path as spelled that the directory held above it lacks: that
+    /// name. The directory is the last of [`resolved`](Self::resolved).
+    pub(super) missed: Option<OsString>,
 }
 
 /// The walk of `path` as [`canonical_where`] makes it, with every entry kept.
 ///
 /// # Errors
 ///
-/// The walk's own error; `NotFound` for a name that the directory the walk held above it lacks.
+/// The walk's own error, with `NotFound` as `Other`: a name of the path as spelled that its directory lacks
+/// is no error and stands in [`Walk::missed`], and a name of a link's text that its directory lacks is
+/// `Other`, since the entry's lookup then ends at no object. No other step of the walk looks up a name.
 pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
-    let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
-    let cause = |refused: Untrusted| refused.cause.unwrap_or_else(unnamed);
+    let unnamed = || io::Error::other("the walk ended at no object");
+    let cause =
+        |refused: Untrusted| past_pin("walk of a held read")(refused.cause.unwrap_or_else(unnamed));
     let Steps {
         walk,
         named,
         mut resolved,
         count,
         stopped,
+        missed,
     } = stepped(path, true).map_err(cause)?;
-    if let Some(stopped) = stopped {
-        return Err(cause(stopped));
-    }
-    let end = walk.chain.last().copied().filter(|_| named.len() == count);
-    resolved.push(end.ok_or_else(unnamed)?);
+    let missed = match (stopped, missed) {
+        (None, _) => {
+            let end = walk.chain.last().copied().filter(|_| named.len() == count);
+            resolved.push(end.ok_or_else(unnamed)?);
+            None
+        }
+        // The directory of the miss is the walk's current one, which `resolved` holds where the walk took a
+        // name of the path as spelled ahead of the missing one.
+        (Some(_), Some((name, true))) if resolved.len() == named.len() => Some(name),
+        (Some(_), Some(_)) => {
+            return Err(io::Error::other("the entry's lookup ended at no object"));
+        }
+        (Some(stopped), None) => return Err(cause(stopped)),
+    };
     let unkept = || io::Error::other("the walk kept no descriptor of an entry");
     let kept = |entry: Entry| {
         Ok(Walked {
@@ -1414,6 +1445,7 @@ pub(super) fn pinned(path: &Path) -> io::Result<Walk> {
     Ok(Walk {
         entries: entries.collect::<io::Result<_>>()?,
         resolved,
+        missed,
     })
 }
 

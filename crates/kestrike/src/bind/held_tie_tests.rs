@@ -1290,3 +1290,58 @@ fn a_listing_a_link_s_look_and_a_read_that_answer_not_there_behind_their_hold_ar
         "the answer on soft offlining where the read of the switch's bytes answers ENOENT"
     );
 }
+
+/// The walk misses a name under a cover of an intermediate directory, and the cover is gone when the answer is
+/// given. The directory that stands there then lacks a name too: the same one, for the IOMMU class, and a
+/// later one, for a group device's number. Neither is the kernel's absence: the walk's own directory, where
+/// its lookup missed, stands on the cover, and no second walk's miss takes its place.
+#[test]
+fn a_miss_under_a_cover_that_is_gone_is_no_absence_whatever_the_next_directory_lacks() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    tabled(&fixture, WHOLE);
+    let (class, real, cover) = (
+        host.sys.join("class"),
+        host.sys.join("real-class"),
+        host.sys.join("cover-class"),
+    );
+    fs::rename(&class, &real).unwrap();
+    fs::create_dir(&cover).unwrap();
+    fs::remove_dir_all(real.join("iommu")).unwrap();
+    fs::create_dir_all(real.join("vfio/7")).unwrap();
+    let number = class.join("vfio/7/dev");
+    symlink("real-class", &class).unwrap();
+    let _own = kernels_own(host, 22, vec![(cover.clone(), 24)]);
+    assert_eq!(
+        (host.guest_iommu(), refused(host, &number)),
+        (Some(false), Some(io::ErrorKind::NotFound)),
+        "premise: (the guest IOMMU's answer, the group device's number) where the kernel's class lacks each"
+    );
+    let covered = |read: &dyn Fn() -> Option<bool>| {
+        fs::remove_file(&class).unwrap();
+        symlink("cover-class", &class).unwrap();
+        let gone = Rc::new(Cell::new(false));
+        let (once, link, held) = (Rc::clone(&gone), class.clone(), cover.clone());
+        OPENED.set(Some(Box::new(move |at: &Path| {
+            if at == held && !once.replace(true) {
+                fs::remove_file(&link).unwrap();
+                symlink("real-class", &link).unwrap();
+            }
+        })));
+        let read = read();
+        OPENED.set(None);
+        assert!(gone.get(), "premise: the walk held the cover's directory");
+        read
+    };
+    assert_eq!(
+        covered(&|| host.guest_iommu()),
+        None,
+        "the guest IOMMU's answer where the class missed under a cover that is gone"
+    );
+    assert_eq!(
+        covered(&|| refused(host, &number).map(|kind| kind == io::ErrorKind::NotFound)),
+        Some(false),
+        "whether the group device's number is absent where `vfio` missed under a cover that is gone and the \
+         kernel's own group lacks `dev`"
+    );
+}
