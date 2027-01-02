@@ -4672,34 +4672,8 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
     assert_eq!(held, [EARLIER.as_bytes(), LATER.as_bytes()]);
 }
 
-super::binding::head_form! {
-    /// Under the owner lock the judged directory is the locked one, since the caller hands the check the path of
-    /// the lock's own descriptor. A mark of this boot that a removal set aside in the locked directory refuses
-    /// there, by a line that names the entry where the directory stands, also once another directory, which holds
-    /// no mark, has taken the lock's path. The plain path reads that other directory and passes, which is what a
-    /// caller that handed it under the lock would read. The start form hands the check the lock's path, so this
-    /// tree alone compiles the case.
-    #[test]
-    fn under_the_owner_lock_the_check_judges_the_locked_directory_whatever_takes_its_path() {
-        let scratch = Scratch::new();
-        let (state, moved) = (scratch.path().join("state"), scratch.path().join("moved"));
-        let standing = standing(&scratch);
-        std::fs::create_dir(&state).unwrap();
-        let lock = OwnerLock::acquire(&state).unwrap();
-        std::fs::write(state.join(aside_of_another()), LATER).unwrap();
-        std::fs::rename(&state, &moved).unwrap();
-        std::fs::create_dir(&state).unwrap();
-        let entry = std::fs::canonicalize(&moved)
-            .unwrap()
-            .join(aside_of_another());
-        let read = (
-            marked(&super::binding::held_state(&lock), LATER),
-            marked(&state, LATER),
-        );
-        let locked = Err(format!("{}: {standing}", entry.display()));
-        assert_eq!(read, (locked, Ok(())));
-    }
-}
+/// The cases of the directory that the owner lock holds, which the head form alone compiles.
+mod locked;
 
 /// A mark of an earlier boot at a name aside is stale as it is at the mark's own name: each read passes. The
 /// entry stays where it stands, with its bytes, behind a tenure that begins with no mark and behind an early

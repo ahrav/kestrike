@@ -36,6 +36,29 @@ Reason: a removal that ends between its rename and its unlink leaves the
 mark at its process's name. An owner's admission already judges those
 names, and two judgments of one entry can come apart.
 
+## A directory that does not open
+
+The check fails where the state directory does not open or does not
+list, in both forms. `judged` of `cell/binding/proof.rs` holds no
+exception for an absent directory.
+
+Under the owner lock the callers hand the check the path of the lock's
+own descriptor, under `/proc/thread-self/fd`. That path names the locked
+directory only on a thread that holds the descriptor at that number.
+Where it stops resolving, the lock still holds a directory that the
+check did not read, and the error of that open says nothing of an
+absent directory.
+
+One caller may be handed a path that names no directory: `unmarked` of
+`cell/counted.rs`, the read that a run of several owners makes ahead of
+its bind. It reads by the run's configured path, with no lock held and
+ahead of the step that makes the state directory. It looks the path up
+itself and passes where the path names no entry.
+
+Reason: a directory that was not read shows no name free of a mark. A
+path that did not resolve read as a directory with no mark for every
+caller, the holders of the lock among them.
+
 ## The start form
 
 `unmarked_boot` of `cell/binding_start.rs` stands where the head form

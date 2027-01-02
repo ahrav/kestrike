@@ -1657,20 +1657,30 @@ fn each_owner_s_state_directory_takes_its_range_s_entry_and_a_record_of_another_
     );
 }
 
-/// A start of several owners that took the route of one owner's proof under a standing mark passes no line here.
+/// A start of several owners that took the route of one owner's proof under a standing mark passes no line here. The
+/// read goes by the configured path ahead of the step that makes the state directory, so a path that names no entry
+/// holds no mark, and the read makes none there.
 #[test]
 fn several_owners_start_in_no_boot_whose_mark_of_an_unproven_stop_stands() {
     const BOOT: &str = "01234567-89ab-cdef-0123-456789abcdef";
     const EARLIER: &str = "fedcba98-7654-3210-fedc-ba9876543210";
     let scratch = Scratch::new();
     let state = scratch.path().to_str().unwrap();
-    let start = |pairs: &[(&str, &str)]| {
+    let started = |state: &str, pairs: &[(&str, &str)]| {
         let words: std::collections::HashMap<String, std::ffi::OsString> = (pairs.iter())
             .chain(&[("STATE", state)])
             .map(|(name, word)| (format!("KESTRIKE_CELL_{name}"), (*word).into()))
             .collect();
         unmarked(&|name| words.get(name).cloned(), &|| Some(BOOT.to_owned()))
     };
+    let start = |pairs: &[(&str, &str)]| started(state, pairs);
+    let unmade = scratch.path().join("unmade");
+    assert_eq!(
+        started(unmade.to_str().unwrap(), &TWO),
+        Ok(()),
+        "a state path that names no entry"
+    );
+    assert!(!unmade.exists(), "the read made an entry at the state path");
     let mark = |boot: &str| std::fs::write(scratch.path().join("cell-unstopped"), boot).unwrap();
     assert_eq!(start(&TWO), Ok(()), "no mark stands");
     mark(EARLIER);

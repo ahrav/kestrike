@@ -49,7 +49,8 @@ the cache's own owner.
   and the owner makes no proof beside an aside entry that the cell's check refuses.
   The cell's own check of the custody mark, which its commands make ahead of a bind, a release and a tenure,
   reads the entry at the mark's own name, `cell-unstopped`, and then asks the judgment of an owner's
-  admission, which judges each entry at an aside name and the entry at the mark's own name by one rule. An
+  admission, which judges each entry at an aside name and the entry at the mark's own name by one rule. The
+  check fails where the state directory does not open or does not list. An
   entry at either kind of name that holds this boot's id or no
   boot's id, or that does not read as a regular file, refuses the command, and the line names an entry at an
   aside name by its path, also where the mark's own name holds a mark of this boot beside it. So a later

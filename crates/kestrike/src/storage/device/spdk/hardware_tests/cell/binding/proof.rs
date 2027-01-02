@@ -13,7 +13,7 @@
 //! - OWN-NAME-ALONE: [`proved`] makes the proof, and [`lifted`] removes the mark at its own name, only where the admission's judgment of the directory turns down the mark at its own name as one of the running boot. The admission judges that name behind every entry at a name aside, so it then turned none of those down. Beside an entry at a name aside that it turns down, a mark of the running boot among them and with or without a mark of the running boot at the mark's own name, the read is the standing one: it refuses by the line that names that entry, the controller is not called and no mark is removed.
 //! - ONE-JUDGMENT: [`unmarked_boot`] and [`proved`] hold no rule of their own for a name that a removal sets the stop mark aside to or for an entry at one: each asks the admission's one function, through [`judged`]. `unmarked_boot` words its answer, and `proved` reads from it whether the entry turned down is the mark at its own name.
 //! - ONE-PASS: [`proved`] decides from one pass of the custody check, `judged_mark` of `cell/measure.rs`, whose refusal carries whether the entry holds the running boot's id and where it stands. It makes the proof where that pass refuses a mark of the running boot at the mark's own name, returns `Ok` where the pass refuses nothing, and gives every other refusal on by its own line. It asks the marks no second time for what that pass answered, so a pass that failed at a read, a listing or an open refuses the start by that failure, whatever a later pass would read.
-//! - LOCKED-DIRECTORY: under the owner lock the directory that [`judged`] judges is the locked one where the caller hands the path of the lock's own descriptor (`held_state`), as the probe of a command of no launch, the release and the tenure do; a caller that hands another spelling of its state directory, as a launch's probe hands its base's, judges the directory at that spelling.
+//! - LOCKED-DIRECTORY: under the owner lock the directory that [`judged`] judges is the locked one where the caller hands the path of the lock's own descriptor (`held_state`), as the probe of a command of no launch, the release and the tenure do; a caller that hands another spelling of its state directory, as a launch's probe hands its base's, judges the directory at that spelling. A directory that does not open fails the check at either spelling, a path that names no entry among them: the path of a lock's descriptor names the locked directory only on a thread that holds that descriptor at that number, so where it stops resolving the lock still holds a directory that was not read, and a directory that was not read shows no name free of a mark.
 
 use std::io;
 use std::path::Path;
@@ -33,24 +33,21 @@ const REBOOT: &str = "reboot the host before the next bind";
 
 const UNMARKED: &str = "the mapped device entry carries no mark of the instance its bind bound";
 
-/// `judged` asks an owner's admission for its judgment of the stop marks of the directory at `state` in the boot `boot`, and changes no entry: [`bind::judged_marks`], the function behind `OwnerLock::unmarked_boot`, lists the directory for each name that a removal sets the mark aside to, judges each entry there and then the entry at the mark's own name by the admission's one rule, and holds each entry it judges to the directory's mount. It takes no lock. A caller under the owner lock hands the path of the lock's descriptor, so the judged directory is the locked one (LOCKED-DIRECTORY). A path that names no directory holds no mark.
+/// `judged` asks an owner's admission for its judgment of the stop marks of the directory at `state` in the boot `boot`, and changes no entry: [`bind::judged_marks`], the function behind `OwnerLock::unmarked_boot`, lists the directory for each name that a removal sets the mark aside to, judges each entry there and then the entry at the mark's own name by the admission's one rule, and holds each entry it judges to the directory's mount. It takes no lock. A caller under the owner lock hands the path of the lock's descriptor, so the judged directory is the locked one (LOCKED-DIRECTORY). A directory that does not open is a failure, and a path that names no entry is one: `judged` holds no exception for an absent directory. One caller of the custody check may be handed a path that names no directory, `unmarked` of `cell/counted.rs`, which reads by the run's configured path ahead of the step that makes the state directory, and it looks that path up itself.
 ///
 /// # Errors
 ///
-/// The outer error is that of a directory that does not open, other than an absent one. The inner one is the admission's refusal: inside `Aside` for an entry at a name aside, and bare for the entry at the mark's own name, which the admission judges last.
+/// The outer error is that of a directory that does not open. The inner one is the admission's refusal: inside `Aside` for an entry at a name aside, and bare for the entry at the mark's own name, which the admission judges last.
 fn judged(state: &Path, boot: &str) -> io::Result<Result<(), bind::BootMarkRefusal>> {
-    match bind::HeldDirectory::open(state) {
-        Ok(directory) => Ok(bind::judged_marks(&directory, Some(boot)).map(drop)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Ok(())),
-        Err(error) => Err(error),
-    }
+    let directory = bind::HeldDirectory::open(state)?;
+    Ok(bind::judged_marks(&directory, Some(boot)).map(drop))
 }
 
 /// `unmarked_boot` is the admission's judgment of the stop marks of the directory at `state` in the boot `boot` ([`judged`]), in the custody check's words.
 ///
 /// # Errors
 ///
-/// The refusal, which says whether the entry that the admission turned down holds the running boot's id and whether it stands at a name aside, and its line. A stale mark is not turned down, at either kind of name. For an entry at a name aside the line names the entry's path, under the directory's resolved path where `state` resolves: [`UNPROVEN`] behind the path for a mark of the running boot, and the admission's own words for every other entry. For the entry at the mark's own name the line is [`UNPROVEN`] for a mark of the running boot and the admission's own words for every other entry. A directory that does not open, other than an absent one, or does not list is refused as no mark of the running boot, in words that open with the mark's own name.
+/// The refusal, which says whether the entry that the admission turned down holds the running boot's id and whether it stands at a name aside, and its line. A stale mark is not turned down, at either kind of name. For an entry at a name aside the line names the entry's path, under the directory's resolved path where `state` resolves: [`UNPROVEN`] behind the path for a mark of the running boot, and the admission's own words for every other entry. For the entry at the mark's own name the line is [`UNPROVEN`] for a mark of the running boot and the admission's own words for every other entry. A directory that does not open or does not list is refused as no mark of the running boot, in words that open with the mark's own name.
 pub(crate) fn unmarked_boot(state: &Path, boot: &str) -> Result<(), Refusal> {
     let refused = |current: bool, place: Place, line: String| Refusal {
         current,

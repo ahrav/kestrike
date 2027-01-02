@@ -181,6 +181,9 @@ fn counted(
 
 /// Refuses a run of several owners in the boot of a run on the same state directory that gave no word of its controller.
 /// One owner's start may lift that mark behind its own proof of a quiet controller. A start of several takes a reboot.
+/// The read goes by the run's configured path, with no lock held and ahead of the step that makes the state directory,
+/// so a path that names no entry holds no mark and is passed. The custody check itself fails for a directory that does
+/// not open, and no other caller of it may be handed a path that names none.
 pub(super) fn unmarked(var: Var<'_>, boot: &dyn Fn() -> Option<String>) -> Result<(), String> {
     if Several::asked(var)?.is_none() {
         return Ok(());
@@ -188,7 +191,10 @@ pub(super) fn unmarked(var: Var<'_>, boot: &dyn Fn() -> Option<String>) -> Resul
     let state = Reader(var).path("STATE")?;
     let boot = boot().ok_or("the host's boot is unread")?;
     let refused = |why| format!("{}: {why}", state.display());
-    super::measure::marked(&state, &boot).map_err(refused)
+    match std::fs::symlink_metadata(&state) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        _ => super::measure::marked(&state, &boot).map_err(refused),
+    }
 }
 
 /// Moves the calling thread to the processor that the run's words name for the owner's turn. The thread's permitted
