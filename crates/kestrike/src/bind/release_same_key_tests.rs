@@ -974,6 +974,19 @@ fn the_eni_s_routes_in_the_complete_listing_are_told_by_the_name_of_the_link_at_
     );
 }
 
+/// A release on a host whose two link listings show `links`: the listing by
+/// the ENI's index holds the recorded prefix route and its local-table
+/// entries, and the complete listing holds `complete`.
+fn released_beside_the_key(links: &[Link], complete: &str) -> Released {
+    released_listing(links, links, |outputs| {
+        outputs.insert(
+            OWN_ROUTES.into(),
+            Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
+        );
+        outputs.insert(HOST_ROUTES.into(), Some(complete.into()));
+    })
+}
+
 /// The link listing gives a device's name in a member of its own, so a
 /// name that holds `@` is taken whole. An ENI named `data@blue` holds a
 /// route under `data@blue`, and the recorded route under its key is
@@ -1000,14 +1013,8 @@ fn a_route_read_takes_the_eni_s_name_whole_where_it_holds_an_at_sign() {
         "(the name with an at sign beside a route under the whole name, beside one under the part \
          ahead of the sign, the plain name)"
     );
-    let seen = released_listing(&at, &at, |outputs| {
-        outputs.insert(
-            OWN_ROUTES.into(),
-            Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
-        );
-        let complete = OWN_PREFIX.replace("dev ens6", "dev data@blue");
-        outputs.insert(HOST_ROUTES.into(), Some(format!("{complete}{OTHER_LOCAL}")));
-    });
+    let complete = OWN_PREFIX.replace("dev ens6", "dev data@blue");
+    let seen = released_beside_the_key(&at, &format!("{complete}{OTHER_LOCAL}"));
     assert_eq!(
         (seen.answer.clone(), seen.kept, seen.route_commands()),
         (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
@@ -1023,22 +1030,32 @@ fn a_route_read_takes_the_eni_s_name_whole_where_it_holds_an_at_sign() {
 /// listings, reads the route under that name in the complete listing as
 /// the ENI's own, replaces the recorded route and removes the record. A
 /// read that took no name out of such a word would leave that route to
-/// another device and run no command for the recorded one.
+/// another device and run no command for the recorded one. Where the
+/// second interface is named `data\u{fffd}red` and holds its prefix route
+/// under the recorded key ahead of the ENI's, that route is another
+/// device's: the release runs no route command and removes the record. A
+/// read that took the two names for one, as one that compared them up to
+/// the replacement character would, would replace the route there.
 #[test]
 fn a_release_takes_the_eni_s_name_whole_where_it_holds_the_replacement_character() {
     let named = links_naming(6, "data\u{fffd}blue");
-    let seen = released_listing(&named, &named, |outputs| {
-        outputs.insert(
-            OWN_ROUTES.into(),
-            Some(format!("{PREFIX_ROUTE} \n{OWN_LOCAL}")),
-        );
-        let complete = OWN_PREFIX.replace("dev ens6", "dev data\u{fffd}blue");
-        outputs.insert(HOST_ROUTES.into(), Some(format!("{complete}{OTHER_LOCAL}")));
-    });
+    let own = OWN_PREFIX.replace("dev ens6", "dev data\u{fffd}blue");
+    let seen = released_beside_the_key(&named, &format!("{own}{OTHER_LOCAL}"));
     assert_eq!(
         (seen.answer.clone(), seen.kept, seen.route_commands()),
         (Ok(()), false, vec![route("replace", PREFIX_ROUTE).as_str()]),
         "{:?}",
+        seen.runs
+    );
+    let mut beside = named;
+    "data\u{fffd}red".clone_into(&mut beside[2].name);
+    let [other, local] =
+        [OTHER_PREFIX, OTHER_LOCAL].map(|line| line.replace("dev ens7", "dev data\u{fffd}red"));
+    let seen = released_beside_the_key(&beside, &format!("{other}{own}{local}"));
+    assert_eq!(
+        (seen.answer.clone(), seen.kept, seen.route_commands()),
+        (Ok(()), false, vec![]),
+        "beside the second interface's route under the other name: {:?}",
         seen.runs
     );
 }
