@@ -198,7 +198,7 @@ const STOPPED: &str = "held: process group N stopped until an operator contains 
 const BEHIND: [&str; 4] = [
     "`, end no process of group N",
     "The absence of that line clears nothing",
-    "take the host out of use and stop it",
+    "take the host out of use and stop it by a forced stop of the instance",
     "Clear the custody directory",
 ];
 

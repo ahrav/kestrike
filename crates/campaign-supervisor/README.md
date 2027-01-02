@@ -2715,19 +2715,20 @@ for the profile's roles. With it, `run` starts
 | `--fleet` | file | none | refused: the hardware lane holds no fleet command |
 
 A sweep's lane refuses a `--wall` below what its longest role may take,
-the deadlines, graces and closes of that role's cases. It names that
-number in the refusal, `the provisioned roles need up to N s`, which a
-`rejected` run keeps in its `stdout`. A run whose `--wall` passes ahead of
-that refusal is held and names none. The number stands behind the build
-and counts none of it: the build of the tools and of the library's tests
-runs inside the wall, ahead of the first case. So build first, with the
-two commands of the example, and give `--wall` the number the lane names
-plus 600 seconds or more, since behind a build the calls of Cargo, each
-role's probes, each case's listings and the receipt still run inside
-the wall. A wall that passes inside a case's deadline stops the
-case half way, and a case that does not close on SIGTERM can then leave
-the host held. No check holds `--grace` to a case's grace: give it the
-longest `grace` of the profile's cases in the manifest plus 120 seconds.
+the deadlines, graces and closes of that role's cases and its waits for
+the roles it starts after. It names that number in the refusal,
+`the provisioned roles need up to N s`, which a `rejected` run keeps in
+its `stdout`. A run whose `--wall` passes ahead of that refusal is held
+and names none. The number stands behind the build and counts none of
+it: the build of the tools and of the library's tests runs inside the
+wall, ahead of the first case. So build first, with the two commands of
+the example, and give `--wall` the number the lane names plus 600
+seconds or more, since behind a build the calls of Cargo, each role's
+probes, each case's listings and the receipt still run inside the wall.
+A wall that passes inside a case's deadline stops the case half way, and
+a case that does not close on SIGTERM can then leave the host held. No
+check holds `--grace` to a case's grace: give it the longest `grace` of
+the profile's cases in the manifest plus 120 seconds.
 
 `dispose` takes `--state`, `--run` with the run's number and `--evidence`
 with a text of printable ASCII.
@@ -2766,7 +2767,10 @@ the host first:
    may still write into it. The absence of that line clears nothing. Where
    what you read leaves the state of a device unknown, end no process of a
    case, clear nothing and dispose of nothing. This repository names no way
-   to show such a device stopped, so take the host out of use and stop it.
+   to show such a device stopped, so take the host out of use and stop it
+   by a forced stop of the instance, which sends its processes nothing. An
+   ordinary stop or a reboot ends every process first, those of group N
+   too, while the device may still write into the memory they free.
    The custody directory and the state directory have to outlive the stop.
    The marker of an episode's fault holds across boots only on storage that
    survives one, so where it is gone behind a new boot, that is no release.
