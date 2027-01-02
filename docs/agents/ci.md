@@ -9515,7 +9515,11 @@ pull request that cites a mutation report, follow
   command of `bash scripts/tool.sh weaken-orderings` on an aarch64 host. The pull
   request cites the run's report: its revision, the tool pins and host,
   each result's command, exit, output digest and result, and each row's
-  agreement. A decided row records the revision of the run that set it.
+  agreement. An `unrun` row agrees with every result: where the run decides
+  it, the same change turns it into a `kill` row, or into a `survives` row with
+  the reason, and the result line names under `survived` each `unrun` row of
+  which a test passed under the weakened ordering. A decided row records the
+  revision of the run that set it.
 - A pull request that claims a bug fix under
   [Prove a bug](simulation.md#prove-a-bug) cites the receipt of its regression
   test from `bash scripts/tool.sh red-green`: the path of its `receipt.json`
