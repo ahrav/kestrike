@@ -2825,10 +2825,11 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
         while cell.now_us < first.at + SETTLE_US / 2 {
             turn(&mut cell);
         }
-        // The case models a pending attach request: it sets the stored request's `last_us` one tick ahead of the
-        // clock, clears its return stamp and puts the next survey `behind` the send, one tick in the first fixture
-        // and two in the second. That survey stamps the return, and the settle counts from the return: a fence that
-        // counted a fixed number of ticks from the send would settle early or late in one fixture.
+        // The case models a pending attach request by writing over a stored row, and no request is sent for it: it
+        // sets the row's stored time, `last_us`, one tick before the clock, clears the row's return stamp and puts the
+        // next survey `behind` that stored time, one tick in the first fixture and two in the second. That survey
+        // stamps the return, and the settle counts from the return: a fence that counted a fixed number of ticks from
+        // the stored time would settle early or late in one fixture.
         let requests = cell.zone.requests.iter_mut();
         let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
         let (&entry, requested) = entries
@@ -2839,6 +2840,9 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
         cell.now_us = sent + behind;
         let returned = cell.now_us;
         stamping_turn(&mut cell, |cell| cell.zone.requests[&entry].returned_us);
+        // The settle time starts at this turn's survey, so the fence keeps no first listing behind the turn. A
+        // listing that the fence keeps with no time is a kept listing, so the look compares the whole answer.
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "the stamp: {behind}");
         let at = keeping(&mut cell);
         assert!(at >= returned + SETTLE_US, "{at} {returned} {behind}");
         assert!(
@@ -2860,97 +2864,122 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
 fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full_record_shed() {
     use crate::failover::records::{ERA, MAX_EVENTS};
     use crate::failover::sim::host;
-    let (mut cell, lost) = lost_zone();
-    let shed = 40;
-    plant_record(&cell, lost.active, |held| {
-        let fillers = MAX_EVENTS - held.events.len() - 1;
-        for n in shed..=shed + fillers as u64 {
-            let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
-            let event = held.events.iter_mut().find(|event| event.seq == seq);
-            let event = event.unwrap();
-            (event.kind, event.instance) = (EventKind::Gone, Some(instance(n)));
+    for behind in [TICK_US, 2 * TICK_US] {
+        let (mut cell, lost) = lost_zone();
+        let shed = 40;
+        plant_record(&cell, lost.active, |held| {
+            let fillers = MAX_EVENTS - held.events.len() - 1;
+            for n in shed..=shed + fillers as u64 {
+                let seq = held.push(EventKind::Attach, host(n), ERA).unwrap();
+                let event = held.events.iter_mut().find(|event| event.seq == seq);
+                let event = event.unwrap();
+                (event.kind, event.instance) = (EventKind::Gone, Some(instance(n)));
+            }
+        });
+        assert_eq!(record_of(&cell, lost.active).events.len(), MAX_EVENTS);
+        let relisted = instance(shed);
+        cell.fixture.world.attach(lost.active, relisted);
+        let mut requested = None;
+        while requested.is_none() {
+            let sent = turn(&mut cell);
+            assert_eq!(cell.shard(1).spare, None, "{}", sent.at);
+            if sent.detaches == [(lost.active, relisted)] {
+                requested = Some(sent.at);
+            }
         }
-    });
-    assert_eq!(record_of(&cell, lost.active).events.len(), MAX_EVENTS);
-    let relisted = instance(shed);
-    cell.fixture.world.attach(lost.active, relisted);
-    let mut requested = None;
-    while requested.is_none() {
-        let sent = turn(&mut cell);
-        assert_eq!(cell.shard(1).spare, None, "{}", sent.at);
-        if sent.detaches == [(lost.active, relisted)] {
-            requested = Some(sent.at);
+        // The first survey behind the observed detach runs two ticks behind the request, and the loop stamps that
+        // survey's time as the request's return.
+        let first_return = requested.unwrap() + 2 * TICK_US;
+        cell.now_us = first_return;
+        for attached in listed(&cell, lost.active) {
+            cell.fixture.world.detach(lost.active, attached);
         }
+        let other = unrecorded_host(&cell, lost.active);
+        assert_eq!(peer_standby(&cell, lost.active, other)(), Ok(()));
+        let held = record_of(&cell, lost.active);
+        assert!(held.latest(host(shed)).is_none(), "{:?}", held.events);
+        assert_eq!(held.events.len(), MAX_EVENTS);
+        let stamp = |cell: &Cell| cell.zone.detached[&(lost.active, relisted)].returned_us;
+        stamping_turn(&mut cell, stamp);
+        // From this stamp on the case looks at the fence behind each turn it takes: until `keeping` finds the first
+        // listing, the fence keeps none. A listing that the fence keeps with no time is a kept listing, so each look
+        // compares the whole answer. No spare is named ahead of this turn, and a fence takes a named spare, so behind
+        // this turn and behind the naming turn the look stands for a loop that makes a fence early and keeps a
+        // listing in it. `named` takes a turn ahead of its look for the spare, so the case drives it only where the
+        // stamping turn named none, and `made` is the clock behind the naming turn in either order.
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "the first stamp");
+        if cell.shard(1).spare.is_none() {
+            named(&mut cell);
+            assert_eq!(cell.zone.fence_kept(shard(1)), None, "the naming turn");
+        }
+        let made = cell.now_us;
+        let from = cell.fixture.world.events().len();
+        // Two turns establish the fence's floor: the first makes the fence, and the second's survey raises the fence's
+        // origin to one tick behind itself.
+        turn(&mut cell);
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "the fence's making");
+        turn(&mut cell);
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "the origin's raise");
+        let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
+        assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
+        // Further turns run through the last survey under a settle time behind the detach's return, one microsecond
+        // short of it: the return stands ahead of the fence's floor, and the floor ahead of that survey. The loop
+        // drops a detach by its age since its return, so it still holds this one, and the fence's origin rests at the
+        // floor, behind the last turn of the loop and behind the turn one microsecond short.
+        let mut past = floor;
+        while cell.now_us < first_return + SETTLE_US {
+            past = turn(&mut cell).at;
+            assert_eq!(cell.zone.fence_kept(shard(1)), None, "the turn at {past}");
+        }
+        assert!(past > floor, "{past} {floor}");
+        assert_eq!(cell.zone.fence_origin(shard(1)), Some(floor), "past {past}");
+        cell.now_us = first_return + SETTLE_US - 1;
+        turn(&mut cell);
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "a microsecond short");
+        assert_eq!(cell.zone.fence_origin(shard(1)), Some(floor));
+        // The record no longer binds the detached instance, and the loop still holds its detach, under the return that
+        // the first survey behind it stamped. The case then writes over that stored row, and no request is sent for
+        // it: the row's stored time, `at_us`, moves past the floor, to one tick before the clock, its return stamp is
+        // cleared, and the next survey stands `behind` that stored time, one tick in the first fixture and two in the
+        // second. That survey stamps the return, so that return alone decides the origin and the first listing waits a
+        // settle time behind it: a fence that counted a fixed number of ticks from the stored time would settle early
+        // or late in one fixture.
+        let stored = cell.zone.detached.get_mut(&(lost.active, relisted));
+        let stored = stored.expect("the loop holds the detach of the shed entry");
+        assert_eq!(
+            stored.returned_us,
+            Some(first_return),
+            "the detach's return"
+        );
+        let sent = cell.now_us - TICK_US;
+        assert!(sent > floor, "{sent} {floor}");
+        (stored.at_us, stored.returned_us) = (sent, None);
+        cell.now_us = sent + behind;
+        let returned = cell.now_us;
+        assert!(returned > floor, "{returned} {floor}");
+        stamping_turn(&mut cell, stamp);
+        assert_eq!(cell.zone.fence_kept(shard(1)), None, "the stamp: {behind}");
+        let at = keeping(&mut cell);
+        assert!(at >= returned + SETTLE_US, "{at} {returned} {behind}");
+        assert!(
+            at < returned + SETTLE_US + TICK_US,
+            "{at} {returned} {behind}"
+        );
+        assert_eq!(cell.zone.fence_origin(shard(1)), Some(returned), "{behind}");
+        let turns = turns_to_flip(&mut cell, &lost);
+        let flip_at = turns.last().unwrap().at;
+        assert!(
+            flip_at >= returned + TICK_US + 2 * SETTLE_US,
+            "{flip_at} {returned} {behind}"
+        );
+        let events = cell.fixture.world.events();
+        let detached = |event: &Event| matches!(event, Event::Detach(..));
+        assert!(
+            !events[from..].iter().any(detached),
+            "the fence sent a detach"
+        );
+        assert!(flipped(&cell, &lost));
     }
-    // The first survey behind the observed detach runs two ticks behind the request, and the loop stamps that
-    // survey's time as the request's return.
-    let first_return = requested.unwrap() + 2 * TICK_US;
-    cell.now_us = first_return;
-    for attached in listed(&cell, lost.active) {
-        cell.fixture.world.detach(lost.active, attached);
-    }
-    let other = unrecorded_host(&cell, lost.active);
-    assert_eq!(peer_standby(&cell, lost.active, other)(), Ok(()));
-    let held = record_of(&cell, lost.active);
-    assert!(held.latest(host(shed)).is_none(), "{:?}", held.events);
-    assert_eq!(held.events.len(), MAX_EVENTS);
-    let stamp = |cell: &Cell| cell.zone.detached[&(lost.active, relisted)].returned_us;
-    stamping_turn(&mut cell, stamp);
-    named(&mut cell);
-    let made = cell.now_us;
-    let from = cell.fixture.world.events().len();
-    // Two turns establish the fence's floor: the first makes the fence, and the second's survey raises the fence's
-    // origin to one tick behind itself.
-    turn(&mut cell);
-    turn(&mut cell);
-    let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
-    assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
-    // Further turns run through the last survey under a settle time behind the detach's return, one microsecond short
-    // of it: the return stands ahead of the fence's floor, and the floor ahead of that survey. The loop drops a detach
-    // by its age since its return, so it still holds this one, and the fence's origin rests at the floor.
-    let mut past = floor;
-    while cell.now_us < first_return + SETTLE_US {
-        past = turn(&mut cell).at;
-    }
-    assert!(past > floor, "{past} {floor}");
-    cell.now_us = first_return + SETTLE_US - 1;
-    turn(&mut cell);
-    assert_eq!(cell.zone.fence_origin(shard(1)), Some(floor));
-    // The record no longer binds the detached instance, and the loop still holds its detach, under the return that
-    // the first survey behind it stamped. The request then moves past the floor, to two ticks ahead of the next
-    // survey, which stamps its return, so that return alone decides the origin and the first listing waits a settle
-    // time behind it.
-    let stored = cell.zone.detached.get_mut(&(lost.active, relisted));
-    let stored = stored.expect("the loop holds the detach of the shed entry");
-    assert_eq!(
-        stored.returned_us,
-        Some(first_return),
-        "the detach's return"
-    );
-    let sent = cell.now_us - TICK_US;
-    assert!(sent > floor, "{sent} {floor}");
-    (stored.at_us, stored.returned_us) = (sent, None);
-    cell.now_us += TICK_US;
-    let returned = cell.now_us;
-    assert!(returned > floor, "{returned} {floor}");
-    stamping_turn(&mut cell, stamp);
-    let at = keeping(&mut cell);
-    assert!(at >= returned + SETTLE_US, "{at} {returned}");
-    assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
-    assert_eq!(cell.zone.fence_origin(shard(1)), Some(returned));
-    let turns = turns_to_flip(&mut cell, &lost);
-    let flip_at = turns.last().unwrap().at;
-    assert!(
-        flip_at >= returned + TICK_US + 2 * SETTLE_US,
-        "{flip_at} {returned}"
-    );
-    let events = cell.fixture.world.events();
-    let detached = |event: &Event| matches!(event, Event::Detach(..));
-    assert!(
-        !events[from..].iter().any(detached),
-        "the fence sent a detach"
-    );
-    assert!(flipped(&cell, &lost));
 }
 
 #[test]
