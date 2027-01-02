@@ -296,6 +296,15 @@ Beside the section, three rules hold:
   pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
   `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
+- Before pushing a change under
+  `crates/kestrike/src/storage/device/spdk/hardware_tests/io2/`, or to the
+  overlay of that kind in the tool `baseline-executor`, run
+  `bash scripts/tool.sh start-form-overlays io2`, which must exit 0. The
+  baseline of the sealed `io2` workload is built from that directory laid over
+  an older commit, and a name that the older commit lacks compiles at the head
+  and breaks that build. The run needs Linux, a clone that holds the older
+  commit and the SPDK install that its build asks for. An exit of 3 is no
+  verdict and no pass. No hook row starts the command.
 - Before pushing a change to the step-record checker under
   `crates/kestrike-tools/src/tools/activation_records/`, to its cases and
   fixtures under `crates/kestrike-tools/tests/activation_records/`, or to

@@ -87,15 +87,28 @@ fn ran(mut tool: Command) -> (Option<i32>, String, String) {
 }
 
 #[test]
-fn an_argument_gives_the_usage_line_and_exit_2() {
+fn an_argument_that_names_no_row_and_a_second_one_give_the_usage_line_and_exit_2() {
     let scratch = shallow();
     let usage = (
         Some(2),
         String::new(),
-        "usage: start-form-overlays\n".to_owned(),
+        "usage: start-form-overlays [cell|io2]\n".to_owned(),
     );
-    assert_eq!(ran(tool(&scratch, &["io2"])), usage);
-    assert_eq!(ran(tool(&scratch, &["--help"])), usage);
+    for args in [&["--help"][..], &["io"], &["io2 "], &[""], &["io2", "cell"]] {
+        assert_eq!(ran(tool(&scratch, args)), usage, "{args:?}");
+    }
+}
+
+/// A row's name judges that row alone: the other row prints no line and takes no part in the exit.
+/// A tool that judged every row whatever its caller named prints both lines here.
+#[test]
+fn a_row_s_name_judges_that_row_alone() {
+    let scratch = shallow();
+    for (name, start) in [("cell", CELL), ("io2", IO2)] {
+        let line =
+            format!("{name}: no verdict: the start commit {start} is not in this checkout\n");
+        assert_eq!(ran(tool(&scratch, &[name])), (Some(3), line, String::new()));
+    }
 }
 
 /// In a checkout that holds neither start commit, as a clone of depth 1 does, each row gets `no
