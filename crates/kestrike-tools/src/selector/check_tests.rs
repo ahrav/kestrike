@@ -106,25 +106,33 @@ fn checked(top: &Path, err: &mut dyn std::io::Write) -> (u8, Vec<u8>) {
 }
 
 fn git_in(top: &Path, args: &[&str]) {
+    git_read(top, args);
+}
+
+/// `git_read` runs Git with `args` in `top` and returns its standard output. Git reads no
+/// configuration and no attributes beside the repository's own.
+fn git_read(top: &Path, args: &[&str]) -> Vec<u8> {
     let mut command = std::process::Command::new("git");
     for (variable, _) in std::env::vars_os() {
         if variable.to_string_lossy().starts_with("GIT_") {
             command.env_remove(variable);
         }
     }
-    let status = command
+    let output = command
         .arg("-C")
         .arg(top)
         .args(["-c", "core.excludesFile=/dev/null"])
+        .args(["-c", "core.attributesFile=/dev/null"])
         .args(args)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
         .env("GIT_TEMPLATE_DIR", "")
-        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
+        .output()
         .expect("git starts");
-    assert!(status.success(), "{args:?}");
+    assert!(output.status.success(), "{args:?}");
+    output.stdout
 }
 
 #[cfg(target_os = "linux")]
@@ -588,6 +596,15 @@ fn a_control_sequence_in_a_committed_document_is_the_one_problem() {
 
 fn rule(top: &Top, rule: super::Rule) -> Vec<String> {
     shown(&rule(&top.loaded()).expect("the rule reads its inputs"))
+}
+
+/// `script_names` returns the names that the reader takes of the lane script and the keyops driver
+/// of `top`.
+fn script_names(top: &Top) -> Vec<super::ScriptName> {
+    let loaded = top.loaded();
+    let script = loaded.lane().expect("the script reads");
+    let (names, _) = super::script_names(loaded.top, script).expect("the names read");
+    names
 }
 
 #[test]
@@ -9654,9 +9671,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     });
     let scratch = Top::new();
     append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), placed);
-    let mut names = super::script_names(&scratch.scratch.0)
-        .expect("the script reads")
-        .0;
+    let mut names = script_names(&scratch);
     names.retain(|name| name.file == super::LANE_SCRIPT);
     let last = names.pop().expect("the script holds a name");
     assert_eq!(
@@ -9709,54 +9724,128 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
     (found, expected)
 }
 
-/// The lane script's reader ends a line at a line feed. In a script whose every line feed has a
-/// carriage return directly ahead of it, as a checkout that converts line endings writes it,
-/// that carriage return is part of the line's end; there the reader parts from Bash, which keeps
-/// it in the line. Every other carriage return is a character of its line, and so is each one of
-/// a script in which a line feed has none ahead of it. One inside a quoted word closes no quote:
-/// the `#` behind it in that word starts no comment, and the selector behind the word is read. A
-/// comment behind the closed word still ends the line, and a carriage return ahead of the line
-/// feed changes no name.
+/// `lane_of` is a lane script of line feeds that holds `lines` ahead of the dispatch of its lanes
+/// and names no test outside them.
+fn lane_of(lines: &str) -> String {
+    format!("#!/usr/bin/env bash\n{lines}case \"${{1:-}}\" in\n  tsan) tsan ;;\nesac\n")
+}
+
+/// `Held` is what Git holds of the lane script on one road of [`road`].
+enum Held<'a> {
+    /// The top is no repository.
+    Nowhere,
+    /// A repository whose `HEAD` names no commit.
+    Unborn,
+    /// A commit that holds another file and no lane script.
+    Other,
+    /// A commit that holds the first text, under an index that holds the second.
+    Commit(&'a str, &'a str),
+}
+
+/// What [`road`] gives: the text that every reader of the lane script gets with the problems of
+/// `storage_unit`'s rule, or the fault of both.
+type Road = Result<(String, Vec<String>), String>;
+
+/// `road` writes `file` as the lane script of a [`sole_top`] that Git holds as `held` says, and
+/// returns the text that [`super::Loaded::lane`] gives with what `storage_unit`'s rule says, or
+/// the one fault of both as its sentence, with the script named from the top. Ahead of that it
+/// holds the commit's bytes, the index's bytes and the file's bytes to the row, each read back by
+/// itself: Git reads no attributes there, so an `add` stores the bytes as they are written.
+fn road(held: &Held, file: &str) -> Road {
+    let scratch = sole_top();
+    let top = &scratch.scratch.0;
+    let script = top.join(super::LANE_SCRIPT);
+    let write = |path: &Path, text: &str| fs::write(path, text).expect("the file is written");
+    let commit = |path: &str| {
+        let author = [
+            "-c",
+            "user.name=case",
+            "-c",
+            "user.email=case@example.invalid",
+        ];
+        git_in(top, &["add", "--", path]);
+        git_in(
+            top,
+            &[&author[..], &["commit", "-q", "-m", "case"]].concat(),
+        );
+    };
+    match held {
+        Held::Nowhere => {}
+        Held::Unborn => git_in(top, &["init", "-q"]),
+        Held::Other => {
+            git_in(top, &["init", "-q"]);
+            write(&top.join("other.txt"), "text\n");
+            commit("other.txt");
+        }
+        Held::Commit(head, index) => {
+            git_in(top, &["init", "-q"]);
+            write(&script, head);
+            commit(super::LANE_SCRIPT);
+            write(&script, index);
+            git_in(top, &["add", "--", super::LANE_SCRIPT]);
+            let stored = |name: &str| git_read(top, &["cat-file", "blob", name]);
+            assert_eq!(stored("HEAD:scripts/rust-lane.sh"), head.as_bytes());
+            assert_eq!(stored(":scripts/rust-lane.sh"), index.as_bytes());
+        }
+    }
+    write(&script, file);
+    assert_eq!(
+        fs::read(&script).expect("the script reads"),
+        file.as_bytes()
+    );
+    let loaded = scratch.loaded();
+    let named = format!("{}/", top.display());
+    let said = |error: super::Error| error.to_string().replacen(&named, "", 1);
+    let text = loaded.lane().map(str::to_owned).map_err(said);
+    let problems = super::storage_unit_cited(&loaded).map_err(said);
+    match (text, problems) {
+        (Ok(text), Ok(problems)) => Ok((text, shown(&problems))),
+        (Err(text), Err(problems)) if text == problems => Err(text),
+        parted => panic!("the text and the rule part: {parted:?}"),
+    }
+}
+
+/// The check reads the lane script as the lane would run it: a line of the text it reads that
+/// ends in a carriage return is its fault, and a carriage return inside a line is a character of
+/// its line. One inside a quoted word closes no quote: the `#` behind it in that word starts no
+/// comment, and the selector behind the word is read. A comment behind the closed word still ends
+/// the line.
 ///
-/// The second table holds the line ends of both kinds of script. A row marked `true` stands
-/// in a copy of the lane script with a carriage return ahead of every line feed, and a row
-/// marked `false` in the script as the checkout holds it, with line feeds alone. A row with a line
-/// feed at its end stands ahead of the dispatch of the lanes, and the one with none is the script's
-/// last line. A carriage
-/// return that stays in its line is text: glued behind a closing `)`, where Bash reads
-/// `NAME=(a)` with a carriage return behind it as one plain word and no list, in the last word of
-/// a command, or taken by a backslash ahead of it. With the registry's rows of the keeper of
-/// [`CHURN_CASE`] gone, a line that places the name leaves no problem, and a line that places it
-/// nowhere leaves the keeper's problem and the refusal of the name.
-/// - A list on one line that ends in CR LF is a declaration to the reader, as on a line that
-///   ends in a line feed, where Bash, which keeps the carriage return, reads one plain word.
-/// - A list left open over two lines that end in CR LF, whose closing `)` is a word of its own
-///   on the second, is one declaration, as the same two lines are with line feeds.
-/// - With two carriage returns ahead of the line feed, one belongs to the line's end and one
-///   stays glued behind the `)`, so the line declares nothing. A reader that takes every
-///   carriage return off a line's end reads a declaration there.
-/// - As the script's last line, with a carriage return and no line feed behind it, the list
-///   declares nothing, so it takes no refusal as a declaration behind the dispatch of its lane. A
-///   reader that takes a carriage return off each piece of a split at line
-///   feeds reads a declaration there.
-/// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed,
-///   by the reader's own rule, which follows no backslash into the next line where Bash joins
-///   the two: the list ends ahead of the backslash, and the name on the next line stands in no
-///   declaration. A reader that takes the carriage return off a line's end behind a closing
-///   parenthesis alone reads the backslash as taking the carriage return, the list as open and
-///   the name as declared.
-/// - A Cargo test command whose last word is the name places it where the line ends in CR LF as
-///   every line of the script does. Behind the script of line feeds the same line makes a script
-///   of mixed line ends: the carriage return is the commit's own, Bash hands the name on with
-///   it, and the name is refused. A reader that takes a carriage return off every line that ends
-///   in CR LF places the name there.
-/// - The same command with `--list` as its last word runs no test and places nothing, with CR
-///   LF as with a line feed. A reader that leaves the carriage return in a command's last word
-///   reads no `--list` there and places the name.
-/// - A carriage return inside a line that ends in CR LF stays in its line: the `#` behind it
-///   starts no comment, and the name behind that is read and refused. A reader that takes
-///   another carriage return off the line than the one ahead of the line feed reads a comment
-///   there, and no name.
+/// The second table holds one road a row: the script as `HEAD` holds it, as the index holds it
+/// and as the file holds it, with the text that every reader of the script gets and the problems
+/// of `storage_unit`'s rule, or the fault. [`lane_of`] gives each text from lines of its own. The
+/// registry's rows of the keeper of [`CHURN_CASE`] are gone, so a script that places the name
+/// leaves no problem, and one that places it nowhere leaves the keeper's problem and, where it
+/// holds the name, the name's refusal. A file that is its commit's text with a carriage return
+/// ahead of each line feed, as a checkout that converts line ends writes it, is read as that
+/// text; every other file is read by its own bytes.
+/// - A converted checkout places the name by a list on one line, by a list left open over two
+///   lines and by a Cargo test command, as the file of line feeds does.
+/// - A backslash ahead of a line's end ends the list in a converted checkout as it does with
+///   line feeds, and a command with `--list` as its last word places nothing in either.
+/// - A carriage return inside a line of the commit stays in its line in a converted checkout:
+///   the `#` behind it starts no comment, and the name behind that is read and refused.
+/// - A carriage return that the commit holds at a line's end is the fault, also where the file
+///   adds its own ahead of the line feed and where the line is the script's last and no line
+///   feed ends it: on a list's line, on a plain assignment's, on an inner line of a list left
+///   open and behind its closing `)`, and on a command's line behind the name and behind a
+///   `--list` that follows it. Bash hands the word on with it, and the lane runs no test by
+///   that word. A reader that leaves it in its line places the name ahead of that `--list`.
+/// - A file of pairs that no conversion of its commit explains is the fault: a script that the
+///   commit holds with pairs throughout, with the name or `--list` as a command's last word; an
+///   edit of the file under a commit that holds no such line; and a file that adds a carriage
+///   return at each bare line feed of a commit that holds one on the command's line. A reader
+///   that takes a carriage return off each line of a file of pairs and asks no commit places
+///   the name on each of these roads but the `--list` one.
+/// - The index is not read. Under a staged change a converted checkout is read as `HEAD`'s text,
+///   and a file that converts the staged text is the fault. A reader that holds the file to the
+///   index refuses the first and places the name of the second.
+/// - A file of line feeds is read by its own bytes whatever the commit holds, in a top that is
+///   no repository as well, and so is a file with no line feed. One that ends in a carriage
+///   return with no line feed is the fault, and Git is not asked: the fault holds no word of it.
+/// - Where Git gives no text of a file of pairs at `HEAD`, the fault holds Git's sentence: those
+///   of a top with no commit and of a commit without the script differ from that of a top that
+///   is no repository.
 #[test]
 fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
     let rows = [
@@ -9765,7 +9854,6 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
             true,
         ),
         (format!("label='build\rphase' # {HOSTED}\n"), false),
-        (format!("MOUNT_EXTRA={HOSTED}\r\n"), true),
     ];
     let (found, expected) = lane_lines(rows);
     assert_eq!(found, expected);
@@ -9773,49 +9861,87 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
         "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
     );
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
-    let refused = vec![unnamed, unread];
+    let refused = vec![unnamed.clone(), unread];
     let unseen = [&refused[..], &[no_close("TSAN_FILTERS")]].concat();
+    let kept = " ends in a carriage return, which Bash keeps in the line";
+    let check = "; check an unconverted worktree";
+    let ends =
+        |line: usize| -> Road { Err(format!("scripts/rust-lane.sh: line {line}{kept}{check}")) };
+    let reads =
+        |text: &str, problems: &[String]| -> Road { Ok((text.to_owned(), problems.to_vec())) };
+    let pairs = |text: &str| text.replace('\n', "\r\n");
     let command = format!(
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- --exact {CHURN_CASE}"
     );
-    let lists = [
-        (true, format!("TSAN_FILTERS+=({CHURN_CASE})\r\n"), vec![]),
-        (
-            true,
-            format!("TSAN_FILTERS+=(\r\n{CHURN_CASE} )\r\n"),
-            vec![],
-        ),
-        (false, format!("TSAN_FILTERS+=(\n{CHURN_CASE} )\n"), vec![]),
-        (
-            true,
-            format!("TSAN_FILTERS+=({CHURN_CASE})\r\r\n"),
-            refused.clone(),
-        ),
-        (
-            true,
-            format!("TSAN_FILTERS+=({CHURN_CASE})\r"),
-            refused.clone(),
-        ),
-        (
-            false,
-            format!("TSAN_FILTERS+=(index:: \\\n{CHURN_CASE}\n)\n"),
-            unseen.clone(),
-        ),
-        (
-            true,
-            format!("TSAN_FILTERS+=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
-            unseen,
-        ),
-        (true, format!("{command}\r\n"), vec![]),
-        (true, format!("{command} --list\r\n"), refused.clone()),
-        (true, format!(" \r# {CHURN_CASE}\r\n"), refused.clone()),
-        (false, format!("{command}\r\n"), refused),
+    let bare = lane_of("");
+    let step = lane_of(&format!("{command}\n"));
+    let list = lane_of(&format!("TSAN_FILTERS+=({CHURN_CASE})\n"));
+    let open = lane_of(&format!("TSAN_FILTERS+=(\n{CHURN_CASE} )\n"));
+    let slashed = lane_of(&format!("TSAN_FILTERS+=(index:: \\\n{CHURN_CASE}\n)\n"));
+    let unlisted = lane_of(&format!("{command} --list\n"));
+    let within = lane_of(&format!(" \r# {CHURN_CASE}\n"));
+    let twice = lane_of(&format!("TSAN_FILTERS+=({CHURN_CASE})\r\n"));
+    let last = format!("{bare}TSAN_FILTERS+=({CHURN_CASE})\r");
+    let mixed = lane_of(&format!("{command}\r\n"));
+    let tailed = lane_of(&format!("{command} --list\r\n"));
+    let extra = lane_of(&format!("MOUNT_EXTRA={HOSTED}\r\n"));
+    let inner = lane_of(&format!("TSAN_FILTERS+=(\n{CHURN_CASE}\r\n)\n"));
+    let close = lane_of(&format!("TSAN_FILTERS+=(\n{CHURN_CASE} )\r\n"));
+    let staged = |head: &str, index: &str, file: &str, said: Road| {
+        (head.to_owned(), index.to_owned(), file.to_owned(), said)
+    };
+    let same = |text: &str, said: Road| staged(text, text, text, said);
+    let converted = |text: &str, said: Road| staged(text, text, &pairs(text), said);
+    let roads = [
+        converted(&list, reads(&list, &[])),
+        converted(&open, reads(&open, &[])),
+        same(&open, reads(&open, &[])),
+        converted(&step, reads(&step, &[])),
+        same(&step, reads(&step, &[])),
+        same(&slashed, reads(&slashed, &unseen)),
+        converted(&slashed, reads(&slashed, &unseen)),
+        same(&unlisted, reads(&unlisted, &refused)),
+        converted(&unlisted, reads(&unlisted, &refused)),
+        converted(&within, reads(&within, &refused)),
+        converted(&bare, reads(&bare, &[unnamed])),
+        converted(&twice, ends(2)),
+        converted(&last, ends(5)),
+        same(&mixed, ends(2)),
+        same(&tailed, ends(2)),
+        same(&extra, ends(2)),
+        same(&inner, ends(3)),
+        same(&close, ends(3)),
+        same(&pairs(&step), ends(1)),
+        same(&pairs(&unlisted), ends(1)),
+        staged(&bare, &bare, &pairs(&step), ends(1)),
+        staged(&mixed, &mixed, &pairs(&step), ends(1)),
+        staged(&step, &bare, &pairs(&step), reads(&step, &[])),
+        staged(&bare, &step, &pairs(&step), ends(1)),
+        staged(&bare, &bare, &step, reads(&step, &[])),
     ];
-    let found: Vec<_> = lists
+    let found: Vec<_> = roads
         .iter()
-        .map(|(converted, lines, _)| (*converted, lines.clone(), sole_lines(lines, *converted)))
+        .map(|(head, index, file, _)| {
+            let said = road(&Held::Commit(head, index), file);
+            staged(head, index, file, said)
+        })
         .collect();
-    assert_eq!(found, lists);
+    assert_eq!(found, roads);
+    assert_eq!(road(&Held::Nowhere, &list), reads(&list, &[]));
+    assert_eq!(road(&Held::Nowhere, &command), reads(&command, &[]));
+    assert_eq!(road(&Held::Nowhere, &format!("{command}\r")), ends(1));
+    let unheld =
+        format!("scripts/rust-lane.sh: line 1{kept}, and Git gives no text of the file at HEAD (");
+    let words = [Held::Unborn, Held::Other, Held::Nowhere].map(|held| {
+        let said = road(&held, &pairs(&list)).expect_err("the file is the fault");
+        let git = said
+            .strip_prefix(&unheld)
+            .and_then(|said| said.strip_suffix(&format!("){check}")));
+        git.unwrap_or_else(|| panic!("{said}")).to_owned()
+    });
+    let asked = "git cat-file blob HEAD:scripts/rust-lane.sh: ";
+    assert!(words.iter().all(|git| git.starts_with(asked)), "{words:?}");
+    assert!(words[0] != words[2] && words[1] != words[2], "{words:?}");
 }
 
 /// `defined` asserts that `file`, a source below `crates`, defines the `fn` that `name` ends in: a
@@ -9857,23 +9983,11 @@ const CHURN_CASE: &str = "storage::churn_tests::pins_return_their_reader_records
 /// the dispatch of the lanes, where a lane reads a declaration, or as the script's last line where
 /// no line feed ends it.
 fn sole_line(line: &str) -> Vec<String> {
-    sole_lines(line, false)
-}
-
-/// `sole_lines` gives for `lines` what [`sole_line`] gives for a line. Where `converted` is true
-/// it first writes the scratch top's lane script with a carriage return ahead of every line
-/// feed, as a checkout that converts line endings writes it.
-fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
     witnessed(|script| {
-        if converted {
-            let text = fs::read_to_string(script).expect("the script reads");
-            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-            fs::write(script, text).expect("the script is written");
-        }
-        if lines.ends_with('\n') {
-            put_ahead(script, lines);
+        if line.ends_with('\n') {
+            put_ahead(script, line);
         } else {
-            append_to(script, lines);
+            append_to(script, line);
         }
     })
 }
@@ -9884,14 +9998,21 @@ fn sole_edit(from: &str, to: &str) -> Vec<String> {
     witnessed(|script| replace_in(script, from, to))
 }
 
-/// `witnessed` lets `change` edit the lane script of a scratch top of its own, where the registry
-/// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s rule.
-fn witnessed(change: impl FnOnce(&Path)) -> Vec<String> {
+/// `sole_top` is a scratch top whose registry holds no row of the keeper of [`CHURN_CASE`], so a
+/// name of that keeper in the lane script is the one name a lane holds of it.
+fn sole_top() -> Top {
     defined("kestrike/src/storage/churn_tests.rs", CHURN_CASE);
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
     });
+    scratch
+}
+
+/// `witnessed` lets `change` edit the lane script of a [`sole_top`] of its own and returns the
+/// problems of `storage_unit`'s rule.
+fn witnessed(change: impl FnOnce(&Path)) -> Vec<String> {
+    let scratch = sole_top();
     change(&scratch.scratch.0.join("scripts/rust-lane.sh"));
     rule(&scratch, super::storage_unit_cited)
 }
@@ -10361,9 +10482,7 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         let scratch = Top::new();
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
-        let mut names = super::script_names(&scratch.scratch.0)
-            .expect("the script reads")
-            .0;
+        let mut names = script_names(&scratch);
         names.retain(|script| script.name == HOST_CASE);
         assert_eq!(names.len(), 1, "{line}");
     }

@@ -21,6 +21,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
@@ -44,6 +45,7 @@ use crate::json::{self, Value};
 use crate::python;
 use crate::rust_tokens::{self, Bracket, Entry, Kind as Token, Tokens};
 use crate::text::{Text, text};
+use crate::tools::no_python::{SETS, STORED, output_of};
 
 const HELP: &str = concat!(
     "usage: select-tests check [-h]\n\n",
@@ -78,6 +80,8 @@ pub(super) struct Loaded<'a> {
     pub exempt: Exempt,
     pub wraps: OnceCell<bool>,
     pub dropped: OnceCell<Vec<Dropped>>,
+    /// What [`lane_text`] gave for `top`, a fault among it. [`Loaded::lane`] fills it.
+    pub lane: OnceCell<Result<String, Error>>,
 }
 
 type Rule = fn(&Loaded) -> Result<Vec<Text>, Error>;
@@ -204,6 +208,7 @@ fn load(top: &Path) -> Result<Loaded<'_>, Error> {
         exempt: Exempt::default(),
         wraps: OnceCell::new(),
         dropped: OnceCell::new(),
+        lane: OnceCell::new(),
     })
 }
 
@@ -1005,22 +1010,28 @@ const CELL_DIRECTORY: &str = "crates/kestrike/src/storage/device/spdk/hardware_t
 const BASELINE_TOOL: &str = "crates/kestrike-tools/src/tools/baseline_executor/";
 const WARM: &str = "crates/kestrike/src/storage/volume/warm.rs";
 
-/// `tracked` lists Git-tracked paths under `top`. Git inherits the caller's environment except for
-/// `GIT_` variables and reads global and system configuration from `/dev/null`, so only the checkout's
-/// own configuration reaches the listing.
-fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
+/// `git_environ` is the environment of a Git that reads the repository at `top` and no other. Git
+/// inherits the caller's environment except for `GIT_` variables and reads global and system
+/// configuration from `/dev/null`, so only the checkout's own configuration reaches it, and its
+/// search for a repository ends at `top`.
+fn git_environ(top: &Path) -> Result<crate::environ::Environ, Error> {
     let mut environ: crate::environ::Environ = std::env::vars_os()
         .filter(|(name, _)| !name.to_string_lossy().starts_with("GIT_"))
         .collect();
     environ.push(("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()));
     environ.push(("GIT_CONFIG_SYSTEM".into(), "/dev/null".into()));
+    crate::tools::record_places::top::bounded(top, &environ).map_err(fault)
+}
+
+/// `tracked` lists Git-tracked paths under `top`, by a Git of [`git_environ`].
+fn tracked(top: &Path) -> Result<Vec<OsString>, Error> {
     let args: [&std::ffi::OsStr; 4] = [
         "-C".as_ref(),
         top.as_os_str(),
         "ls-files".as_ref(),
         "-z".as_ref(),
     ];
-    let environ = crate::tools::record_places::top::bounded(top, &environ).map_err(fault)?;
+    let environ = git_environ(top)?;
     let output = crate::git::output(&environ, &args)
         .map_err(|error| fault(format!("git ls-files: {error}")))?;
     if !output.status.success() {
@@ -6824,6 +6835,82 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     })
 }
 
+impl Loaded<'_> {
+    /// `lane` is the lane script's text as [`lane_text`] gives it for `top`, read once: each
+    /// reader of the script judges the same text, and a fault of that read is each reader's.
+    fn lane(&self) -> Result<&str, Error> {
+        let read = self.lane.get_or_init(|| lane_text(self.top));
+        read.as_deref().map_err(Clone::clone)
+    }
+}
+
+/// `lane_text` returns the text of the lane script below `top` that the script's readers judge,
+/// and a name, a command or a list of the script is credited from no other bytes. A file in
+/// which a line feed has no carriage return directly ahead of it, or that holds no line feed, is
+/// read by its own bytes, and Git is not asked. Every other file is held against the file as
+/// `HEAD` holds it ([`head_lane`]): where its bytes are that text with one carriage return ahead
+/// of each line feed, as a checkout that converts line ends writes it, the commit's text is read,
+/// and in every other case the file's own bytes. The index is not read. A carriage return inside
+/// a line of the text read stays a character of its line.
+///
+/// # Errors
+///
+/// The faults of [`read`]. A line of the text read that ends in a carriage return, the last line
+/// with no line feed behind it among them, is a fault that names the first such line: Bash keeps
+/// that carriage return in the line's last word, so the lane runs no test by a name there. Where
+/// Git gave no text of the file at `HEAD`, the fault holds Git's sentence as well.
+fn lane_text(top: &Path) -> Result<String, Error> {
+    let path = top.join(LANE_SCRIPT);
+    let mut text = read(&path)?;
+    let mut unread = String::new();
+    let paired =
+        text.contains('\n') && (text.match_indices('\n')).all(|(at, _)| text[..at].ends_with('\r'));
+    if paired {
+        match head_lane(top).map(String::from_utf8) {
+            Ok(Ok(held)) if text == held.replace('\n', "\r\n") => text = held,
+            Ok(_) => {}
+            Err(said) => unread = format!(", and Git gives no text of the file at HEAD ({said})"),
+        }
+    }
+    match text.split('\n').position(|line| line.ends_with('\r')) {
+        None => Ok(text),
+        Some(ahead) => Err(fault(format!(
+            "{}: line {} ends in a carriage return, which Bash keeps in the line{unread}; check \
+             an unconverted worktree",
+            path.display(),
+            ahead + 1
+        ))),
+    }
+}
+
+/// `head_lane` returns the bytes of the lane script as `HEAD` of the repository at `top` holds
+/// them, which no filter has changed, by one Git of [`git_environ`] started in `top`. Git is
+/// stopped behind more than [`READ_BYTES`] bytes, the bound of [`read`].
+///
+/// # Errors
+///
+/// The sentence of [`output_of`]: Git does not start, writes more than the bound, or ends with a
+/// failure, as it does where `top` is no repository, `HEAD` names no commit or the commit holds
+/// no file at the script's path.
+fn head_lane(top: &Path) -> Result<Vec<u8>, String> {
+    let environ = git_environ(top).map_err(|error| error.to_string())?;
+    let start = |args: &[&str], piped: bool| {
+        crate::git::git_spawned(&environ, |git| {
+            let input = if piped { Stdio::piped() } else { Stdio::null() };
+            git.args(STORED)
+                .args(args)
+                .envs(SETS)
+                .current_dir(top)
+                .stdin(input)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            Ok(())
+        })
+    };
+    let blob = format!("HEAD:{LANE_SCRIPT}");
+    output_of(&start, &["cat-file", "blob", &blob], READ_BYTES)
+}
+
 /// `script_names` returns each path that [`PLACED_TEST`] captures in a word of the lane script, outside
 /// the comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
 /// what the reader takes of the path's command. It searches each word of the lane script by its text,
@@ -6837,20 +6924,10 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// That function judges each line by its text, and of the rest of the script the one assignment of an
 /// array in a step's command, so two limits stand: what else passes between two
 /// lines through a variable, an array or a function, and a command, a list, a quote or a here-document
-/// that goes on over two physical lines. The reader reads the lane script through [`read`] and ends a
-/// line at a line feed.
-/// In a script
-/// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
-/// line endings writes it, that carriage return is part of the line's end, and the line's
-/// readers get the line without it. There the reader parts from Bash, which keeps that carriage
-/// return in the line. Glued behind a list's closing `)` or in a command's last word, it leaves
-/// Bash no list and another word, where the reader takes the list and the word without it;
-/// behind a backslash it is the text that the backslash takes for Bash, where the reader takes
-/// the backslash as left open. The reader does not tell a script that a checkout converted from
-/// one that its commit holds with CR LF at every line, and reads both so. Every other carriage
-/// return is a character of its line, where it closes no quote and a `#` behind it starts no
-/// comment: one inside a line, a second one ahead of the line feed, one at the script's end with
-/// no line feed behind it, and each one of a script in which a line feed has none ahead of it.
+/// that goes on over two physical lines. `script` is the lane script's text as [`lane_text`] gives
+/// it, and the reader ends a line at a line feed. No line of that text ends in a carriage return,
+/// and one inside a line is a character of its line, where it closes no quote and a `#` behind it
+/// starts no comment.
 ///
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
@@ -6886,16 +6963,12 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
 /// judged as a name of its own.
-fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
+fn script_names(top: &Path, script: &str) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
     let (mut names, mut problems) = (Vec::new(), Vec::new());
     let mut listing: Option<Listing> = None;
     let mut assigned = BTreeSet::new();
-    let script = read(&top.join(LANE_SCRIPT))?;
-    let crlf = script
-        .match_indices('\n')
-        .all(|(at, _)| script[..at].ends_with('\r'));
-    let lines = script.split(if crlf { "\r\n" } else { "\n" });
-    let lines: Vec<LaneLine<'_>> = lines
+    let lines: Vec<LaneLine<'_>> = script
+        .split('\n')
         .map(|line| {
             let (code, kept) = shell_code(line);
             (code, kept, shell_words(code))
@@ -7404,7 +7477,7 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
         .filter(|key| key.cfg == "ordinary")
         .map(|key| key.id.clone())
         .collect();
-    let (scripts, misplaced) = script_names(loaded.top)?;
+    let (scripts, misplaced) = script_names(loaded.top, loaded.lane()?)?;
     for script in scripts {
         place(loaded, script, &ignored, &mut outside, &mut shapes)?;
     }
@@ -7759,6 +7832,7 @@ impl<'a> Loaded<'a> {
             exempt,
             wraps,
             dropped,
+            lane: OnceCell::new(),
         }
     }
 }
