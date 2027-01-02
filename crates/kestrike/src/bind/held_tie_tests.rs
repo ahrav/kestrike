@@ -1114,3 +1114,36 @@ fn a_base_whose_spelling_leaves_its_mount_and_comes_back_is_read() {
         "the tag where the same spelling ended at a directory below the accepted one while the walk ran"
     );
 }
+
+/// The tie of the base looks once at the base as spelled, and that look gives the directory and the mount it
+/// stands on together. Here that look sees the base's directory on another mount than the whole one, as a
+/// bind of the same directory is, while the table's record and every later look, the walk's among them, show
+/// the whole mount. The read is refused: the place the judgment accepted is one observation, and its mount is
+/// not the whole mount's.
+#[test]
+fn a_base_that_the_tie_saw_on_another_mount_than_the_whole_one_is_refused() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    linked_base(&fixture, Path::to_owned);
+    let _own = kernels_own(host, 22, Vec::new());
+    assert_eq!(
+        host.shown_instance().as_deref(),
+        Some(INSTANCE),
+        "premise: the tag where each look at the base shows the whole mount"
+    );
+    drop(_own);
+    let own = kernels_own(host, 22, Vec::new());
+    let spelled = host.sys.clone();
+    let stated = STOOD.take().unwrap();
+    drop(own);
+    let mut stated = stated;
+    let _tied = Stated::by(move |path| match path == spelled {
+        true => Some(99),
+        false => stated(path),
+    });
+    assert_eq!(
+        host.shown_instance(),
+        None,
+        "the tag where the tie's look at the base as spelled saw mount 99 and the walk stands on mount 21"
+    );
+}

@@ -3168,6 +3168,19 @@ impl Host {
         if place_of(&real) != Some(directory) {
             return None;
         }
+        // The mount that the base's directory stood on at that one look. A fixture makes no mount: there
+        // it is what a case states for the base as spelled, or else the ID the case planted at the base,
+        // and the mount the table selects where the case did neither.
+        let tied = Some(directory.mount);
+        #[cfg(test)]
+        let tied = match self.file_nodes || self.root != Path::new("/") {
+            true => {
+                let stated =
+                    STOOD.with_borrow_mut(|stated| stated.as_mut().and_then(|stated| stated(base)));
+                stated.or(rooted)
+            }
+            false => tied,
+        };
         let inside = resolved.strip_prefix(&real).ok()?;
         let (places, left, _) = entry
             .strip_prefix(base)
@@ -3219,13 +3232,18 @@ impl Host {
                 self.answering_at(mounts, base, own, entry, origin, inside, &lookups, left)?;
             Some(answering.filter(|_| !refused))
         };
-        let accepted = |(whole, entry)| Accepted {
-            base: directory,
-            whole,
-            entry,
+        // The base is accepted by one observation: the look that gave its directory gave its mount, and
+        // that mount is the whole mount the table selected. A later look at the base as spelled fills no
+        // part of it.
+        let accepted = |(whole, entry): (u64, u64)| {
+            let base = Place {
+                mount: tied.unwrap_or(whole),
+                ..directory
+            };
+            (base.mount == whole).then_some(Accepted { base, entry })
         };
         if let Some(answering) = judge(&named) {
-            return answering.map(accepted);
+            return answering.and_then(accepted);
         }
         // A fixture's base is a plain directory and its table names no
         // mount by an ID of the kernel's, so a case that plants no ID at
@@ -3233,7 +3251,7 @@ impl Host {
         // fixture shows the entry to such a case, under no mount's ID.
         #[cfg(test)]
         if self.unplanted(base) {
-            return Some(accepted((0, 0)));
+            return accepted((0, 0));
         }
         // One second pass at the most: an entry it does not pass stays
         // covered. Its origin is the mount whose root the directory held to
@@ -3241,7 +3259,7 @@ impl Host {
         (rooted.and_then(|id| Self::mounted_from(mounts, id, own)))
             .and_then(|place| judge(&place))
             .flatten()
-            .map(accepted)
+            .and_then(accepted)
     }
 
     /// [`answering`](Self::answering) with the table's places held against
@@ -4071,14 +4089,14 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Option<Vec<(usize, &'a str, bool)
     listed.collect()
 }
 
-/// What the cover check accepted for an entry it shows, as [`Host::answering`] hands it out: the directory the
-/// rule walked the entry from, and the mounts that answer.
+/// What the cover check accepted for an entry it shows, as [`Host::answering`] hands it out: the place of the
+/// base, and the mount that answers.
 #[derive(Clone, Copy, Debug)]
 struct Accepted {
-    /// The directory of the base as spelled, by the one `statx` that held it to the base's canonical name.
+    /// The directory of the base as spelled and the mount it stands on, by the one `statx` that held the
+    /// directory to the base's canonical name. The mount is the whole mount the table selected for the base:
+    /// the judgment accepts no base whose one look shows another.
     base: Place,
-    /// The ID of the whole mount that the base as spelled stands on.
-    whole: u64,
     /// The ID of the mount that answers for the entry: the whole mount, or under the admitted layout the bind
     /// of its `sys` directory.
     entry: u64,
@@ -4086,9 +4104,9 @@ struct Accepted {
 
 impl Accepted {
     /// Whether the walk whose entries `looks` are, in the walk's order, is the one this judgment accepted.
-    /// `from` is the entry at which the walk resolved the base as spelled. That entry is the directory the
-    /// rule walked from and stands on the whole mount, and every entry the walk took behind it stands on the
-    /// mount that answers for the entry. Nothing searches the walk for the directory: an entry ahead of
+    /// `from` is the entry at which the walk resolved the base as spelled. That entry's device, inode and
+    /// mount, from one look, are those of the accepted [place](Self::base), and every entry the walk took
+    /// behind it stands on the mount that answers for the entry. Nothing searches the walk for the directory: an entry ahead of
     /// `from` is no part of the comparison, whatever it is, and an entry behind it on another mount refuses
     /// the walk. A directory that a mount covers is that mount's root, a link that a mount supplies is that
     /// mount's object, whatever place its text leads to, and a text that leads above the base takes the walk
@@ -4098,7 +4116,7 @@ impl Accepted {
         let on = |mount: u64| move |stood: Option<u64>| stood.is_none_or(|stood| stood == mount);
         let (object, stood) = looks[from];
         object == (self.base.dev, self.base.ino)
-            && on(self.whole)(stood)
+            && on(self.base.mount)(stood)
             && (looks[from + 1..].iter()).all(|&(_, stood)| on(self.entry)(stood))
     }
 }
