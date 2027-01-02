@@ -283,6 +283,7 @@ impl Host {
             .env("REACH_UMASK", "022")
             .env("TMPDIR", self.root.join("tmp"))
             .env_remove("REACH_RECOVERY")
+            .env_remove("REACH_LIVE")
             .env_remove("REACH_HOST")
             .env_remove("REACH_UNTRACKED")
             .env_remove("REACH_ZERO")
@@ -1863,6 +1864,25 @@ fn each_start_of_the_supervisor_is_of_the_one_that_the_script_built() {
         );
         assert_eq!(host.temporary(), [] as [&str; 0], "{behind}");
     }
+}
+
+/// The common command sets or removes each `REACH_` variable that a stand-in or its own shell
+/// line reads, so the caller's environment changes no case.
+#[test]
+fn the_common_command_leaves_no_variable_of_the_stand_ins_to_the_caller() {
+    let host = Host::new("variables");
+    let command = host.measure("count", None);
+    let line = command.get_args().nth(1).and_then(|line| line.to_str());
+    let line = line.expect("the shell line");
+    let mut read = std::collections::BTreeSet::new();
+    for text in [RUSTC, NPROC, CARGO, CAMPAIGN, WORKER, PROFDATA, COV, line] {
+        let words = text.split(|c: char| !(c.is_ascii_uppercase() || c == '_'));
+        read.extend(words.filter(|word| word.starts_with("REACH_")));
+    }
+    assert!(read.contains("REACH_MODE") && read.contains("REACH_UMASK"));
+    let answered: Vec<&std::ffi::OsStr> = command.get_envs().map(|(name, _)| name).collect();
+    read.retain(|name| !answered.contains(&std::ffi::OsStr::new(name)));
+    assert!(read.is_empty(), "left to the caller: {read:?}");
 }
 
 /// The script asks the supervisor for the sweeps of `cluster-long` and of `cluster-extent`
