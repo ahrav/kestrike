@@ -10,9 +10,11 @@
 //! The recording's script read no `mappings_after`, and its bases hold none. The replay gives each
 //! recorded case of a base that holds `mappings` that member, equal to the case's `mappings.sha256`,
 //! ahead of a row's edits, so the library's result is compared with a row's recorded outcome on the
-//! row's recorded inputs and that one member more. The recorded rows therefore do not decide the
-//! rule on a case's end digest: on the bases as recorded, a row whose case comes to that rule would
-//! hold its defect. The cases of this file that edit `mappings_after` decide it.
+//! row's recorded inputs and that member more, and on the name of its case in each recorded
+//! kill, which the replay gives it as well. The recorded rows therefore decide neither the
+//! rule on a case's end digest nor the rule on the case a kill names: on the bases as recorded,
+//! a row whose case comes to one of the two would hold its defect. The cases of this file that
+//! edit `mappings_after` and a kill's `case` decide them.
 //!
 //! A change that departs by intent from a rule these rows decide retires those rows in the same pull
 //! request and names them there with the reason. The retired rows stay in the repository's history.
@@ -1079,6 +1081,9 @@ fn a_case_closed_on_a_sigterm_is_the_defect() {
     );
 }
 
+/// The lane's kill names the case it killed, so a `killed` that names another case, or none,
+/// is no kill of the declared case: a pass that compares the name only where the kill holds
+/// one takes a kill without it.
 #[test]
 fn a_killed_role_without_its_kill_is_the_defect() {
     let head = object(RECORDED.get("recorded").expect("the document's head"));
@@ -1103,6 +1108,11 @@ fn a_killed_role_without_its_kill_is_the_defect() {
             r#"[[["section", "cases", 0, "killed", "ended"], -9]]"#,
             "-9",
         ),
+        (
+            r#"[[["section", "cases", 0, "killed", "case"], "another::case"]]"#,
+            "-9",
+        ),
+        (r#"[[["section", "cases", 0, "killed", "case"]]]"#, "-9"),
     ] {
         assert_eq!(
             alone("killed", edits),

@@ -3027,7 +3027,12 @@ fn reacknowledged(role: &str, receipt: &Path, other: &str, case: &str) -> String
 /// replacement then runs whole, the pair is refused in both orders of the receipts, each by
 /// the acknowledgement of the client's case that its receipt does not record. A judge that
 /// keeps no acknowledgement of the log credits the pair: each role has one start event, one
-/// exit event and one `end` event there.
+/// exit event and one `end` event there. That second acknowledgement holds the recorded one's
+/// ordinal, which no log of one observer gives two events. So the pair is laid once more with
+/// the client's events one ordinal on, its acknowledgement at 4, and the log is given an
+/// earlier acknowledgement of the client's case at 3, as the first attempt left it: the pair
+/// is refused by the same reasons. A judge that compares an acknowledgement only with the
+/// events under the recorded one's ordinal credits that log.
 #[test]
 fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
     let (_written, head, [owner, client]) = laid_once(&pair());
@@ -3061,6 +3066,45 @@ fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
         [refused.clone(), refused],
         "an acknowledgement of the client's case that its receipt does not record"
     );
+    // A client that acknowledged at 3, ended ahead of its start, and whose replacement then
+    // acknowledged at 4 and ran whole: each event the client records stands one ordinal on.
+    let [owner, client] = pair();
+    let retried = retold(&client, "ordinal", &|ordinal| {
+        let ordinal: u64 = json::text(ordinal).parse().expect("an ordinal is a count");
+        Value::Integer((ordinal + 1).into())
+    });
+    let (_written, head, [owner, client]) = laid_once(&[owner, retried.clone()]);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        credited,
+        "the client's events one ordinal on"
+    );
+    let log = log_beside(&owner);
+    let events = planted_log(&log);
+    let recorded = event_line(&retried, "ack");
+    let first = stamped_at(&ack, 1);
+    let ordinal = |line: &str| json::text(member(object(&parsed(line)), "ordinal"));
+    assert_eq!(
+        [ordinal(&first), ordinal(&recorded)],
+        ["3", "4"],
+        "the first acknowledgement and the recorded one"
+    );
+    let told = events.replacen(&recorded, &format!("{first}\n{recorded}"), 1);
+    assert_ne!(told, events, "the log holds the recorded acknowledgement");
+    fs::write(&log, told).expect("the log is written");
+    let refused = refused_by(&[
+        reacknowledged("client", &client, "client", CLIENT_CASE),
+        reacknowledged("owner", &owner, "client", CLIENT_CASE),
+    ]);
+    assert_eq!(
+        [
+            judged_over(&head, [&owner, &client]),
+            judged_over(&head, [&client, &owner]),
+        ],
+        [refused.clone(), refused],
+        "an earlier acknowledgement of the client's case under an ordinal of its own"
+    );
 }
 
 /// The order judge walks a profile's chains over the events the receipts record, by their
@@ -3072,6 +3116,13 @@ fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
 /// hold the event within the case's run. With the two lines in the other order in the log,
 /// each receipt is refused by its log, which holds the recorded events in another order than
 /// their ordinals. A judge that reads the two events from the receipts alone credits both.
+/// With the owner's readiness and the client's acknowledgement of it traded in the log, each
+/// role's own events in their order, each receipt is refused by the readiness, which stands
+/// behind an event of a higher ordinal: a judge that holds the order of each role's events
+/// apart credits that log. With the readiness alone gone from the log the owner is refused by
+/// its own files, and with the acknowledgement alone gone each receipt is refused by the log,
+/// which does not hold it: a judge that holds no readiness to the log credits the first, and
+/// one that asks a log only for no other acknowledgement credits the second.
 #[test]
 fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordinals() {
     let (_written, head, [owner, client]) = laid_once(&pair());
@@ -3120,6 +3171,78 @@ fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordi
         refused,
         "the client's receipt first"
     );
+    // The owner's readiness at 2 and the client's acknowledgement of it at 3 stand one behind
+    // the other. Traded, each role's own events keep their order.
+    let ready = event_line(&pair()[0], "ready");
+    let ack = event_line(&pair()[1], "ack");
+    let traded = events.replacen(
+        &format!("{ready}\n{ack}\n"),
+        &format!("{ack}\n{ready}\n"),
+        1,
+    );
+    assert_ne!(
+        traded, events,
+        "the acknowledgement stands behind the readiness"
+    );
+    fs::write(&log, traded).expect("the log is written");
+    let early = |role: &str, receipt: &Path| {
+        format!(
+            "role {role} uncredited by its run's files: the observer's log {} holds the events \
+             the receipts record in another order than their ordinals: the event 'ready' of \
+             role owner for {OWNER_CASE} stands behind an event of a higher ordinal",
+            shown(&log_beside(receipt))
+        )
+    };
+    let refused = refused_by(&[early("client", &client), early("owner", &owner)]);
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused,
+        "the client's acknowledgement ahead of the readiness it acknowledges"
+    );
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
+        "that log, the client's receipt first"
+    );
+    let unready = format!(
+        "records the event 'ready' that the observer's log {} does not hold between the case's \
+         start event and its exit event",
+        shown(&log_beside(&owner))
+    );
+    let unready = refused_by(&[uncredited("owner", OWNER_CASE, &unready)]);
+    let unacknowledged = |role: &str, receipt: &Path| {
+        format!(
+            "role {role} uncredited by its run's files: the observer's log {} does not hold the \
+             acknowledgement the receipt of role client records for {CLIENT_CASE}",
+            shown(&log_beside(receipt))
+        )
+    };
+    let unacknowledged = refused_by(&[
+        unacknowledged("client", &client),
+        unacknowledged("owner", &owner),
+    ]);
+    for (what, line, refused) in [
+        ("the readiness", &ready, unready),
+        ("the acknowledgement", &ack, unacknowledged),
+    ] {
+        let without = events.replacen(&format!("{line}\n"), "", 1);
+        assert_eq!(
+            without.lines().count() + 1,
+            events.lines().count(),
+            "{what} alone is gone"
+        );
+        fs::write(&log, without).expect("the log is written");
+        assert_eq!(
+            judged_over(&head, [&owner, &client]),
+            refused,
+            "{what} is gone from the log"
+        );
+        assert_eq!(
+            judged_over(&head, [&client, &owner]),
+            refused,
+            "{what} is gone from the log, the client's receipt first"
+        );
+    }
 }
 
 /// The lane writes an observation under `observed`, a kill under `killed` and a readiness under
