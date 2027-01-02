@@ -1392,6 +1392,7 @@ enum Meets {
     ReadyCopyOnEndingTurn,
     FirstSendARoundAhead,
     FirstSendOnEndingTurn,
+    FirstSendATurnAhead(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1451,7 +1452,7 @@ fn opened_keeping_its_ready(scene: &mut Scene<'_, '_>) -> Vec<u8> {
     panic!("session generation 1 is reached");
 }
 
-/// After the owner relaunches in place, the caller cancels the get or the engine's wait ends it `age_us` microseconds after its admission. The cancellation turn delivers the cancel to the engine. `NoDatagram` leaves the get unanswered after the transport takes its frames. `EverySendRefused` starts refusing sends before the admission; `CancelUnsent` starts on the ending turn, keeping the request unretired throughout the watch. `ReadyCopyBehindAdmission` accepts a duplicate first-session READY on the turn after the admission; `ReadyCopyOnEndingTurn` accepts it on the ending turn. `FirstSendARoundAhead` and `FirstSendOnEndingTurn` start refusing sends before the admission and take them again one round ahead of the ending turn and on the ending turn. The watch covers the silence floor and two opening times unless it reaches the second generation first. A put and a subsequent get verify that generation serves requests.
+/// After the owner relaunches in place, the caller cancels the get or the engine's wait ends it `age_us` microseconds after its admission. The cancellation turn delivers the cancel to the engine. `NoDatagram` leaves the get unanswered after the transport takes its frames. `EverySendRefused` starts refusing sends before the admission; `CancelUnsent` starts on the ending turn, keeping the request unretired throughout the watch. `ReadyCopyBehindAdmission` accepts a duplicate first-session READY on the turn after the admission; `ReadyCopyOnEndingTurn` accepts it on the ending turn. `FirstSendARoundAhead` and `FirstSendOnEndingTurn` start refusing sends before the admission and take them again one round ahead of the ending turn and on the ending turn. `FirstSendATurnAhead` starts refusing sends there too and takes them again in a turn of its own, behind the last round ahead of the ending turn and the named microseconds ahead of the ending turn's time. The watch covers the silence floor and two opening times unless it reaches the second generation first. A put and a subsequent get verify that generation serves requests.
 fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) -> Left {
     let mut left = None;
     scene_built(0xCA9E, slot_zero, &[], 1, |mut scene| {
@@ -1469,7 +1470,9 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
         };
         let held = matches!(
             meets,
-            Meets::FirstSendARoundAhead | Meets::FirstSendOnEndingTurn
+            Meets::FirstSendARoundAhead
+                | Meets::FirstSendOnEndingTurn
+                | Meets::FirstSendATurnAhead(_)
         );
         refuse_sends(&scene, held || meets == Meets::EverySendRefused);
         let (before, heard) = (counted(&scene), arrivals(&scene));
@@ -1494,6 +1497,15 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
             Meets::ReadyCopyOnEndingTurn => scene.net.borrow_mut().inject(0, &ready),
             Meets::CancelUnsent => refuse_sends(&scene, true),
             Meets::FirstSendOnEndingTurn => refuse_sends(&scene, false),
+            Meets::FirstSendATurnAhead(ahead_us) => {
+                refuse_sends(&scene, false);
+                let _next = scene.counted(|driver| driver.turn(ended_us - ahead_us));
+                assert_eq!(
+                    (counted(&scene)[2] - before[2], reads(&scene)),
+                    (1, FIRST_UP),
+                    "premise: the turn ahead of the cancel's took the first frame and moved no record"
+                );
+            }
             Meets::NoDatagram
             | Meets::EverySendRefused
             | Meets::ReadyCopyBehindAdmission
@@ -1517,7 +1529,8 @@ fn a_get_ends_behind_a_relaunch_in_place(age_us: u64, ends: Ends, meets: Meets) 
             | Meets::CancelUnsent
             | Meets::ReadyCopyBehindAdmission
             | Meets::ReadyCopyOnEndingTurn
-            | Meets::FirstSendARoundAhead => 1,
+            | Meets::FirstSendARoundAhead
+            | Meets::FirstSendATurnAhead(_) => 1,
         };
         let copies = matches!(
             meets,
@@ -1608,6 +1621,23 @@ fn a_get_cancelled_past_the_floor_behind_a_datagram_the_client_accepted_opens_no
     ] {
         let left = a_get_ends_behind_a_relaunch_in_place(age_us, Ends::Cancel, meets);
         assert_eq!(left, unmoved(), "{meets:?}");
+    }
+}
+
+/// Two turns can have one and the same time, and a cancel shows silence only where its turn's time stands behind the one at which the transport took the get's first frame. In both rows that frame is taken in one turn and the cancel in the next, past the floor, with no datagram accepted.
+///
+/// The row of one time rejects a reading that counts turns in place of their times, under which the frame's earlier turn is enough. The row of one microsecond rejects a reading that asks for a longer time between the two than any at all.
+#[test]
+fn a_get_whose_frame_and_cancel_meet_two_turns_of_one_time_shows_no_silence_and_a_microsecond_later_it_does()
+ {
+    let age_us = POLICY.silence_floor_us + ROUND_US;
+    for (ahead_us, expected) in [(0, unmoved()), (1, opened(age_us))] {
+        let meets = Meets::FirstSendATurnAhead(ahead_us);
+        let left = a_get_ends_behind_a_relaunch_in_place(age_us, Ends::Cancel, meets);
+        assert_eq!(
+            left, expected,
+            "the cancel's turn {ahead_us} microseconds behind the frame's"
+        );
     }
 }
 

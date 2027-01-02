@@ -3367,6 +3367,12 @@ fn the_invalidate_behind_a_takeover(former: usize) {
             "the first ended at {} behind the READY at {ready_us}",
             failed.decided_us
         );
+        let polled_ahead = u64::from(former < standby);
+        assert_eq!(
+            failed.decided_us,
+            ready_us + polled_ahead * ROUND_US,
+            "the first ends in the READY's turn, or in the next where its endpoint is polled ahead of the standby's"
+        );
         assert_eq!(
             (failed.outcome, failed.status, failed.endpoint),
             (Outcome::Failed, None, None),
@@ -3400,6 +3406,111 @@ fn an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_tha
 {
     for former in [0, 1] {
         the_invalidate_behind_a_takeover(former);
+    }
+}
+
+/// A purge with a deadline `wait_us` behind its submit is sent to the silent owner at endpoint `former` and still waits there when the standby takes the shard over at the slot's other endpoint. Where `cancelled`, the caller cancels it behind the turn that took the standby's READY. Returns the purge's outcome, how long behind that turn it was decided, and how long behind the submit that turn came.
+fn a_sent_purge_at_a_takeover(former: usize, wait_us: u64, cancelled: bool) -> (Outcome, u64, u64) {
+    let standby = 1 - former;
+    let mut read = None;
+    owners(0x1A83, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+        scene.launch(former, (SHARDS[0], 1, 0));
+        scene.until(400, "the owner serves", |scene| scene.serves(former));
+        scene.cells[former].silent = true;
+        let submitted_us = scene.now();
+        let asked = Request::Invalidate { low: 1, high: 1 };
+        let purge = scene.submit(key(100), asked, &[], wait_us);
+        scene.round();
+        assert_eq!(
+            scene.cells[former].invalidates.len(),
+            1,
+            "premise: the purge was sent to the owner"
+        );
+        scene.launch(standby, (SHARDS[0], 2, 0));
+        scene.until(2_000, "the standby's READY", |scene| scene.serves(standby));
+        let ready_us = scene.now() - ROUND_US;
+        if cancelled {
+            assert!(
+                scene.driver.cancel(purge),
+                "premise: the purge still waits behind the turn of the READY"
+            );
+        }
+        let ended = scene.end(purge, 1);
+        read = Some((
+            ended.outcome,
+            ended.decided_us - ready_us,
+            ready_us - submitted_us,
+        ));
+    });
+    read.expect("the scene ran")
+}
+
+/// A purge that was sent to the former owner and still waits at the successor's READY ends where the poll of its own endpoint finds the route gone. A turn polls the endpoints in their own order, so that is the READY's own turn where the successor stands ahead of the former owner, and the next turn where it stands behind. In that next turn the purge's deadline and a cancel come first.
+///
+/// The first two rows reject a driver that ends the purge in the READY's turn whatever the order, and one that always ends it a turn later. The last two reject one that writes `Failed` over a deadline or a cancel of that turn.
+#[test]
+fn a_purge_sent_to_the_former_owner_ends_in_the_turn_of_the_successors_ready_or_in_the_next() {
+    let wait_us = 400_000;
+    let (outcome, behind_us, ready_us) = a_sent_purge_at_a_takeover(0, wait_us, false);
+    assert_eq!(
+        (outcome, behind_us),
+        (Outcome::Failed, ROUND_US),
+        "the former owner's endpoint ahead of the successor's"
+    );
+    let (outcome, behind_us, _) = a_sent_purge_at_a_takeover(1, wait_us, false);
+    assert_eq!(
+        (outcome, behind_us),
+        (Outcome::Failed, 0),
+        "the successor's endpoint ahead of the former owner's"
+    );
+    assert_eq!(
+        a_sent_purge_at_a_takeover(0, ready_us + ROUND_US, false),
+        (Outcome::Expired, ROUND_US, ready_us),
+        "a deadline in the turn behind the READY's"
+    );
+    assert_eq!(
+        a_sent_purge_at_a_takeover(0, wait_us, true),
+        (Outcome::Cancelled, ROUND_US, ready_us),
+        "a cancel between the two turns"
+    );
+}
+
+/// A key's first purge behind the successor's READY goes to the successor alone. It ends `Acknowledged` where the successor's answer comes ahead of its deadline, and `Expired` at that deadline where the successor serves and writes the purge's coverage page later. The key's next purge is acknowledged once the page is written.
+///
+/// The middle row rejects a driver that reads the READY, or the send behind it, as the purge's receipt.
+#[test]
+fn a_keys_first_purge_behind_the_successors_ready_is_acknowledged_where_the_answer_meets_its_deadline()
+ {
+    for former in [0, 1] {
+        let standby = 1 - former;
+        owners(0x1A84, &one_slot(&[0, 1]), 2, 2, |mut scene| {
+            scene.launch(former, (SHARDS[0], 1, 0));
+            scene.until(400, "the owner serves", |scene| scene.serves(former));
+            scene.cells[former].silent = true;
+            scene.launch(standby, (SHARDS[0], 2, 0));
+            scene.until(2_000, "the standby's READY", |scene| scene.serves(standby));
+            let purged = |scene: &mut Owners<'_>, name: u8| {
+                let deadline_us = scene.now() + 5_000;
+                let asked = Request::Invalidate { low: 1, high: 1 };
+                let purge = scene.submit(key(name), asked, &[], 5_000);
+                let ended = scene.end(purge, 51);
+                let due = ended.decided_us == deadline_us;
+                (ended.outcome, ended.endpoint, due)
+            };
+            let written = purged(&mut scene, 100);
+            let coverage = scene.cells[standby].coverage.take();
+            let late = purged(&mut scene, 101);
+            scene.cells[standby].coverage = coverage;
+            let again = purged(&mut scene, 101);
+            let acknowledged = (Outcome::Acknowledged, Some(standby as u32), false);
+            assert_eq!(
+                [written, late, again],
+                [acknowledged, (Outcome::Expired, None, true), acknowledged],
+                "a purge whose page is written, a first purge whose page is not, and the purge behind it, with the former owner at endpoint {former}"
+            );
+            let sent = [former, standby].map(|at| scene.cells[at].invalidates.len());
+            assert_eq!(sent, [0, 3], "the INVALIDATEs toward each endpoint");
+        });
     }
 }
 
