@@ -1952,7 +1952,10 @@ fn a_name_spelled_as_between_two_words_of_a_use_is_renamed_and_renames_nothing()
 /// no turn brings `P` under the name, and no start draws a line. A reader that joins the
 /// turns on the word ahead of the literal takes `TOOL` for a name of `P` and refuses a
 /// source that starts nothing. The import beside them in the first list is the first of
-/// them without its literal, which keeps its line.
+/// them without its literal, which keeps its line. And the first of them keeps a line of
+/// its own where the constant `G` names the interpreter: its first turn spells `G as TOOL`,
+/// a rename that the literal at the tail leaves as it is, so a reader that records no
+/// rename in a repetition whose last piece is a literal passes a start.
 #[test]
 fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() {
     for import in [
@@ -1984,6 +1987,9 @@ fn an_as_that_opens_a_repetition_renames_the_last_words_of_the_turn_before_it() 
         let (source, _) = started("P", ["python3", "git"], import, "TOOL");
         assert_eq!(launched(&source), [] as [&str; 0], "{import}");
     }
+    let tailed = "use crate::{G $(as TOOL, P 'a')+};";
+    let (source, start) = started("G", ["python3", "git"], tailed, "TOOL");
+    assert_eq!(launched(&source), [start]);
 }
 
 /// An `as` that opens a repetition behind one that may stand no time, inside a repetition
