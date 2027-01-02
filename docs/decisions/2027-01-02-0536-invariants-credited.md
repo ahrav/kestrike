@@ -74,9 +74,16 @@ what the change says stands in its file under `verification/intake/`:
 - `i4-ebs-replayed-unit-matches-payload`, 28 December: **not said.** The older
   and the newer words were not held against each other.
 - `i3-nvme-released-volume-refuses-reads`, 14 December, when its record was
-  written anew: **not said.**
+  written anew: **narrower.** The promise is stated in the steps of the one case
+  that plays it. A change of 24 December narrowed the record again, in its clause
+  on the release path and in what its run observes.
 - `s3-nvme-shared-namespace-refuses` and `s3-hdd-shared-namespace-refuses`, 6
-  December, two hours behind the record's first form: **not said.**
+  December, two hours behind the record's first form: **not said.** Their record,
+  `single-reach-label-decides-every-open`, went on to change until 29 December,
+  **both ways.** One start more opens: since 27 December a cold start on a shared
+  volume takes the higher of two valid roots with two names and resets the lower,
+  where every cold start of such a volume was refused. No such start serves an
+  entry of either.
 
 Of 13 further rows the own sentence stands, and the record that it comes from or
 that the row names changed in other sentences. Three of them are **narrower by
@@ -100,9 +107,12 @@ said". Where a row names several records that changed, each is told:
 - `i4-nvme-mixed-sectors-refuse-on-identity` and
   `i4-hdd-mixed-sectors-refuse-on-identity`, 22 to 28 December: **narrower by one
   exception and two limits.** The seal is stated on a disk of at least 524,288
-  bytes, and a smaller disk is refused. A verdict on the counts of the final set yields to
-  Unreadable beside a block that did not read. A garbage landing that verifies as
-  a whole root of another version can not be told from a real one, and is refused.
+  bytes, and a smaller disk is refused. A verdict on the count of entries of the
+  final set yields to Unreadable beside a block that did not read. A garbage
+  landing that verifies as a whole root of another version can not be told from a
+  real one, and is refused. **One load more opens** since 26 December: units are
+  counted over the entries that a load restores, where a load was refused for the
+  units of entries that it then left out.
 - `i2-ebs-model-invalidation-not-reinstated`, 13, 16 and 30 December:
   **stricter.** A recovery loads no entry that its fenced coverage covers,
   acknowledged or not.
@@ -119,11 +129,15 @@ said". Where a row names several records that changed, each is told:
   own record window ends, also where its next view of the record failed. The two
   rows `i5-nvme-superseded-device-refused` and `i5-hdd-superseded-device-refused`
   come from that record too. `single-reach-successor-write-exact-version`, 24 to
-  28 December: **not said.**
+  28 December: the one clause that the row names came over word for word, and
+  elsewhere the record **refuses more.** A receipt that records another volume than
+  its caller names, a stored volume record that names no shard and a volume with
+  fewer than six journal blocks are refused, where each went on before.
 - `i5-ebs-state-of-an-earlier-generation-is-refused`, 22 December: **not said.**
   The reads of a second form of the checkpoint's unit came.
-- `i3-ebs-deposed-page-write-withdraws`, 29 December: **not said.** The refused
-  frame is named by another event.
+- `i3-ebs-deposed-page-write-withdraws`, 29 December: **the promise stands.**
+  The frame that the route refuses is a DATA frame, where the record named a
+  COMPLETE, since a hit is its DATA frames alone.
 
 One row more, `i3-hdd-ended-incarnation-mints-nothing`, names in its `bounds` a
 record that changed, `overlap-former-owner-window-bounds-admission-model`, and
