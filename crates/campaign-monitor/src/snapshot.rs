@@ -468,11 +468,11 @@ impl FindingRow {
     /// state or status label is `unknown`. A finding that automatic triage
     /// starts no further step for is `waiting`, and its record gives the
     /// `reason`. A triage record outside the producer's shapes is `held`: a
-    /// verified row without a `triage` member, a wait without a reason, or a
-    /// latest-step record without a boolean `stalled`, a string
-    /// or null `limit_hit`, and a string `state`, with a string status for a
-    /// `complete` state, a null status for an `interrupted` state, and a
-    /// string or null status for any other state.
+    /// verified row without a `triage` member, a wait without a string `reason`,
+    /// a latest step, also of a wait, without a string `state`, or with another
+    /// status than a string for a `complete` state, null for an `interrupted`
+    /// state and one of the two for any other state, and a record that does not
+    /// wait without a boolean `stalled` or a string or null `limit_hit`.
     pub fn triage_state(&self) -> &str {
         let Some(triage) = &self.triage else {
             return if self.verified.is_some() {
@@ -490,7 +490,11 @@ impl FindingRow {
         if triage["state"] == "pending" {
             return "pending";
         }
-        if triage["state"] == "waiting" && triage["reason"].is_string() {
+        let waits = triage["state"] == "waiting";
+        if waits && !triage["reason"].is_string() {
+            return "held";
+        }
+        if waits && triage.get("latest").is_none() {
             return "waiting";
         }
         let latest = &triage["latest"];
@@ -511,6 +515,9 @@ impl FindingRow {
             (Some(_), Some(Value::String(_) | Value::Null)) => "unknown",
             _ => return "held",
         };
+        if waits {
+            return "waiting";
+        }
         let Some(stalled) = triage["stalled"].as_bool().filter(|_| limit) else {
             return "held";
         };

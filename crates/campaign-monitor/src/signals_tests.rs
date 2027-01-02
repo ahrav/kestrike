@@ -1083,19 +1083,45 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
 }
 
 /// A targeted finding whose child kept no bundle waits, since no step can
-/// replay it, and one whose replay lacks a stored digest waits behind that
-/// step. The supervisor writes both shapes, also once the finding is resolved.
-/// Rejects a triage record of either shape that reads as held, and a cure that
-/// takes the signal of an open group with it.
+/// replay it, and one whose replay lacks a stored digest waits behind its last
+/// step, which an operator can have started by hand and interrupted. The
+/// supervisor writes these shapes, also once the finding is resolved. It writes
+/// no wait behind a step that completed without a status, and none without a
+/// reason. Rejects a triage record of a shape that it writes that reads as
+/// held, one of the two others that does not, and a cure that takes the signal
+/// of an open group with it.
 #[test]
 fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
-    for triage in [
-        json!({"state": "waiting", "reason": "no retained child bundle"}),
-        json!({"state": "waiting", "reason": "stored replay digest or terminal is absent",
-               "latest": {"comparison": null, "elapsed_ms": 7, "finding": "a-0001", "number": 1,
-                          "state": "complete", "status": "insufficient-evidence"}}),
+    let absent = "stored replay digest or terminal is absent";
+    for (triage, held) in [
+        (
+            json!({"state": "waiting", "reason": "no retained child bundle"}),
+            false,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent,
+                   "latest": {"comparison": null, "elapsed_ms": 7, "finding": "a-0001",
+                              "number": 1, "state": "complete",
+                              "status": "insufficient-evidence"}}),
+            false,
+        ),
+        (
+            json!({"state": "waiting", "reason": absent,
+                   "latest": {"number": 2, "state": "interrupted", "status": null}}),
+            false,
+        ),
+        (
+            json!({"state": "waiting", "reason": "r", "latest": {"state": "complete"}}),
+            true,
+        ),
+        (
+            json!({"state": "waiting", "stalled": false, "limit_hit": null,
+                   "latest": {"state": "complete", "status": "reproduced"}}),
+            true,
+        ),
     ] {
-        for (unresolved, wanted) in [(0, vec![]), (1, vec!["failure-group"])] {
+        for (unresolved, group) in [(0, None), (1, Some("failure-group"))] {
+            let wanted: Vec<_> = held.then_some("triage").into_iter().chain(group).collect();
             let shown = snapshot(json!({
                 "findings": [{
                     "id": "a-0001", "resolved": unresolved == 0, "triage": triage,
