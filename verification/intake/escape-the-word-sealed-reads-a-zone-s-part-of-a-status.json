@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-word-sealed-reads-a-zone-s-part-of-a-status",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike-reconciler/src/viewers.rs",
+    "function": "sealed"
+  },
+  "defect": "A run of the reconciler's word sealed reads one zone's part of the status in its state directory through `StatusKey::sealed_part` and prints it, so production code reads more of a status than its seal stamp.",
+  "property": {
+    "text": "a part that carries inventory seals and decodes beside held, the hold of a wave candidate or a retry the gate refuses Inventory, and beside halted, verifying and every other gate state neither seals nor decodes, under status schema 12 as under schemas 2 to 11, since production code reads the seal stamp of a status alone, through StatusKey::sealed_at, which the reconciler calls at a start on the last status its state directory holds and which refuses a status of another schema at the schema field, and so no schema-2 reader built before held with inventory sealed can meet the pair",
+    "place": "obligation",
+    "pointer": "reconciler-status-codec-bounded-labelled-and-authenticated"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "viewers::sealed::sealed_prints_the_part_of_the_configuration_s_zone_as_the_contract_s_view_gives_it, a case of crates/kestrike-reconciler/tests/service/viewers.rs, plays the input. The word reads the part through `zone_part` of crates/kestrike-reconciler/src/status.rs."
+}

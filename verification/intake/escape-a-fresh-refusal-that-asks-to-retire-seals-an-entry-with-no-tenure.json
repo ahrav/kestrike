@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-fresh-refusal-that-asks-to-retire-seals-an-entry-with-no-tenure",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/recover.rs",
+    "function": "fresh_request_status"
+  },
+  "defect": "The park of a fresh refusal that asks to retire publishes a status whose entry names no tenure, and a report seals that entry.",
+  "property": {
+    "text": "a fresh refusal that asks to retire, a fault ahead of the sequence, a process that published its Starting status alone, and a rise over a root that opens, that another build formatted, whose load ended refused or that is still bootstrapping seal no entry that names no tenure",
+    "place": "obligation",
+    "pointer": "an-early-end-s-entry-holds-only-what-its-process-observed"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "host::incarnation::tests::early_end::a_fresh_refusal_that_asks_to_retire_seals_the_entry_of_its_request plays the input."
+}

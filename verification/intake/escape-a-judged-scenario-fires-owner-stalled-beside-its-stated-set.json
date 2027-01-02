@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-judged-scenario-fires-owner-stalled-beside-its-stated-set",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/takeover_history_tests/fleet/alarms.rs",
+    "function": "held"
+  },
+  "defect": "In the fleet oracle of the test tree, and not in the product: a judged run in which an owner's served count stays flat for six reports of one tenure behind a baseline report, a clean settle among them, fires owner-stalled, a row that its stated set does not hold, and passes, since the oracle joins that row to every stated set.",
+  "property": {
+    "text": "each of the 123 scenarios that state a set and seal records fires exactly its set, holds its scenario's required outcome and witnesses, and for the standby-target scenario F5, on the same report, earns there the credit its scenario states, a pass but for the foreign registrant and the foreign attachment, whose credit fails by the flip request with no volume lost, and the regressed coverage read, the regressed shard-record read, the store-instance read and the two reconciler reads, store-kill runs that earn none, and prints one line: a clean settle on small, tiny and az, a host loss, a partition loss below the self-suspicion threshold, a false suspicion, an owner pause, the six store-result cells and the regressed coverage read fire nothing",
+    "place": "obligation",
+    "pointer": "fleet-alarm-sets-match-on-root-1-of-every-scenario"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::takeover_history_tests::fleet::alarm_tests::every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root plays the input."
+}

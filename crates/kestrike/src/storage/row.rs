@@ -206,10 +206,19 @@ pub enum FillFailure {
     /// The volume's buffers, command table or write budget refused the
     /// upload's writes.
     StoragePressure = 7,
-    /// The index had no place for the object; or the tenure's suffix log did
-    /// not take the publication's record, in any state but that of a
-    /// required log that never opened; or the copy of the candidate's entry
-    /// for that record found no memory.
+    /// The index had no place for the object. A publication's record that
+    /// the tenure's suffix log did not take, in any state but that of a
+    /// required log that never opened, and a copy of the candidate's entry
+    /// for that record that found no memory read this failure as well. A
+    /// follower reads the failure of its fill by one of two roads. On the
+    /// first the storage refuses the fill's record, which
+    /// `net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_as_the_put_does`
+    /// plays under a log at its bound. On the second the owner ends a PUT
+    /// that waits for the log, ahead of any append, with the status of the
+    /// last shortage it saw, which
+    /// `net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_as_the_put_does`
+    /// plays under a log that never opened, where the follower reads
+    /// [`Contended`](Self::Contended).
     ObjectPressure = 8,
 }
 

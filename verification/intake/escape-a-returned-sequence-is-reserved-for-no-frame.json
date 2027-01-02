@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-returned-sequence-is-reserved-for-no-frame",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/session.rs",
+    "function": "Sessions::give_back"
+  },
+  "defect": "Behind a first call refused as recovery due, the give-back sets the session's send cursor back and reserves the returned sequence for no frame, so another frame of the session that takes a sequence ahead of the refused frames' next staging, as a bound claim reply to a PROBE does ahead of the turn's data round, gets it, and the refused frame is staged under a later sequence or, at the last sequence, finds none.",
+  "property": {
+    "text": "a frame that the transport was offered keeps the sequence it took, whether a failed call, a closed transport or a short take left it, and at the last sequence the next poll's staging of a refusal the transport left finds none and ends the session, with one exception, a round's first call that the transport refuses as recovery due, an answer by which it guarantees that it posted no frame of the call: the round gives the sequences of that call's frames and of the staged frames behind them back to their sessions, newest first, and counts no send failed, so the next poll stages them under the same sequences, and a refusal so left at the last sequence leaves under it behind the recovery with the session active, while a retry so refused behind a failed call of the round gives none back, since that call offered its frames",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "No case plays the input: no case of the record sets a competing take against a refused frame. The row escape-a-first-call-refused-as-recovery-due-gives-its-sequences-back holds the older sentence of the same clause, by which a frame keeps the sequence that this one gives back."
+}

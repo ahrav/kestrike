@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-follower-reads-contended-behind-a-log-that-never-opened",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/publication.rs",
+    "function": "failure"
+  },
+  "defect": "A FILL whose record the suffix log refuses while the tenure requires the log and the log never opened returns `History` with that state, and its followers see contended and not object pressure.",
+  "property": {
+    "text": "a FILL whose record the suffix refuses returns History, which followers see as object pressure, and an invalidation or expiry whose record it refuses, or that has no clock sample, returns History, each with the index, the step words, eligible, suffix_tail, the log's head, open block and queue unchanged and the entry still a member",
+    "place": "obligation",
+    "pointer": "suffix-activation-records-before-acknowledgment"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "No case plays that refusal with a follower joined. storage::volume::warm::suffix_sim_tests::a_required_suffix_refuses_every_change_until_it_opens plays the refusal itself, a FILL that the storage refuses `History` under a required log that never opened, with no follower. net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_as_the_put_does plays another road, the end of a wait: its PUT waits for the log behind its written bytes, the owner ends it ahead of any append by the last shortage it saw (`PutCore::tick` in crates/kestrike/src/net/put.rs), and the GET that joined the fill reads the status of that end. net::put_tests::suffix_log::a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_as_the_put_does plays the storage's refusal of the record, under a log at its bound, where the follower reads object pressure as the sentence has it."
+}

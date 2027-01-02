@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-window-that-ends-in-the-staging-settles-no-frame",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Sender::round"
+  },
+  "defect": "A serving window that ends while the round stages its frames leaves the round settling none of them, and a reply among them stays in its ring and leaves behind the renewal, where a denied round, by the older sentence of the row escape-a-first-call-the-window-denies-settles-no-frame, settles the frames it pulled.",
+  "property": {
+    "text": "each transport call takes its own admission and loss read immediately ahead of its send, so a serving window that ends while the round stages its frames offers the transport nothing and the frames count as a denied round's",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::owner::reply_round_tests::a_window_that_ends_at_the_data_round_s_recheck_settles_no_unsent_frame plays the input."
+}

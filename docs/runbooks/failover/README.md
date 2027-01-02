@@ -1007,14 +1007,12 @@ granted and that fails at its publication counts in none of them, and no other
 field of the report counts it: one that waited for the journal's room behind its
 written body ends with status 5 at the end of that wait, or 3 under a log that never
 opened, while `journal` stands still.
-NOT KEPT by the code in one course of events, a put that waited for the
-journal's room behind its written body to the end of that wait: the owner
-counts it under its count `record_refused`, and the host's report adds that
-count to `journal`, which rises by one for it. The case `net::put_record_wait_tests::the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back`
-shows it. `journal` holds two kinds of put: a put that the owner refused ahead
+NOT KEPT on the input that `net::put_record_wait_tests::the_wait_ends_one_answer_ahead_of_the_put_s_own_deadline_with_object_pressure_and_its_slot_and_units_come_back`
+plays. `journal` holds two kinds of put: a put that the owner refused ahead
 of its grant, for the journal's room or at the bound of the tenure's log, and a
-put whose body was written and whose record found no journal room by the end of
-its wait. A put that the owner granted and that fails at its publication on
+put whose body the owner has written and whose end, due 3 ms ahead of its deadline, comes
+with a shortage of the journal's room as the last shortage the owner has seen for
+it. A put that the owner granted and that fails at its publication on
 another ground counts in none of the seven.
 
 **Three more counts that no alarm of their own reads.** `entries.fills_waiting`

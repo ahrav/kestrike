@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-send-that-unwinds-leaves-a-woken-get-s-fragment-staged-with-no-first-send",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/serve.rs",
+    "function": "ServeCore::poll"
+  },
+  "defect": "Where a poll's send unwinds with the woken GET's first fragment staged, the pass over the poll's sent prefix never runs, the staging stands with no send reported, and a later tick can charge a retry there with no first send.",
+  "property": {
+    "text": "a woken GET's retry clock starts at the first send of its START, or of its first new fragment where an ACK acknowledged START ahead of that send, so a wake past retry_us counts no retry",
+    "place": "obligation",
+    "pointer": "parked-gets-follow-under-their-own-caps-and-deadlines"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The sentence stands in the record's invariant as the main branch has it; it also names START, a frame that wire version 5 does not have. No case plays the input: no case unwinds such a poll. The row escape-a-woken-get-s-retry-clock-starts-at-its-first-send holds the older sentence of the same clause, which gives the clock the other origin, the read."
+}

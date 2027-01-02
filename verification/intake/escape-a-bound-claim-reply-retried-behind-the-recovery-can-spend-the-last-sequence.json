@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-bound-claim-reply-retried-behind-the-recovery-can-spend-the-last-sequence",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Owner::send_next_ownership"
+  },
+  "defect": "A bound claim reply that the transport refuses as recovery due at the session's last send sequence returns to its queue with that sequence given back, and where the transport takes none of its retry behind the recovery and reports no error, the reply returns to its queue again with the sequence spent and no give-back, so its next take finds none, ends the session and retires the peer with the reply unsent.",
+  "property": {
+    "text": "a bound claim reply takes its sequence ahead of its send, and one that the transport refuses as recovery due gives it back before the reply returns to its queue, so at the last sequence the reply leaves under it behind the recovery with the session active, while a bound claim reply of which the transport takes none and reports no error returns to its queue with its sequence spent, and at the last sequence its retry finds none and retires the peer",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "No case joins those steps. net::owner::loss_grant_tests::a_bound_claim_reply_refused_as_recovery_due_at_the_last_send_sequence_leaves_under_it_behind_the_recovery plays the refusal with a retry that the transport takes, and net::owner::loss_grant_tests::a_bound_claim_reply_the_transport_takes_none_of_at_the_last_send_sequence_keeps_it_spent plays a first send of which the transport takes none. A refused reply is the next its queue sends, since the refusal sets the queue's cursor back to it (net::owner::reply_round_tests::an_ownership_reply_refused_as_recovery_due_is_the_next_its_queue_sends), so no other peer's reply goes ahead of its retry."
+}

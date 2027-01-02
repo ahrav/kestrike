@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-request-park-under-another-shard-s-name-carries-a-target",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "The parked status of a fresh request to retire whose park stands under another shard's name on the volume record carries the request's target.",
+  "property": {
+    "text": "no status of any of these parks carries a flip request or a target, and the page fires for the no-holder park alone",
+    "place": "obligation",
+    "pointer": "no-holder-park-publishes-its-parked-status"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "host::incarnation::tests::a_park_on_a_request_to_retire_stays_through_another_shard_s_name_and_its_leaving plays the input."
+}

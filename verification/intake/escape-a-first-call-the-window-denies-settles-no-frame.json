@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-first-call-the-window-denies-settles-no-frame",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Sender::round"
+  },
+  "defect": "A round whose first call the serving window denies ahead of any offer settles none of the frames it pulled and ends no session, so a reply it pulled stays in its ring and leaves behind the renewal.",
+  "property": {
+    "text": "a session with no sequence left ends once, where the round counts as consumed a frame of its peer that found none, which is behind the offer of the frames that took its last sequences, a denied retry behind such an offer included, and, by the round's exit, a first call that is denied ahead of any offer gives every staged sequence back and then settles the frames it pulled, so it ends a session only where its cursor still stands at its end behind the give-back",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::owner::reply_round_tests::a_window_that_ends_at_the_data_round_s_recheck_settles_no_unsent_frame plays the input. The row escape-a-window-that-ends-in-the-staging-settles-no-frame rests on this sentence."
+}

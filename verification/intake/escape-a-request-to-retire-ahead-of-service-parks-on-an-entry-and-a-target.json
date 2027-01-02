@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-request-to-retire-ahead-of-service-parks-on-an-entry-and-a-target",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "A fresh acquisition or a bring-up short of Live that ends on a request to retire parks on a parked status that carries the request's target and an entry.",
+  "property": {
+    "text": "a park with no served tenure publishes nothing behind its Starting status, as a refused restart's and a retired role's do, but for a request to retire of a fresh acquisition or of a bring-up short of Live, and for a retired role read, or the first role read of a park that began with no parked status behind a restart role, a fresh role or a retired role that ended ahead of a tenure, behind a volume record that names another shard while the shard record still names this host owner and that volume active, each of which publishes a parked status with the exit's label and no entry",
+    "place": "obligation",
+    "pointer": "a-incarnation-ends-through-one-exit"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "host::incarnation::tests::a_fresh_acquisition_s_request_to_retire_parks_on_a_parked_status_with_its_label_and_its_entry plays the fresh acquisition, and host::incarnation::tests::a_bring_up_short_of_live_that_asks_to_retire_parks_in_the_restart_role_on_its_tenure_s_entry plays the bring-up. `begin` of the same file builds the fresh acquisition's status through `fresh_request_status` of crates/kestrike/src/host/recover.rs, and `ended_short` of crates/kestrike/src/host/serve.rs builds the bring-up's through `short_request_status` of that file."
+}

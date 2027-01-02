@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-written-list-of-unjudged-alarm-rows-leaves-owner-stalled-out",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/takeover_history_tests/fleet/alarm_tests.rs",
+    "function": "unjudged"
+  },
+  "defect": "In the computed list of the test tree, and not in the product: as the stated sets and the written list stand, owner-stalled is on no stated expected set and not on the written list, and the list holds 77 rows.",
+  "property": {
+    "text": "the catalog rows that no stated expected set holds are, in catalog order, exactly the written list UNJUDGED of fleet/alarm_tests.rs, thirty-six of the catalog's sixty-six rows: hold-recorded-holder, hold-no-holder, hold-store, suffix-only, load-refused, load-refused-clock, retention-damage, read-defect, chain-at-cap, handoff-due, exit-restarting, exit-stuck, coverage-saturated, first-hit-slow, recovery-stuck, store-unknown-rate, mutation-backlog-full, suffix-backlog-full, publication-stuck, enumeration-unlisted, replacement-exhausted, report-schema, stale-serving, sources-unread, attach-failed, status-absent, budget-attempts, budget-generation, budget-lsn, store-unknown-rate-reconciler, registrant-ended, withdrawn-unverified, fresh-held-operator, instances-unread, warm-up-unended and enrolling-past-stuck-bound",
+    "place": "obligation",
+    "pointer": "fleet-alarm-rows-no-judged-scenario-expects"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::takeover_history_tests::fleet::alarm_tests::the_catalog_rows_no_judged_scenario_expects_are_the_written_list plays the input. The computed list leaves the rows of `IDLE` out."
+}

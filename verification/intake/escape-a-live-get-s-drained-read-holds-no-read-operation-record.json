@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-live-get-s-drained-read-holds-no-read-operation-record",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/volume/attach.rs",
+    "function": "Volume::free_read"
+  },
+  "defect": "A GET of one chunk whose read is drained while the client's acknowledgement is still out stays live while the volume frees the read's operation record, so a live GET's read holds none.",
+  "property": {
+    "text": "a fresh GET is admitted only while that count stands below the read-backed count, the lesser of the volume's read operation records and its response buffers over one read's, so each live GET's read holds a read operation record and no GET ends ReadOpsPressure",
+    "place": "obligation",
+    "pointer": "get-admission-holds-the-live-gets-to-the-read-backed-count"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::get_bound_tests::a_get_whose_read_is_drained_counts_toward_the_bound_while_it_waits_for_its_acknowledgement plays the input. A second input, which no case plays: a read operation record that is released at its last generation retires (`Records::vacate` in crates/kestrike/src/records.rs), so a GET admitted under the read-backed count can find no free record and end ReadOpsPressure."
+}

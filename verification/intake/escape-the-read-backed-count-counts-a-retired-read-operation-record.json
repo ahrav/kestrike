@@ -1,0 +1,19 @@
+{
+  "id": "escape-the-read-backed-count-counts-a-retired-read-operation-record",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/records.rs",
+    "function": "Records::vacate"
+  },
+  "defect": "A read operation record that is released at its last generation retires and serves no read, while the owner's start takes the volume's configured count of read operation records, so the read-backed count counts a record that no GET of the owner gets.",
+  "property": {
+    "text": "an owner starts only over a volume that holds no live read, so the read-backed count counts read operation records its GETs get",
+    "place": "obligation",
+    "pointer": "get-admission-holds-the-live-gets-to-the-read-backed-count"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "No case plays the input. The start takes its count in `Owner::start_with_nonce` of crates/kestrike/src/net/owner.rs."
+}

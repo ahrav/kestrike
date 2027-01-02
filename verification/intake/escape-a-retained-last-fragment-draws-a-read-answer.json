@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-retained-last-fragment-draws-a-read-answer",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/serve.rs",
+    "function": "Serve::awaits_read"
+  },
+  "defect": "A request that holds the object's last fragment in memory, granted and unsent, while the read's end is still out and every sent fragment is acknowledged, reads as waiting on its read, so a call of `ServeCore::answer_read` one spacing of 100 ms behind its last progress queues an answer for it.",
+  "property": {
+    "text": "a request waits on its read where the read is unfinished, every frame the request sent is acknowledged, and the read has yet to bring the next fragment its grant admits or its end, so a request that has a sent fragment unacknowledged, whose grant is spent, that holds a granted fragment it has yet to send, whose read completed or that ended draws none",
+    "place": "obligation",
+    "pointer": "a-get-waits-on-its-read-while-its-owner-answers"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The sentence stands in the record's invariant as the main branch has it. net::read_answer_tests::a_request_draws_an_answer_only_while_it_waits_on_its_read plays the input in its row of a retained last fragment, on the serve core alone and by a call of `ServeCore::answer_read`; it sends no duplicate GET. Its eight other rows show the sentence kept."
+}

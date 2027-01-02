@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-kept-challenge-refused-as-recovery-due-stays-in-its-slot",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Owner::send_replies"
+  },
+  "defect": "A CHALLENGE whose send the transport refuses as recovery due, an error, stays in its slot with the waiting count, no failed send is counted, and a later poll behind the recovery sends it.",
+  "property": {
+    "text": "the reply round sends the kept CHALLENGE only behind its admission under the serving token and only at a visit that a control credit pays for, of which a turn has half the owner's batch less its ownership replies: under a closed window it stays in its slot with the count through each serving poll and nothing is sent, behind a send of which the link takes no frame it stays in its slot, each serving poll offering it once, and leaves at the first poll whose send the link takes, a spent control budget leaves it in its slot for a later poll, so that under a batch of two the first serving poll sends one of two kept CHALLENGEs and the next sends the other, a send that the transport ends with an error counts as a failed send and frees the slot unsent with the waiting count lowered by one, as for any waiting reply, and the next poll sends nothing for the peer, and on a link that takes every frame, under an open window and with a control credit free, it leaves at the first serving poll, each kept CHALLENGE alone on its own peer's link under that peer's principal, client nonce, negotiated caps, epoch and echo, so a client whose opening's last HELLO the recovering owner took is active behind its CONFIRM and the owner's READY under that handshake's epoch, with no further HELLO, one activation at each end and no datagram lost or damaged, and a GET under the session returns the object's bytes",
+    "place": "obligation",
+    "pointer": "kept-reply-across-the-step-to-serving"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::composed_uncertain_reply_tests::a_reply_offered_behind_an_uncertain_post_waits_in_its_slot_and_leaves_behind_the_recovery plays the input for two CHALLENGEs that wait at a serving owner whose client is active already: one answers the HELLO of a fresh session that the client opens beside its active one, the other a second peer's HELLO, and the transport leaves the post of the first uncertain and refuses the send of the second as recovery due. No case plays the input for a CHALLENGE that a recovering owner kept across its step to serving."
+}

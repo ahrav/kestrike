@@ -1800,15 +1800,15 @@ object's absence is accounted to it.
   capture mutex held or was answered before the log was required, comes to it behind its whole record. Such a PUT
   keeps its place with its payload written: it publishes where the log opens or the retry's hold ends inside its
   wait, and otherwise ends 3 ms ahead of its deadline.
+  The owner tries that publication again at the next poll that sees the log open or the hold ended, and the PUT's
+  end is due 3 ms ahead of its deadline, where the owner ends it by the last shortage it has seen
+  (`crates/kestrike/src/net/put.rs`, `PutCore::progress`, `PutCore::publish` and `PutCore::tick`).
   The refusal behind the fill's whole record is left for a fill whose publication is the first
   to read the log, as a PUT whose PREPARE found the capture mutex held or was answered before the log was
   required, and a PUT answers that
-  refusal with the status `ObjectPressure`. NOT KEPT by the code in one history, a PUT that holds its grant
-  and has written its payload under a log that is required and has never opened, where neither the log's open
-  nor the end of the retry's hold comes inside its wait: 3 ms ahead of its deadline the PUT ends with the
-  status `Contended`, and not with `ObjectPressure`. The case
+  refusal with the status `ObjectPressure`. NOT KEPT on the input that
   `net::put_tests::suffix_log::a_publication_under_a_required_log_that_never_opened_ends_contended_as_the_reservation_does`
-  shows it.
+  plays.
   A PUT answers the log's
   refusal by the log's state, as the journal's room names a shortage at a PREPARE: with the status `Contended` while
   the log is still required and has never opened and with `ObjectPressure` under one that closed behind its

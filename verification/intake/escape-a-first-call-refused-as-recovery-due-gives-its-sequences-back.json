@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-first-call-refused-as-recovery-due-gives-its-sequences-back",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Sender::round and Round::restore"
+  },
+  "defect": "A round whose first call the transport refuses as recovery due gives the sequences of that call's frames back to their sessions and counts no send failed, so the session stands active behind the refused call and the next poll stages those frames under the same sequences, the last sequence among them.",
+  "property": {
+    "text": "a frame that the transport was offered keeps the sequence it took, whether a failed call, a closed transport or a short take left it, and at the last sequence the next poll's staging of a refusal the transport left finds none and ends the session",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::owner::loss_grant_tests::a_first_call_refused_as_recovery_due_gives_its_sequences_back_and_a_retry_so_refused_gives_none plays the input. The row escape-a-returned-sequence-is-reserved-for-no-frame holds the sentence that took this one's place in the record: it gives the sequences of such a call back, where this one keeps them."
+}

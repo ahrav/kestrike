@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-woken-get-s-retry-clock-starts-at-its-first-send",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/serve.rs",
+    "function": "ServeCore::open_wait"
+  },
+  "defect": "A woken GET whose first fragment is first sent later than its read starts has its retry clock start at that send and not at the read.",
+  "property": {
+    "text": "a woken GET's retry clock starts at its read, so a wake past retry_us counts no retry",
+    "place": "obligation",
+    "pointer": "parked-gets-follow-under-their-own-caps-and-deadlines"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "No case plays the input: no case tells the two origins apart. The row escape-a-send-that-unwinds-leaves-a-woken-get-s-fragment-staged-with-no-first-send holds the sentence that took this one's place in the record, which gives the clock the other origin, the first send."
+}

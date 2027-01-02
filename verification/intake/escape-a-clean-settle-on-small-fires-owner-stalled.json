@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-clean-settle-on-small-fires-owner-stalled",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/takeover_history_tests/fleet/alarms.rs",
+    "function": "held"
+  },
+  "defect": "In the fleet oracle of the test tree, and not in the product: a clean settle in which an owner's served count stays flat for six reports of one tenure behind a baseline report fires owner-stalled, a row that its stated set does not hold, and passes, since the oracle joins that row to every stated set.",
+  "property": {
+    "text": "on root 1 each of the three scenarios of each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text fires exactly the set fleet::alarms::expected states for it, and a run that differs fails by the rule text the fired alarm rows differ from the scenario's expected set, whose detail lists each missing and each extra row: the clean settle on small fires nothing",
+    "place": "obligation",
+    "pointer": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::takeover_history_tests::fleet::alarm_tests::each_scenario_fires_its_named_rows_and_a_removed_row_fails_by_the_rule_text plays the input."
+}

@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-receipt-s-retry-interval-starts-at-the-send-behind-the-chunk",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/serve.rs",
+    "function": "ServeCore::open_wait"
+  },
+  "defect": "Where a read's wait ends at a chunk ahead of the first send of the fragment that the chunk brings, the receipt's retry interval starts at that send and not at the chunk.",
+  "property": {
+    "text": "a read that resumes behind an answer starts its receipt's retry interval at the chunk that ends the wait, and a later chunk of the read leaves that interval",
+    "place": "obligation",
+    "pointer": "a-get-waits-on-its-read-while-its-owner-answers"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::read_answer_tests::a_fragment_held_behind_the_chunk_that_ended_the_wait_waits_a_full_interval_from_its_send plays the input."
+}

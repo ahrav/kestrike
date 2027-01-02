@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-frame-withheld-for-the-loss-ends-no-session",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/net/owner.rs",
+    "function": "Round::settle"
+  },
+  "defect": "A frame that the round withheld for the loss alone, ahead of a later datagram that a failed call is charged to, is counted with the frames through that datagram and by itself ends no session, so its session stands at its spent cursor.",
+  "property": {
+    "text": "a round the serving window denies counts as consumed the frames through the last datagram a failed call was charged to, which the transport's failure consumes as on any round, and no frame behind that datagram, so a retry denied behind a failed call leaves each frame behind the charged datagram to its caller, a frame that found no sequence and was never offered among them, with its session standing at its spent cursor, while a frame the round withheld ahead of a later charged datagram is counted with the frames through that datagram and its session ends",
+    "place": "obligation",
+    "pointer": "owner-and-lane-grants-read-the-latched-device-loss"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "net::owner::loss_grant_tests::a_round_settles_a_spent_session_with_its_consumed_prefix plays the input in its row of a PARKED and two ERRORs."
+}

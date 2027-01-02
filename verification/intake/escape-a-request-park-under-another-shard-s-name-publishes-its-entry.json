@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-request-park-under-another-shard-s-name-publishes-its-entry",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/host/incarnation.rs",
+    "function": "incarnate"
+  },
+  "defect": "A fresh request to retire whose park stands under another shard's name on the volume record publishes the parked status of its request, which carries the request's entry and its target, and no entryless one.",
+  "property": {
+    "text": "another shard's name on the volume record, read at the role read or behind it, and a fresh request to retire, publish their entryless parked status, while a name that lands behind the Report of a restart that refused Unheld leaves the park on its refusal's status",
+    "place": "obligation",
+    "pointer": "no-holder-park-publishes-its-parked-status"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "host::incarnation::tests::a_park_on_a_request_to_retire_stays_through_another_shard_s_name_and_its_leaving plays the input."
+}
