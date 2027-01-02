@@ -183,9 +183,17 @@ to a duplicate of standard error. A run with no writer, which a tape of
 fewer fills or a refused duplicate or thread leaves, forms each due line
 and writes none. So a standard error that takes no byte holds that writer
 and never the load: the driver's next ask reads a signal in that state, and
-the run stops there. It flushes its samples file, makes one wait for the
+the run stops there. `NOT KEPT` where standard error answers a write at
+once with an error, as a descriptor with no room that waits for none, a
+pipe whose reader has gone or a full device does: the writer drops the
+write's result, tries the next line and ends its loop, and the load is not
+held there either. No case drives it.
+It flushes its samples file, makes one wait for the
 writer under the driver's timeout `PROGRESS_END` and returns then, so one
-bounded wait stands ahead of the program's stop of its client. Reason: the
+bounded wait stands ahead of the program's stop of its client. `NOT KEPT`
+where a write of the stopped phase's opening line or of one of its rows
+fails: the run ends with that write's error and attempts no flush, and it
+makes the one wait. No case drives it. Reason: the
 sentence was written for a driver whose loading thread wrote the line, and
 the driver handed the line to its writer before this entry landed. One
 case holds the driver to this,
