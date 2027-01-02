@@ -1402,13 +1402,77 @@ write, which the hold's count of the writes ahead of its own then lacks, so the 
 take passes on behind an `unheld` line that says so. The two segment states hold
 the tenure's first payload write, so they need every class of the workload to give a record longer than the
 shape's buffer, 16,384 bytes by default: a first fill of one write command would have its header's write
-held as a later segment. The two header states need a fill of more than one write command. No command of
-this tree refuses a workload that falls short of either: the refusal at `start` comes with the held start.
+held as a later segment. The two header states need a fill of more than one write command. A gated `start`
+exits 2 ahead of its bind under a segment state where one class of its workload gives a record no longer
+than that buffer, and under a header state where no fill of its pattern gives a longer one, in both starts
+of a cycle, since both take the same words: the hold of such a cycle would take another write than the one
+its state names. The rule decides on what the start's owner gets: the acts, the shape and the record's layout
+that the start's sizing forms for the tenure, the shape of a standing cut among them, from bytes of the
+digest of the start's first read of the workload. A workload that changed behind that read is refused:
+the workload is opened once more, under the digest of the first read.
+The rule reads the record's length as the sizing's storage lays it out; it does not read what a volume
+that joins its writes makes of two records. `verification/measurement/targets/workload-ebs.json` is
+turned away at a segment state: of its four classes the third, of 241,011 object bytes, gives a record
+longer than one buffer, and the three others (8,192, 15,743 and 8,076 object bytes) give one that fits it.
+A cycle of a segment state takes a workload of its own, each class of which gives a record longer than the
+buffer. A cycle of a header state takes that file where its pattern holds a fill of the third class.
 
-At this tree no command waits for `cell-trip` or prints a line for a hold. A cycle armed under an instant
-holds its write, and its owner's unit then stays at the hold with nothing printed: a state that stands in
-the first `start` and a state of the fill both end at the cell's limit, or at the interruption. The held
-start and the case that runs the fill beside the trip record come with the change on top of this one.
+A state of the write path arms the exercise of a held write and no other. A `start` whose word names such
+a state exits 2 beside a form of a takeover, ahead of its units and of its launch, with one line that names
+the takeover's variable, the form, the state and the instant's variable: the crash's check judges a
+takeover's cycle and the gated check a state's, and neither judges a cycle of both. Beside a point it exits
+2 by what the words arm.
+
+The owner says itself that its hold stands. Behind a publish of `cell-trip` that is confirmed, the removal
+of `cell-trip-pending` having returned, and ahead of its park, the owner of a state's hold writes one line
+to its own standard output, which its unit hands to the journal:
+
+```text
+HOLDS {"cycle":<cycle>,"instant":"<state>","ordinal":<start>,"run":"<run>","started":"<sha256>"}
+```
+
+The line is a line feed, the word `HOLDS`, which no other line of this tree begins with, one JSON object and
+the line's end. The object holds the five members by which the trip record names its tenure, under the
+record's names and with the record's values, in whatever order: `run`, `cycle`, `ordinal`, the start's
+number, `started`, the SHA-256 of that start's record, and `instant`, the state's name. A start record's
+bytes are one launch's own, so where a journal still holds the line of an earlier launch under the same
+unit name, as behind a wipe, the two lines differ in `started`. The text is made from the trip record ahead
+of the publish, and the owner writes it once: behind the publish it asks for no memory. The line's only line
+feeds are its first byte and its last, so a part of it that a cut write left ends no line, and a reader
+takes the line only with its line's end.
+
+No command of this tree waits for `cell-trip`, waits for that line or prints a line for a hold. A state
+that stands in the first `start` and a state of the fill each leave that command waiting inside the cell's
+limit. A program outside the host waits for the owner's line in that time and interrupts the host behind
+it; with no interruption the command ends at the cell's limit.
+
+The line is no judgment. It says what the owner did: it published its trip record, saw the mark of that
+publish come away and is about to park. It says nothing of what the cycle's next `start` or its `check`
+finds. A cycle behind the line can still give no result, as where the second start's reading does not
+stand whole, and such a cycle is no pass. The check reads no line of the owner and judges a cycle behind
+the line as it judges one whose line never left.
+
+The owner writes no line where the publish failed or left an entry stranded, where it withdrew its record,
+and where the removal of the mark did not return: there it parks as it did, behind a record that a reader
+may take, and says nothing, since its publish is not confirmed. It writes none for an arming that ended,
+under `control`, in a later tenure of the cycle, and for the hold of a crash exercise's point, whose
+instant the relay of that exercise's `fill` prints.
+
+The owner polls its standard output once and hands it the line in one write, only where the poll shows it
+ready. It makes no second write behind a short count, so no byte of another writer of the descriptor can
+stand between two writes of one line, and a part that a cut write left is followed by no rest. A pipe
+takes a write of this length, far below `PIPE_BUF`, whole or not at all; what a stream does with the bytes
+of one write is its kernel's, and a reader takes the line only as the word, one object of exactly the five
+members and the line's end. A line that begins inside another writer's text begins at its own line feed.
+An owner whose
+standard output does not take the line, as a full pipe, a pipe whose reader is gone or a closed descriptor,
+parks all the same and keeps its hold: the cycle then ends at the cell's limit, and the next command that
+reads the record says what stands. Nothing bounds the one write itself. Where another writer of the
+descriptor takes the room that the poll showed, a blocking descriptor holds the owner in that write, ahead
+of its park and behind its confirmed record: the hold stands there by its records as it does at the park,
+no byte of the line is on the stream until the write returns, and the check reads what it reads behind a
+park. An owner that ends between its line and its park leaves what a parked owner leaves, and its cycle is
+judged alike.
 
 With the named write in hand the wrapper reads the write's range through the driver into the write's own
 buffer, digests what stood there, one SHA-256 for each piece of 4096 bytes, and puts the write's bytes back:
