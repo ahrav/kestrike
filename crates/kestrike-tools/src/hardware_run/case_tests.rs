@@ -343,8 +343,10 @@ fn text(value: &str) -> Value {
 /// head's `in_source` that gives the reason. A name `entry.<member>` is a member the tool's entry
 /// holds beside the recorded ones, and a name `entry.<member>.<inner>` a member that the object
 /// under `<member>` of the tool's entry holds beside the recorded ones.
-const OWN: [(&str, &[&str], &str); 6] = [
+const OWN: [(&str, &[&str], &str); 8] = [
     ("deadline-held", &["markers", "held"], "fence"),
+    ("summary-exit-3", &["markers", "held"], "fence"),
+    ("summary-failed", &["markers", "held"], "fence"),
     ("evidence-closed", &["failure"], "evidence-closed"),
     (
         "mappings-bound",

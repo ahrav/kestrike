@@ -255,6 +255,44 @@ impl Supervised {
     pub fn ended(&self) -> Result<&Ended, &Error> {
         self.ended.as_ref()
     }
+
+    /// Whether the watch itself read the leader's exit 0 with no other member left in its
+    /// group and `entry` holds no `stop`: the one end of a case with no close, no containment
+    /// and no sent kill for which [`Lane::end`] lifts the fence.
+    fn ended_clean(&self, entry: &Object) -> bool {
+        let clean = Ended::Exited {
+            status: 0,
+            descendants: false,
+        };
+        self.ended.as_ref().is_ok_and(|ended| *ended == clean) && entry.get("stop").is_none()
+    }
+
+    /// The cause for the row of a fence that stays behind an end for which no road of the
+    /// lane left one: how the case ended, as the watch returned it.
+    fn unshown(&self) -> String {
+        match &self.ended {
+            Ok(Ended::Exited { status, .. }) if *status > 0 => {
+                format!("the case ended by itself with status {status}, which shows no stop")
+            }
+            Ok(Ended::Exited { status, .. }) if *status < 0 => {
+                format!("the case died by signal {}, which shows no stop", -status)
+            }
+            Ok(Ended::Exited {
+                descendants: true, ..
+            }) => "the case ended by itself with a member left in its group, and no containment \
+                   of it was claimed"
+                .to_owned(),
+            Ok(Ended::Exited { .. }) => {
+                "the case's entry records a stop behind its leader's own exit 0".to_owned()
+            }
+            Ok(Ended::Stopped(stop)) => format!(
+                "the watch of the case stopped for {stop}, and no close of the case was claimed"
+            ),
+            Ok(Ended::Dumped(_)) => "the kernel dumped the case's core".to_owned(),
+            Ok(Ended::Kill) => "the lane sent no kill at the case's kill point".to_owned(),
+            Err(error) => format!("the watch of the case ended with an error: {error}"),
+        }
+    }
 }
 
 impl<C: Clocks> Lane<'_, C> {
@@ -926,9 +964,15 @@ impl<C: Clocks> Lane<'_, C> {
     ///   directory as one that holds the host in the running boot with no process group
     ///   ([`holds_with_no_group`]): the hold then passes to that marker, which nothing in the
     ///   lane removes behind a sent kill;
-    /// - a case for which no close and no containment was attempted, one that ended by itself,
-    ///   whose watch failed or whose core the kernel dumps, where the step passed and the lane
-    ///   holds no row for the case's group.
+    /// - a case that ended by itself with no close and no containment attempted: the watch
+    ///   read the leader's exit 0 with no other member left in its group, the entry holds no
+    ///   `stop`, the step passed and the lane holds no row for the case's group.
+    ///
+    /// Every other end with no close, no containment and no sent kill shows nothing of the
+    /// case's device functions and leaves the fence: an exit other than 0, a death by a
+    /// signal, a core that the kernel dumps or has dumped, a watch that failed, a kill that
+    /// the lane did not send since the group had ended at its read, and an error of the
+    /// kill, of the close or of the containment ahead of its claim.
     ///
     /// A lifted fence clears the lane's guard, so the lane can start its next case. A removal
     /// that fails leaves the file, which holds the host at the next reading of the custody
@@ -939,8 +983,8 @@ impl<C: Clocks> Lane<'_, C> {
     /// case's device functions is unproven: <cause>; <port and PCI functions>; the host is
     /// left for an operator`. The cause is the first that a road of the lane left with the
     /// handle. Where none was left it is the kill marker that did not read back, the clean
-    /// close that the step did not confirm, the step's error, or the group that the step
-    /// holds. `settle` then writes that text into the fence as its `custody`. Where the cause
+    /// close that the step did not confirm, the step's error, the group that the step
+    /// holds, or the way the case ended, as the watch returned it. `settle` then writes that text into the fence as its `custody`. Where the cause
     /// is the grace that a ready case outlived, it writes the `release` `the case's device
     /// functions are shown stopped or the host is contained` beside it, as the marker of that
     /// timeout carried it; with every other cause the file names no `release`, and a reading
@@ -971,11 +1015,11 @@ impl<C: Clocks> Lane<'_, C> {
             Shown::Killed => self.handed_over().err(),
             Shown::Clean if settled => None,
             Shown::Clean => Some(left.unwrap_or_else(|| UNCONFIRMED.to_owned())),
-            Shown::Nothing if settled && !attempted => None,
+            Shown::Nothing if settled && !attempted && supervised.ended_clean(entry) => None,
             Shown::Nothing => Some(left.unwrap_or_else(|| match outcome {
                 Err(error) => format!("the ending step ended with an error: {error}"),
                 Ok(()) if !settled => "the ending step holds the case's process group".to_owned(),
-                Ok(()) => "no end of the case showed it".to_owned(),
+                Ok(()) => supervised.unshown(),
             })),
         };
         // An end that lifts the fence by what the lane read of the case's group: a clean

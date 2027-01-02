@@ -2123,3 +2123,112 @@ fn a_recorded_member_that_left_the_group_holds_the_host_behind_an_end_that_would
         );
     }
 }
+
+/// `ended_by_itself` runs a role to its end whose one case ends by itself as the script
+/// `then` says, with no stop of the watch. With `answer` a controller is configured that
+/// writes the file `asked` and answers `contained <answer>` with exit 0; with none no
+/// controller is configured. It ends the role through `finish` with the halt the case
+/// gave. It requires nothing of what the role left: each case that calls it does.
+pub(crate) fn ended_by_itself(label: &str, then: &str, answer: Option<&str>) -> Finished {
+    let mut bench = Bench::new(label, profile("{}", "{}"));
+    let asked = bench.at("asked");
+    if let Some(answer) = answer {
+        let contains = format!(
+            r#"/bin/sh -c 'echo asked > "$0"; printf "contained {answer}"' '{}'"#,
+            asked.display()
+        );
+        bench.args.controller = Some(Text::from(contains));
+    }
+    bench.set("out", "");
+    bench.set("then", then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let ran = run(&mut execution, &bench);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let halt = ran
+        .halt
+        .map_or(Ok(UNCREDITED), |code| Err(Ending::Halt(code)));
+    let code = execution.finish(halt, &mut out, &mut err);
+    Finished {
+        ran,
+        code: code.expect("the role's lines are written"),
+        said: String::from_utf8(out).expect("the role's lines are UTF-8"),
+        noted: String::from_utf8(err).expect("the error stream is UTF-8"),
+        group: 0,
+        asked: asked.exists(),
+        bench,
+    }
+}
+
+/// A case that ends by itself with another status than 0, or by a signal, and leaves no
+/// member of its group shows nothing of its device functions. No controller is configured,
+/// so nothing is asked. The ending step reaps the leader and passes, the fence stays with a
+/// cause that names the end, the lane holds its row under group 0, and the role ends with
+/// exit 4. A sweep of another episode that then asks admission with the role's custody
+/// directory is refused for the fence, which is the one file left there.
+///
+/// The case rejects a lane that lifts the fence of each case for which no close and no
+/// containment was attempted where the ending step passes: the role then ends with exit 1,
+/// no file stands, and the next sweep starts on the host.
+#[test]
+fn a_case_that_ends_by_itself_with_another_status_than_0_leaves_the_host_held() {
+    let rows = [
+        (
+            "exit 3\n",
+            "the case ended by itself with status 3, which shows no stop",
+        ),
+        (
+            "kill -KILL $$\n",
+            "the case died by signal 9, which shows no stop",
+        ),
+    ];
+    for (then, why) in rows {
+        let ended = ended_by_itself("ending-by-itself", then, None);
+        let custody = unproven_custody(why);
+        assert_eq!(ended.ran.halt, None, "{then}: {:?}", ended.ran.failure);
+        assert_eq!(
+            ended.ran.held,
+            [(0, Text::from(custody.as_str()))],
+            "{then}"
+        );
+        assert_eq!(ended.ran.markers, [fence()], "{then}");
+        assert_eq!(ended.code, 4, "{then}: {}", ended.said);
+        assert!(!ended.asked, "{then}: no controller is configured");
+        crate::hardware_run::sweep::tests::fenced_at(ended.bench.root(), Some(why));
+    }
+}
+
+/// A case that ends by itself with another status than 0 asks the configured controller for
+/// its containment, as a case that exits with a member left does. In the first row the
+/// controller acknowledges the case: the fence is lifted, the lane holds no row, the role
+/// ends with exit 1 by its failure, and a reading of the custody directory holds the host
+/// for nothing. In the second row the controller answers for another case: the fence stays
+/// with the cause that no controller acknowledged the containment, and the role ends with
+/// exit 4.
+///
+/// The case rejects a lane that asks no controller behind such an end, and one that lifts
+/// the fence whatever the controller answered.
+#[test]
+fn an_exit_other_than_0_asks_the_controller_whose_acknowledgement_alone_lifts_the_fence() {
+    let acknowledged = ended_by_itself(
+        "ending-by-itself-acknowledged",
+        "exit 3\n",
+        Some("the::case"),
+    );
+    assert!(acknowledged.asked, "the controller is asked");
+    assert!(
+        acknowledged.ran.held.is_empty(),
+        "{:?}: {}",
+        acknowledged.ran.held,
+        acknowledged.said
+    );
+    assert_eq!(acknowledged.ran.markers, Vec::<String>::new());
+    assert_eq!(acknowledged.code, 1, "{}", acknowledged.said);
+    assert_eq!(holding(&acknowledged.bench), Vec::<String>::new());
+    let other = ended_by_itself("ending-by-itself-unacknowledged", "exit 3\n", Some("other"));
+    assert!(other.asked, "the controller is asked");
+    let custody = unproven_custody(UNACKNOWLEDGED);
+    assert_eq!(other.ran.held, [(0, Text::from(custody.as_str()))]);
+    assert_eq!(other.code, 4, "{}", other.said);
+    crate::hardware_run::sweep::tests::fenced_at(other.bench.root(), Some(UNACKNOWLEDGED));
+}

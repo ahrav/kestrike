@@ -694,8 +694,14 @@ fn a_group_that_ends_during_the_marker_s_write_takes_no_sigkill_and_loses_the_ma
     assert!(ended.entry.get("killed").is_none(), "{:?}", ended.entry);
     assert!(ended.entry.get("stop").is_none(), "{:?}", ended.entry);
     assert_eq!(ended.kinds, ["ready"]);
-    assert_eq!(ended.markers, [format!("{}.json", ended.pid)]);
-    assert!(ended.held.is_empty());
+    // The lane sent no kill, since the group had ended at its read, and no close was made:
+    // the end shows nothing of the case's device functions, whatever the leader's status,
+    // so the fence stays with its row.
+    assert_eq!(ended.markers, [format!("{}.json", ended.pid), fence()]);
+    assert_eq!(
+        ended.held,
+        [fenced("the lane sent no kill at the case's kill point")]
+    );
 }
 
 /// A leader that had ended at the read just ahead of the kill's send stands in what the lane

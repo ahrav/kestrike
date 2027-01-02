@@ -270,7 +270,10 @@ impl<C: Clocks> Lane<'_, C> {
         contained
     }
 
-    /// Stops the group after a natural exit with survivors. For a supervision stop or withheld kill,
+    /// Stops the group after a natural exit with survivors, and after a natural exit with
+    /// another status than 0, a death by a signal among them, whose group holds the ended
+    /// leader alone: such an exit shows nothing of the case's device functions, and the
+    /// controller's acknowledgement is what can lift the fence behind it. For a supervision stop or withheld kill,
     /// [`Lane::close`] checks the declaration and readiness before choosing a signal. The stop
     /// proof requires a process table that exposes the group's members and tasks. After the proof,
     /// an absent or empty `controller` records `no controller`. Otherwise, exit zero and the
@@ -295,13 +298,10 @@ impl<C: Clocks> Lane<'_, C> {
         let child = supervised.child(self.id)?;
         if !matches!(
             supervised.ended(),
-            Ok(super::Ended::Exited {
-                descendants: true,
-                ..
-            })
+            Ok(super::Ended::Exited { status, descendants }) if *descendants || *status != 0
         ) {
             return Err(Error::refused(Text::from(
-                "direct containment requires an exit with survivors; use close for a stop or withheld kill",
+                "direct containment requires an exit with survivors or with another status than 0; use close for a stop or withheld kill",
             )));
         }
         supervised.claim_close(case, entry)?;

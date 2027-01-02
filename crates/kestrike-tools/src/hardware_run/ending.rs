@@ -21,7 +21,9 @@ impl Execution<'_> {
     /// `None` for a close, and the leader's status behind a kill. Where the entry holds `stop`,
     /// `reaped` records the wait status of an ended leader, including one that a held group keeps
     /// unreaped. `supervised_case` removes the group's marker when every post-start step succeeds
-    /// and the lane holds no row for the group.
+    /// and the lane holds no row for the group. A case that exits with a member left in its
+    /// group takes [`Lane::contain_or_hold`](super::Lane::contain_or_hold), and so does one
+    /// that exits with another status than 0 where a controller is configured.
     #[expect(clippy::too_many_arguments)]
     pub(super) fn supervised_case(
         &mut self,
@@ -82,7 +84,13 @@ impl Execution<'_> {
                 descendants,
             }) => {
                 let status = *status;
-                let acted = if *descendants {
+                // An exit other than 0 shows nothing of the case's device functions. Where a
+                // controller is configured it is asked for the containment, as behind an
+                // exit with a member left: its acknowledgement is what lifts the fence there.
+                let configured = controller
+                    .as_ref()
+                    .is_some_and(|command| !command.is_empty());
+                let acted = if *descendants || (status != 0 && configured) {
                     lane.contain_or_hold(case, entry, &supervised, controller.as_ref(), seconds)
                 } else {
                     Ok(())

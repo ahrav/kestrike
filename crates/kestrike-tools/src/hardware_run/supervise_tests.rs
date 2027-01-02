@@ -751,8 +751,11 @@ fn the_kill_point_ends_the_case_behind_its_readiness_with_its_leader_running() {
     assert_eq!(member(&entry, "stop"), string("lane error"));
 }
 
+/// A case that exits with the status 3 and leaves no member is reaped, and its sentinel stays:
+/// an exit other than 0 shows nothing of the case's device functions, so the ending step
+/// leaves the fence with that cause and holds its row under group 0.
 #[test]
-fn a_case_that_exits_leaves_no_process_and_no_sentinel() {
+fn a_case_that_exits_with_status_3_leaves_no_process_and_keeps_its_sentinel() {
     let place = Place::new("run-exit");
     let interrupt = Interrupt::new();
     let run = Run::new(&place, "exit");
@@ -777,13 +780,18 @@ fn a_case_that_exits_leaves_no_process_and_no_sentinel() {
     assert!(reaped.gone(), "the ending step reaped the leader");
     assert_eq!(
         place.markers(),
-        [format!("{pid}.json")],
-        "the sentinel went"
+        [format!("{pid}.json"), fence()],
+        "the sentinel stays behind an exit other than 0"
     );
+    let rows = lane.held();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (group, custody) = (rows[0].0, rows[0].1.to_string());
+    assert_eq!(group, 0, "{rows:?}");
+    let ended = "the case ended by itself with status 3, which shows no stop";
+    assert!(custody.contains(ended), "{custody}");
     let marker = fs::read_to_string(place.custody.join(format!("{pid}.json"))).expect("read");
     let running = format!("running: process group {pid} started the::case; its supervisor");
     assert!(marker.contains(&running), "{marker}");
-    assert!(lane.held().is_empty());
     assert_eq!(
         (member(&entry, "stop"), member(&entry, "custody")),
         (Value::Null, Value::Null)
@@ -1040,8 +1048,9 @@ fn a_spawn_that_fails_removes_the_sentinel() {
     assert!(outcome.is_ok(), "{outcome:?}");
     assert_eq!(
         markers.len(),
-        1,
-        "a case that ran leaves its group's marker: {markers:?}"
+        2,
+        "a case that ran and exited with the status 3 leaves its group's marker and its \
+         sentinel: {markers:?}"
     );
 }
 
@@ -1713,7 +1722,9 @@ fn the_kill_point_waits_for_the_readiness() {
 fn a_lane_runs_one_case_until_its_ending_step() {
     let place = Place::new("run-one");
     let interrupt = Interrupt::new();
-    let run = Run::new(&place, "exit");
+    // The role exits 0 by itself and leaves no member: the end that lifts the case's fence,
+    // behind which the lane starts its next case.
+    let run = Run::new(&place, "pass");
     let mut lane = live(
         &place,
         &place.observer,
@@ -1740,7 +1751,7 @@ fn a_lane_runs_one_case_until_its_ending_step() {
         "a second ending step does nothing"
     );
     assert_eq!(entry, after);
-    let run = Run::new(&place, "exit");
+    let run = Run::new(&place, "pass");
     let mut entry = self::entry();
     let mut next = started(&mut lane, &place, &run, "60", &mut entry);
     if let Err(error) = lane.end(&mut next.0, &mut entry) {
@@ -3284,7 +3295,15 @@ fn a_hold_that_finds_a_running_leader_s_group_gone_lets_the_ending_step_reap_it(
     assert!(ending.is_ok(), "{ending:?}");
     assert!(seen.get() >= 2, "the hold read the clock");
     assert!(reaped.gone(), "the ending step reaped the leader");
-    assert!(lane.held().is_empty());
+    // The watch stopped the case and no close of it was claimed: the group's end in the
+    // hold shows nothing of the case's device functions, so the fence stays with its row.
+    let rows = lane.held();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (group, custody) = (rows[0].0, rows[0].1.to_string());
+    assert_eq!(group, 0, "{rows:?}");
+    let unclaimed = "the watch of the case stopped for deadline, and no close of the case was \
+                     claimed";
+    assert!(custody.contains(unclaimed), "{custody}");
     assert_eq!(entry.get("custody"), None);
 }
 
