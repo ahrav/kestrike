@@ -66,7 +66,7 @@ pub enum Untrusted {
     MarkerUnavailable,
     /// The hypervisor's disruption marker differs from the one the source recorded.
     MarkerMismatch,
-    /// A boot-time offset bracket showed a suspend after the snapshot was written.
+    /// A boot-time offset bracket showed a suspend after the snapshot was written. NOT KEPT: once a bracket has shown a suspend, the segment reader names this cause by the snapshot's date, for each snapshot that its floor's check refuses. A daemon that publishes behind the resume and ahead of the bracket that shows the suspend dates its body before that bracket's second monotonic sample, and the body reads `Suspended` though no suspend followed its write: `a_body_published_behind_a_resume_and_ahead_of_the_bracket_that_shows_the_suspend_reads_suspended` of `segment_v2_tests.rs` shows it.
     Suspended,
     /// Every attempt failed and no consistent snapshot was ever read.
     NoSnapshot,
