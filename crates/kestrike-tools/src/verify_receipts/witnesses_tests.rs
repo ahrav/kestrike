@@ -705,3 +705,37 @@ fn a_binary_s_listing_is_headed_as_unit_tests_and_an_integration_test_s_by_its_p
         assert!(all.starts_with(&header), "{krate} {target}: {all}");
     }
 }
+
+/// A missing manifest and a missing root of a test target are one class of fault, and the
+/// path tells them apart: a target of a crate with no manifest is the manifest's fault,
+/// with the manifest's path, and a target whose manifest stands and whose flat root does
+/// not is the root's, with the root's path.
+#[test]
+fn a_missing_manifest_and_a_missing_root_of_a_test_target_are_named_by_their_own_paths() {
+    let scratch = Scratch::new("witness-missing");
+    let top = &scratch.0;
+    written(
+        top,
+        &[("crates/held/Cargo.toml", b"[package]\nname = \"held\"\n")],
+    );
+    fs::create_dir_all(top.join("crates/bare")).unwrap();
+    let rows = [
+        (
+            "bare",
+            "crates/bare/Cargo.toml",
+            "crates/bare/tests/probe.rs",
+        ),
+        (
+            "held",
+            "crates/held/tests/probe.rs",
+            "crates/held/Cargo.toml",
+        ),
+    ];
+    for (krate, named, unnamed) in rows {
+        let fault = libtest_root(top, krate, "probe").err().unwrap();
+        let (class, reason) = told(&fault);
+        assert_eq!(class, "FileNotFoundError", "{krate}: {reason}");
+        assert!(reason.ends_with(&format!("{named}'")), "{krate}: {reason}");
+        assert!(!reason.contains(unnamed), "{krate}: {reason}");
+    }
+}
