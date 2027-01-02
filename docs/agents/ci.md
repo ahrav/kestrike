@@ -548,12 +548,12 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
-   A rule of `AGENTS.md` puts `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
-   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` on a writer's own
-   `cargo check`, `cargo clippy` and `cargo test` commands.
-   The library and simulation tests
-   then run several times faster, and a change of the values rebuilds the
-   affected artifacts.
+   A rule of `AGENTS.md` names the `cargo check`, `cargo clippy` and
+   `cargo test` commands that a writer runs after Rust changes, and the rule
+   behind it puts `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` on the commands of that rule.
+   What that second rule said of the two values stands here in its words:
+   The library and simulation tests then run several times faster, and a change of the values rebuilds the affected artifacts.
    `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
    crate's test targets short on aarch64. A branch there reaches 128 MiB,
    and in an executable with more code than that GNU `ld` lays stubs for
@@ -4153,16 +4153,11 @@ contrast's bound verdict is `PASS`,
 `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`, and `ticket` prints
 `Merges as a performance change: yes` for `PASS` alone and `no` for the other
 two.
-While `measurement-frame check` lists an open item, or the frame's judge
-derives no control's outcome from evidence on the platform row a change is
-measured on, a warm-recovery change made for performance, and a diff that
-adds a read, a device command or a suffix pass to a recovery, lands on a
-before-and-after pair (the two commits on the same device kind and workload,
-each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
-its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
-and a change that claims a gain the frame has not read waits.
-A change that lands on an `INCONCLUSIVE` receipt under that
-sentence lands with that line reading `no`: it merges as no
+What the performance rule of `AGENTS.md` said of a frame with an open item
+stands here in the rule's words:
+While `measurement-frame check` lists an open item, or the frame's judge derives no control's outcome from evidence on the platform row a change is measured on, a warm-recovery change made for performance, and a diff that adds a read, a device command or a suffix pass to a recovery, lands on a before-and-after pair (the two commits on the same device kind and workload, each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver, and a change that claims a gain the frame has not read waits.
+A change that lands on an `INCONCLUSIVE` receipt under the performance
+rule of `AGENTS.md` lands with that line reading `no`: it merges as no
 performance change and claims no gain. On this revision
 `report` takes each control's outcome and each block and calibration value as
 the campaign driver's declaration and bounds no request tail, so a contrast
@@ -5891,6 +5886,8 @@ path at or under the cell's directory, a file under
 base, a change to another source under `crates/kestrike/src/` does not select
 the scan's row, so its writer runs the command by hand before the push; the
 hook can still run other rows for that push.
+What the rule of `AGENTS.md` on this scan said of the hook stands here in the rule's words, two sentences on one line:
+The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the cases' and the spawner. Where it skips them, run the command on the same tree on Linux before pushing.
 
 ## Lane admission
 
@@ -6007,11 +6004,11 @@ is `bash scripts/tool.sh select-tests check`.
 A change that gives a record the name of a [wrapped](#test-wraps)
 test module, or of a module or test below one, takes that wrap out.
 
-One detail of that rule stands here in the rule's words.
-`check` runs the selector's rules and none of
-its library's cases, which compare the inventory with the sources: so the
-rule asks for the cases of `selector::` after a
-change to the inventory or under `crates/kestrike-tools/src/selector/`.
+Two sentences of that rule stand here in the rule's words. Of the first, on
+the cases of `selector::`, the rule keeps the trigger and the command; the
+second, on the sample lines, stands here alone.
+`check` runs the selector's rules and none of its library's cases, which compare the inventory with the sources: after a change to the inventory or under `crates/kestrike-tools/src/selector/`, also run `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
+While editing qualified inventory rows, get quick sample-line feedback with `bash scripts/tool.sh select-tests samples`, which refuses a row with no lines in `crates/kestrike-tools/src/selector/samples.json`; this does not replace the full check before pushing.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -6129,6 +6126,8 @@ With no
 `--ledger` it reads each ledger the list names, one path a line, and none
 while the list is absent or empty; `--ledger <path>`, once for each, names the
 ledgers it reads in the list's place, as for a ledger the list lacks yet.
+What the ledger rule of `AGENTS.md` said of the hook stands here in the rule's words:
+The pre-push hook starts the admission for no change to a ledger or to the list alone, so run it yourself.
 
 A
 ledger whose path a later change adds to the list enters with that change,
@@ -7111,6 +7110,19 @@ game-day judge, the links check, the suite tool, the TLC runner's and
 the TLC judge's library modules and the cell start scan; the `workspace` job runs
 them with every case of the crate once its workflow is enabled, and no CI job
 runs them until then.
+
+Four rules of `AGENTS.md` name cases of this list by their command and link
+this section. What each said of where its cases run stands here in the rule's
+words, one line a rule:
+
+- the rule on the game-day judge's cases:
+  The pre-push hook runs those cases on the pushed tips that need them; the `workspace` job runs them with every case of the crate once its workflow is enabled, and no CI job runs them until then.
+- the rule on the cases of the TLC runner and judge:
+  The pre-push hook runs those cases on the pushed tips that need them.
+- the rule on the host stop controller's cases:
+  The pre-push hook runs those cases on the pushed tips that need them, and the `workspace` job runs them with every case of the crate.
+- the rule on the cases of the tool `suite-with-selection`:
+  The pre-push hook runs those cases on the pushed tips that need them.
 
 Git gives one line per ref, `<local ref> <local sha> <remote ref> <remote sha>`,
 each sha a full object id of 40 or 64 hexadecimal digits, which the tool reads
@@ -8404,6 +8416,11 @@ passes shows what its writer declared. Every nonzero exit is a failed check,
 named by the same command behind `scripts/`, with `--head TIP` in it and each id
 in full. [Figures of a run](writing.md#figures-of-a-run) gives the rule
 and the marks.
+
+The rule of `AGENTS.md` on what is committed keeps the scan's name and its
+two links. What it said of the scan's range stands here in the rule's words,
+whole, with the two links written from this guide's directory:
+The pre-push hook runs the research-artifact scan ([its classes](tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that holds more than 200 such commits ([the pre-push checks](#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an end-to-end benchmark with its reason.
 
 Behind those scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of

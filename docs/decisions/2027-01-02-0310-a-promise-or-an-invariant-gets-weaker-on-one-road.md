@@ -50,33 +50,70 @@ path's judges.
 
 ## Room in `AGENTS.md`
 
-The file is held to 32,768 bytes and had 6 free. Detail left nine rules,
-and each rule keeps its trigger, its command and its link.
+The file is held to 32,768 bytes and had 6 free. Detail left thirteen rules,
+word for word, and each rule keeps its trigger, its command and its link.
+Each sentence that went stands whole, on one line, in the guide section that
+its rule links, behind one sentence that says whose words follow. Where the
+guide said the same in other words already, the rule's sentence stands
+beside those words.
 
-Three details stand, in the rule's words, in `docs/agents/ci.md`, since no
-guide held them:
+Nine rules made room for the text that states the road:
 
-- The rule on the two profile values: what they save stands beside the
-  `workspace` lane's values.
-- The rule on the test inventory: what `check` runs stands under "The test
-  inventory and the obligation catalog". Its sentences on the sample lines
-  and on the control-less list stay in `AGENTS.md`, since the second gives
-  review a duty.
+- The rule on the two profile values: "The library and simulation tests then
+  run several times faster, and a change of the values rebuilds the affected
+  artifacts." It stands in `docs/agents/ci.md`, "Fast tier", in the item on
+  the `workspace` lane, and the sentence that leads it in says that the rule
+  puts the two values on the commands of the rule ahead of it.
+- The rule on the test inventory: its sentence that opens "`check` runs the
+  selector's rules and none of its library's cases" stands whole, with its
+  trigger and its command, in `docs/agents/ci.md`, "The test inventory and
+  the obligation catalog". `AGENTS.md` keeps the trigger and the command of
+  that sentence.
 - The rule on a change made for performance keeps "A warm-recovery change
-  also needs the measurement frame's PASS receipt"; its sentence on a frame
-  with an open item stands, whole, under "Hardware and FIS", and the
-  sentence behind it there names it.
+  also needs the measurement frame's PASS receipt"; its sentence that opens
+  "While `measurement-frame check` lists an open item" stands in
+  `docs/agents/ci.md`, "Hardware and FIS".
+- The rules on the cases of the game-day judge, of the TLC runner and judge,
+  of the host stop controller and of the tool `suite-with-selection`: the
+  sentence of each that opens "The pre-push hook runs those cases on the
+  pushed tips that need them" stands in `docs/agents/ci.md`, "Pre-push
+  checks", in a list of four behind the paragraph that says what the hook
+  and the `workspace` job run.
+- The rule on what is committed: its sentence that opens "The pre-push hook
+  runs the research-artifact scan" stands whole in `docs/agents/ci.md`,
+  "Pre-push checks", ahead of the paragraph on that scan, with its two links
+  written from the guide's directory. `AGENTS.md` keeps the scan's name and
+  both links.
+- The no-Python rule: its sentence that opens "The pre-commit hook runs it on
+  the index" stands in `docs/agents/tools.md`, "Where the rule runs".
 
-Six sentences said what a hook or a job runs, and the guide section that
-each rule links states the same already, so no second copy was written:
+Six further sentences left four rules more and the rule on the test
+inventory. They made room for the two sentences on a gate and the one on the
+older approvals, which stand in `AGENTS.md` behind the paragraph on a frozen
+line, and for the sentence on a provider's stop that the main branch's
+`AGENTS.md` gained while this change was written, so that the joined file
+keeps its bound:
 
-- The rules on the cases of the game-day judge, of the TLC runner and
-  judge, of the host stop controller and of the tool
-  `suite-with-selection`, and the range of the hook's research-artifact
-  scan in the rule on what is committed: "Pre-push checks" of
-  `docs/agents/ci.md`.
-- Where the no-Python rule runs: "The no-Python rule" of
-  `docs/agents/tools.md`.
+- The rule on the test inventory, the file's longest behind the rule on the
+  chaos contract: its sentence that opens "While editing qualified inventory
+  rows" stands in `docs/agents/ci.md`, "The test inventory and the obligation
+  catalog". Its sentence on the control-less list stays in `AGENTS.md`, since
+  it gives review a duty.
+- The rule on the two records of the durability guarantees and the storage
+  assumptions: "The `workspace` job's suite holds the case once that job's
+  workflow is enabled." stands in `docs/agents/tools.md`, "The tool
+  record-places".
+- The rule on tracker references: its sentence that opens "The tool
+  `tracker-references` reports each reference" stands in
+  `docs/agents/comments.md`, "Tracker references".
+- The rule on the cell start scan: its two sentences that open "The pre-push
+  hook runs the `cell_start_scan::` cases on Linux" and "Where it skips
+  them" stand on one line at the end of "The cell start scan" of
+  `docs/agents/ci.md`. The rule keeps its command for every change under its
+  two paths and its sentence on a host without `/proc`.
+- The rule on a verification ledger: its sentence that opens "The pre-push
+  hook starts the admission for no change to a ledger" stands in
+  `docs/agents/ci.md`, "Ledger admission".
 
 The rule on the chaos contract keeps every word.
 

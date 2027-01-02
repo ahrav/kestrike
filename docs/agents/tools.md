@@ -2993,6 +2993,8 @@ readings of the checkout's list to the same rows.
 
 ### Where the rule runs
 
+The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head.
+
 | Entry | Tree | Started by |
 | --- | --- | --- |
 | `no-python --staged` | The whole index, from any directory of the work tree; an unmerged path once, at its stage 2, the side of the branch being merged into, and where that side holds none at stage 3, else at stage 1 | `.githooks/pre-commit`, behind the comment-marker scan and the tool `tracker-references` |
@@ -5232,7 +5234,10 @@ The case `record_places::the_checkout_s_two_records_pass_pinned`, a case of the 
 that is itself compiled on Linux alone, starts
 `pinned` on the checkout, so the `workspace` job's suite, whose checkout holds the full history, fails
 a record whose quotation is absent where the record reads it, once that job's workflow is enabled. Until
-then the case runs where an author or a landing check runs that test target. On a host that is not
+then the case runs where an author or a landing check runs that test target.
+What the rule of `AGENTS.md` on the two records said of that job stands here in the rule's words:
+The `workspace` job's suite holds the case once that job's workflow is enabled.
+On a host that is not
 Linux the test target holds no such case and the launcher runs no tool, so an author there runs
 both readings on a Linux host on the same tree. The case needs the record's commit in
 the checkout's object store and fails in a clone that lacks it. No hook row and no lane starts

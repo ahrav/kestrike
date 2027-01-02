@@ -167,11 +167,7 @@ A frozen line, test, bar or definition changes on one road: both forms whole, th
   run them on a Linux host before the push. After a change to the inventory or
   under `crates/kestrike-tools/src/selector/`, also run
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
-  While editing qualified inventory rows,
-  get quick sample-line feedback with
-  `bash scripts/tool.sh select-tests samples`, which refuses a row with no
-  lines in `crates/kestrike-tools/src/selector/samples.json`;
-  this does not replace the full check before pushing. `admit` compares no
+  `admit` compares no
   base list, so review reports a pull request that adds an entry to
   `verification/control-less.json`, as
   [the lane evidence rules](docs/agents/ci.md#lane-evidence-and-flaky-tests)
@@ -194,9 +190,6 @@ A frozen line, test, bar or definition changes on one road: both forms whole, th
   base, and no run reads a ledger that neither the list nor the command
   names: a change that adds a ledger adds its path to the list in the same
   change, and the author's run for it is the one with no `--ledger`.
-  The pre-push hook starts the
-  admission for no change to a ledger or to the list alone, so run it
-  yourself.
 - Judge a row of a verification ledger with
   `bash scripts/tool.sh verify-receipts row`, the tree's one row judge, and
   add no second one: a further lane is one arm of that command.
@@ -293,9 +286,7 @@ A frozen line, test, bar or definition changes on one road: both forms whole, th
   `cargo test --locked -p kestrike-tools --test tools -- cell_start_scan:: reach_paths::`,
   and read [the cell start scan](docs/agents/ci.md#the-cell-start-scan)
   before you add a process start and when a case fails.
-  The pre-push hook runs the `cell_start_scan::` cases on Linux for the cell's directory, the
-  cases' and the spawner. Where it skips them, run the command on the
-  same tree on Linux before pushing. On a host without `/proc`, macOS among
+  On a host without `/proc`, macOS among
   them, the hook refuses the push, so run the command, and push, on a Linux
   host.
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
@@ -329,8 +320,7 @@ A frozen line, test, bar or definition changes on one road: both forms whole, th
   line. The case `record_places::the_checkout_s_two_records_pass_pinned` of
   the test target `tools` runs `pinned` on the checkout and is compiled on
   Linux alone: on another host, run both readings on a Linux host on the
-  same tree. The `workspace` job's suite holds the case once that job's
-  workflow is enabled. No hook row starts either reading.
+  same tree. No hook row starts either reading.
 - Run Miri only where a change touches `unsafe` code in a way the test suite
   cannot otherwise check, or where you judge its evidence worth its cost and
   record the reason in the pull request. A Miri pass over `kestrike` takes many
@@ -341,10 +331,7 @@ A frozen line, test, bar or definition changes on one road: both forms whole, th
 - Never write a reference to a tracker item or a code review into a tracked
   file: an issue, ticket or pull request number, or a link to one. This holds
   for code, comments, documents, records and test fixtures. State what the
-  code or the record holds, and name a piece of work by what it delivers.
-  The tool `tracker-references` reports each reference; the pre-commit hook
-  runs it on each file the index changes and the `tracker-references`
-  workflow on the head's tree. See
+  code or the record holds, and name a piece of work by what it delivers. See
   [Tracker references](docs/agents/comments.md#tracker-references).
 
 ## What gets committed
