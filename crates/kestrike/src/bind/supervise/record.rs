@@ -123,7 +123,9 @@
 //!   refused where it has more than one link, since the record is appended to in place, refused where its
 //!   first line has not a record's form (RECORD-TOLD), and then set to append. An open file that stands is opened
 //!   the same way, to read, and refused where it has not an open file's form, ahead of the record's
-//!   create: a start that turns back over either entry has made and changed nothing.
+//!   create: a start that turns back over either entry has made and changed nothing. [`reset_files`]
+//!   opens the two names by the same look, ahead of a reset's first removal, so neither a start nor a
+//!   reset takes a file that is mounted at one of the two names.
 //! - ONE-SPELLING: [`LABELS`] is the one table of the exit labels' words. The record's `label=`, the word a
 //!   starter gives a child for the volume's last end and a reader of the record all take a label's word
 //!   from it.
@@ -726,7 +728,11 @@ fn appending(file: &File) -> io::Result<()> {
 
 /// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
 /// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
-/// directory with no link followed, and `kept` names the files a reset keeps, by device and inode, each with
+/// directory with no link followed and opened as a start opens it, pinned, regular and on the state
+/// directory's own mount (`HeldDirectory::regular_placed`, HELD-STATE): a file of another directory that
+/// is mounted at one of the two names is refused ahead of the look at its form, whatever its first
+/// line, so a reset empties no file that stands on another mount. `kept` names the files a reset keeps,
+/// by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
 /// which is the file [`emptied_in_place`] empties, and the first bytes that hold a file to its form
 /// are read through the same descriptor (RECORD-TOLD). Both names are judged ahead of the
@@ -745,7 +751,8 @@ fn appending(file: &File) -> io::Result<()> {
 /// # Errors
 ///
 /// As text for the caller's operator, with no file emptied: an entry under one of the two names that cannot
-/// be read or opened, that is no regular file, that is a file of `kept` under another name, that has
+/// be read or opened, that is no regular file, that stands on another mount than the state directory,
+/// that is a file of `kept` under another name, that has
 /// more than one link, since a second name of a file that is emptied in place would lose its bytes, or
 /// that this build does not recognize by its first line, since a reset empties records alone.
 pub(crate) fn reset_files(
@@ -772,7 +779,9 @@ pub(crate) fn reset_files(
                  reset empties records alone; nothing is removed"
             ));
         }
-        let file = state.regular(name.as_ref(), true).map_err(|error| {
+        // RECORD-TOLD, HELD-STATE: the look a start has. A file that is mounted at the name is another
+        // directory's, and a reset changes a supervisor's file of this directory alone.
+        let file = state.regular_placed(name.as_ref(), true).map_err(|error| {
             format!(
                 "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
             )

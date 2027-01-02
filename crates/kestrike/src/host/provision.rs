@@ -1252,7 +1252,8 @@ impl Provision {
     /// compared with are those files' for the whole reset. Behind the removals it empties, in place, the
     /// supervisor's record and the open file of the state directory where they stand
     /// ([`reset_files`], [`emptied_in_place`]): ahead of the first removal each of the two is held to a
-    /// regular file with one link that is neither the configuration nor the key file under another name
+    /// regular file of the state directory's own mount, with one link, that is neither the
+    /// configuration nor the key file under another name
     /// and that has its file's form by its first bytes (RECORD-TOLD of `bind::supervise::record`), so
     /// a refusal there removes and empties nothing. The reset takes no lock of a supervisor, which is the
     /// state directory's: it runs under the owner lock, so with no owner over the directory.
@@ -1266,7 +1267,8 @@ impl Provision {
     /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
     /// configuration that does not stand at its
     /// path, or a kept file that cannot be read, with nothing removed; an entry under the name of one of
-    /// the supervisor's two record files that is no regular file, has more than one link or is a kept file
+    /// the supervisor's two record files that is no regular file, stands on another mount than the state
+    /// directory, has more than one link or is a kept file
     /// under another name, with nothing removed, or that this build does not recognize by its first line,
     /// with nothing of the store removed and neither file emptied; then the failures of [`emptied_with`],
     /// and behind them a record file that did not empty.
@@ -1807,7 +1809,8 @@ impl LabProvision {
     /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
     /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed; an
     /// entry under the name of one of the supervisor's two record files that is no regular
-    /// file with one link, or is a kept file under another name, with nothing removed, or that this build
+    /// file of the state directory's own mount with one link, or is a kept file under another name, with
+    /// nothing removed, or that this build
     /// does not recognize by its first line, with nothing of the store removed and neither file emptied; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty. The caller's
     /// lock swept the state directory's staging names at its acquisition, ahead of each of these.

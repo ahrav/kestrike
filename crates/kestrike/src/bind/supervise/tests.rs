@@ -37,9 +37,10 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::super::authority_tests::{private, states};
+use super::super::configfs_pin_tests::{NO_MOUNT, in_a_copy_by, mount_code, own_user_namespace};
 use super::super::descriptor;
-use super::super::fixture::{make_fifo, temp_base};
-use super::super::held_directory::{HeldDirectory, PINNED};
+use super::super::fixture::{make_fifo, not_run, record_at, run_body, temp_base};
+use super::super::held_directory::{HeldDirectory, MOUNTED, PINNED};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
@@ -2121,6 +2122,177 @@ fn a_reset_over_a_file_under_either_name_that_is_no_file_of_a_supervisor_turns_b
         );
         assert_eq!(ended, Err(refused));
     }
+}
+
+/// A reset's look compares the mount of each of the two files with the state directory's, as a start's
+/// open does (RECORD-TOLD, HELD-STATE), by the comparison's scripted answer, on a host that makes no
+/// mount for a case: with the next comparison of the case's thread answered as a file on another mount,
+/// over a supervisor's record and open file, the look refuses the record's entry with the two mount IDs,
+/// ahead of the look at its form; with the comparison answered so once more, a start refuses the open
+/// file's entry with the same words under the entry's name; each takes the scripted answer, both files
+/// hold the bytes they held under the devices and inodes they had, and no entry is made. A look that
+/// opened the name with no comparison of its mount leaves the answer where the case set it, takes both
+/// files, and the emptying leaves no byte in either.
+#[test]
+fn a_reset_s_look_asks_each_file_s_mount_as_a_start_does_and_refuses_a_file_on_another_mount() {
+    exact_child::run(
+        "bind::supervise::tests::a_reset_s_look_asks_each_file_s_mount_as_a_start_does_and_refuses_a_file_on_another_mount",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-mount-asked");
+            let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+            let end = "end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n";
+            record_at(&files[0], end).unwrap();
+            let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+            record_at(&files[1], open).unwrap();
+            let before = files.each_ref().map(|file| standing(file));
+            let mounts = |name: &str| {
+                format!(
+                    "the file {name} stands on another mount (mount ID 7) than its directory (mount \
+                     ID 3)"
+                )
+            };
+            let state = HeldDirectory::open(&stage.state).unwrap();
+            MOUNTED.set(Some((7, 3)));
+            let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
+            let left = MOUNTED.take().is_some();
+            let refused = format!(
+                "supervisor's records: the entry \"supervisor\" does not open, and nothing is removed: {}",
+                mounts(RECORD_NAME)
+            );
+            assert_eq!((emptied, left), (Err(refused), false), "the reset's look");
+            MOUNTED.set(Some((7, 3)));
+            let opened = Record::open(&stage.state, VolumeId::new("vol-0a").unwrap());
+            let left = MOUNTED.take().is_some();
+            let refused = opened.expect_err("a start over an open file on another mount");
+            assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+            let told = format!(
+                "the entry \"open\" of the state directory: {}",
+                mounts(OPEN_NAME)
+            );
+            assert_eq!((refused.to_string(), left), (told, false), "the start");
+            assert_eq!(
+                files.each_ref().map(|file| standing(file)),
+                before,
+                "both files, by their bytes, devices and inodes"
+            );
+            assert_eq!(
+                entries(&stage),
+                [OPEN_NAME, RECORD_NAME],
+                "no entry is made"
+            );
+        },
+    );
+}
+
+/// The codes the copy of the case that mounts exits with where a step of its own fails: its hold of the
+/// state directory, and its report.
+const UNHELD: i32 = 50;
+const UNREPORTED: i32 = 53;
+/// The part of the case's deadline that the case keeps behind its copy's cutoff.
+const COPY_STOP: Duration = Duration::from_secs(10);
+
+/// Runs in a copy, in a user namespace and a mount namespace of its own: binds `cover`, the open file of
+/// another owner's state directory, over the open file's name of `state`, holds the state directory
+/// behind the mount, so that its descriptor is opened in the namespace that holds the mount, and returns
+/// what a reset's look and emptying answer there, called as a reset calls them, and what a start answers.
+fn judged_under_a_mount(state: &Path, cover: &Path) -> Result<[String; 2], i32> {
+    own_user_namespace(libc::CLONE_NEWNS)?;
+    mount_code(cover, &state.join(OPEN_NAME), c"", libc::MS_BIND)?;
+    let held = HeldDirectory::open(state).map_err(|_| UNHELD)?;
+    let reset = match reset_files(&held, &[]).and_then(emptied_in_place) {
+        Ok(()) => "the look took the files and the emptying emptied them".to_owned(),
+        Err(refused) => refused,
+    };
+    let start = match Record::open(state, VolumeId::new("vol-0a").unwrap()) {
+        Ok(Some(_)) => "the record opened".to_owned(),
+        Ok(None) => "another supervisor holds the directory".to_owned(),
+        Err(refused) => format!("{:?}: {refused}", refused.kind()),
+    };
+    Ok([reset, start])
+}
+
+/// A reset opens the supervisor's two files by the look a start has (RECORD-TOLD, HELD-STATE), over a
+/// real mount: the open file of another owner's state directory, which has an open file's form, is bound
+/// over the open file's name of a state directory that holds a supervisor's record and open file, in a
+/// user namespace and a mount namespace of a copy's own. The reset's look refuses the entry as a file on
+/// another mount than its directory, with the two mount IDs the kernel states, ahead of the look at its
+/// form, and a start refuses it with the same words under the entry's name and makes nothing. Read
+/// outside that namespace, the record, the open file under the mount and the mounted file hold the bytes
+/// they held under the devices and inodes they had, and the state directory holds no entry more. The
+/// look and the emptying are called as a reset calls them, less the store's removals between the two,
+/// which a refusal of the look returns ahead of. A look that opened the name with no comparison of its
+/// mount with the directory's would find a regular file with one link and an open file's form, and the
+/// emptying would leave no byte in the other owner's open file and none in the record. Where the host
+/// refuses the user namespace, the case fails with that refusal, and where it refuses the mount, the
+/// case is not run.
+#[test]
+fn a_reset_and_a_start_turn_back_over_a_file_mounted_at_the_open_file_s_name_and_no_file_loses_a_byte()
+ {
+    run_body(
+        "bind::supervise::tests::a_reset_and_a_start_turn_back_over_a_file_mounted_at_the_open_file_s_name_and_no_file_loses_a_byte",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-mounted-open");
+            let files = [RECORD_NAME, OPEN_NAME].map(|file| stage.state.join(file));
+            let end = "end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n";
+            record_at(&files[0], end).unwrap();
+            let open = "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n";
+            record_at(&files[1], open).unwrap();
+            let elsewhere = stage.dir.join("another-state");
+            DirBuilder::new().mode(0o700).create(&elsewhere).unwrap();
+            let cover = elsewhere.join(OPEN_NAME);
+            record_at(
+                &cover,
+                "open volume=vol-0b incarnation=4 opened-warm tenure=2.1\n",
+            )
+            .unwrap();
+            let report = stage.dir.join("report");
+            let stood = || [&files[0], &files[1], &cover].map(|file| standing(file));
+            let before = stood();
+            let until = Instant::now() + (CHILD_DEADLINE - COPY_STOP);
+            let code = in_a_copy_by(until, || {
+                let rows = match judged_under_a_mount(&stage.state, &cover) {
+                    Ok(rows) => rows.join("\n"),
+                    Err(code) => return code,
+                };
+                fs::write(&report, rows).map_or(UNREPORTED, |()| 0)
+            });
+            let after = stood();
+            match code {
+                0 => {}
+                NO_MOUNT => {
+                    return not_run("this host refuses a mount in a user and mount namespace");
+                }
+                code => panic!(
+                    "premise: the copy takes its namespaces, mounts, holds the state directory and \
+                     writes its report; it exited {code}"
+                ),
+            }
+            let report = fs::read_to_string(&report).expect("the copy's report");
+            let rows: Vec<&str> = report.lines().collect();
+            let reset =
+                "supervisor's records: the entry \"open\" does not open, and nothing is removed: ";
+            let mounts = rows[0].strip_prefix(reset).unwrap_or_default();
+            assert!(
+                mounts.starts_with("the file open stands on another mount (mount ID "),
+                "the reset's look over the mounted file: {}",
+                rows[0]
+            );
+            let start = format!("InvalidData: the entry \"open\" of the state directory: {mounts}");
+            assert_eq!(rows, [rows[0], start.as_str()], "the reset and the start");
+            assert_eq!(
+                after, before,
+                "the record, the open file under the mount and the mounted file, by their bytes, \
+                 devices and inodes"
+            );
+            assert_eq!(
+                entries(&stage),
+                [OPEN_NAME, RECORD_NAME],
+                "no entry is made"
+            );
+        },
+    );
 }
 
 /// A start and a reset each turn back over `other`, a file under `name` that is no file of a supervisor
