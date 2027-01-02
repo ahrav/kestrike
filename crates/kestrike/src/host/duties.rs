@@ -226,7 +226,8 @@
 //!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
 //!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
 //!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
-//!   and not to the ancestry.
+//!   and not to the ancestry. It is held to VIEW-MANIFEST (`manifests`) as well, which asks whether a suffix stands
+//!   under no checkpoint and reads no suffix's session.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -288,7 +289,8 @@ pub enum Open {
     /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
     /// layout shows a record that names a checkpoint, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, a View that returns the open of a tenure
-    /// with no warm layout to its Confirm holds a suffix of another session, the view shows another tenure or another
+    /// with no warm layout to its Confirm holds a suffix of another session, the open's own view or a View adopted
+    /// while the open stands `Opened` breaks VIEW-MANIFEST (`manifests`), the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
     /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
@@ -1483,7 +1485,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (enrolled, stated)
         });
         if let Some(roll) = self.rolling.as_mut() {
-            roll.viewed = shard.as_ref().filter(|_| names).map(|read| *read.value());
+            // No bound roll starts from a view that breaks VIEW-MANIFEST. An exit that runs reads each view of its
+            // tenure and judges it itself, so a transfer still sees that its target is no longer the standby.
+            roll.viewed = (shard.as_ref().map(|read| *read.value()))
+                .filter(|record| names && (manifests(record) || roll.planned.is_some()));
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
             if let Some(standby) = standby {
@@ -1609,6 +1614,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (_, Some(shard)) if self.open == Open::Opened && names => {
                 let judged = (self.read.as_ref()).map(|held| self.judge(held, &shard));
                 match judged {
+                    _ if !manifests(shard.value()) => self.open = Open::Stopped,
                     Some(Judged::Stale) => {}
                     None if !self.reconciles(&shard) => self.open = Open::Stopped,
                     Some(Judged::Foreign) => self.open = Open::Stopped,
@@ -1714,7 +1720,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             && volume_state(record, volume) == Ok(VolumeState::Active);
         let (_, region) = required_history(record, &layout);
         let admits = layout.check_floor().is_ok() && self.bounds.admitted_over(region).is_ok();
-        let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();
         let bound = match &self.possible {
             Set::Here(possible) => {
                 // LOAD-BEFORE-CHAIN: the set of a tenure whose attach loaded no checkpoint took no certified end, so
@@ -1735,7 +1740,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let unbuilt = matches!(self.possible, Set::Unbuilt);
         let attached = !unbuilt || owner.admits_layout(&layout);
         let reconciled = unbuilt || self.reconciles(&shard);
-        if !(names && admits && manifest && bound && attached && reconciled) {
+        if !(names && admits && manifests(record) && bound && attached && reconciled) {
             self.open = Open::Stopped;
             return;
         }
@@ -2385,6 +2390,14 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
         (owner.authority_report().state != State::Withdrawn)
             .then_some(Exit::Rerun(Rerun::Withdrawn))
     })
+}
+
+/// VIEW-MANIFEST: whether `record` names a checkpoint or holds no ancestry. A restart refuses suffixes under no
+/// checkpoint. The open holds its view to this and stops over a record that breaks it. Each View adopted while the
+/// open stands `Opened` is held to it as well, ahead of the duties' read, and no bound roll starts from a view that
+/// breaks it, so no bound roll stops fills over such a record.
+fn manifests(record: &ShardRecord) -> bool {
+    record.checkpoint.is_some() || record.ancestry.as_slice().is_empty()
 }
 
 fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(

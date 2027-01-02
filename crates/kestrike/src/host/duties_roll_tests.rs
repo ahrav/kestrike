@@ -2491,6 +2491,105 @@ fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
     due_roll_unreconciled(&[Unreconciled::NoRead, Unreconciled::Settling]);
 }
 
+/// VIEW-MANIFEST holds a view behind the open as it holds the open's. Each row opens a tenure, sets its roll due and
+/// then moves the stored record to a higher version. In all rows but the last the records name no checkpoint, and the
+/// later one holds a suffix of the tenure's own session, the one condition of a roll's start that the tenure lacked:
+/// its view starts no roll and no drain stage and clears the earlier view that the roll holds, the duties keep what
+/// they hold as their read, and the open stops. The rows give the duties the read of the earlier record, over which
+/// the view is judged the base, no read, and the read of the later record, over which the view is judged stale. The
+/// last row is the control, over a checkpoint that both records name: the view starts the roll.
+#[test]
+fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_open() {
+    use super::tests::{rewrite, unnamed_volume};
+    use crate::failover::records::Ancestry;
+    use crate::storage::store::Key;
+    use crate::storage::store_tests::{client, shard};
+    type AtHand = fn(&mut CaptureDuties<'_>, &Shared);
+    let key = Key::Shard(shard());
+    let rows: [(&str, _, bool, AtHand); 4] = [
+        ("the earlier read", unnamed_volume(), false, |_, _| {}),
+        ("no read", unnamed_volume(), false, |duties, _| {
+            duties.read = None;
+        }),
+        (
+            "the later read",
+            unnamed_volume(),
+            false,
+            |duties, store| {
+                duties.read = client(store).read(Key::Shard(shard())).ok();
+            },
+        ),
+        ("control", warm_volume_certified(0), true, |_, _| {}),
+    ];
+    for (row, volume, named, at_hand) in rows {
+        reset();
+        staged_over(volume, |mut stage| {
+            let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+            let store = stage.store.clone();
+            let version =
+                |duties: &CaptureDuties<'_>| duties.read.as_ref().map(|read| read.version());
+            let mut held = None;
+            let ended = Cell::new(false);
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    if ended.get() {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    if !named {
+                        // A cold open owes a publication, whose pass would hold the roll back.
+                        duties.capture.as_mut().unwrap().start_at = u64::MAX - 1;
+                    }
+                    let exit = duties.turn(owner, now);
+                    let between = duties.viewing.is_none() && duties.read.is_some();
+                    if held.is_none() && duties.open == super::Open::Opened && between {
+                        let session = owner.tenure().get();
+                        let suffix = Suffix {
+                            session,
+                            start: 0,
+                            certified: 0,
+                            end: 1,
+                        };
+                        rewrite::<ShardRecord>(&store, key, |mut record| {
+                            assert_eq!(record.checkpoint.is_some(), named, "premise: {row}");
+                            if !named {
+                                record.ancestry = Ancestry::new(&[suffix]).unwrap();
+                            }
+                            record
+                        });
+                        duties.roll_due = true;
+                        at_hand(&mut duties, &store);
+                        let viewed = &mut duties.rolling.as_mut().unwrap().viewed;
+                        match named {
+                            // The earlier view of the control would start its roll by itself.
+                            true => *viewed = None,
+                            false => assert!(viewed.is_some(), "premise: {row}: an earlier view"),
+                        }
+                        held = Some((now, version(&duties)));
+                    }
+                    if !named {
+                        assert_eq!(starts(), 0, "{row}: the view started a roll");
+                        assert_eq!(owner.draining(), None, "{row}: a drain stage began");
+                    }
+                    ended.set(held.is_some_and(|(at, _)| now >= at + 64 * VIEW_US));
+                    exit
+                },
+            );
+            if named {
+                assert_eq!(starts(), 1, "{row}: the view starts the roll");
+                assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Planned));
+                return;
+            }
+            let (_, held) = held.expect("premise: the cold tenure opened");
+            assert_eq!(duties.rolling.as_ref().unwrap().viewed, None, "{row}");
+            assert_eq!(version(&duties), held, "{row}: the duties' read stands");
+            assert_eq!(duties.open, super::Open::Stopped, "{row}");
+            assert_eq!(served.exit, Exit::Stopped, "{row}: the tenure serves on");
+        });
+    }
+}
+
 /// Duties with no capture policy start no roll: no Publish can raise their floor, so the tenure keeps serving at its
 /// bound and consumes no attempt.
 #[test]
