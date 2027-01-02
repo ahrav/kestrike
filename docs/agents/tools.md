@@ -497,7 +497,14 @@ this executable builds too, is such a child on Linux where the standard library 
 `posix_spawn`; the writer's own limit of 10 seconds, behind which its starter stops and reaps it,
 is then its one bound. So is a start inside `crate::restart::exempt`: use it for a child that
 must outlive the process that starts it, and for a child whose own parent-death setting the case
-observes. The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
+observes. The stand-in writer's limit bounds it while its starter lives and ends with its starter.
+A writer that waits for a step of its starter (`install_beside` of
+`crates/kestrike-tools/tests/restart/beside.rs`) ends with its starter as well: it waits at a pipe
+whose writing end the starter holds and ends once no process holds that end, which is at
+the starter's end, whatever ends the starter, or, where the starter forked a child in that interval
+that started no program, at that child's end. The ordinary copy waits for nothing of its starter and
+ends with its copy. Nothing removes the staging directory of a writer whose starter was killed.
+The cases of `restart::watcher::tests` that end a role and require its stand-ins' end need
 Linux 6.9. Three cases of the failure line need Linux 6.4, where a pipe takes a write with
 `RWF_NOWAIT`: `a_failed_start_whose_pipe_on_descriptor_2_fills_ahead_of_its_line_ends_by_sigkill`,
 `a_failed_start_whose_descriptor_2_has_no_reader_ends_by_sigkill`, for its row of a pipe with a

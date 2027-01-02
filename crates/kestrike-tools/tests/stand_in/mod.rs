@@ -63,7 +63,8 @@ pub(crate) fn install(
 }
 
 /// `install_with` stages `bytes` in a new directory of mode 0700 beside `path` and starts
-/// `/bin/sh -c script` there with an empty environment and the staged bytes as its standard input.
+/// `/bin/sh -c script` there with an empty environment, the staged bytes as its standard input
+/// and the null device as its standard output.
 /// On each target the writer works in the directory this process holds open, whatever stands at
 /// the directory's name by then.
 ///
@@ -79,8 +80,11 @@ pub(crate) fn install(
 ///   the directory to the forked child as well. A writer started without `fork` runs no fork
 ///   handler: in the library's test executable the watcher of `restart::watcher` holds no
 ///   record of it and it carries no parent-death signal. Neither ends it behind an end of this
-///   process that runs no destructor, so it can outlive this process; a signal to its process
-///   group still reaches it.
+///   process that runs no destructor, as by `SIGKILL`, and its script alone ends it then: `COPY`
+///   ends with its copy, and the writer of `restart::install_beside` ends at its gate, a pipe of
+///   this process that is the writer's standard output at its start, once no process holds the
+///   gate's writing end. A writer whose script waits for anything else can outlive this
+///   process; a signal to its process group still reaches it.
 /// - On every other target, where no procfs need stand at `/proc`, a `pre_exec` hook calls
 ///   `fchdir` on a copy of the staging directory's descriptor (`Stage::directory`), so the
 ///   standard library starts the writer through `fork`.
@@ -89,7 +93,8 @@ pub(crate) fn install(
 /// script writes the file `executable` in its working directory. Behind an exit of 0 it sets
 /// `mode` on that file and renames it to `path`, which replaces an entry other than a directory
 /// that stands there and leaves every other link of that entry's file as it was. The staging
-/// directory goes at the end.
+/// directory goes at the end. Where this process ends ahead of that and runs no destructor, the
+/// staging directory stays with the files in it: the writer removes nothing.
 /// The caller must control the parent directory of `path` and its ancestors.
 ///
 /// # Errors
@@ -106,6 +111,28 @@ pub(crate) fn install_with(
     bytes: &[u8],
     mode: u32,
     script: &str,
+    limit: Duration,
+    started: impl FnOnce(&Child) -> io::Result<()>,
+) -> io::Result<()> {
+    install_with_output(path, bytes, mode, script, Stdio::null(), limit, started)
+}
+
+/// `install_with_output` is [`install_with`] with `output` in the null device's place as the
+/// writer's standard output at its start. A start with no hook gives the writer its three
+/// standard streams alone, and the standard output is the one that the writer's script does not
+/// take as it is given: the script opens the staged file in its place. So a caller that hands
+/// the writer a descriptor of its own hands it over here, and the script moves it ahead of
+/// that open.
+///
+/// # Errors
+///
+/// `install_with_output` returns the errors of [`install_with`].
+pub(crate) fn install_with_output(
+    path: &Path,
+    bytes: &[u8],
+    mode: u32,
+    script: &str,
+    output: Stdio,
     limit: Duration,
     started: impl FnOnce(&Child) -> io::Result<()>,
 ) -> io::Result<()> {
@@ -137,7 +164,7 @@ pub(crate) fn install_with(
         .args(["-c", script])
         .env_clear()
         .stdin(input)
-        .stdout(Stdio::null())
+        .stdout(output)
         .stderr(log.try_clone()?);
     work_in(&mut command, &stage)?;
     let mut child = Writer(Some(command.spawn()?));
