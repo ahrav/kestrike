@@ -548,6 +548,12 @@ Pull requests and pushes to `main` run, in dependency order:
    that starts from an empty target directory gains nothing from it. With
    it off Cargo's dev profile would take 16 codegen units, so the lane
    sets the 256 that it takes with it on.
+   A rule of `AGENTS.md` puts `CARGO_PROFILE_DEV_OPT_LEVEL=1` and
+   `CARGO_PROFILE_DEV_DEBUG=line-tables-only` on a writer's own
+   `cargo check`, `cargo clippy` and `cargo test` commands.
+   The library and simulation tests
+   then run several times faster, and a change of the values rebuilds the
+   affected artifacts.
    `CARGO_PROFILE_DEV_OPT_LEVEL=1` also keeps the links of the kernel
    crate's test targets short on aarch64. A branch there reaches 128 MiB,
    and in an executable with more code than that GNU `ld` lays stubs for
@@ -4146,8 +4152,17 @@ line, `Gate head:`. Only PASS merges as a performance change. A revision
 contrast's bound verdict is `PASS`,
 `UNACCEPTABLE_REGRESSION` or `INCONCLUSIVE`, and `ticket` prints
 `Merges as a performance change: yes` for `PASS` alone and `no` for the other
-two. A change that lands on an `INCONCLUSIVE` receipt under the performance
-rule of `AGENTS.md` lands with that line reading `no`: it merges as no
+two.
+While `measurement-frame check` lists an open item, or the frame's judge
+derives no control's outcome from evidence on the platform row a change is
+measured on, a warm-recovery change made for performance, and a diff that
+adds a read, a device command or a suffix pass to a recovery, lands on a
+before-and-after pair (the two commits on the same device kind and workload,
+each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
+its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
+and a change that claims a gain the frame has not read waits.
+A change that lands on an `INCONCLUSIVE` receipt under that
+sentence lands with that line reading `no`: it merges as no
 performance change and claims no gain. On this revision
 `report` takes each control's outcome and each block and calibration value as
 the campaign driver's declaration and bounds no request tail, so a contrast
@@ -5991,6 +6006,12 @@ Read this section before you edit or repair the obligation catalog, and when
 is `bash scripts/tool.sh select-tests check`.
 A change that gives a record the name of a [wrapped](#test-wraps)
 test module, or of a module or test below one, takes that wrap out.
+
+One detail of that rule stands here in the rule's words.
+`check` runs the selector's rules and none of
+its library's cases, which compare the inventory with the sources: so the
+rule asks for the cases of `selector::` after a
+change to the inventory or under `crates/kestrike-tools/src/selector/`.
 
 The obligation catalog,
 `verification/obligations.json`, stands in one form: its records in the byte
@@ -9819,7 +9840,10 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   A disagreement holds two distinct
   `sources`, and once the lead of the ticket decides, behind one read by a
   reviewer of another model family, `holds` (that decision with its reason) with
-  `corrected`, which reads `true` once the other text is corrected. An open
+  `corrected`, which reads `true` once the other text is corrected. Where one
+  source is a promise, the promise holds, as
+  [An agreed property](simulation.md#an-agreed-property) states, and the
+  lead decides between two internal texts alone. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
   reviewer can read: the root and the profiles swept on the unfixed build, or
@@ -9842,7 +9866,14 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   record whose `invariant` the pull request changes: the record's id is the
   `reference` of the row's `property_action`, or stands whole in `changed`,
   with no letter, digit or `-` beside it.
-- `bash scripts/tool.sh verify-receipts admit --base REF` holds that rule for a
+  The author's own row is not enough for an `invariant` that gets weaker,
+  one whose new words allow a behavior that the old ones forbid. Such a
+  change takes the one road that
+  [`AGENTS.md`](../../AGENTS.md#ownership-and-autonomy) states, beside its
+  section "Ownership and autonomy", for a frozen line, and the row names
+  where the record of that road stands. No tool reads this: `admit`
+  compares texts and asks for a row, so review holds it.
+- `bash scripts/tool.sh verify-receipts admit --base REF` holds the row of that rule for a
   changed `invariant`. It compares each record's `invariant` with the text at
   the merge base of REF and `HEAD` and refuses, under the code
   `contract-change`, a changed one that no `contract-change` row absent from

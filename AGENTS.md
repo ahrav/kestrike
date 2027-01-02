@@ -114,9 +114,7 @@ Beside the section, three rules hold:
   rule above with
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only`,
   two profile values `scripts/rust-lane.sh` gives the `workspace` lane; debug
-  assertions and overflow checks stay on. The library and simulation tests
-  then run several times faster, and a change of the values rebuilds the
-  affected artifacts. Put the values on those commands only and do not export
+  assertions and overflow checks stay on. Put the values on those commands only and do not export
   them for the shell: the hardware lane, the tool `reproduce-test`,
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
@@ -147,10 +145,8 @@ Beside the section, three rules hold:
   `crates/kestrike-tools/src/quint_check/keyops.rs` that names a test of
   `storage` or a path of `host`.
   `check` and `admit` run on Linux alone: from another host,
-  run them on a Linux host before the push. `check` runs the selector's rules and none of
-  its library's cases, which compare the inventory with the sources: after a
-  change to the inventory or under `crates/kestrike-tools/src/selector/`, also
-  run
+  run them on a Linux host before the push. After a change to the inventory or
+  under `crates/kestrike-tools/src/selector/`, also run
   `CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo test -p kestrike-tools --lib -- selector::`.
   While editing qualified inventory rows,
   get quick sample-line feedback with
@@ -163,8 +159,8 @@ Beside the section, three rules hold:
   state. After a change to an `invariant` of the catalog or to a contract
   under `failover/report/`, name the base:
   `bash scripts/tool.sh verify-receipts admit --base origin/main` refuses a
-  changed `invariant` that no new `contract-change` row names, as
-  [the intake rules](docs/agents/ci.md#intake) state.
+  changed `invariant` that no new `contract-change` row names; for a weaker one
+  the row is not enough, as [the intake rules](docs/agents/ci.md#intake) state.
 - Before pushing a change to a verification ledger or the formal ledger, to
   the `project.yaml` beside a verification ledger or a file under its
   `frozen_paths`, to the list of ledgers `verification/ledgers.txt`, to the
@@ -260,9 +256,6 @@ Beside the section, three rules hold:
   `scripts/gameday-fixtures/` or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- gameday:: gameday_judge::`.
-  The pre-push hook runs those cases on the pushed tips that need them; the
-  `workspace` job runs them with every case of the crate once its workflow is
-  enabled, and no CI job runs them until then.
 - Before pushing a change to the TLC runner's or judge's Rust modules under
   `crates/kestrike-tools/src/tla_check/` and
   `crates/kestrike-tools/src/judge_tlc/`, their tool roots, their cases, a
@@ -270,14 +263,11 @@ Beside the section, three rules hold:
   or another file they read
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
   `cargo test -p kestrike-tools --lib --test tools -- tla_check:: judge_tlc:: verify_tlc::`.
-  The pre-push hook runs those cases on the pushed tips that need them.
 - Before pushing a change to the host stop controller's Rust modules, its cases,
   a file under `scripts/host-stop-fixtures/` or `scripts/gameday-fixtures/`, or
   another file they read ([the pre-push checks](docs/agents/ci.md#pre-push-checks)
   list them), run
   `cargo test -p kestrike-tools --test tools -- host_stop_controller:: host_stop:: host_stop_checks:: host_stop_support::`.
-  The pre-push hook runs those cases on the pushed tips that need them, and the
-  `workspace` job runs them with every case of the crate.
 - Before pushing a change under
   `crates/kestrike-tools/tests/cell_start_scan/` or
   `crates/kestrike/src/`, run
@@ -292,8 +282,7 @@ Beside the section, three rules hold:
 - Before pushing a change to the tool `suite-with-selection`, its cases or a
   file they read through the selection judge
   ([the pre-push checks](docs/agents/ci.md#pre-push-checks) list them), run
-  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`. The
-  pre-push hook runs those cases on the pushed tips that need them.
+  `cargo test -p kestrike-tools --test tools -- suite_with_selection::`.
 - Before pushing changes to any path listed by `bash scripts/tool.sh end-to-end-inputs -h`, run
   `bash scripts/tool.sh end-to-end-inputs check`; the help states what a pass leaves unread.
 - Before pushing a change to the step-record checker under
@@ -347,10 +336,8 @@ Apply these rules to every commit and PR.
   the repo, and benchmarks, profiling output, research notes and experiment logs stay outside it with them; `docs/DECISIONS.md`, under "What is committed", names the
   records that are none of these. A benchmark enters only as an end-to-end measure that a decision there names with the reason the project cannot do without it,
   with its harness and the baseline it needs. No microbenchmark is committed. A PR lands the selected implementation and its tests, not the candidates or the measurements that chose it.
-  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan)) on each commit a pushed tip reaches that
-  neither the old tip the destination reports for that ref nor, in a clone whose `origin` is this repository, `origin/main` reaches (in any other clone the
-  destination's remote-tracking refs, which can be stale, bound the range in `origin/main`'s place), and refuses a push whose range it cannot bound or that
-  holds more than 200 such commits ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
+  The pre-push hook runs the research-artifact scan ([its classes](docs/agents/tools.md#the-research-artifact-scan))
+  ([the pre-push checks](docs/agents/ci.md#pre-push-checks)); `verification/end-to-end-benchmarks.json` admits an
   end-to-end benchmark with its reason. The scan reads no research note or log; that rule stays the reviewer's.
 - Ship one implementation per mechanism. Do not add a fallback, a second
   backend, or a runtime switch between approaches without a specific reason
@@ -364,18 +351,10 @@ Apply these rules to every commit and PR.
   unverified. A warm-recovery change also
   needs the measurement frame's PASS receipt; see
   [Hardware and FIS](docs/agents/ci.md#hardware-and-fis).
-  While `measurement-frame check` lists an open item, or the frame's judge
-  derives no control's outcome from evidence on the platform row a change is
-  measured on, a warm-recovery change made for performance, and a diff that
-  adds a read, a device command or a suffix pass to a recovery, lands on a
-  before-and-after pair (the two commits on the same device kind and workload,
-  each restart row with its noise floor) whose receipt reads INCONCLUSIVE, as
-  its pull request states; an INCONCLUSIVE receipt is no PASS and no waiver,
-  and a change that claims a gain the frame has not read waits.
 - Before committing, check the diff for a benchmark, feature flag, or code
   path that exists only to compare or measure alternatives. Remove it, or
   keep it with the reason recorded in `docs/DECISIONS.md`.
-- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a place that its guide names, as a `.sh` file, a YAML file under `.github/`, a Makefile or a Rust source, outside the lines its own source lists as left to port. The pre-commit hook runs it on the index, the pre-push hook on each pushed tip, every build of the workspace on the index through the build script of `crates/no-python`, and the hosted job on the head of each pull request of this repository and of each push to `main`, with each commit the change adds to the first-parent chain below that head. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
+- Write every new script, helper and tool in Rust, as a tool of `crates/kestrike-tools` run through `scripts/tool.sh` or a test of its crate: [the no-Python rule](docs/agents/tools.md#the-no-python-rule) fails a tree for each tracked `.py`, `.pyi`, `.pyw` or `.ipynb` file, for each file whose first line names a Python interpreter, for each line of a Rust source that names one as a program to start, and for each line that starts one in a place that its guide names, as a `.sh` file, a YAML file under `.github/`, a Makefile or a Rust source, outside the lines its own source lists as left to port. A performance contract that the `campaign` binary reads, as `campaign-perf/` is, holds its benchmark driver and its correctness check as std-only Rust packages under its `bench/` directory, each with its own `[workspace]` and lock, or runs those of another contract; the entries of 2026-12-15 and 2026-12-27 on them under "What is committed" in `docs/DECISIONS.md` give the reasons.
 
 ## Documentation
 

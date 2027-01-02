@@ -114,7 +114,14 @@ findings; adoption does not change the class of earlier findings.
 When two sources disagree, such as a comment and a merged pull request's
 notes, or a merged pull request's disclosure and an obligation record, report
 the disagreement and classify the finding against the source that forbids the
-behavior. The lead of the ticket decides which one holds, behind one read by
+behavior. Where one of the two is a promise, which says what a user can rely
+on, the promise holds, and the code or the other text gives way:
+[the promises of a block storage volume](../block-storage-promises.md) holds
+those of a volume and names those of the object cache, and a change that
+would make one weaker takes the road that
+[`AGENTS.md`](../../AGENTS.md#ownership-and-autonomy) states beside its
+section "Ownership and autonomy". Between two internal texts the lead of
+the ticket decides which one holds, behind one read by
 a reviewer of another model family, and records the decision with its reason
 in the member `holds` of the disagreement's [intake row](ci.md#intake).
 Correct the other text in the same change; that correction is a minor bug fix.

@@ -4,7 +4,7 @@ A block storage engine in this repository has to keep each promise below.
 
 The names S1 to S6, B1 to B7, D1 to D8 and V1 to V4 belong to this document. A record elsewhere writes the word ahead of the name, as `promise S1`. The four supplies that the cache takes from a device are other statements under the names S1 to S4, in `crates/kestrike/src/storage/device/acceptance.rs`, and a record writes one of those as `supply S1`.
 
-Four words of this document name things outside it. The panel is the body that approves a change of these promises. The campaign is the work that builds the engine. The approved text is this document as it stands on the main branch. The plugin is the tool that takes a property into a ledger from that text.
+Four words of this document name things outside it. The panel is the body that approves a change that makes one of these promises stricter; a change that would make one weaker takes the road that `AGENTS.md` states beside its section "Ownership and autonomy". The campaign is the work that builds the engine. The approved text is this document as it stands on the main branch. The plugin is the tool that takes a property into a ledger from that text.
 
 A design that cannot keep one is dropped. How to keep them is open. A promise says what a user can rely on. If one turns out to demand a mechanism, that is a fault in its wording, and the panel may reword it as long as users lose nothing.
 
