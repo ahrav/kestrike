@@ -534,7 +534,7 @@ fn link(config: &File, pointer: u8) -> io::Result<Link> {
     Ok(Link::Entry { at, id, next })
 }
 
-/// The place of the PCI Express capability in a function's configuration space, as one reading of [`Command::flr_shown`] judged it. That reading alone makes one: the capability stood there in a list that read to its end, with its Device Capabilities and its Device Status whole below `0x100` and no other entry of the list beginning among their bytes.
+/// The place of the PCI Express capability in a function's configuration space, as one reading of [`Command::flr_shown`] judged it. That reading alone makes one: the capability stood there in a list that read to its end, with its Device Capabilities and its Device Status whole below `0x100` and no other entry of the list beginning in the span that holds them, from the capability's offset plus 2 to plus `0x0b`.
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Express(u64);
