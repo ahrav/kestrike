@@ -2121,18 +2121,23 @@ SIM=/data/dst/sim           # run artifacts of sim commands
 
 3. **Configure capacity.** The fourteen settings of the command below are
    required, `corpus_count` and `corpus_bytes` go together or not at all, and
-   each value is positive. The state has `slots + reserve_slots` shares, and a
-   configuration is refused unless they are at most `cores`, `tree_memory` for
-   each of them fits in `memory`, `artifact_bytes` is greater than the bytes that
-   they charge and `corpus_bytes` together, and `artifact_inodes` is greater than
-   the inodes that they charge. The table gives the charge; the two shares of the
-   command charge 286 MiB and 4,034 inodes. Custody enforces one CPU,
-   `tree_memory` bytes and `processes` pids on a one-share attempt. An attempt of
-   more shares has the CPU and the memory once for each share, and one pid more for
-   each share behind the first. An attempt that exceeds its bound ends in its own
-   limit class. This command is the first setup; for a state that stands, take the
-   verified map that `campaign show` prints at `config.verified.config`, carry
-   every setting on, the optional `corpus_count` and `corpus_bytes` with them
+   each value is positive. To validate the configuration, budget for
+   `slots + reserve_slots` units of one share each: it is refused unless they are
+   at most `cores`, `tree_memory` for each of them fits in `memory`,
+   `artifact_bytes` is greater than the bytes that they charge and `corpus_bytes`
+   together, and `artifact_inodes` is greater than the inodes that they charge.
+   The table gives the charge; the two units of the command charge 286 MiB and
+   4,034 inodes. That is no count of the shares that can run: a job takes one slot,
+   and a branch or an exploration costs more than one share. Custody enforces one
+   CPU, `tree_memory` bytes and `processes` pids on a one-share attempt. With more
+   shares the CPU, the memory, the CPU seconds, the total output bytes and the
+   inode limit grow as the shares do, and the pids by one for each share behind the
+   first. The grown inode limit has to fit 4094, or `dispatch` excludes the job as
+   `unfit`. The wall time and the bytes of one file do not grow. The limit that
+   stopped an attempt stands in its record, and its finish can name a violation
+   that was found first. This command is the first setup; for a state that stands,
+   take the verified map that `campaign show` prints at `config.verified.config`,
+   carry every setting on, the optional `corpus_count` and `corpus_bytes` with them
    where it holds the two, and change the one that is meant.
 
    ```sh
@@ -2150,9 +2155,9 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    | `slots` | concurrent campaign attempts |
    | `reserve_slots` | concurrent triage steps, held apart from `slots` |
    | `cores`, `memory` | host budget; `slots + reserve_slots <= cores` and `(slots + reserve_slots) * tree_memory <= memory` |
-   | `cpu`, `wall` | per-attempt CPU and wall-clock seconds |
-   | `tree_memory`, `processes` | per-attempt cgroup memory bytes and pid limit |
-   | `attempt_output`, `attempt_inodes` | per-attempt output bytes and files (inodes at most 4094) |
+   | `cpu`, `wall` | CPU seconds of a one-share attempt, and wall-clock seconds of an attempt of any size |
+   | `tree_memory`, `processes` | cgroup memory bytes and pid limit of a one-share attempt |
+   | `attempt_output`, `attempt_inodes` | output bytes and files of a one-share attempt (inodes at most 4094); `attempt_output` also bounds each file of an attempt of any size |
    | `artifact_bytes`, `artifact_inodes` | budget for the charged census of `jobs/`, `attempts/` and `probes/`; `dispatch` stops starting attempts before exceeding it. `artifact_bytes` must be greater than what `slots + reserve_slots` fork shares charge and `corpus_bytes` together, and `artifact_inodes` greater than what they charge: each share twice `attempt_output` and twice `attempt_inodes` plus record overhead (15 MiB and 17 inodes per share); a targeted attempt consumes its job's fork shares |
    | `backlog` | `dispatch` and `calibrate` hold when this many failure pins have findings without a latest `resolved` disposition |
    | `retained_builds` | distinct queued archive builds `dispatch` serves at once; `admit` does not check it, and jobs from further builds wait behind a `retained_builds` pause |

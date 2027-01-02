@@ -887,7 +887,7 @@ fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
 fn the_guide_s_setup_step_gives_the_budgets_that_a_configuration_has_to_pass() {
     use crate::record::{Configuration, Text};
     let (words, block) = setup_step();
-    let charged = "the two shares of the command charge 286 MiB and 4,034 inodes";
+    let charged = "the two units of the command charge 286 MiB and 4,034 inodes";
     assert!(words.contains(charged), "{words}");
     let given = block.split_whitespace().filter_map(|word| {
         let (key, value) = word.split_once('=')?;

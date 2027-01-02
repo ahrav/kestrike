@@ -423,8 +423,16 @@ fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
             .collect();
         assert!(words.join(" ").contains(&layout), "lacks {layout:?}");
     }
-    let state = std::env::temp_dir().join(format!("campaign-monitor-paths-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&state);
+    // A folder of this run alone: one that stands under a name is another's.
+    let base = format!("campaign-monitor-paths-{}", std::process::id());
+    let state = (0..)
+        .map(|n| std::env::temp_dir().join(format!("{base}-{n}")))
+        .find(|folder| match std::fs::create_dir(folder) {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            Err(error) => panic!("{}: {error}", folder.display()),
+        })
+        .unwrap();
     let ran = |id: &str| {
         let mut row = job(7, "get", "pass");
         row["id"] = json!(id);
