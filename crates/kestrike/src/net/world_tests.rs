@@ -1633,8 +1633,8 @@ impl<'s, 'm> Mixed<'_, 's, 'm> {
         self.proposed_put(now, &declares, &mut out);
         self.proposed_local(now, &declares, &mut out);
         if declares(ActionKind::Release) {
-            for at in 0..self.held.len() {
-                out.push(action(ActionKind::Release, self.held[at].0, at as u32));
+            for (at, held) in self.held.iter().enumerate() {
+                out.push(action(ActionKind::Release, held.0, at as u32));
             }
         }
         if declares(ActionKind::Rekey)
@@ -2614,8 +2614,8 @@ impl World for Mixed<'_, '_, '_> {
             out.push(event);
         }
         if !self.history.hold_nic {
-            for net in 0..2 {
-                for nth in 0..self.scene.nets[net].borrow().withheld() {
+            for (net, nic) in self.scene.nets.iter().enumerate() {
+                for nth in 0..nic.borrow().withheld() {
                     out.push(nic_return(net, nth));
                 }
             }
