@@ -126,7 +126,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     the row's own check rejected, 3 an incomplete run and 2 a tool failure. A rejected mutant's\n\
     detail, which its receipt's key holds, is the failed test's id, FAILED: and the row's expected\n\
     text; the line of that test's output that holds the text stands in the report as said and on\n\
-    standard error, and in no receipt.\n\
+    standard error, and in no receipt. Ahead of that exit 1 row writes the old text back and\n\
+    runs the failed test once more, with the output of a passing test shown: a test that fails\n\
+    then too, or that prints the expected text where it passes, is exit 2.\n\
     Under --mutant a request that row refuses (a target no frozen path covers, an old text that\n\
     does not stand once, a selection the reproducer cannot rerun) is exit 2 ahead of the live\n\
     judgment, also where the lane run is incomplete, and the first two of them ahead of the\n\

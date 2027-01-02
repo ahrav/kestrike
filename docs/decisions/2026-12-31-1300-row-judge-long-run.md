@@ -38,7 +38,12 @@ way. Reason: records of this lane state claims on seeded histories that no
   expected text. The first line of the failed test's output that holds the text
   has to be one that the report can carry, and it can be a line of a part
   that passed, so an expected text must be one that no passing part
-  prints. It judges no witness line, so a mutant that changes such a line alone
+  prints. The command holds it to that, here and for each other lane whose tests
+  it reruns: ahead of a mismatch it writes the old text back and runs the failed
+  test once more, and it ends at exit 2, with no verdict on the row, where the
+  test fails then too or prints the expected text where it passes. Declined: a
+  search of the saved live run, which holds no output of a passing test. It
+  judges no witness line, so a mutant that changes such a line alone
   counts as survived.
 - **Two mutant runs are refused, at exit 2 and ahead of the lane.** One is of
   the record `grace-other-seed-traces-replay`, whatever its tests are named, and

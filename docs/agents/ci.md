@@ -6368,7 +6368,13 @@ prove no two, and a reader compares the commits of the two `run` members. `--mut
 evidence live, then applies the row's
 one-line mutant in a scratch copy and reruns the selection's tests through
 `reproduce-test`: exit 1 is then the row's own check rejecting the mutant
-with the row's expected text, and exit 0 a surviving mutant. A rejection's
+with the row's expected text, and exit 0 a surviving mutant. Ahead of that
+exit 1 it writes the old text back, holds the copy to the judged commit and
+runs the failed test once more by the same road, with the output of a passing
+test shown. Where the test fails then too, or prints the row's expected text
+where it passes, the command ends at exit 2 and says which: a line that a test
+prints on its way stands in its failure at another check as well. So a
+rejection costs one more build and one more run of that test. A rejection's
 detail, which its receipt's key holds, is `<test id> FAILED: <mutant.expect>`,
 the row's expected text as the ledger states it; the line of the failed
 test's output that holds the text stands in the run's report, as `said`, and
