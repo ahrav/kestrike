@@ -6013,6 +6013,7 @@
             "host::agent::tests::a_latch_carried_by_a_later_starting_status_ends_past_the_restart_grace_of_the_first_and_moves_no_health",
             "host::agent::tests::a_starting_status_labelled_held_behind_a_notice_starts_the_restart_grace_of_the_latch_once",
             "host::agent::tests::a_sync_that_ends_a_latch_ends_the_count_of_a_notice_with_it",
+            "host::agent::tests::each_end_of_a_latch_ends_its_counts_with_it_and_a_second_volume_s_count_runs_on",
             "host::agent::tests::erased_ends_the_latch_of_its_volume_alone_and_leaves_a_fresh_status_its_entry_for_three_status_periods",
             "host::agent::tests::a_fresh_row_beside_a_held_load_s_latch_seals_its_own_entry_behind_erased",
             "host::agent::tests::a_status_that_stays_behind_erased_ends_at_the_next_status_of_its_volume_and_is_kept_as_no_last_status",
