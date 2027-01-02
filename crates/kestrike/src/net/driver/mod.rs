@@ -312,7 +312,7 @@ pub struct Driver<'m, D> {
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
-    /// The puts and the invalidates an engine refused at admission, each once a cause, and the puts' waits for a source slot, which [`Counters`] gives in `put_refusals`, `invalidate_refusals` and `put_source_waits`, with the word of those counts and of `refusals`. THE PLACE STANDS OFF THE DRIVER'S OWN MEMORY: the build allocates it and charges it, and [`turn`](Self::turn) reads and writes it only where it counts an operation, so the driver's other members stand where they stood without the counts. The asking of the word and the snapshot read it as well.
+    /// The puts and the invalidates an engine refused at admission, each once a cause, and the puts' waits for a source slot, which [`Counters`] gives in `put_refusals`, `invalidate_refusals` and `put_source_waits`, with the word of those counts and of `refusals`. THE COUNTS STAND IN A BLOCK OF THEIR OWN: the build allocates it once and charges it, and [`turn`](Self::turn) reads and writes it only where it counts an operation. The driver holds the block's address, and this states no place in memory of any member of the driver. Outside a turn the asking of the word takes the word from it, and [`turned_down`](Self::turned_down), and through it [`counters`](Self::counters), read the three counts; [`common`](Self::common) reads nothing of it.
     turned_down: Box<TurnedDown>,
 }
 

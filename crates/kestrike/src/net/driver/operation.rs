@@ -1221,7 +1221,7 @@ impl InvalidateRefusals {
 
 /// The driver's counts of the puts and the invalidates an engine turned down, which an operation's offer and the count of its wait write: the puts and the invalidates an engine refused at admission, each operation once a cause, and the puts whose supply an engine refused for want of a source slot, each put once. [`Counters`](super::Counters) gives each under a member of its own.
 ///
-/// THE COUNTS STAND OFF THE DRIVER'S OWN MEMORY, in storage of their own that the driver's build allocates and charges, so a turn that counts nothing reads and writes nothing here. The gets an engine refused stand in the driver itself.
+/// THE COUNTS STAND IN A BLOCK OF THEIR OWN, which the driver's build allocates once and charges, so a turn that counts nothing reads and writes nothing here. The gets an engine refused are a member of the driver itself. This states where the counts are allocated and no place in memory of any other member.
 ///
 /// THE COUNTS' WORD: `changed` reads false only where no count here and no count of a refused get was written since the word was last taken, or since the driver was built. The one function that adds to a count sets it, so no count moves under a false word.
 #[derive(Default)]
