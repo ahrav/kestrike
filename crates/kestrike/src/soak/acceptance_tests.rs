@@ -5506,29 +5506,32 @@ fn a_sigterm_guard_that_cannot_install_ends_the_mode_with_status_2_ahead_of_its_
     );
 }
 
+/// A disposition that cannot be installed is the selection's error, and nothing behind the install runs:
+/// the words' iterator, the selector and both modes each fail the case where they are called. A selection
+/// that read the selector behind the failed install and then returned the error would start no mode, so the
+/// selector's own panic is what shows that it was not read.
 #[test]
 fn a_disposition_of_sigxfsz_that_cannot_be_installed_is_the_selection_s_error_ahead_of_every_word()
 {
     use super::acceptance::selected_behind;
-    for selector in [None, Some(std::ffi::OsStr::new("1"))] {
-        let mut ran = (false, false);
-        let unread = std::iter::from_fn(|| -> Option<std::ffi::OsString> {
-            panic!("the selection read a word behind the failed install")
-        });
-        let refused = selected_behind(
-            || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
-            unread,
-            || selector.map(std::ffi::OsStr::to_os_string),
-            || ran.0 = true,
-            |_| ran.1 = true,
-        );
-        assert_eq!(
-            refused.map_err(|error| error.raw_os_error()),
-            Err(Some(libc::EINVAL)),
-            "the selection under {selector:?}"
-        );
-        assert_eq!(ran, (false, false), "a mode ran behind the failed install");
-    }
+    let mut ran = (false, false);
+    let unread = std::iter::from_fn(|| -> Option<std::ffi::OsString> {
+        panic!("the selection read a word behind the failed install")
+    });
+    let refused = selected_behind(
+        || Err(std::io::Error::from_raw_os_error(libc::EINVAL)),
+        unread,
+        || -> Option<std::ffi::OsString> {
+            panic!("the selection read the selector behind the failed install")
+        },
+        || ran.0 = true,
+        |_| ran.1 = true,
+    );
+    assert_eq!(
+        refused.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::EINVAL))
+    );
+    assert_eq!(ran, (false, false), "a mode ran behind the failed install");
 }
 
 #[test]
