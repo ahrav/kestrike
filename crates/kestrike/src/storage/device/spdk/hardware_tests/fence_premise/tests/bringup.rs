@@ -428,7 +428,9 @@ fn a_failure_of_the_stop_behind_its_proven_disable_is_named_beside_the_step() {
 /// which closes the gate: its bit reads closed, its read of the first block is refused as `NotVerified`, and the
 /// step hands the driver on, still attached. The second is the same driver with the attach's bit given as
 /// open: the step fails on the bit. The third holds no authority and a range marked verified, so the driver
-/// takes the read: the step fails on the read, which is outstanding at the stop. Both failures keep nothing,
+/// takes the read: the step fails on the read, which is outstanding at the stop. The fourth is given no
+/// buffer for its read, every read buffer of the arena being held: the step fails on the read it could not
+/// make. Each failure keeps nothing,
 /// each controller is detached behind its proven disable, and every read buffer is back in the arena. A step
 /// that asserted its readings would unwind with the controller attached, in the third run with the read's
 /// buffer at the device.
@@ -445,6 +447,7 @@ fn a_medium_gate_that_fails_a_reading_ends_its_driver_through_the_proven_stop() 
             const CLOSED: &str = "scripted:medium-gate-closed";
             const OPEN: &str = "scripted:medium-gate-open-at-the-attach";
             const TAKEN: &str = "scripted:medium-gate-read-taken";
+            const UNGIVEN: &str = "scripted:medium-gate-no-buffer";
             let stops = Refused::Stops(WITHIN);
             let env = Environment::detached();
             let arena = arena_on(TestPlatform::heap(4096), 16, 5);
@@ -494,7 +497,22 @@ fn a_medium_gate_that_fails_a_reading_ends_its_driver_through_the_proven_stop() 
             };
             let read = "the medium gate: the driver took a read before the volume's gate";
             assert_eq!((taken.words.as_str(), taken.kept), (read, false));
-            let detached = !attached().contains(OPEN) && !attached().contains(TAKEN);
+            let held = leased(UNGIVEN, true);
+            let every = std::iter::from_fn(|| arena.acquire(PoolKind::ReadResponse).ok());
+            let every: Vec<_> = every.collect();
+            let Err(ungiven) = medium_gate_closed(held, &arena, true, stops) else {
+                panic!("a read that is given no buffer fails the case");
+            };
+            let unmade = "the medium gate: the read before the volume's gate was not made: ";
+            assert!(
+                ungiven.words.starts_with(unmade) && !ungiven.kept,
+                "{}",
+                ungiven.words
+            );
+            drop(every);
+            let detached = [OPEN, TAKEN, UNGIVEN]
+                .iter()
+                .all(|address| !attached().contains(*address));
             assert!(
                 detached && free() == whole,
                 "each proven stop detached its controller, and each read's buffer is back"
