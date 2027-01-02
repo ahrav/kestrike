@@ -189,8 +189,9 @@ fn checked_work(top: &Path, work: &Path, err: &mut impl Write) -> Result<(), Hal
 }
 
 /// `run_command` runs `run` with the work directory `work` and the selected rows `selected`, writes
-/// `report.json` and prints its path, `mismatched` and `no verdict` as one JSON line on `out`, and
-/// returns the run's exit code, or [`UNANNOUNCED`] where that line or its flush fails, with the report
+/// `report.json` and prints its path, `mismatched`, `no verdict` and `survived` as one JSON line on
+/// `out`, and returns the run's exit code, or [`UNANNOUNCED`] where that line or its flush fails, with
+/// the report
 /// written. A halt prints its line on `err` and returns its own code; a signal recorded once the handlers
 /// stand makes any halt, and a report written as the signal arrives, end as that signal's interruption.
 /// A signal observed by the check in [`announce`] takes precedence over both the run's exit code and
@@ -222,9 +223,9 @@ pub(super) fn run_command(
     }
 }
 
-/// `announce` writes one JSON line to `out` with `path` under `report` and the `mismatched` and
-/// `no verdict` members of `report`, and returns `code`, or [`UNANNOUNCED`] where the line or its flush
-/// fails.
+/// `announce` writes one JSON line to `out` with `path` under `report` and the `mismatched`,
+/// `no verdict` and `survived` members of `report`, and returns `code`, or [`UNANNOUNCED`] where the
+/// line or its flush fails.
 ///
 /// # Errors
 ///
@@ -242,6 +243,7 @@ fn announce(
     line.insert("report", Value::String(text_of(path)));
     line.insert("mismatched", member("mismatched"));
     line.insert("no verdict", member("no verdict"));
+    line.insert("survived", member("survived"));
     let written = writeln!(out, "{}", json::line(&Value::Object(line))).and_then(|()| out.flush());
     interrupt.check()?;
     Ok(if written.is_ok() { code } else { UNANNOUNCED })
@@ -468,6 +470,14 @@ fn undecided(results: &[Value]) -> bool {
     outcomes.values().any(|decided| !decided)
 }
 
+/// `unnoticed` holds where the row of `record` expects no result, as an `unrun` one does, and some test
+/// of it passed under the plant.
+fn unnoticed(record: &Object) -> bool {
+    record.get("expected") == Some(&Value::Null)
+        && matches!(record.get("results"), Some(Value::Array(results))
+            if results.iter().any(|result| result_is(result, "survived")))
+}
+
 /// The report so far, its members in the order the files write them.
 struct Report {
     revision: Text,
@@ -477,6 +487,7 @@ struct Report {
     seconds: Option<f64>,
     mismatched: Option<Vec<Text>>,
     no_verdict: Option<Vec<Text>>,
+    survived: Option<Vec<Text>>,
 }
 
 /// `result_is` holds where `result` is an object whose `result` member is the string `name`.
@@ -507,6 +518,9 @@ impl Report {
         }
         if let Some(no_verdict) = &self.no_verdict {
             report.insert("no verdict", listed(no_verdict));
+        }
+        if let Some(survived) = &self.survived {
+            report.insert("survived", listed(survived));
         }
         report
     }
@@ -877,6 +891,7 @@ fn run(
         seconds: None,
         mismatched: None,
         no_verdict: None,
+        survived: None,
     };
     launch.interrupt.check()?;
     report.checkpoint(work, Value::String(Text::from("baseline")), started)?;
@@ -894,9 +909,14 @@ fn run(
         })
         .map(|(id, _)| id.clone())
         .collect();
+    let survived = (report.rows.iter())
+        .filter(|(_, record)| unnoticed(record))
+        .map(|(id, _)| id.clone())
+        .collect();
     let code = u8::from(!mismatched.is_empty());
     report.mismatched = Some(mismatched);
     report.no_verdict = Some(no_verdict);
+    report.survived = Some(survived);
     Ok((Value::Object(report.object()), code))
 }
 

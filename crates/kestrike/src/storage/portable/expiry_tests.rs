@@ -230,3 +230,83 @@ fn a_capped_stepped_pair_allows_a_leap_second_at_each_month_end_it_holds() {
         at
     );
 }
+
+/// A second removed at the end of January and another at the end of a February of 28 days would lie less than 28 days of true time apart, since the second one shortens February itself.
+///
+/// The span starts at the label 2017-01-31T23:59:58.5Z, 1,485,907,198.5 s, and ends at the label 2017-03-01T00:00:00Z, 1,488,326,400 s: the labels differ by 2,419,201.5 s.
+/// True time passes the half second left of 23:59:58, skips 23:59:59, and passes the 2,419,200 s of February less its skipped last second: 2,419,199.5 s, so the two removed seconds are the difference.
+/// A start one nanosecond ahead of the skipped label gives the shortest span that holds both, and a span one nanosecond under 28 days less one second holds one at most.
+/// Exactly 28 days less one second is the distance from one removal to the other, and the allowance counts both ends of a span.
+#[test]
+fn the_stepped_allowance_covers_a_second_removed_at_each_end_of_a_february_of_28_days() {
+    let skipped = 1_485_907_199 * NANOS_PER_SECOND;
+    let march = 1_488_326_400 * NANOS_PER_SECOND;
+    let allowance = |span: u64| ClockScale::UtcStepped.leap_allowance_ns(u128::from(span));
+    let two = u128::from(2 * NANOS_PER_SECOND);
+    for left in [NANOS_PER_SECOND / 2, 1] {
+        let true_span = left + 2_419_199 * NANOS_PER_SECOND;
+        let labels = march - (skipped - left);
+        assert_eq!(u128::from(labels - true_span), two);
+        assert_eq!(
+            allowance(true_span),
+            two,
+            "two removed seconds in {true_span} ns of true time"
+        );
+    }
+    assert_eq!(
+        allowance(2_419_199 * NANOS_PER_SECOND),
+        two,
+        "a span of exactly the distance between the two removals"
+    );
+    assert_eq!(
+        allowance(2_419_199 * NANOS_PER_SECOND - 1),
+        u128::from(NANOS_PER_SECOND)
+    );
+}
+
+/// The seconds allowed at the edges of the count, worked by hand: 28 days are 2,419,200 s, and twice 28 days are 4,838,400 s.
+///
+/// Two removals can lie 2,419,199 s apart, so a span counts two from there on and one below.
+/// Three removals in a row lie at least 59 days less two seconds apart from the first to the last, so a span below twice 28 days counts no third, also at 4,838,398 s, twice the distance of two.
+#[test]
+fn the_stepped_allowance_turns_to_two_at_28_days_less_a_second_and_to_three_at_twice_28_days() {
+    let edges = [
+        (2_419_199 * NANOS_PER_SECOND - 1, 1),
+        (2_419_199 * NANOS_PER_SECOND, 2),
+        (2_419_200 * NANOS_PER_SECOND, 2),
+        (4_838_398 * NANOS_PER_SECOND, 2),
+        (4_838_400 * NANOS_PER_SECOND - 1, 2),
+        (4_838_400 * NANOS_PER_SECOND, 3),
+    ];
+    assert_eq!(
+        edges.map(|(span, _)| ClockScale::UtcStepped.leap_allowance_ns(u128::from(span))),
+        edges.map(|(_, seconds)| u128::from(seconds * NANOS_PER_SECOND))
+    );
+}
+
+/// The Gregorian calendar repeats after 400 years, and the case takes every run of month ends in the 400 years from 2001, each with its last second removed.
+///
+/// From the first removal of a run to its last, true time passes each later month of the run less that month's own removed second, and the allowance is at least one second for each removal.
+#[test]
+fn the_stepped_allowance_covers_a_second_removed_at_every_month_end_of_a_run() {
+    let months: Vec<u64> = (2001..2401_u32)
+        .flat_map(|year| {
+            let leap =
+                year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+            let february = if leap { 29 } else { 28 };
+            [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        })
+        .collect();
+    assert_eq!(months.iter().sum::<u64>(), 146_097, "the days of 400 years");
+    for first in 0..months.len() {
+        let mut span = 0;
+        for (removed, days) in (2..).zip(&months[first + 1..]) {
+            span += u128::from((days * 86_400 - 1) * NANOS_PER_SECOND);
+            let allowed = ClockScale::UtcStepped.leap_allowance_ns(span);
+            assert!(
+                allowed >= removed * u128::from(NANOS_PER_SECOND),
+                "{removed} removed seconds from month {first} on in {span} ns of true time, {allowed} ns allowed"
+            );
+        }
+    }
+}
