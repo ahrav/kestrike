@@ -142,11 +142,15 @@ pub(super) const CRASH_AT_CHECK: &str = "a crash's instant names no state of the
     interrupted start's instant from its cell-armed.<ordinal> record under either arm";
 
 /// `arms` reads what the words of `var` arm beside the writes record of `dir`, for a command of `(run, cycle)`
-/// on the network-disk kind.
+/// on the network-disk kind. A command that finds no writes record arms the cycle's first tenure in the form
+/// its words name: a state, a state behind a publication ([`instant::behind`]) or a point. A command that
+/// finds the cycle's record arms a later tenure only where its words name the form that the record's
+/// `armed` line states ([`hold::formed`]).
 ///
 /// # Errors
 ///
-/// As [`named`], [`instant::refused`] with the reason of [`hold::armed`], and [`super::ceiling::apart`].
+/// As [`named`], [`instant::behind`], [`instant::refused`] with the reason of [`hold::armed`] or with the form
+/// that armed the cycle beside the form the command names, and [`super::ceiling::apart`].
 pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold::Armed, String> {
     let (point, state) = (instants::pointed(var)?, named(var)?);
     let (pointed, instant) = (
@@ -165,28 +169,48 @@ pub(super) fn arms(var: Var<'_>, dir: &Path, scope: (&str, u64)) -> Result<hold:
         ));
     }
     let refused = |why: String| unarmed(point.is_some(), &why);
+    let behind = instant::behind(var)?;
     let armed = hold::armed(point.or(state), dir, scope).map_err(refused)?;
-    let pointing = match armed {
-        hold::Armed::Later(..) => hold::pointing(dir).map_err(refused)?,
+    // What this command's words arm, and what the cycle's record states that armed it: the record's
+    // `armed` line tells the three forms apart, and a command names another by no guess.
+    let own = match (point, behind) {
+        (Some(_), _) => hold::Form::Point,
+        (None, Some(_)) => hold::Form::Behind,
+        (None, None) => hold::Form::State,
+    };
+    let standing = match armed {
+        hold::Armed::Later(..) => hold::formed(dir).map_err(refused)?,
         _ => None,
     };
-    if pointing.is_some_and(|pointing| pointing != point.is_some()) {
-        let (own, other) = match point {
-            None => (instants::POINT, instant::INSTANT),
-            Some(_) => (instant::INSTANT, instants::POINT),
-        };
-        let (own, other) = (Reader::name(own), Reader::name(other));
+    if let Some(cycle) = standing.filter(|cycle| *cycle != own) {
         return Err(refused(format!(
-            "{WRITES} states a hold that {own} armed, and this command names {other}: both starts of a \
-             cycle take the same words"
+            "{WRITES} states a hold that {} armed, and this command names {}: both starts of a \
+             cycle take the same words",
+            armer(cycle),
+            armer(own)
         )));
     }
     let armed = match armed {
         hold::Armed::First(instant) if point.is_some() => hold::Armed::Pointed(instant),
+        hold::Armed::First(instant) if behind.is_some() => hold::Armed::Behind(instant),
         armed => armed,
     };
     super::ceiling::apart(var, armed)?;
     Ok(armed)
+}
+
+/// The words that arm a hold of `form`, as a refusal names them: the point's variable, the instant's, or
+/// the instant's with the variable of the word `publication` beside it.
+pub(super) fn armer(form: hold::Form) -> String {
+    match form {
+        hold::Form::Point => Reader::name(instants::POINT),
+        hold::Form::State => Reader::name(instant::INSTANT),
+        hold::Form::Behind => format!(
+            "{} behind a publication, with {}",
+            Reader::name(instant::INSTANT),
+            Reader::name(instant::BEHIND)
+        ),
+    }
 }
 
 /// `worded` is [`ebs`] for a start: it refuses what [`arms`] and [`written`] refuse for the start's words and
@@ -225,7 +249,10 @@ pub(crate) fn worded<B: Cast + 'static>(
                 wait: Arc::new(reading::timed),
             })
         }
-        hold::Armed::Nothing | hold::Armed::First(_) | hold::Armed::Pointed(_) => None,
+        hold::Armed::Nothing
+        | hold::Armed::First(_)
+        | hold::Armed::Behind(_)
+        | hold::Armed::Pointed(_) => None,
     };
     Ok(Box::new(Worded(cased, armed, ahead, clock)))
 }
@@ -487,17 +514,31 @@ impl<B: Cast> Owner for Worded<B> {
 
     /// The binder's words, and the writes record's two where the start's words arm it. The instant's variable
     /// carries one word, the crash's or the write path's, so at most one of the two readers hands it on.
+    /// Beside a state that waits for a publication the unit gets that word too, in every start of the
+    /// cycle: its owner arms by its own words and holds them to the record. The first start's arming
+    /// states the word, and a later start's words were held to the form the record states ([`arms`]).
     fn passed(&self) -> Vec<(String, String)> {
         let mut passed = Owner::passed(&self.0);
         let pointed = (self.0.1.instant).is_some_and(|instant| instant.point().is_some());
         if !pointed {
             passed.extend(self.1.instant().into_iter().flat_map(Instant::passed));
         }
+        let behind = match self.1 {
+            hold::Armed::Behind(_) => true,
+            hold::Armed::Later(..) => {
+                hold::formed(Steps::state_dir(&self.0)) == Ok(Some(hold::Form::Behind))
+            }
+            hold::Armed::Nothing | hold::Armed::First(_) | hold::Armed::Pointed(_) => false,
+        };
+        if behind {
+            let word = hold::PUBLICATION.to_owned();
+            passed.push((Reader::name(instant::BEHIND), word));
+        }
         passed.extend(self.3.passed());
         passed
     }
 
-    /// The binder's names, and of the writes record's two those the binder does not list: both readers read
+    /// The binder's names, and of the writes record's three those the binder does not list: both readers read
     /// the instant's variable, and the unit unsets each name once.
     fn read_names(&self) -> Vec<String> {
         let mut names = Owner::read_names(&self.0);
@@ -777,10 +818,16 @@ pub(crate) fn owner_under(
     // The cell's reader of the exercise and the writes record's reader each read the arm's word: both
     // take the one value observed here, behind the crash's read, which knows no arm.
     let var: Var<'_> = &instant::once(var, Reader::name(instant::ARM));
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::BEHIND));
     let clock = match clock::named(var) {
         Ok(clock) => clock,
         Err(why) => return usage(&why),
     };
+    // The word of a state's second form is refused here where it names no cycle, ahead of the owner's
+    // admission, its lock and every record of its own.
+    if let Err(why) = instant::behind(var) {
+        return usage(&why);
+    }
     commands::owner_by(var, caller, kind, |exercise, given, binder| match admitted(
         var,
         &exercise.base,
@@ -871,7 +918,7 @@ fn unread(ordinal: u64, why: &str) -> String {
 pub(super) fn written(armed: hold::Armed, base: &Base) -> Result<hold::Armed, String> {
     let writer = match armed {
         hold::Armed::Later(_, writer) => writer,
-        hold::Armed::First(_) | hold::Armed::Pointed(_) => {
+        hold::Armed::First(_) | hold::Armed::Behind(_) | hold::Armed::Pointed(_) => {
             return unpreceded(armed, base, u64::MAX);
         }
         hold::Armed::Nothing => return Ok(armed),
@@ -897,7 +944,7 @@ fn unwritten(base: &Base, writer: u64, why: &str) -> String {
 }
 
 fn point_armed(base: &Base) -> bool {
-    matches!(hold::pointing(&base.state), Ok(Some(true)))
+    matches!(hold::formed(&base.state), Ok(Some(hold::Form::Point)))
 }
 
 /// `unpreceded` holds a command that would begin the writes record to the cycle's first tenure: no start below
@@ -912,7 +959,11 @@ fn point_armed(base: &Base) -> bool {
 /// [`instant::refused`] with the earlier start that entered a tenure, or with the tenure record below
 /// `ordinal` that does not read or is not the run's and cycle's.
 fn unpreceded(armed: hold::Armed, base: &Base, ordinal: u64) -> Result<hold::Armed, String> {
-    if !matches!(armed, hold::Armed::First(_) | hold::Armed::Pointed(_)) {
+    let begins = matches!(
+        armed,
+        hold::Armed::First(_) | hold::Armed::Behind(_) | hold::Armed::Pointed(_)
+    );
+    if !begins {
         return Ok(armed);
     }
     let quiet = super::authority::QUIET;
@@ -957,7 +1008,7 @@ pub(super) fn earlier(
     base: &Base,
     ordinal: u64,
 ) -> Result<hold::Armed, String> {
-    if let hold::Armed::First(_) | hold::Armed::Pointed(_) = armed {
+    if let hold::Armed::First(_) | hold::Armed::Behind(_) | hold::Armed::Pointed(_) = armed {
         return unpreceded(armed, base, ordinal);
     }
     match written(armed, base)? {
@@ -1174,7 +1225,9 @@ impl Road for Owned {
 /// refused open of that code.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
-        hold::Armed::First(instant) | hold::Armed::Pointed(instant) => instant,
+        hold::Armed::First(instant)
+        | hold::Armed::Behind(instant)
+        | hold::Armed::Pointed(instant) => instant,
         hold::Armed::Later(..) => {
             told(format_args!("{WRITES} stands: this tenure is unrecorded"));
             let by = reading::Start {
@@ -1212,8 +1265,10 @@ pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<
         instant,
     };
     let begun = Writes::begin(&base.state, &header).map(|mut writes| {
-        if let hold::Armed::Pointed(_) = armed {
-            writes.pointed();
+        match armed {
+            hold::Armed::Pointed(_) => writes.pointed(),
+            hold::Armed::Behind(_) => writes.behind(),
+            _ => {}
         }
         Arming::Recorded(writes)
     });
@@ -1997,6 +2052,12 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
         Err(why) => return usage(&why),
     };
     if let Err(why) = untimed_hold(var, &crash).and_then(|()| one_exercise(var, &crash)) {
+        return usage(&why);
+    }
+    // The word of a state's second form is observed once and refused here where it names no cycle,
+    // ahead of the start's bind, its units and its first read of the state directory.
+    let var: Var<'_> = &instant::once(var, Reader::name(instant::BEHIND));
+    if let Err(why) = instant::behind(var) {
         return usage(&why);
     }
     let kind = |binder: Binder, word: Option<&str>| kinded(var, binder, word, crash);

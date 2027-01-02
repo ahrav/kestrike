@@ -55,7 +55,10 @@
 //!   trip record states as well, from that same read at the hold, the digest of each shorter length of
 //!   each piece of the range, at every multiple of a sector below the piece's length
 //!   ([`Trip::prefixes`]): a completed write shorter than the held piece is so held to what the range
-//!   held at the hold, at its own length.
+//!   held at the hold, at its own length. A record arms its hold in one of three forms ([`Form`]), which
+//!   its `armed` line states: a state's hold takes the first write its state names; a point's hold and the
+//!   hold of a state behind a publication take the first such write behind the first publication, and
+//!   let every write ahead of it pass.
 //! - TRIP-BEHIND-HOLD: Once the hold stands the wrapper appends the hold's line, publishes `cell-trip`
 //!   as a record whose publish is confirmed, and calls the hold's park, in that order. The publish makes
 //!   the entry `cell-trip-pending` durable, its file and its directory's entry, replaces `cell-trip` in
@@ -368,7 +371,36 @@ pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
         .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
 }
 
-pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
+/// What armed the hold of a writes record, as the record's `armed` line states it. The three are told
+/// apart by that line alone: a command reads a cycle's form there and names another by no guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Form {
+    /// A state of the instant's word: the hold takes the first write of the tenure that the state names.
+    State,
+    /// A state of a fill beside the word `publication` of [`super::instant::BEHIND`]: the hold takes the
+    /// first write that the state names behind the first publication. The line states `behind` as a
+    /// point's does, and the member `by` beside it.
+    Behind,
+    /// A point of a crash exercise: the hold takes the first write that the point names behind the first
+    /// publication, and its owner says no line of the hold.
+    Point,
+}
+
+impl Form {
+    /// Whether the hold of this form waits for a publication ahead of its write.
+    pub(crate) fn waits(self) -> bool {
+        self != Self::State
+    }
+}
+
+/// `formed` reads what armed the hold of the writes record of `dir`: `None` where no record stands and
+/// where the record's first line behind its header states no arming, as the record of a tenure that
+/// armed nothing.
+///
+/// # Errors
+///
+/// The reason, where the record's entry does not read.
+pub(crate) fn formed(dir: &Path) -> Result<Option<Form>, String> {
     let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
         .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
     let second = read.as_deref().and_then(|bytes| {
@@ -377,7 +409,7 @@ pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
     });
     let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
     let armed = armed.as_ref().and_then(super::reading::armed_by);
-    Ok(armed.map(|(_, _, behind)| behind))
+    Ok(armed.map(|(_, _, form)| form))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
@@ -405,6 +437,9 @@ pub(crate) enum Armed {
     /// No writes record stands: the tenure of this start is the cycle's first under the instant, and records,
     /// where the command's admission finds no earlier start that entered a tenure ([`preceded`]).
     First(Instant),
+    /// As `First`, for a state of a fill beside the word `publication`: the record's hold waits for the
+    /// first publication ([`Form::Behind`]).
+    Behind(Instant),
     Pointed(Instant),
     /// The cycle's writes record stands, written by the start of this ordinal: a later tenure of the cycle,
     /// which runs unrecorded.
@@ -415,9 +450,10 @@ impl Armed {
     pub(crate) fn instant(self) -> Option<Instant> {
         match self {
             Self::Nothing => None,
-            Self::First(instant) | Self::Pointed(instant) | Self::Later(instant, _) => {
-                Some(instant)
-            }
+            Self::First(instant)
+            | Self::Behind(instant)
+            | Self::Pointed(instant)
+            | Self::Later(instant, _) => Some(instant),
         }
     }
 }
@@ -541,7 +577,9 @@ pub(crate) struct Writes {
     /// length: a write leaves the list at its refusal, once its completion is handed on, at a proven stop
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
-    pointed: bool,
+    /// What arms the record's hold: a state, until the command that begins the record says otherwise
+    /// ([`Writes::pointed`], [`Writes::behind`]).
+    form: Form,
 }
 
 /// Whether two device ranges, each a start and a length in bytes, share a byte.
@@ -605,12 +643,18 @@ impl Writes {
             hold: None,
             parked: false,
             flying: Vec::new(),
-            pointed: false,
+            form: Form::State,
         }
     }
 
     pub(crate) fn pointed(&mut self) {
-        self.pointed = true;
+        self.form = Form::Point;
+    }
+
+    /// `behind` has the record arm its state's hold behind the first publication, as a point's hold
+    /// waits, with the record's arming stated as the state's own ([`Form::Behind`]).
+    pub(crate) fn behind(&mut self) {
+        self.form = Form::Behind;
     }
 
     /// `arm` arms the hold of the record's instant for the tenure, whose regions `layout` states, and
@@ -639,7 +683,8 @@ impl Writes {
             first_root: None,
             filled: None,
             landing: None,
-            behind: self.pointed.then(Behind::default),
+            behind: self.form.waits().then(Behind::default),
+            form: self.form,
             turn: Box::new(std::hint::spin_loop),
             park,
             print: Box::new(printed),
@@ -675,6 +720,9 @@ impl Writes {
         });
         if hold.behind.is_some() {
             armed["behind"] = PUBLICATION.into();
+        }
+        if hold.form == Form::Behind {
+            armed["by"] = BY_INSTANT.into();
         }
         self.line(&json!({ "armed": armed }))
     }
@@ -1483,6 +1531,8 @@ pub(crate) struct Hold {
     /// record its withheld completion leaves.
     landing: Option<(u64, CommandToken, Trip)>,
     behind: Option<Behind>,
+    /// What armed the hold. A point's hold says no line of the owner's.
+    form: Form,
     /// Runs between two looks for the completion of the read at the hold, with that read outstanding. The
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
@@ -1598,6 +1648,7 @@ impl Hold {
             filled: None,
             landing: None,
             behind,
+            form: Form::State,
             turn: Box::new(|| {}),
             park: Box::new(|| {}),
             print: Box::new(|_| Ok(())),
@@ -1704,6 +1755,9 @@ impl Hold {
 }
 
 pub(crate) const PUBLICATION: &str = "publication";
+/// The word of the member `by` of a record's `armed` line: a state of the instant's word armed the hold
+/// that waits for a publication, and no point.
+pub(crate) const BY_INSTANT: &str = "instant";
 
 #[derive(Debug, Default)]
 struct Behind {
@@ -2323,7 +2377,7 @@ impl<D: Disk> HoldAt<D> {
             "len": trip.len,
             "status": withheld.map(status),
         } });
-        let said = hold.behind.is_none().then(|| trip.said());
+        let said = (hold.form != Form::Point).then(|| trip.said());
         let confirmed = {
             let mut writes = self.writes.borrow_mut();
             if !writes.line(&line) {

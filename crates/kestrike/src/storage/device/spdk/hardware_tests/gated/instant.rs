@@ -22,6 +22,12 @@
 //!   no crash. Under the event arm it judges the reading of a cycle that holds a state of the write path, so
 //!   it refuses a word of a crash's instant ([`Word::Crash`]): read as no instant, the word would leave the
 //!   check with no hold and no reading, and the cell's pass would stand as an event check's verdict.
+//! - BEHIND-BESIDE-A-FILL: `KESTRIKE_CELL_BEHIND` names a second form of six of the nine states, and one reader
+//!   ([`behind`]) reads it for the start, its owner, the crash exercise's fill and the check. The word
+//!   `publication` stands beside a state of a fill under the event arm alone: beside a state whose write the
+//!   open issues no publication stands ahead of the write, and beside a point, a takeover's form or the
+//!   control arm the word would name a cycle that no check judges. Each of those, and another word, is
+//!   refused ahead of every record and every act of the command.
 
 use std::ffi::OsString;
 
@@ -31,6 +37,25 @@ use super::super::cell::rules::Arm;
 
 pub(crate) const ARM: &str = "ARM";
 pub(crate) const INSTANT: &str = "INSTANT";
+/// The variable of a state's second form: its one word is [`super::hold::PUBLICATION`].
+pub(crate) const BEHIND: &str = "BEHIND";
+
+/// The text a refusal of the word of [`BEHIND`] prints ahead of the cell's usage text.
+pub(crate) const BEHIND_WORDS: &str = "\
+The gated start, its owner, the fill of gated::crash and the check of gated::commands also read:
+  KESTRIKE_CELL_BEHIND       unset or empty, or publication. publication stands beside one of segment-write,
+                             segment-landed, header-write, header-landed, suffix-write and suffix-landed of
+                             KESTRIKE_CELL_INSTANT, under the event arm: the cycle's first tenure then holds
+                             the first write that the state names behind the first publication, a suffix
+                             block that a driver took behind a payload write and whose whole completion was
+                             handed to the cache, and not the first such write of the tenure. Another word
+                             exits 2, and so does publication beside activation-write, root-slot-write or
+                             root-slot-landed, beside no state, beside a word of KESTRIKE_CELL_POINT, beside
+                             a form of KESTRIKE_CELL_TAKEOVER and under control. Every command of a cycle
+                             takes the same word: a start, an owner and a fill whose words name another form
+                             than the one that armed the cycle exit 2, and such a check reads check:reading.
+                             With the word the fill prints ACKED ahead of INSTANT, in one write, and the
+                             check fails an acknowledged put that is gone with check:missed-fill";
 
 /// The text a refusal of the instant's word prints ahead of the cell's usage text.
 pub(crate) const WORDS: &str = "\
@@ -202,9 +227,58 @@ impl Instant {
     }
 }
 
-/// The full names of the two variables the gated owner reads beside the cell's.
-pub(crate) fn read_names() -> [String; 2] {
-    [Reader::name(ARM), Reader::name(INSTANT)]
+/// The full names of the three variables the gated owner reads beside the cell's.
+pub(crate) fn read_names() -> [String; 3] {
+    [ARM, INSTANT, BEHIND].map(Reader::name)
+}
+
+/// `behind` reads the word of [`BEHIND`]: `None` for an unset or an empty variable, and for `publication` the
+/// state of a fill that it stands beside, whose hold then waits for a publication. The word is one command's
+/// own reading of its words: what a cycle was armed with stands in its writes record, and each command holds
+/// its words to that record.
+///
+/// # Errors
+///
+/// The variable's name with the rule and [`BEHIND_WORDS`]: for another word; under the control arm; beside a
+/// point; beside a form of a takeover; beside no state; and beside a state whose write the open issues. The
+/// refusal of the arm's word, of the point's, of the takeover's and of the instant's as their own readers
+/// state it.
+pub(crate) fn behind(var: Var<'_>) -> Result<Option<Instant>, String> {
+    let reader = Reader(var);
+    let refused = |rule: &str| format!("{}: {rule}\n{BEHIND_WORDS}", Reader::name(BEHIND));
+    let word = reader.set(BEHIND)?.filter(|word| !word.is_empty());
+    let Some(word) = word else {
+        return Ok(None);
+    };
+    if word != super::hold::PUBLICATION {
+        return Err(refused("it admits publication, or no word"));
+    }
+    let arm = reader.set(ARM)?;
+    let arm = Arm::parse(arm.as_deref())
+        .ok_or_else(|| Reader::refused(ARM, arm.as_deref().unwrap_or(""), Arm::WORDS))?;
+    if arm == Arm::Control {
+        return Err(refused(
+            "it stands under the event arm alone: under control no state of the write path is read",
+        ));
+    }
+    if super::instants::pointed(var)?.is_some() {
+        return Err(refused(
+            "it admits no word beside a point: a point's hold waits for a publication by itself",
+        ));
+    }
+    if super::takeover::Form::read(var)?.is_some() {
+        return Err(refused("it admits no word beside a form of a takeover"));
+    }
+    match worded(var)? {
+        Word::State(state) if !state.opens() => Ok(Some(state)),
+        Word::State(state) => Err(refused(&format!(
+            "it admits no word beside {}: the open issues that state's write, ahead of every publication",
+            state.name()
+        ))),
+        Word::Unset | Word::Crash => Err(refused(
+            "it stands beside a state of a fill alone, and the instant's word names none",
+        )),
+    }
 }
 
 /// `refused` is the reason of a refused instant: the word's name, `rule` and the gated module's text of the words.

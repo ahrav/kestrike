@@ -487,6 +487,7 @@ fn the_word_record_arms_the_record_and_reaches_the_unit_only_where_set_and_anoth
         "KESTRIKE_CELL_CEILING",
         "KESTRIKE_CELL_TAKEOVER",
         "KESTRIKE_CELL_ARM",
+        "KESTRIKE_CELL_BEHIND",
         "KESTRIKE_CELL_CLOCK",
     ];
     assert_eq!(owner(false).read_names(), names);

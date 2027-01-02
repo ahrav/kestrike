@@ -21,7 +21,9 @@ use super::commands::{
 use super::commands_tests::Lingering;
 use super::commands_tests::custody::{self, Cycle};
 use super::hold::{self, Armed, Arming, Header, TRIP, WRITES, Writes};
-use super::instant::{ARM, INSTANT, Instant, WORDS, crash_words, named, observed};
+use super::instant::{
+    ARM, BEHIND_WORDS, INSTANT, Instant, WORDS, behind, crash_words, named, observed,
+};
 use super::instants::{self, Given};
 use super::owner_tests::{Doubled, Run, rig, shape, widened};
 use super::reading::{Observed, READING, Report, Road, Start, launched};
@@ -2003,4 +2005,220 @@ fn a_control_cycle_arms_no_hold_and_its_owner_has_no_line_to_say() {
             "{arm:?}: no record of a hold"
         );
     }
+}
+
+/// The words of a gated command, each by its short name under the cell's prefix.
+fn set<'w>(pairs: &'w [(&'w str, &'w str)]) -> impl Fn(&str) -> Option<OsString> + 'w {
+    move |name| {
+        let short = name.strip_prefix("KESTRIKE_CELL_")?;
+        let (_, value) = pairs.iter().find(|(word, _)| *word == short)?;
+        Some(OsString::from(value))
+    }
+}
+
+/// The six states of a fill, in the order of the nine.
+const FILLS: [Instant; 6] = [
+    Instant::SegmentWrite,
+    Instant::SegmentLanded,
+    Instant::HeaderWrite,
+    Instant::HeaderLanded,
+    Instant::SuffixWrite,
+    Instant::SuffixLanded,
+];
+
+/// The words of one command, each a short name with its value.
+type Words = Vec<(&'static str, &'static str)>;
+
+/// Each set of words that the reader of `KESTRIKE_CELL_BEHIND` refuses by its own rule, with a part of
+/// that rule's text.
+fn refused_behind() -> Vec<(&'static str, Words, &'static str)> {
+    let fill = ("INSTANT", "suffix-write");
+    let word = ("BEHIND", "publication");
+    let admits = "it admits publication, or no word";
+    let opens = "the open issues that state's write";
+    let stateless = "it stands beside a state of a fill alone";
+    vec![
+        (
+            "another word",
+            vec![("BEHIND", "publications"), fill],
+            admits,
+        ),
+        (
+            "the word in another case",
+            vec![("BEHIND", "Publication"), fill],
+            admits,
+        ),
+        (
+            "beside activation-write",
+            vec![word, ("INSTANT", "activation-write")],
+            opens,
+        ),
+        (
+            "beside root-slot-write",
+            vec![word, ("INSTANT", "root-slot-write")],
+            opens,
+        ),
+        (
+            "beside root-slot-landed",
+            vec![word, ("INSTANT", "root-slot-landed")],
+            opens,
+        ),
+        ("beside no state", vec![word], stateless),
+        (
+            "beside an empty instant",
+            vec![word, ("INSTANT", "")],
+            stateless,
+        ),
+        (
+            "beside a crash's instant",
+            vec![word, ("INSTANT", "suffix-write-outstanding")],
+            stateless,
+        ),
+        (
+            "beside a point",
+            vec![word, ("POINT", "suffix-write")],
+            "no word beside a point",
+        ),
+        (
+            "beside a takeover's form",
+            vec![word, fill, ("TAKEOVER", "self")],
+            "a form of a takeover",
+        ),
+        (
+            "under control",
+            vec![word, fill, ("ARM", "control")],
+            "under the event arm alone",
+        ),
+    ]
+}
+
+/// BEHIND-BESIDE-A-FILL, the reader. An unset and an empty word name no second form, whatever stands
+/// beside them. `publication` names one beside each of the six states of a fill, under the event arm or
+/// no arm's word, and beside no other state: the six are the nine less the three whose write the open
+/// issues. Another word, the word beside one of those three, beside no state, beside a point, beside a
+/// takeover's form and under `control` are each refused with the variable's name, the rule and the
+/// module's text of the word. A word that the instant's own reader refuses is refused by that reader.
+/// The wrong form this turns away is a reader that takes the word beside `activation-write`: that hold
+/// would wait for a publication that no fill can give ahead of the open.
+#[test]
+fn the_word_behind_stands_beside_a_state_of_a_fill_under_the_event_arm_alone() {
+    let read = |pairs: &[(&str, &str)]| behind(&set(pairs));
+    let absent: [&[(&str, &str)]; 5] = [
+        &[],
+        &[("BEHIND", "")],
+        &[("BEHIND", ""), ("INSTANT", "activation-write")],
+        &[("ARM", "control"), ("INSTANT", "suffix-write")],
+        &[("POINT", "suffix-write")],
+    ];
+    for pairs in absent {
+        assert_eq!(read(pairs), Ok(None), "{pairs:?}");
+    }
+    let six: Vec<Instant> = (Instant::ALL.into_iter())
+        .filter(|state| !state.opens())
+        .collect();
+    assert_eq!(
+        six, FILLS,
+        "the states of a fill are the nine less the open's three"
+    );
+    for state in FILLS {
+        for arm in [None, Some("event")] {
+            let mut pairs = vec![("BEHIND", "publication"), ("INSTANT", state.name())];
+            pairs.extend(arm.map(|arm| ("ARM", arm)));
+            assert_eq!(read(&pairs), Ok(Some(state)), "{pairs:?}");
+        }
+    }
+    for (what, pairs, rule) in refused_behind() {
+        let why = read(&pairs).expect_err(what);
+        assert!(why.starts_with("KESTRIKE_CELL_BEHIND: "), "{what}: {why}");
+        assert!(why.contains(rule), "{what}: {why}");
+        assert!(why.ends_with(BEHIND_WORDS), "{what}: {why}");
+    }
+    let instant = read(&[("BEHIND", "publication"), ("INSTANT", "no state")]).unwrap_err();
+    assert!(instant.starts_with("KESTRIKE_CELL_INSTANT: "), "{instant}");
+    let arm = read(&[("BEHIND", "publication"), ("ARM", "both")]).unwrap_err();
+    assert!(arm.starts_with("KESTRIKE_CELL_ARM: "), "{arm}");
+}
+
+/// BEHIND-BESIDE-A-FILL, the four commands. For each set of words that the reader refuses, the gated
+/// start, its owner, the crash exercise's fill and the gated check each end with 2, and each ahead of
+/// every record and every act: the start makes no units and launches nothing, the owner takes no
+/// custody step, the fill holds no ledger and connects to no owner, the check does not run the cell's
+/// check and prints no line, and the state directory holds the entries it held. The refusal that is
+/// told names the variable, but for the rows that an older rule of the command turns down first, which
+/// end with 2 as well. The wrong form this turns away is a command that reads the word behind its
+/// first record: its cycle would stand armed in one form and be read in another.
+#[test]
+fn each_of_the_four_commands_exits_2_for_a_refused_word_behind_ahead_of_every_record_and_act() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::instant_tests::each_of_the_four_commands_exits_2_for_a_refused_word_behind_ahead_of_every_record_and_act",
+        std::time::Duration::from_secs(120),
+        || {
+            let cycle = Cycle::new();
+            cycle.manifested();
+            let host = Host::system();
+            let caller = (own_euid(), (0, &host));
+            let records = cycle.records(&cycle.host.0);
+            let exercise = Exercise::read(&cycle.var()).unwrap();
+            let entries = || {
+                let mut names: Vec<String> = (std::fs::read_dir(&cycle.state).unwrap())
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = entries();
+            for (what, pairs, _) in refused_behind() {
+                let given = set(&pairs);
+                let launched = Cell::new(0);
+                let start = || {
+                    start_under(
+                        &given,
+                        caller,
+                        |_| -> Lingering { panic!("a refused word makes no units") },
+                        |_, _, _, _, _, _| {
+                            launched.set(launched.get() + 1);
+                            7
+                        },
+                    )
+                };
+                let (started, told) = heard(start);
+                assert_eq!((started, launched.get()), (Some(2), 0), "{what}: {told}");
+                let named = |told: &str| told.contains("cell: KESTRIKE_CELL_BEHIND: ");
+                // Beside a takeover's form the start's older rule on a state beside a form stands first.
+                assert!(
+                    named(&told) || what == "beside a takeover's form",
+                    "{what}: {told}"
+                );
+                let log = custody::Log::default();
+                let owner = || owner_under(&given, caller, &cycle.kind(&log), &records);
+                let (owned, told) = heard(owner);
+                assert_eq!(owned, Some(2), "{what}: {told}");
+                assert!(log.borrow().is_empty(), "{what}: no custody step");
+                assert!(named(&told), "{what}: the owner: {told}");
+                let state = super::crash::StateDir::Of(own_euid());
+                let fill = || super::crash::fill_in(&given, exercise.clone(), state);
+                let (filled, told) = heard(fill);
+                assert_eq!(filled, Some(2), "{what}: {told}");
+                assert!(named(&told), "{what}: the fill: {told}");
+                let (ran, mut out) = (Cell::new(0), Vec::new());
+                let cell = |_: &mut Vec<u8>, _: &super::check::Witness| {
+                    ran.set(ran.get() + 1);
+                    0
+                };
+                let check = || super::check::check_by(&given, own_euid(), cell, &mut out);
+                let (checked, told) = heard(check);
+                assert_eq!((checked, ran.get()), (Some(2), 0), "{what}: {told}");
+                assert!(out.is_empty(), "{what}: the check prints no line");
+                // A set point, a crash's instant and `root-slot-landed` are the check's older
+                // refusals, which stand first.
+                let older = [
+                    "beside a point",
+                    "beside a crash's instant",
+                    "beside root-slot-landed",
+                ];
+                assert!(named(&told) || older.contains(&what), "{what}: {told}");
+                assert_eq!(entries(), before, "{what}: the state directory");
+            }
+        },
+    );
 }

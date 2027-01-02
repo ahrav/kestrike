@@ -34,7 +34,8 @@ use super::commands_tests::{
     Lingering, Raised, SECOND_BOOT, UNBOUNDED_US, acts, awaiting, judge, killed, rebooted, served,
 };
 use super::hold::{
-    self, Armed, Arming, Header, PIECE, Printer, Recording, TRIP, Tenure, Trip, WRITES, Writes,
+    self, Armed, Arming, Form, Header, PIECE, Printer, Recording, TRIP, Tenure, Trip, WRITES,
+    Writes,
 };
 use super::instant::Instant;
 use super::instants::Given;
@@ -8555,10 +8556,10 @@ fn entries_of(dir: &Path) -> Vec<String> {
 /// does a fill that ends short with no hold standing: a fill ends short only where the park raised the
 /// tenure's stop under it, so a tenure that held nothing filled whole.
 fn hung(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: bool) -> Hung {
-    hung_by(setup, rig, instant, (armed, false))
+    hung_by(setup, rig, instant, (armed, Form::State))
 }
 
-fn hung_by(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: (bool, bool)) -> Hung {
+fn hung_by(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, armed: (bool, Form)) -> Hung {
     hung_saying(setup, rig, instant, armed, None)
 }
 
@@ -8568,7 +8569,7 @@ fn hung_saying(
     setup: &Setup,
     rig: &mut Sim<'_>,
     instant: Instant,
-    (armed, pointed): (bool, bool),
+    (armed, form): (bool, Form),
     print: Option<Printer>,
 ) -> Hung {
     let acts = acts();
@@ -8607,8 +8608,10 @@ fn hung_saying(
             raised.store(true, Ordering::Release);
         });
         let ticked = Rc::clone(&devices);
-        if pointed {
-            writes.pointed();
+        match form {
+            Form::State => {}
+            Form::Behind => writes.behind(),
+            Form::Point => writes.pointed(),
         }
         let hold = writes.arm(&sized.layout, park).expect("a record's hold");
         hold.turn = Box::new(move || {
@@ -9057,7 +9060,7 @@ fn each_state_s_owner_says_its_hold_once_in_one_line_with_the_values_of_its_trip
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
         let (print, heard) = hearing(&setup.state, &rig, true);
-        let hung = hung_saying(&setup, &mut rig, instant, (true, false), Some(print));
+        let hung = hung_saying(&setup, &mut rig, instant, (true, Form::State), Some(print));
         let at_park = (hung.at_park).unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
         let trip = at_park.trip.clone().expect("the trip record at the park");
         let heard = heard.borrow();
@@ -9119,7 +9122,7 @@ fn the_check_reads_no_line_of_the_owner_and_judges_a_cycle_behind_the_line_as_on
             let arena = shape().arena(TestPlatform::heap(4096));
             let (mut rig, _) = rig(&arena);
             let (print, heard) = hearing(&setup.state, &rig, takes);
-            let hung = hung_saying(&setup, &mut rig, instant, (true, false), Some(print));
+            let hung = hung_saying(&setup, &mut rig, instant, (true, Form::State), Some(print));
             let dir = setup.state.as_path();
             let at_park = (hung.at_park).unwrap_or_else(|| panic!("{row}: {:?}", hung.tenured));
             let trip = at_park.trip.clone().expect("the trip record at the park");
@@ -11862,7 +11865,8 @@ fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_
         let setup = owner_setup();
         let arena = shape().arena(TestPlatform::heap(4096));
         let (mut rig, _) = rig(&arena);
-        let hung = hung_by(&setup, &mut rig, instant, (true, pointed));
+        let form = if pointed { Form::Point } else { Form::State };
+        let hung = hung_by(&setup, &mut rig, instant, (true, form));
         let dir = setup.state.as_path();
         let at_park = (hung.at_park).unwrap_or_else(|| panic!("{:?}", hung.tenured));
         restarted(dir);
@@ -11917,4 +11921,787 @@ fn the_check_of_the_reading_and_a_later_start_take_a_cycle_by_the_variable_that_
             );
         }
     }
+}
+
+/// A record's `armed` line states what armed its hold, and the replay judges a hold that waits by one
+/// rule, whichever of the two waiting forms armed it. The three members alone are a state's; the fourth,
+/// `behind`, makes the line a point's; the fifth, `by`, beside that fourth makes it a state's behind a
+/// publication. A `by` with no `behind`, another word at either member and a member beside the five are
+/// no line of the record. Over one history, a fill and its block and then a kept write into the
+/// payload, a point's line and a state's line behind a publication each replay with one publication
+/// counted and state their own form, and each refuses the same history once the block's completion
+/// states no whole transfer: the hold then waited for no publication. The state's line alone refuses the
+/// history too: the held write is not the first payload write of the tenure.
+#[test]
+fn a_record_that_a_state_armed_behind_a_publication_replays_by_the_point_s_rule_and_states_its_form()
+ {
+    use super::reading::armed_by;
+    let (delta, payload) = (FILL + 12 * UNIT, FILL + 23 * UNIT);
+    let line = |members: &[(&str, Value)]| {
+        let mut armed = json!({ "instant": HELD.name(), "delta": delta, "payload": payload });
+        for (name, value) in members {
+            armed[*name] = value.clone();
+        }
+        json!({ "armed": armed })
+    };
+    let (behind, by) = (("behind", json!("publication")), ("by", json!("instant")));
+    let (state, point) = (line(&[]), line(std::slice::from_ref(&behind)));
+    let waiting = line(&[behind.clone(), by.clone()]);
+    let formed = |line: &Value| armed_by(line).map(|(_, _, form)| form);
+    let forms = [&state, &point, &waiting].map(formed);
+    assert_eq!(forms, [Form::State, Form::Point, Form::Behind].map(Some));
+    let refused = [
+        line(std::slice::from_ref(&by)),
+        line(&[behind.clone(), ("by", json!("point"))]),
+        line(&[("behind", json!("publications")), by.clone()]),
+        line(&[behind.clone(), by.clone(), ("of", json!(1))]),
+        line(&[behind.clone(), ("of", json!(1))]),
+    ];
+    for line in &refused {
+        assert_eq!(armed_by(line), None, "{line}");
+    }
+    let history = |armed: &Value, whole: bool| {
+        let held = json!({ "held": {
+            "instant": HELD.name(), "kept": true, "start": payload + 8 * UNIT, "len": UNIT,
+            "status": null,
+        } });
+        let lines = [
+            write(0, payload, &piece(1)),
+            completed(0, true),
+            write(1, delta, &piece(2)),
+            completed(1, whole),
+            held,
+        ];
+        let text = String::from_utf8(record(&lines)).unwrap();
+        let (head, rest) = text.split_once('\n').expect("the header's line");
+        replay(format!("{head}\n{armed}\n{rest}").as_bytes())
+    };
+    for (armed, form) in [(&point, Form::Point), (&waiting, Form::Behind)] {
+        let replayed = history(armed, true).unwrap();
+        let judged = (replayed.published, replayed.form);
+        assert_eq!(judged, (Some(1), Some(form)), "{armed}");
+        let unpublished = history(armed, false).err().unwrap_or_default();
+        assert!(
+            unpublished.contains("behind a publication"),
+            "{armed}: {unpublished}"
+        );
+    }
+    let first = history(&state, true).err().unwrap_or_default();
+    assert!(first.contains("not the first its state names"), "{first}");
+}
+
+/// The session of the judged start in the cases of a check behind a publication: a generation above
+/// the session of the tenure ahead of the cut.
+fn judged_session(dir: &Path) -> (u64, u64) {
+    let ahead = super::commands_tests::opening(dir, 1)
+        .session
+        .expect("a session");
+    (ahead, ahead + (1 << 32))
+}
+
+/// Lays the ledger of `dir` anew with `rows`, each an act of the pattern under a session.
+fn ledgered(dir: &Path, rows: &[(super::super::cell::pattern::Act, u64)]) {
+    use super::super::cell::ledger::{Book, LEDGER};
+    match std::fs::remove_file(dir.join(LEDGER)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
+    let mut book = Book::create(dir, &super::commands_tests::header()).unwrap();
+    for (act, session) in rows {
+        book.append(act.op, act.key, act.version, *session).unwrap();
+    }
+}
+
+/// What a stand-in of the cell's check of a cycle behind a publication reads and leaves.
+struct Scan {
+    /// The open of the judged start, and whether the check has a connection: a refused open that no
+    /// owner listens behind gives none.
+    open: Opened,
+    connects: bool,
+    /// The acknowledged keys that answer a miss. Every key whose last row of the tenure ahead of the cut
+    /// is no fill answers a miss as well.
+    gone: Vec<u64>,
+    /// Whether the check refills each filled key that missed, as the cell's does where it admits refills.
+    refills: bool,
+    /// The count of missed fills that the check report states, or none for a report with no such member.
+    counted: Option<u64>,
+    cell: Value,
+}
+
+impl Scan {
+    /// A warm open at which every acknowledged key but `gone` answers a hit, with the report's count of
+    /// the keys that missed.
+    fn warm(gone: &[u64]) -> Self {
+        Self {
+            open: Opened::Warm,
+            connects: true,
+            gone: gone.to_vec(),
+            refills: true,
+            counted: Some(gone.len() as u64),
+            cell: passing_cell(),
+        }
+    }
+}
+
+/// An owner that answers each read of a stored key with a hit of its bytes, each other read with a miss
+/// and each other request with an acknowledgment, under one session.
+struct Answering<'a> {
+    acts: &'a super::super::cell::pattern::Pattern,
+    stored: std::collections::BTreeMap<u64, u64>,
+    session: u64,
+}
+
+impl super::super::cell::channel::Call for Answering<'_> {
+    fn call(
+        &mut self,
+        request: super::super::cell::ops::Request,
+    ) -> Result<super::super::cell::channel::Reply, String> {
+        use super::super::cell::channel::{Replied, Reply};
+        use super::super::cell::ops::Op;
+        let replied = match (request.op, self.stored.get(&request.key)) {
+            (Op::Get, Some(version)) => Replied::Hit {
+                version: *version,
+                bytes: self.acts.content(request.key, *version),
+                at_us: None,
+                judged_error: false,
+            },
+            (Op::Get, None) => Replied::Miss,
+            _ => Replied::Acked,
+        };
+        Ok(Reply {
+            session: self.session,
+            replied,
+        })
+    }
+}
+
+/// A stand-in of the cell's check over `state` for a cycle behind a publication, as `scan` states it.
+/// As the cell's check does, it notes the directory it judges, reads each key once through the
+/// connection that the command's seam taps ([`Witness::tapped`]), refills each filled key that missed
+/// and writes a row for it under the judged start's session, publishes the check report ahead of its
+/// two lines, and ends 0.
+fn scanned<'c>(state: &'c Path, scan: &'c Scan) -> impl FnOnce(&mut Vec<u8>, &Witness) -> i32 + 'c {
+    use super::super::cell::channel::{Call, Replied};
+    use super::super::cell::ledger::Book;
+    use super::super::cell::ops::{Op, Request};
+    move |printed, seen| {
+        seen.note(state);
+        let (acts, header) = (acts(), super::commands_tests::header());
+        let (ahead, judged) = judged_session(state);
+        if scan.connects {
+            let lines = Book::open(state, &header).unwrap();
+            let lines = lines.map_or_else(Vec::new, |(ledger, _)| ledger.lines);
+            let mut last = std::collections::BTreeMap::new();
+            for line in lines.iter().filter(|line| line.session == ahead) {
+                last.insert(line.key, (line.op == Op::Fill).then_some(line.version));
+            }
+            let filled: Vec<(u64, u64)> = (last.into_iter())
+                .filter_map(|(key, version)| Some((key, version?)))
+                .collect();
+            let stored = (filled.iter().copied())
+                .filter(|(key, _)| !scan.gone.contains(key))
+                .collect();
+            let open = super::super::cell::rules::Opening {
+                open: scan.open,
+                session: Some(judged),
+                ..super::commands_tests::opening(state, 1)
+            };
+            let owner = Answering {
+                acts: &acts,
+                stored,
+                session: judged,
+            };
+            let mut call = seen.tapped(owner, header.clone(), (&acts, &open));
+            let ask = |op, key, version| Request {
+                op,
+                key,
+                version,
+                class: acts.class(key),
+            };
+            for key in 0..super::commands_tests::KEYS {
+                call.call(ask(Op::Get, key, 0)).unwrap();
+            }
+            let missed = filled.iter().filter(|(key, _)| scan.gone.contains(key));
+            for (key, version) in missed.filter(|_| scan.refills) {
+                let (_, mut book) = Book::open(state, &header).unwrap().expect("the ledger");
+                let refilled = call.call(ask(Op::Fill, *key, *version)).unwrap();
+                assert_eq!(refilled.replied, Replied::Acked);
+                book.append(Op::Fill, *key, *version, judged).unwrap();
+            }
+        }
+        let ordinal = last_start(state).unwrap();
+        let mut report = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": ordinal, "arm": "event",
+            "result": scan.cell,
+        });
+        if let Some(counted) = scan.counted {
+            report["missed_fills"] = counted.into();
+        }
+        let name = record_name("check", ordinal);
+        state::publish(state, &name, format!("{report}\n").as_bytes()).unwrap();
+        tagged(printed, "RESULT", &scan.cell.to_string()).unwrap();
+        tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
+        0
+    }
+}
+
+/// The words of a gated check of `instant` behind a publication over `state`.
+fn words_behind(state: &Path, instant: Instant) -> impl Fn(&str) -> Option<OsString> + '_ {
+    let held = words(state, None);
+    move |name: &str| match name {
+        "KESTRIKE_CELL_INSTANT" => Some(OsString::from(instant.name())),
+        "KESTRIKE_CELL_BEHIND" => Some(OsString::from("publication")),
+        name => held(name),
+    }
+}
+
+/// The object of the one `READBACK` line among the lines `out` that a gated check printed.
+fn readback(out: &[u8]) -> Value {
+    let text = std::str::from_utf8(out).unwrap();
+    let mut lines = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("READBACK "));
+    let line = lines
+        .next()
+        .unwrap_or_else(|| panic!("no READBACK line: {text}"));
+    assert!(lines.next().is_none(), "one READBACK line: {text}");
+    serde_json::from_str(line).unwrap()
+}
+
+/// [`checked_at`] for a check of `instant` behind a publication over the stand-in `scan`: the `RESULT`
+/// object, the tags of the lines in their order and the object of the `READBACK` line.
+fn checked_behind(state: &Path, instant: Instant, scan: &Scan) -> (Value, Vec<String>, Value) {
+    let var = words_behind(state, instant);
+    let mut out = Vec::new();
+    let ended = check_by(&var, own_euid(), scanned(state, scan), &mut out);
+    assert_eq!(ended, 0);
+    let found = readback(&out);
+    let (result, tags) = lines_of(out);
+    (result, tags, found)
+}
+
+/// The cycle's first tenure over the simulated disk with its hold armed as `form`, to the park of its
+/// hold: what the park found, and the tenure. The device stands as the hold left it, and the cases cut
+/// the cycle there.
+fn cut_as(setup: &Setup, rig: &mut Sim<'_>, instant: Instant, form: Form) -> (AtPark, Hung) {
+    let mut hung = hung_by(setup, rig, instant, (true, form));
+    let at_park = hung.at_park.take();
+    let at_park = at_park.unwrap_or_else(|| panic!("{form:?}: {:?}", hung.tenured));
+    assert!(
+        at_park.trip.is_some(),
+        "{form:?}: the trip record at the park"
+    );
+    (at_park, hung)
+}
+
+/// The second start of a cycle whose first tenure [`cut_as`] ran: its records and its reading of the
+/// device through the kernel's node, over `medium`.
+fn read_again(setup: &Setup, medium: &[u8]) {
+    restarted(&setup.state);
+    let scratch = Scratch::new();
+    let host = hosted(&scratch);
+    let node = prebind(&host, medium, Fault::None);
+    bound(setup, &scratch, &host, Some(node));
+}
+
+/// The three forms of a cycle are told apart by the record's `armed` line, and a command whose words
+/// name another form than the one that armed the cycle is turned down: each of the six mixed pairs, at
+/// `suffix-write`, a word of all three. The cycle's first tenure runs over the simulated disk with its
+/// hold armed by the state, by the state behind a publication, or by the point. The fill looks while
+/// that start is the last one: given the word `publication` it is refused behind a record of another
+/// form, and given none it is refused behind a record that a state armed behind a publication; a fill
+/// under a state's word alone is the crash reader's to refuse, and a point's fill is held to the armed
+/// record, as before. Behind the second start's reading, a later start's words and an owner's arm the
+/// later tenure only in the form of the record, and the refusal of another names both forms and says
+/// that both starts take the same words. The check gives a pass only under the words of the record's
+/// form: under a state's words it reads `check:reading` over a record of either waiting form, under the
+/// word `publication` it reads `check:reading` over a state's record and over a point's, and under a
+/// point it exits 2.
+///
+/// The wrong form this turns away is a check that, under the word, takes every record whose line
+/// states `behind`: a point's cycle, whose cut is a kill, would pass as a cut of the power.
+#[test]
+fn each_mixed_pair_of_the_three_forms_is_refused_by_the_start_the_owner_the_fill_and_the_check() {
+    let _memory = crate::host::plan::tests::holding_mib(690);
+    let instant = Instant::SuffixWrite;
+    let forms = [Form::State, Form::Behind, Form::Point];
+    let worded = |form: Form| {
+        move |name: &str| -> Option<OsString> {
+            let word = match (form, name) {
+                (Form::Point, "KESTRIKE_CELL_POINT") => instant.name(),
+                (Form::State | Form::Behind, "KESTRIKE_CELL_INSTANT") => instant.name(),
+                (Form::Behind, "KESTRIKE_CELL_BEHIND") => "publication",
+                _ => return None,
+            };
+            Some(OsString::from(word))
+        }
+    };
+    let state_alone = Given::read(&worded(Form::State));
+    assert!(
+        state_alone.is_err(),
+        "the crash's reader takes no state: {state_alone:?}"
+    );
+    let pointed = Given {
+        instant: Some(super::instants::Instant::Point(instant)),
+        ..Given::default()
+    };
+    assert!(
+        super::crash::armed_as(&pointed, None).is_err(),
+        "a point's fill behind a start with no armed record"
+    );
+    let mut pairs = 0;
+    for armed in forms {
+        let setup = owner_setup();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let (at_park, _hung) = cut_as(&setup, &mut rig, instant, armed);
+        let dir = setup.state.as_path();
+        let base = base(dir);
+        assert_eq!(hold::formed(dir), Ok(Some(armed)), "the record's line");
+        for named in forms {
+            let beside = (named == Form::Behind).then_some(instant);
+            let look = super::crash::formed_as(dir, &base, 1, beside);
+            let same = named == armed || (named != Form::Behind && armed != Form::Behind);
+            assert_eq!(
+                look.is_ok(),
+                same,
+                "{armed:?}, a fill of {named:?}: {look:?}"
+            );
+            if let Err(why) = look {
+                assert!(why.starts_with("KESTRIKE_CELL_BEHIND: "), "{why}");
+            }
+        }
+        read_again(&setup, &at_park.medium);
+        for named in forms {
+            let row = format!("armed as {armed:?}, words of {named:?}");
+            let var = worded(named);
+            let later = super::commands::arms(&var, dir, (RUN, CYCLE));
+            let owner = admitted(&var, &base, 2);
+            let same = Ok(Armed::Later(instant, 1));
+            match named == armed {
+                true => assert_eq!((later, owner), (same.clone(), same), "{row}"),
+                false => {
+                    pairs += 1;
+                    for refused in [later, owner] {
+                        let refused = refused.expect_err(&row);
+                        let names = [armed, named].map(super::commands::armer);
+                        let line = format!(
+                            "states a hold that {} armed, and this command names {}: both \
+                             starts of a cycle take the same words",
+                            names[0], names[1]
+                        );
+                        assert!(refused.contains(&line), "{row}: {refused}");
+                    }
+                }
+            }
+            let cell = passing_cell();
+            let judged = match named {
+                Form::Point => {
+                    let mut out = Vec::new();
+                    let ended = check_by(&var, own_euid(), celled(dir, &cell), &mut out);
+                    assert_eq!((ended, out.is_empty()), (2, true), "{row}");
+                    continue;
+                }
+                Form::State => checked_at(dir, instant, &cell).0,
+                Form::Behind => checked_behind(dir, instant, &Scan::warm(&[])).0,
+            };
+            let printed = match named == armed {
+                true => (true, "Warm"),
+                false => (false, "check:reading"),
+            };
+            assert_eq!(verdict(&judged), printed, "{row}");
+        }
+    }
+    assert_eq!(pairs, 6, "the six mixed pairs");
+}
+
+/// ACKED-READ-BACK, a row for each verdict of a check behind a publication and for their order. One
+/// cycle runs to its hold at `suffix-landed` behind a publication and through its second start's
+/// reading, which stands whole; each row then lays the ledger and has a stand-in of the cell's check
+/// read the keys. A pass needs an acknowledged key, a hit of each, and a ledger whose rows are the
+/// tenure's ahead of the cut and this check's own refills alone. The act with no row is named with its
+/// key's answer and fails nothing. An acknowledged key that missed reads `check:missed-fill` and is
+/// named; a cold open misses every key and reads the same. A row of another session, or a refill that
+/// this check did not write, as a second run finds behind a run that refilled, reads `check:reading`,
+/// and so do a ledger with no acknowledged key, no ledger and a check report with no count. A refused
+/// open is the cell's own failure and stays it. The reading's own fact stands ahead of a missed fill.
+///
+/// The wrong forms this turns away: a check that passes the miss, and a check that counts the act with
+/// no row as a miss.
+#[test]
+fn under_the_word_behind_a_check_passes_only_with_each_acknowledged_put_read_back() {
+    let _memory = crate::host::plan::tests::holding_mib(460);
+    let instant = Instant::SuffixLanded;
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (at_park, hung) = cut_as(&setup, &mut rig, instant, Form::Behind);
+    let dir = setup.state.as_path();
+    read_again(&setup, &at_park.medium);
+    let (ahead, _) = judged_session(dir);
+    let steps: Vec<_> = acts().steps().collect();
+    let rows_of = |count: usize, session: u64| -> Vec<_> {
+        steps[..count].iter().map(|act| (*act, session)).collect()
+    };
+    let five = rows_of(5, ahead);
+    let version = steps[0].version;
+    let unrowed =
+        |answer: &str| json!({"op": "fill", "key": 5, "version": version, "answer": answer});
+    let unread = |found: &Value, part: &str| {
+        let why = found["unread"].as_str().unwrap_or_default();
+        assert!(why.contains(part), "{part}: {found}");
+    };
+    // Each acknowledged put reads back; the act under way at the cut missed, and fails nothing.
+    ledgered(dir, &five);
+    let (result, tags, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (true, "Warm"),
+        "each put read back: {found}"
+    );
+    assert_eq!(tags, ["RESULT", "CLOCK", READING_TAG, "READBACK"]);
+    let whole = json!({"acked": 5, "missed": 0, "put": null, "unrowed": unrowed("miss")});
+    assert_eq!(found, whole, "the act with no row, by its key's answer");
+    // An acknowledged put is gone.
+    ledgered(dir, &five);
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[2]));
+    assert_eq!(verdict(&result), (false, "check:missed-fill"), "{found}");
+    let put = json!({"key": 2, "version": version});
+    assert_eq!(found["missed"], json!(1), "{found}");
+    assert_eq!(found["put"], put, "{found}");
+    // A second run behind that run: its refill stands in the ledger, and this run's read hits.
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (false, "check:reading"),
+        "a second run: {found}"
+    );
+    unread(
+        &found,
+        "neither the tenure ahead of the cut nor this check wrote",
+    );
+    // A row of a start between the cut and the judged start.
+    let mut between = rows_of(4, ahead);
+    between.push((steps[4], ahead + 2));
+    ledgered(dir, &between);
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (false, "check:reading"),
+        "a row between: {found}"
+    );
+    // No acknowledged key: nothing was promised.
+    ledgered(dir, &[]);
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (false, "check:reading"),
+        "no key: {found}"
+    );
+    assert_eq!(found["acked"], json!(0), "{found}");
+    // A key whose last row is an invalidation is no acknowledged put, and its miss is none.
+    let gone = steps
+        .iter()
+        .position(|act| act.op == super::super::cell::ops::Op::Invalidate);
+    let gone = gone.expect("the pattern invalidates a key");
+    ledgered(dir, &rows_of(gone + 1, ahead));
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (true, "Warm"),
+        "an invalidated key: {found}"
+    );
+    assert_eq!(found["acked"], json!(gone as u64 - 1), "{found}");
+    // No ledger, and a check report with no count.
+    std::fs::remove_file(dir.join(super::super::cell::ledger::LEDGER)).unwrap();
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[]));
+    assert_eq!(
+        verdict(&result),
+        (false, "check:reading"),
+        "no ledger: {found}"
+    );
+    unread(&found, "no ledger stands");
+    ledgered(dir, &five);
+    let uncounted = Scan {
+        counted: None,
+        ..Scan::warm(&[])
+    };
+    let (result, _, found) = checked_behind(dir, instant, &uncounted);
+    assert_eq!(
+        verdict(&result),
+        (false, "check:reading"),
+        "no count: {found}"
+    );
+    unread(&found, "no count of missed fills");
+    // A cold open loses every acknowledged put.
+    ledgered(dir, &five);
+    let cold = Scan {
+        open: Opened::Cold,
+        cell: json!({
+            "ok": true, "open": "cold", "reason_code": "opened cold",
+            "format_version": crate::storage::recovery::BLOCK_VERSION,
+            "first_hit_ms": null, "refill_s": null,
+        }),
+        ..Scan::warm(&[0, 1, 2, 3, 4])
+    };
+    let (result, _, found) = checked_behind(dir, instant, &cold);
+    assert_eq!(
+        verdict(&result),
+        (false, "check:missed-fill"),
+        "a cold open: {found}"
+    );
+    let (acked, missed, put) = (json!(5), json!(5), json!({"key": 0, "version": version}));
+    let lost = (&found["acked"], &found["missed"], &found["put"]);
+    assert_eq!(lost, (&acked, &missed, &put), "{found}");
+    // A refused open is the cell's own failure, as it is with no word.
+    ledgered(dir, &five);
+    let refused = Scan {
+        open: Opened::Refused,
+        connects: false,
+        counted: Some(0),
+        cell: json!({
+            "ok": false, "open": "refused", "reason_code": "check:open",
+            "format_version": crate::storage::recovery::BLOCK_VERSION,
+            "first_hit_ms": null, "refill_s": null,
+        }),
+        ..Scan::warm(&[])
+    };
+    let (result, _, found) = checked_behind(dir, instant, &refused);
+    assert_eq!(
+        verdict(&result),
+        (false, "check:open"),
+        "a refused open: {found}"
+    );
+    unread(&found, "through no connection");
+    // The reading's own fact stands ahead: the held unit read as its other image.
+    let trip = at_park.trip.clone().expect("the trip record at the park");
+    let range = trip.start as usize..(trip.start + u64::from(trip.len)) as usize;
+    let mut imaged = at_park.medium.clone();
+    imaged[range.clone()].copy_from_slice(&hung.before[range]);
+    let scratch = Scratch::new();
+    let host = hosted(&scratch);
+    bound(
+        &setup,
+        &scratch,
+        &host,
+        Some(prebind(&host, &imaged, Fault::None)),
+    );
+    ledgered(dir, &five);
+    let (result, _, found) = checked_behind(dir, instant, &Scan::warm(&[2]));
+    assert_eq!(
+        verdict(&result),
+        (false, UNHELD),
+        "the held unit first: {found}"
+    );
+    assert_eq!(
+        found["missed"],
+        json!(1),
+        "the line still states the miss: {found}"
+    );
+}
+
+/// A connection that a case lends to the tap of a gated check.
+struct Through<'c>(&'c mut dyn super::super::cell::channel::Call);
+
+impl super::super::cell::channel::Call for Through<'_> {
+    fn call(
+        &mut self,
+        request: super::super::cell::ops::Request,
+    ) -> Result<super::super::cell::channel::Reply, String> {
+        self.0.call(request)
+    }
+}
+
+/// The gated check of `instant` behind a publication over the judged start's own tenure: the cell's
+/// judgment of the cycle, through the connection `call` under the tap of the command's seam and over
+/// the cycle's ledger, which takes its refills, with the check report that the cell's check leaves of
+/// it and that check's two lines. It returns the check's exit and lines.
+fn checked_live(
+    dir: &Path,
+    instant: Instant,
+    call: &mut dyn super::super::cell::channel::Call,
+    open: &super::super::cell::rules::Opening,
+) -> (i32, Vec<u8>) {
+    use super::super::cell::channel::Call;
+    use super::super::cell::exercise::{Scene, judged_under};
+    use super::super::cell::ledger::Book;
+    use super::super::cell::measure::clock_us;
+    let var = words_behind(dir, instant);
+    let (acts, header) = (acts(), super::commands_tests::header());
+    let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+        seen.note(dir);
+        let mut tapped = seen.tapped(Through(call), header.clone(), (&acts, open));
+        let (ledger, mut book) = Book::open(dir, &header)
+            .unwrap()
+            .expect("the cycle's ledger");
+        let scene = Scene {
+            pattern: &acts,
+            open,
+            clean: false,
+            event: Event::Plain,
+            peer: None,
+            start_us: None,
+        };
+        let held = (ledger, &mut book);
+        let through: Option<&mut dyn Call> = Some(&mut tapped);
+        let judged = judged_under(&scene, None, held, through, &mut clock_us, Arm::Event);
+        drop(book);
+        let (result, missed, _) = judged.unwrap_or_else(|why| panic!("the cell's judgment: {why}"));
+        let report = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "arm": "event",
+            "result": result, "missed_fills": missed,
+        });
+        let name = record_name("check", 2);
+        state::publish(dir, &name, format!("{report}\n").as_bytes()).unwrap();
+        tagged(printed, "RESULT", &result.to_string()).unwrap();
+        tagged(printed, "CLOCK", "{\"source\":\"none\"}").unwrap();
+        0
+    };
+    let mut out = Vec::new();
+    let ended = check_by(&var, own_euid(), cell, &mut out);
+    (ended, out)
+}
+
+/// What one cycle of a state behind a publication gave over the simulated disk.
+struct Cycled {
+    /// The open of the cycle's second start.
+    open: Opened,
+    result: Value,
+    tags: Vec<String>,
+    /// The object of the check's `READBACK` line.
+    found: Value,
+    /// The keys whose last row in the ledger, as the cut left it, is a fill, each with its version.
+    acked: Vec<(u64, u64)>,
+}
+
+/// One cycle of `instant` behind a publication over the simulated disk, through its check. The first
+/// tenure runs recorded with its hold armed by the state behind a publication, under the cell's fill,
+/// whose sender writes a ledger row behind each acknowledgment. The owner says its hold once, and the
+/// cut comes there: the state directory is laid back to the entries that stood in the act of that
+/// line, and the device is the medium as it stood there, which no command reached since. The second
+/// start reads the device as the writes record states it, its tenure opens over that medium, and the
+/// gated check under the word judges the cycle over the cell's own judgment of that tenure.
+fn cycled_behind(instant: Instant) -> Cycled {
+    let name = instant.name();
+    let setup = owner_setup();
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (print, heard) = hearing(&setup.state, &rig, true);
+    let mut hung = hung_saying(&setup, &mut rig, instant, (true, Form::Behind), Some(print));
+    let dir = setup.state.clone();
+    let at_park = hung.at_park.take();
+    let at_park = at_park.unwrap_or_else(|| panic!("{name}: {:?}", hung.tenured));
+    let trip = at_park.trip.clone().expect("the trip record at the park");
+    assert_eq!(trip.of.instant, instant, "{name}");
+    let mut heard = heard.borrow_mut();
+    assert_eq!(heard.len(), 1, "{name}: the owner says its hold once");
+    let said = heard.remove(0);
+    assert!(
+        said.bytes.starts_with(b"\nHOLDS "),
+        "{name}: the owner's line"
+    );
+    assert!(
+        *rig.media.borrow() == said.left.medium,
+        "{name}: the medium"
+    );
+    said.left.laid_back(&dir);
+    let ahead = super::commands_tests::ledger(&dir);
+    let acked = super::crash::filled(&ahead);
+    read_again(&setup, &said.left.medium);
+    let report = standing(&dir).unwrap().expect("the start's report");
+    assert_eq!(fact_of(&dir, &report), None, "{name}: {report:?}");
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let mut doubled = hung.doubled;
+    let (second, (ended, out)) = served(&setup, &mut rig, &mut doubled, |call, open| {
+        checked_live(&dir, instant, call, open)
+    });
+    assert_eq!(ended, 0, "{name}: {second:?}");
+    let found = readback(&out);
+    let (result, tags) = lines_of(out);
+    Cycled {
+        open: second.open,
+        result,
+        tags,
+        found,
+        acked,
+    }
+}
+
+/// What the product does today at `suffix-write` behind a publication, over the simulated disk: the
+/// product acknowledges a put ahead of the write of the record that makes it durable, the suffix block
+/// of its insert. The held write is such a block, kept from the device, so the put that it carries was
+/// acknowledged ahead of the cut and is gone behind it: the second start opens warm, that key misses,
+/// and the check reads `check:missed-fill` and names the key. The change that puts the acknowledgment
+/// behind the write turns this case round, in the same change.
+#[test]
+fn an_acknowledged_put_whose_block_was_held_is_gone_and_the_check_says_so() {
+    let _memory = crate::host::plan::tests::holding_mib(240);
+    let cycled = cycled_behind(Instant::SuffixWrite);
+    let found = &cycled.found;
+    assert_eq!(cycled.open, Opened::Warm, "{found}");
+    assert_eq!(
+        verdict(&cycled.result),
+        (false, "check:missed-fill"),
+        "{found}"
+    );
+    assert_eq!(cycled.tags, ["RESULT", "CLOCK", READING_TAG, "READBACK"]);
+    assert_eq!(found["acked"], json!(cycled.acked.len()), "{found}");
+    assert!(found["missed"].as_u64() >= Some(1), "{found}");
+    let put = (found["put"]["key"].as_u64()).zip(found["put"]["version"].as_u64());
+    let put = put.unwrap_or_else(|| panic!("the put that is gone is named: {found}"));
+    assert!(cycled.acked.contains(&put), "an acknowledged put: {found}");
+}
+
+/// A cycle of `instant` behind a publication that passes: the second start opens warm, each put that
+/// the owner acknowledged ahead of the cut answers a hit, and the check passes with the count of those
+/// puts, no missed one, and the act that was under way at the cut named and failing nothing.
+fn read_back_behind(instant: Instant) {
+    let _memory = crate::host::plan::tests::holding_mib(240);
+    let name = instant.name();
+    let cycled = cycled_behind(instant);
+    let found = &cycled.found;
+    assert_eq!(cycled.open, Opened::Warm, "{name}: {found}");
+    assert_eq!(
+        verdict(&cycled.result),
+        (true, "opened warm"),
+        "{name}: {found}"
+    );
+    assert_eq!(
+        cycled.tags,
+        ["RESULT", "CLOCK", READING_TAG, "READBACK"],
+        "{name}"
+    );
+    assert!(
+        !cycled.acked.is_empty(),
+        "{name}: a put was acknowledged ahead of the cut"
+    );
+    let counted = (&found["acked"], &found["missed"], &found["put"]);
+    let (acked, none) = (json!(cycled.acked.len()), json!(0));
+    assert_eq!(counted, (&acked, &none, &Value::Null), "{name}: {found}");
+}
+
+#[test]
+fn behind_a_publication_a_cut_at_segment_write_reads_each_acknowledged_put_back() {
+    read_back_behind(Instant::SegmentWrite);
+}
+
+#[test]
+fn behind_a_publication_a_cut_at_segment_landed_reads_each_acknowledged_put_back() {
+    read_back_behind(Instant::SegmentLanded);
+}
+
+#[test]
+fn behind_a_publication_a_cut_at_header_write_reads_each_acknowledged_put_back() {
+    read_back_behind(Instant::HeaderWrite);
+}
+
+#[test]
+fn behind_a_publication_a_cut_at_header_landed_reads_each_acknowledged_put_back() {
+    read_back_behind(Instant::HeaderLanded);
+}
+
+#[test]
+fn behind_a_publication_a_cut_at_suffix_landed_reads_each_acknowledged_put_back() {
+    read_back_behind(Instant::SuffixLanded);
 }

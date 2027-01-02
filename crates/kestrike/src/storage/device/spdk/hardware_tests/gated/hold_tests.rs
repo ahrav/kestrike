@@ -5777,3 +5777,138 @@ fn an_owner_whose_standard_output_takes_no_byte_parks_all_the_same_and_keeps_its
         case.stopped();
     });
 }
+
+/// A [`Holding`] whose record a state armed behind a publication ([`Writes::behind`]), with the lines
+/// that its hold handed to the owner's printer. The hold's turn ticks the device.
+fn waiting(instant: Instant) -> (Holding, Rc<RefCell<Vec<String>>>) {
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    writes.behind();
+    let (disk, control) = attached(config_for(29));
+    let parks = Rc::new(Cell::new(0_u32));
+    let (parked, device) = (Rc::clone(&parks), control.clone());
+    let park = Box::new(move || parked.set(parked.get() + 1));
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let lines = Rc::clone(&said);
+    let hold = writes.arm(&LAYOUT, park).expect("a record's hold");
+    hold.turn = Box::new(move || device.tick(64));
+    hold.print = Box::new(move |line| {
+        (lines.borrow_mut()).push(String::from_utf8(line.to_vec()).unwrap());
+        Ok(())
+    });
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let writes = Rc::new(RefCell::new(writes));
+    let held = HoldAt::new(disk, Rc::clone(&writes));
+    let case = Holding {
+        scratch,
+        writes,
+        held,
+        control,
+        parks,
+    };
+    (case, said)
+}
+
+/// The hold of a state behind a publication is the point's hold. The tenure's writes come in one order:
+/// the activation record, a root slot, a checkpoint unit, a fill of two payload writes whose second
+/// starts below its first, that fill's suffix block, and a second fill with its block. A record that a
+/// state armed alone holds the first write its state names, inside the first fill: nothing was
+/// acknowledged ahead of it. A record that the state armed behind a publication lets that whole fill
+/// pass, takes the first fill's block, once its whole completion was handed on, as the publication,
+/// and holds the first write its state names behind it, inside the second fill. Its `armed` line
+/// states `behind` as a point's does and `by` beside it, its replay counts the one publication by the
+/// function that judges a point's, and its owner says its hold in the one line of a state's hold. With
+/// no block behind the first fill, and with a block whose completion is no whole transfer, there is no
+/// publication: every write passes on and nothing is held. The wrong form this turns away is an arming
+/// that gives the state's hold no wait under the word: it would hold the first fill's write again.
+#[test]
+fn under_the_word_behind_the_hold_takes_its_state_s_first_write_behind_the_first_publication() {
+    let order = [8_u64, 0, 9, 44, 40, 21, 48, 46, 22];
+    // Each state with the write a hold of the state alone takes, and the write its hold takes behind the
+    // publication, by their places in the order.
+    let rows = [
+        (Instant::SegmentWrite, 3, 6),
+        (Instant::SegmentLanded, 3, 6),
+        (Instant::HeaderWrite, 4, 7),
+        (Instant::HeaderLanded, 4, 7),
+        (Instant::SuffixWrite, 5, 8),
+        (Instant::SuffixLanded, 5, 8),
+    ];
+    let arena = arena_with(4, order.len() as u32);
+    let buffers: Vec<_> = (0..order.len())
+        .map(|number| {
+            let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+            buffer.bytes_mut()[..IO_UNIT].fill(number as u8 + 1);
+            buffer
+        })
+        .collect();
+    // Submits the writes of `order` up to `count` through `case`, failing the completion of the write at
+    // `failing`, and returns the place of the held write and the tokens handed on.
+    let run = |case: &mut Holding, count: usize, failing: Option<usize>| {
+        let mut handed = Vec::new();
+        for (number, (unit, buffer)) in order.iter().zip(&buffers).enumerate().take(count) {
+            let memory = buffer.range(UNIT as u32).unwrap();
+            // SAFETY: the simulated device reaches a buffer only on this thread inside driver and control calls, each write has a buffer of its own, and the buffers, declared ahead of the driver, stand until the stop the row proves.
+            let _ = unsafe {
+                case.held
+                    .submit_write(token(number as u64 + 1), units(*unit, 1), memory)
+            };
+            if failing == Some(number) {
+                let status = DeviceStatus::Kernel(-5);
+                (case.control).fault(token(number as u64 + 1), Fault::Status(status));
+            }
+            handed.extend(case.picked());
+        }
+        handed.extend(case.picked());
+        let lines = case.lines();
+        let hold = lines.last().and_then(|line| line.get("held"));
+        let start = hold.and_then(|hold| hold["start"].as_u64());
+        let place = start.and_then(|start| order.iter().position(|unit| unit * UNIT == start));
+        (place, handed)
+    };
+    for (instant, first, behind) in rows {
+        let name = instant.name();
+        let mut alone = holding(instant);
+        let (place, _) = run(&mut alone, order.len(), None);
+        assert_eq!(place, Some(first), "{name}: armed by the state alone");
+        alone.stopped();
+        let (mut case, said) = waiting(instant);
+        let (place, handed) = run(&mut case, order.len(), None);
+        assert_eq!(place, Some(behind), "{name}: behind the publication");
+        let ahead: Vec<u64> = (1..=behind as u64).collect();
+        assert_eq!(handed, ahead, "{name}: the writes ahead of the held one");
+        assert_eq!(case.parks.get(), 1, "{name}");
+        let lines = case.lines();
+        let armed = lines[0]["armed"].as_object().expect("the arming's line");
+        let stated = (armed.len(), &armed["behind"], &armed["by"]);
+        let expected = (5, &json!("publication"), &json!("instant"));
+        assert_eq!(stated, expected, "{name}: {armed:?}");
+        let record = std::fs::read(case.scratch.path().join(WRITES)).unwrap();
+        let replayed = super::reading::replay(&record).unwrap();
+        let judged = (replayed.published, replayed.form);
+        let one = (Some(1), Some(super::hold::Form::Behind));
+        assert_eq!(judged, one, "{name}: the replay");
+        let trip = case.trip().expect("the hold's trip record");
+        assert_eq!(*said.borrow(), [trip.said()], "{name}: the owner's line");
+        case.stopped();
+        // No block behind the first fill: no publication, and no write is held.
+        let (mut case, said) = waiting(instant);
+        let unblocked = [8_u64, 0, 9, 44, 40];
+        assert_eq!(order[..unblocked.len()], unblocked);
+        let (place, handed) = run(&mut case, unblocked.len(), None);
+        assert_eq!((place, handed.len()), (None, 5), "{name}: no block");
+        assert_eq!((case.parks.get(), said.borrow().len()), (0, 0), "{name}");
+        case.stopped();
+        // A block whose completion states no whole transfer is no publication.
+        let (mut case, said) = waiting(instant);
+        let (place, handed) = run(&mut case, order.len(), Some(5));
+        assert_eq!(place, None, "{name}: a block that failed: {handed:?}");
+        assert_eq!((case.parks.get(), said.borrow().len()), (0, 0), "{name}");
+        assert!(case.trip().is_none(), "{name}: no trip record");
+        case.stopped();
+    }
+}

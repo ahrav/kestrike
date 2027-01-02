@@ -103,7 +103,13 @@ fn killed_by<W: Made>(
     point: State,
     armed: hold::Armed,
 ) -> Killed<W> {
-    let given = given(point);
+    // A hold that a state arms behind a publication is the fill's by the word `publication`, with no
+    // crash's instant: the start lodges no armed record.
+    let beside = matches!(armed, hold::Armed::Behind(_)).then_some(point);
+    let given = match beside {
+        Some(_) => Given::default(),
+        None => given(point),
+    };
     cycle.started(1, &given);
     let flags = flags();
     let (parks, unkilled) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
@@ -134,8 +140,9 @@ fn killed_by<W: Made>(
     let mut recording = Recording::new(W::made(), writes);
     let exercise = &cycle.exercise;
     let tenure = (1, ceiling(point), &devices);
-    let commands =
-        |kill: &AtomicBool, turns: &PacedTicks| filled_until(exercise, &given, (kill, turns));
+    let commands = |kill: &AtomicBool, turns: &PacedTicks| {
+        filled_until(exercise, (&given, beside), (kill, turns))
+    };
     let (tenured, (fill, live)) = served(cycle, (rig, &mut recording), tenure, &flags, commands);
     assert!(
         !unkilled.get(),
@@ -167,10 +174,11 @@ impl<C: Call> Call for Cut<'_, C> {
 
 fn filled_until(
     exercise: &Exercise,
-    given: &Given,
+    (given, beside): (&Given, Option<State>),
     (kill, turns): (&AtomicBool, &PacedTicks),
 ) -> ((i32, String), bool) {
-    let instant = given.instant.expect("a fill at a point");
+    let instant = beside.map(Instant::Point).or(given.instant);
+    let instant = instant.expect("a fill at a point");
     let (seen, returned) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
     let mut out = Relayed::of(instant, &seen);
     let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -180,7 +188,15 @@ fn filled_until(
         let fill = threads.spawn(|| {
             let _returned = Raised(&returned);
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
-            filling(exercise, own_euid(), given, connect, timing, &mut out)
+            let given = (given, beside);
+            super::super::crash::filling_behind(
+                exercise,
+                own_euid(),
+                given,
+                connect,
+                timing,
+                &mut out,
+            )
         });
         let begun = turns.spent();
         let within = |span: Duration| turns.spent().saturating_sub(begun) < span;
@@ -1238,4 +1254,250 @@ fn stalled(syncs: u32) -> (u32, Killed<Doubled>) {
     let first = killed::<Doubled>(&cycle, &mut rig, State::SegmentWrite);
     hold::SYNCING.take();
     (stalls.get(), first)
+}
+
+/// A connection whose owner acknowledges every request under one session.
+struct Acking(u64);
+
+impl Call for Acking {
+    fn call(&mut self, _: Request) -> Result<Reply, String> {
+        Ok(Reply {
+            session: self.0,
+            replied: Replied::Acked,
+        })
+    }
+}
+
+/// A writer that keeps the bytes of each write apart.
+#[derive(Default)]
+struct Written(Vec<Vec<u8>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.push(bytes.to_vec());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A row of what a fill was told: its name, the acts acknowledged in their order, and the counts that
+/// the fill prints of them, or none where it prints no line.
+type Heard<'r> = (&'r str, &'r [(Op, u64)], Option<(u64, u64)>);
+
+/// The six states of a fill, which the word `publication` stands beside.
+const FILLS: [State; 6] = [
+    State::SegmentWrite,
+    State::SegmentLanded,
+    State::HeaderWrite,
+    State::HeaderLanded,
+    State::SuffixWrite,
+    State::SuffixLanded,
+];
+
+/// The fill of a state behind a publication says what it was told, and says nothing where it was told
+/// nothing. The relay takes an acknowledged act in only once the sender began its next request, which
+/// it does behind that act's row: the act acknowledged last is no part of the counts while its row is
+/// under way. Behind the look that finds the trip record of the fill's start and state, a watcher whose
+/// fill was told of a fill writes `HELD` and then, as the bytes of one write, `ACKED` with the count of
+/// the acknowledged fills and of the keys whose last acknowledged act is a fill, and `INSTANT`. A key
+/// that a later acknowledged invalidation took away is none of those keys. A watcher whose fill was
+/// told of no such key writes no byte, leaves the fill's word open and returns the reason, once the
+/// fill has ended.
+///
+/// The wrong forms this turns away: a fill that prints with an empty ledger, whose cut shows nothing of
+/// an acknowledged put, and a fill that counts an invalidated key among the keys a client was told
+/// are stored.
+#[test]
+fn a_fill_behind_a_publication_says_what_it_was_told_in_one_write_ahead_of_its_instant() {
+    use super::super::crash::{NOTHING_TOLD, Told, watched_telling};
+    let cycle = Cycle::new();
+    let state = State::SuffixWrite;
+    cycle.started(1, &Given::default());
+    let dir = cycle.dir();
+    let trip = kept_trip(&cycle, state).line();
+    state::publish(dir, TRIP, trip.as_bytes()).unwrap();
+    let (fill, gone) = (Op::Fill, Op::Invalidate);
+    let rows: [Heard<'_>; 6] = [
+        ("nothing acknowledged", &[], None),
+        ("two fills", &[(fill, 3), (fill, 4)], Some((2, 2))),
+        (
+            "a fill that a later invalidation takes away",
+            &[(fill, 3), (fill, 4), (gone, 3)],
+            Some((2, 1)),
+        ),
+        ("each filled key invalidated", &[(fill, 3), (gone, 3)], None),
+        (
+            "a key filled again behind its invalidation",
+            &[(fill, 3), (gone, 3), (fill, 3)],
+            Some((2, 1)),
+        ),
+        (
+            "a read and an invalidation alone",
+            &[(Op::Get, 3), (gone, 4)],
+            None,
+        ),
+    ];
+    for (what, acts, counts) in rows {
+        let mut told = Told::default();
+        for (op, key) in acts {
+            told.take(*op, *key);
+        }
+        let told = Mutex::new(told);
+        let (asked, raised) = (AtomicU64::new(1), AtomicBool::new(true));
+        let word = std::sync::OnceLock::new();
+        let mut out = Written::default();
+        let relayed = watched_telling(
+            (dir, cycle.base(), 1),
+            (Instant::Point(state), Some(SESSION), cycle.exercise.keys),
+            (&asked, &raised),
+            (&raised, &word),
+            (&Mutex::new(None), &|| Some(0)),
+            &mut out,
+            Some(&told),
+        );
+        let written: Vec<String> = (out.0.into_iter())
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+            .collect();
+        match counts {
+            None => {
+                assert_eq!(relayed, Err(NOTHING_TOLD.to_owned()), "{what}");
+                assert!(written.is_empty(), "{what}: no byte: {written:?}");
+                assert!(word.get().is_none(), "{what}: the word stays open");
+            }
+            Some((fills, keys)) => {
+                assert_eq!(relayed, Ok(true), "{what}");
+                let held = format!("\nHELD {}\n", trip.trim_end());
+                let acked = json!({"fills": fills, "keys": keys});
+                let both = format!("\nACKED {acked}\n\nINSTANT {}\n", state.name());
+                assert_eq!(
+                    written,
+                    [held, both],
+                    "{what}: two writes, the second of both lines"
+                );
+                assert!(matches!(word.get(), Some(Word::Taken)), "{what}");
+            }
+        }
+    }
+    // The relay: an acknowledged act is told once the sender began its next request.
+    let noted = Noted::connected(Acking(SESSION), cycle.acts.clone(), SESSION);
+    let counted = || noted.told.lock().unwrap().counts();
+    let ask = |op, key| Request {
+        op,
+        key,
+        version: 1,
+        class: 0,
+    };
+    {
+        let mut relay = noted.relay();
+        relay.call(ask(fill, 3)).unwrap();
+        assert_eq!(
+            counted(),
+            (0, 0),
+            "the first acknowledgment, its row under way"
+        );
+        relay.call(ask(fill, 4)).unwrap();
+        assert_eq!(
+            counted(),
+            (1, 1),
+            "the second request stands behind the first act's row"
+        );
+        relay.call(ask(gone, 3)).unwrap();
+        assert_eq!(counted(), (2, 2), "the invalidation's row is under way");
+        relay.call(ask(fill, 5)).unwrap();
+        assert_eq!(counted(), (2, 1), "the invalidated key is none of the keys");
+    }
+    // A reply of another session is no acknowledgment of the fill's, and is never told.
+    let foreign = Noted::connected(Acking(SESSION + 1), cycle.acts.clone(), SESSION);
+    let mut relay = foreign.relay();
+    relay.call(ask(fill, 3)).unwrap();
+    relay.call(ask(fill, 4)).unwrap();
+    assert_eq!(foreign.told.lock().unwrap().counts(), (0, 0));
+}
+
+/// The fill of each of the six states behind a publication, through the owner's own tenure over the
+/// simulated disk. The start is given no crash's instant and lodges no armed record; its tenure arms the
+/// state behind a publication, and the fill, given the word, holds its start to that record, sends the
+/// pattern and relays the trip record of the writes. It prints `HELD`, `ACKED` and `INSTANT`, in that
+/// order, and ends with 0 behind the cut. `ACKED` counts one key or more, and no more fills and no more
+/// keys than the ledger's rows hold: each counted act has its row, and the act acknowledged last can be
+/// missing from the counts. A fill that is given no word behind the same start, and a fill that is
+/// given a point, each end with 2 and send nothing.
+#[test]
+fn the_fill_of_each_state_behind_a_publication_prints_what_the_ledger_holds_of_its_tenure() {
+    the_fill_of_each_state_behind_a_publication_prints_what_the_ledger_holds_of_its_tenure_over::<
+        Doubled,
+    >();
+}
+
+fn the_fill_of_each_state_behind_a_publication_prints_what_the_ledger_holds_of_its_tenure_over<
+    W: Made,
+>() {
+    for state in FILLS {
+        let name = state.name();
+        let cycle = Cycle::new();
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let first = killed_by::<W>(&cycle, &mut rig, state, hold::Armed::Behind(state));
+        assert_eq!(
+            (first.fill.0, first.parks),
+            (0, 1),
+            "{name}: {}",
+            first.fill.1
+        );
+        let dir = cycle.dir();
+        assert!(
+            !dir.join(record_name("armed", 1)).exists(),
+            "{name}: no armed record"
+        );
+        let trip = Trip::standing(dir).unwrap().expect("a trip record");
+        let held = (trip.of.ordinal, trip.of.instant, trip.kept);
+        assert_eq!(held, (1, state, name.ends_with("-write")), "{name}");
+        let lines: Vec<&str> = (first.fill.1.lines())
+            .filter(|line| !line.is_empty())
+            .collect();
+        let [held, acked, instant] = lines.as_slice() else {
+            panic!("{name}: three lines: {lines:?}");
+        };
+        assert_eq!(*held, format!("HELD {}", trip.line().trim_end()), "{name}");
+        assert_eq!(*instant, format!("INSTANT {name}"), "{name}");
+        let acked = acked
+            .strip_prefix("ACKED ")
+            .expect("the line of what the fill was told");
+        let told: Value = serde_json::from_str(acked).unwrap();
+        let (fills, keys) = (
+            told["fills"].as_u64().unwrap(),
+            told["keys"].as_u64().unwrap(),
+        );
+        assert_eq!(told.as_object().unwrap().len(), 2, "{name}: {told}");
+        let written = cycle.ledger();
+        let rows = written.lines.iter().filter(|line| line.op == Op::Fill);
+        let (rowed, standing) = (rows.count() as u64, filled(&written).len() as u64);
+        assert!(
+            keys >= 1 && keys <= standing,
+            "{name}: {told}, {standing} keys in the ledger"
+        );
+        assert!(
+            fills <= rowed && rowed <= fills + 1,
+            "{name}: {told}, {rowed} rows of a fill"
+        );
+        let both = format!("\nACKED {acked}\n\nINSTANT {name}\n");
+        assert!(first.fill.1.ends_with(&both), "{name}: {:?}", first.fill.1);
+        // A fill of another form behind this start is turned down ahead of its connection.
+        let exercise = &cycle.exercise;
+        let connected = Cell::new(false);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            connected.set(true);
+            commands::remote(exercise, acts, opening)
+        };
+        for other in [Given::default(), given(state)] {
+            let mut out = Vec::new();
+            let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+            let exit = filling(exercise, own_euid(), &other, connect, timing, &mut out);
+            assert_eq!((exit, out.is_empty()), (2, true), "{name}: {other:?}");
+        }
+        assert!(!connected.get(), "{name}: no connection");
+    }
 }

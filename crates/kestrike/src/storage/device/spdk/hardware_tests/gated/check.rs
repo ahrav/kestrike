@@ -30,6 +30,15 @@
 //!   not admit, and that the cell's check then holds, ends the case with 2 as well, behind the ledger's open
 //!   and ahead of a refill, of a report and of a line.
 //!   A directory with no such record passes this rule, which then states nothing of the cycle.
+//! - ACKED-READ-BACK: Under the word `publication` of [`instant::BEHIND`] the case passes only where each put
+//!   that the owner acknowledged ahead of the cut answered the cell's check with a hit ([`promised`]). Behind
+//!   the cell's own failure and the facts of the reading, in their order, `ok` is false with `check:reading`
+//!   where the record's hold was armed in another form than the words name ([`Held::formed`]), where the
+//!   ledger holds a row that neither the tenure ahead of the cut nor this invocation wrote, and where no key's
+//!   last row of that tenure is a fill: a cycle in which nothing was promised shows nothing. It is false with
+//!   `check:missed-fill` where the check report that this invocation is tied to counts a missed fill. The
+//!   count is that report's `missed_fills`, the cell's own, and no second one. The case prints what it found
+//!   in one line `READBACK` behind its other lines; the `RESULT` object keeps the cell's members.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -39,18 +48,23 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::cell::binding::Host;
+use super::super::cell::channel::{Call, Reply};
 use super::super::cell::commands::{
     self, Var, answering, own_euid, pinned, remote, state_held, told,
 };
-use super::super::cell::exercise::{Exercise, last_start, record_name};
+use super::super::cell::exercise::{Exercise, last_start, opening, record_name};
 use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::ledger::{self, Book, Ledger};
 use super::super::cell::measure::{clock_us, tagged};
-use super::super::cell::pattern::Pattern;
-use super::super::cell::rules::Opening;
+use super::super::cell::ops::Request;
+use super::super::cell::owner::Opened;
+use super::super::cell::pattern::{Act, Pattern};
+use super::super::cell::rules::{Opening, unwritten};
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
-use super::hold::Armed;
+use super::crash::{self, Reads, Tap};
+use super::hold::{self, Armed, Form};
 use super::instant::{self, Instant};
 use super::instants::crashless;
 use super::reading::{self, Start, UNREAD};
@@ -64,7 +78,9 @@ use super::takeover;
 /// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]). A cycle
 /// that holds a record of a crash exercise is that module's as well, and the command exits 2 ahead of the
 /// cell's check where its state directory holds one ([`crashless`]), and from inside that check, ahead of its
-/// first request, where the directory that the cell's check holds does ([`Witness::unarmed`]).
+/// first request, where the directory that the cell's check holds does ([`Witness::unarmed`]). The connection
+/// that the cell's check reads through stands under the witness's tap ([`heard`]), which a check behind a
+/// publication reads for what each key answered.
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
 }
@@ -78,7 +94,7 @@ pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut i
     let cell = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
         let base = Exercise::read(var).map(|exercise| exercise.base);
         let answers = listened(seen, base, answering);
-        let calls = connected(seen, remote);
+        let calls = heard(seen, connected(seen, remote));
         let seams = (answers, calls);
         super::covered::checked(var, caller, seams, remote, &mut clock_us, printed)
     };
@@ -111,6 +127,33 @@ pub(crate) fn connected<C>(
         seen.note(&exercise.base.state);
         seen.unarmed(Ok(exercise.base.clone()))?;
         connect(exercise, pattern, opening)
+    }
+}
+
+/// `heard` puts the witness's tap on the connection that `connect` gives the cell's check
+/// ([`Witness::tapped`]). The tap hands each request on and each reply back unchanged.
+pub(crate) fn heard<'w, C: Call>(
+    seen: &'w Witness,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+) -> impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<Heard<'w, C>, String> {
+    move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        let call = connect(exercise, pattern, opening)?;
+        Ok(seen.tapped(call, exercise.header(), (pattern, opening)))
+    }
+}
+
+/// The connection of the cell's check under the witness's tap: the crash exercise's own ([`Tap`]), which
+/// notes what each key answered its first read and each refill that the owner acknowledged.
+pub(crate) struct Heard<'w, C>(Tap<'w, C>);
+
+impl<C: Call> Call for Heard<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        self.0.call(request)
+    }
+
+    #[cfg(test)]
+    fn refused_as(&self) -> Option<&str> {
+        self.0.tapped().refused_as()
     }
 }
 
@@ -148,9 +191,28 @@ struct Seen {
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
     armed: std::cell::RefCell<Option<String>>,
+    /// What the connection of the cell's check answered, as the tap on it noted ([`Witness::tapped`]).
+    reads: std::cell::RefCell<Reads>,
+    /// What that connection was made under: the ledger's header, the pattern, and the session of the judged
+    /// start's open, or none behind a refused open.
+    under: std::cell::RefCell<Option<(ledger::Header, Pattern, Option<u64>)>>,
 }
 
 impl Witness {
+    /// `tapped` is `call`, the connection that the cell's check reads through, under the witness's tap, with
+    /// what the connection was made under noted: the `header` of the exercise's ledger, the pattern and the
+    /// open. The command's seam calls it once the cell's check has its connection ([`heard`]).
+    pub(crate) fn tapped<'w, C: Call>(
+        &'w self,
+        call: C,
+        header: ledger::Header,
+        (pattern, opening): (&Pattern, &Opening),
+    ) -> Heard<'w, C> {
+        let session = (opening.session).filter(|_| opening.open != Opened::Refused);
+        *self.under.borrow_mut() = Some((header, pattern.clone(), session));
+        Heard(Tap::over(call, &self.reads, (pattern, opening)))
+    }
+
     /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]), and
     /// to no record of a crash exercise ([`crashless`]). An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
@@ -236,8 +298,14 @@ pub(crate) fn check_by(
         Ok(instant) => instant,
         Err(why) => return usage(&why),
     };
+    // The word of a state's second form is refused here where it names no cycle, ahead of the look at the
+    // state directory and of the cell's check.
+    let behind = match instant::behind(var) {
+        Ok(behind) => behind.is_some(),
+        Err(why) => return usage(&why),
+    };
     let held = match Held::admitted(var, owner) {
-        Ok(held) => held,
+        Ok(held) => held.map(|held| Held { behind, ..held }),
         Err(why) => return usage(&why),
     };
     let held = instant.map(|instant| (instant, held));
@@ -253,7 +321,10 @@ pub(crate) fn check_by(
             let under = held
                 .as_ref()
                 .map(|(instant, held)| (*instant, held.as_ref().filter(witnessed)));
-            judged(under, &printed, out)
+            match behind {
+                false => judged(under, &printed, out),
+                true => judged_behind(under, &seen, &printed, out),
+            }
         }
         exit => exit,
     }
@@ -267,9 +338,23 @@ pub(crate) struct Held {
     by: Start,
     launch: Option<String>,
     report: Option<(u64, u64)>,
+    /// Whether the check's words name a state behind a publication ([`instant::behind`]): the form the
+    /// cycle's record has to state for its reading to be judged.
+    behind: bool,
 }
 
 impl Held {
+    /// Whether a record whose hold was armed as `form` states is one this check judges: a state's, or
+    /// one that states no arming, where the words name a state alone; a state's behind a publication
+    /// where the words name that; and never a point's, which the crash exercise's check judges.
+    fn formed(&self, form: Option<Form>) -> bool {
+        match form {
+            Some(Form::Point) => false,
+            Some(Form::Behind) => self.behind,
+            Some(Form::State) | None => !self.behind,
+        }
+    }
+
     /// `admitted` opens the state directory the words of `var` name, once, as the cell's check admits its own
     /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), holds the cycle in it
     /// to no record of a crash exercise ([`crashless`]), and reads through that
@@ -304,6 +389,7 @@ impl Held {
                 by,
                 launch,
                 report,
+                behind: false,
             })
         };
         Ok(held())
@@ -359,25 +445,31 @@ pub(crate) fn filed(dir: &Path, ordinal: u64) -> io::Result<Option<(u64, u64)>> 
 /// A cell's check that judged another directory, or another start, leaves no such report in the held one, and
 /// a start record put at the judged start's ordinal behind the hold is another start's.
 fn tied(held: &Held, result: &Value) -> bool {
+    reported(held, result).is_some()
+}
+
+/// `reported` is the check report that ties `held` to the cell's check that printed `result`, as [`tied`]
+/// states the tie, or `None` where the tie does not stand.
+fn reported(held: &Held, result: &Value) -> Option<Value> {
     let (dir, by) = (pinned(&held.dir), &held.by);
     if last_start(&dir).ok() != Some(by.ordinal) {
-        return false;
+        return None;
     }
     if held.launch.is_none() || reading::launched(&dir, by.ordinal) != held.launch {
-        return false;
+        return None;
     }
     let now = filed(&dir, by.ordinal).ok().flatten();
     let fresh = now.is_some_and(|file| Some(file) != held.report);
     let stated = (state::read(&dir, &record_name("check", by.ordinal)).ok())
         .flatten()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok());
-    fresh
-        && stated.is_some_and(|report| {
-            report["run"] == json!(by.run)
-                && report["cycle"] == json!(by.cycle)
-                && report["ordinal"] == json!(by.ordinal)
-                && report["result"] == *result
-        })
+    stated.filter(|report| {
+        fresh
+            && report["run"] == json!(by.run)
+            && report["cycle"] == json!(by.cycle)
+            && report["ordinal"] == json!(by.ordinal)
+            && report["result"] == *result
+    })
 }
 
 /// `judged` prints the gated result for the output `cell` of a cell's check that ended 0. A check under an
@@ -399,6 +491,167 @@ pub(crate) fn judged(
             told(format_args!("{why}"));
             1
         }
+    }
+}
+
+/// `judged_behind` is [`judged`] for a check whose words name a state behind a publication: behind the
+/// reading's facts it holds the cycle to what the owner acknowledged ahead of the cut ([`promised`]), and
+/// behind its other lines it prints what it found as one line [`READBACK`]. `seen` is the witness of the cell's
+/// check, whose tap noted what each key answered.
+pub(crate) fn judged_behind(
+    under: Option<(Instant, Option<&Held>)>,
+    seen: &Witness,
+    cell: &[u8],
+    out: &mut impl Write,
+) -> i32 {
+    let result = stated(cell);
+    let held = under.and_then(|(_, held)| held).zip(result.as_ref());
+    let read = under.map(|(instant, _)| match held {
+        Some((held, result)) => read(held, instant, result),
+        None => Read::Missing,
+    });
+    let promise = match held {
+        Some((held, result)) => promised(held, result, seen),
+        None => Promise::unread("the cell's check was not seen to judge the held directory"),
+    };
+    match printed_with(cell, read.as_ref(), Some(&promise), out) {
+        Ok(()) => 0,
+        Err(why) => {
+            told(format_args!("{why}"));
+            1
+        }
+    }
+}
+
+/// The code of an acknowledged put that is gone, which the crash exercise's check reads for a missed fill
+/// that a recovery owes.
+pub(crate) const MISSED: &str = "check:missed-fill";
+
+/// What a check under the word `publication` found of the puts that the owner acknowledged ahead of the
+/// cut.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct Promise {
+    /// The count of the keys whose last row of the tenure ahead of the cut is a fill: the puts that a
+    /// client was told are stored.
+    pub(crate) acked: Option<u64>,
+    /// The cell's own count of the filled keys whose first read missed, as the tied check report states it.
+    pub(crate) missed: Option<u64>,
+    /// The first of those keys that missed, with the version of its fill.
+    pub(crate) put: Option<(u64, u64)>,
+    /// The first act of the pattern with no row of the tenure ahead of the cut, and how its key answered
+    /// its first read. The act was under way at the cut, or its acknowledgment was lost with its row.
+    pub(crate) unrowed: Option<(Act, Option<&'static str>)>,
+    /// Why nothing could be read of what was promised, where that is so.
+    pub(crate) unread: Option<String>,
+    /// The code that fails the cycle, or none.
+    pub(crate) fact: Option<&'static str>,
+}
+
+impl Promise {
+    fn unread(why: &str) -> Self {
+        Self {
+            unread: Some(why.to_owned()),
+            fact: Some(UNREAD),
+            ..Self::default()
+        }
+    }
+
+    /// The object of the line [`READBACK`]: `acked`, `missed`, `put` and `unrowed`, each null where it was
+    /// not read or names nothing, and `unread` with the reason where nothing was read.
+    pub(crate) fn line(&self) -> String {
+        let put = (self.put).map(|(key, version)| json!({"key": key, "version": version}));
+        let unrowed = self.unrowed.map(|(act, answer)| {
+            json!({"op": act.op.word(), "key": act.key, "version": act.version, "answer": answer})
+        });
+        let mut line = json!({
+            "acked": self.acked, "missed": self.missed, "put": put, "unrowed": unrowed,
+        });
+        if let Some(why) = &self.unread {
+            line["unread"] = why.clone().into();
+        }
+        line.to_string()
+    }
+}
+
+/// `promised` holds the cycle in the directory of `held` to what its owner acknowledged ahead of the cut,
+/// for a check that [`tied`] ties to the cell's check by `result` and whose connection `seen` tapped.
+///
+/// A key is an acknowledged put where its last row in the ledger, among the rows of the tenure ahead of
+/// the cut, is a fill: the sender writes a row only behind the owner's acknowledgment, and a later row of
+/// an invalidation takes the key out. That tenure is the one the writes record states, and its rows stand
+/// under the session of its open record. The cell's check reads each key once and refills each filled key
+/// that missed, under the judged start's session, and counts those keys in its report as `missed_fills`.
+/// So the ledger may hold rows of those two sessions alone, and of the judged start's exactly the refills
+/// that this invocation's tap saw acknowledged: a row of another session, and a row of the judged
+/// session that this invocation did not write, as an earlier check's refill is, mean that this check's
+/// first read of a key was not the first behind the cut, and the cycle reads `check:reading`. It reads
+/// the same where no key is an acknowledged put: nothing was promised. Else it reads `check:missed-fill`
+/// where the report counts a missed fill, and passes where it counts none. The count is the report's:
+/// the tap names the first such key and says how the key of the first act with no row answered, and
+/// decides nothing.
+fn promised(held: &Held, result: &Value, seen: &Witness) -> Promise {
+    let (dir, by) = (pinned(&held.dir), &held.by);
+    let Some(report) = reported(held, result) else {
+        return Promise::unread("no check report ties this check to the cell's");
+    };
+    let Some(missed) = report["missed_fills"].as_u64() else {
+        return Promise::unread("the check report states no count of missed fills");
+    };
+    let under = seen.under.borrow();
+    let Some((header, pattern, Some(judged))) = under.as_ref() else {
+        return Promise::unread(
+            "the cell's check read through no connection under a session of the judged start",
+        );
+    };
+    let base = Base {
+        run: by.run.clone(),
+        cycle: by.cycle,
+        ..super::authority::based(dir.clone())
+    };
+    let writer = hold::standing(&dir).ok().flatten();
+    let wrote = writer
+        .and_then(|header| opening(&dir, header.ordinal, &base).ok().flatten())
+        .and_then(|(open, _)| open.session);
+    let Some(wrote) = wrote else {
+        return Promise::unread(
+            "the open record of the start that the writes record states names no session",
+        );
+    };
+    let ledger = match Book::open(&dir, header) {
+        Ok(Some((ledger, _))) => ledger,
+        Ok(None) => return Promise::unread("no ledger stands"),
+        Err(why) => return Promise::unread(&why),
+    };
+    let reads = seen.reads.borrow();
+    let own = |line: &&ledger::Line| line.session == *judged;
+    let foreign = |line: &ledger::Line| line.session != wrote && line.session != *judged;
+    let refilled = ledger.lines.iter().filter(own).count();
+    if wrote == *judged || ledger.lines.iter().any(foreign) || refilled != reads.refills() {
+        return Promise::unread(
+            "the ledger holds a row that neither the tenure ahead of the cut nor this check wrote: \
+             this check's first read of a key is not the first behind the cut",
+        );
+    }
+    let ahead = Ledger {
+        header: ledger.header.clone(),
+        lines: (ledger.lines.iter().copied())
+            .filter(|line| line.session == wrote)
+            .collect(),
+    };
+    let acked = crash::filled(&ahead);
+    let gone = |(key, _): &(u64, u64)| reads.missed.contains(key);
+    let fact = match (acked.len(), missed) {
+        (0, _) => Some(UNREAD),
+        (_, 0) => None,
+        _ => Some(MISSED),
+    };
+    Promise {
+        acked: Some(acked.len() as u64),
+        missed: Some(missed),
+        put: acked.iter().copied().filter(gone).min(),
+        unrowed: unwritten(pattern, &ahead).map(|act| (act, reads.answered(act.key))),
+        unread: None,
+        fact,
     }
 }
 
@@ -468,7 +721,7 @@ fn read(held: &Held, instant: Instant, result: &Value) -> Read {
     let replayed = reading::record(&dir, by, u64::MAX).ok().filter(|replay| {
         let writer = Armed::Later(instant, replay.header.ordinal);
         replay.header.instant == instant
-            && !replay.pointed
+            && held.formed(replay.form)
             && written(writer, &base).is_ok()
             && report.writes.as_ref() == Some(&replay.sha256)
             && launch.is_some()
@@ -522,6 +775,11 @@ pub(crate) fn resulted(cell: &Value, fact: Option<&str>) -> Option<Value> {
     Some(result)
 }
 
+/// The tag of the line in which a check under the word `publication` says what it found of the puts that
+/// the owner acknowledged ahead of the cut ([`Promise::line`]). The fill's line of what it was told has
+/// another tag, `ACKED`, so no reader of a cycle's lines takes one for the other.
+pub(crate) const READBACK: &str = "READBACK";
+
 /// The tag of the line that states the report of the reading, `cell-reading`, behind a check's `CLOCK` line.
 pub(crate) const READING_TAG: &str = "READING";
 
@@ -539,10 +797,27 @@ pub(crate) fn printed(
     read: Option<&Read>,
     out: &mut impl Write,
 ) -> Result<(), String> {
+    printed_with(cell, read, None, out)
+}
+
+/// `printed_with` is [`printed`] with what a check under the word `publication` found ([`Promise`]): the
+/// `RESULT` line fails by the promise's code where the cell's check passed and every fact of the reading
+/// passes, and the promise is printed as one line [`READBACK`] behind every other line.
+///
+/// # Errors
+///
+/// As [`printed`].
+pub(crate) fn printed_with(
+    cell: &[u8],
+    read: Option<&Read>,
+    promise: Option<&Promise>,
+    out: &mut impl Write,
+) -> Result<(), String> {
     let text = std::str::from_utf8(cell).map_err(|_| "the cell's check printed no text")?;
     let (result, clock) = (lined(text, "RESULT")?, lined(text, "CLOCK")?);
+    let fact = (read.and_then(Read::fact)).or(promise.and_then(|promise| promise.fact));
     let result = (serde_json::from_str::<Value>(result).ok())
-        .and_then(|cell| resulted(&cell, read.and_then(Read::fact)))
+        .and_then(|cell| resulted(&cell, fact))
         .ok_or("the cell's result states no format version and verdict")?;
     let invalidated = super::super::cell::boundary::INVALIDATED;
     let mut stated =
@@ -553,6 +828,10 @@ pub(crate) fn printed(
         .and_then(|()| match read {
             Some(Read::Stands { line, .. }) => tagged(out, READING_TAG, line.trim_end()),
             Some(Read::Missing) | None => Ok(()),
+        })
+        .and_then(|()| match promise {
+            Some(promise) => tagged(out, READBACK, &promise.line()),
+            None => Ok(()),
         });
     written.map_err(|error| format!("standard output: {:?}", error.kind()))
 }

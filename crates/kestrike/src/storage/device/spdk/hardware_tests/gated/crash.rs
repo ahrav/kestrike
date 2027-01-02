@@ -391,7 +391,53 @@ pub(super) struct Noted<C> {
     pub(super) word: OnceLock<Word>,
     pub(super) lost: AtomicBool,
     failed: RefCell<Option<(String, bool)>>,
+    /// The act that the owner acknowledged last under the session, until its row stands: the sender
+    /// writes the row behind the reply and ahead of its next request.
+    rowed: Cell<Option<(Op, u64)>>,
+    /// What the owner acknowledged under the session, each act with its row in the ledger ([`Told`]).
+    pub(super) told: Mutex<Told>,
 }
+
+/// What the owner acknowledged to a fill under the session it connected under, as far as the fill's rows
+/// stand in the ledger: the count of the acknowledged fills, and for each key whether its last
+/// acknowledged act is a fill. [`Relay`] takes an acknowledged act in once the sender began its next
+/// request, which it does behind that act's row, and the fill takes the last one in behind a pattern that
+/// it sent whole. So the counts never state an act ahead of its row, and can lack the last acknowledgment
+/// while its row is under way.
+#[derive(Debug, Default)]
+pub(super) struct Told {
+    fills: u64,
+    last: BTreeMap<u64, bool>,
+}
+
+impl Told {
+    /// `take` takes the acknowledged act `op` of `key` in: a fill counts and is its key's last act, and
+    /// an invalidation is its key's last act and no fill.
+    pub(super) fn take(&mut self, op: Op, key: u64) {
+        match op {
+            Op::Fill => {
+                self.fills += 1;
+                self.last.insert(key, true);
+            }
+            Op::Invalidate => {
+                self.last.insert(key, false);
+            }
+            _ => {}
+        }
+    }
+
+    /// The count of the acknowledged fills, and the count of the keys whose last acknowledged act is a
+    /// fill: a key that a later acknowledged invalidation took away is none of them.
+    pub(super) fn counts(&self) -> (u64, u64) {
+        let keys = self.last.values().filter(|filled| **filled).count();
+        (self.fills, keys as u64)
+    }
+}
+
+/// The refusal of a fill behind a publication whose hold stands and that was told of no fill.
+pub(super) const NOTHING_TOLD: &str = "the hold stands and the owner acknowledged no fill of this tenure \
+    whose key no later acknowledged act invalidates: nothing was promised ahead of the cut, and the fill \
+    prints no line";
 
 impl<C> Noted<C> {
     /// A connected fill starts with zero acknowledged acts: `call` stands for `pattern` under `session`.
@@ -404,6 +450,32 @@ impl<C> Noted<C> {
             word: OnceLock::new(),
             lost: AtomicBool::new(false),
             failed: RefCell::new(None),
+            rowed: Cell::new(None),
+            told: Mutex::new(Told::default()),
+        }
+    }
+
+    /// `rowed` takes the last acknowledged act in among what the fill was told ([`Told`]): its caller
+    /// knows that the act's row stands.
+    fn rowed(&self) {
+        if let Some((op, key)) = self.rowed.take() {
+            let mut told = self
+                .told
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            told.take(op, key);
+        }
+    }
+}
+
+impl<C: Call> Noted<C> {
+    /// The relay of this fill's connection with no ask and no claim: the call that a stream sends its
+    /// refills through.
+    pub(super) fn relay(&self) -> impl Call + '_ {
+        Relay {
+            noted: self,
+            ask: None,
+            claim: None,
         }
     }
 
@@ -419,7 +491,9 @@ impl<C> Noted<C> {
 /// behind the acknowledgment that `ask` counts, and stores the ask's number where the watcher reads it.
 /// It counts an acknowledgment, and publishes that ask, only under the session the fill connected under: the
 /// standing fill refuses a reply of another session behind the call, so such a reply is no act of the fill's
-/// midpoint, and the fill then publishes no ask and relays no record for it.
+/// midpoint, and the fill then publishes no ask and relays no record for it. At the start of each call it takes
+/// the act acknowledged ahead of it in among what the fill was told ([`Told`]): the sender begins a request
+/// only behind the ledger row of the act acknowledged before.
 ///
 /// The fill's stream sends refills through `Relay`. `Relay` calls the connection through [`Call::called`] and
 /// raises [`Noted::sent`] in the hook, so over the cell's connection the flag stands while the first act's request
@@ -445,6 +519,9 @@ impl<C: Call> Call for Relay<'_, C> {
             self.claim = None;
         }
         let mut written = false;
+        // The sender begins a request only behind the row of the act acknowledged ahead of it.
+        noted.rowed();
+        let acted = (request.op, request.key);
         let reply = call.called(request, &mut || {
             written = true;
             noted.sent.store(true, Ordering::Release);
@@ -453,6 +530,7 @@ impl<C: Call> Call for Relay<'_, C> {
         match &reply {
             Ok(reply) if reply.replied == Replied::Acked && connected == Some(reply.session) => {
                 noted.acked.set(noted.acked.get() + 1);
+                noted.rowed.set(Some(acted));
                 if let Some(((dir, base, ordinal), after, asked)) = self.ask
                     && noted.acked.get() == after
                 {
@@ -530,12 +608,37 @@ impl Drop for Ended<'_> {
 ///
 /// `watched` returns the refusal of the owner's record and the failure of a line's write.
 pub(super) fn watched(
+    at: At<'_>,
+    of: (Instant, Option<u64>, u64),
+    asks: (&AtomicU64, &AtomicBool),
+    ends: (&AtomicBool, &OnceLock<Word>),
+    clocked: (&Mutex<Option<u64>>, Shared<'_>),
+    out: &mut impl Write,
+) -> Result<bool, String> {
+    watched_telling(at, of, asks, ends, clocked, out, None)
+}
+
+/// `watched_telling` is [`watched`] with what the fill was told. `heard` is `Some` for the fill of a state
+/// behind a publication alone, and holds what the owner acknowledged to that fill ([`Told`]). Behind the same
+/// looks at the trip record, such a fill says what it was told: with one key or more whose last acknowledged
+/// act is a fill, it writes `HELD` and then, in one write, the line [`ACKED`] with the two counts and the line
+/// `INSTANT`, so no `INSTANT` stands on its output with no `ACKED` ahead of it. With none it writes nothing
+/// and looks again, since the row of a first acknowledgment can be under way, until `done` is raised. A
+/// point's fill and a held instant's are given none and print as [`watched`] states.
+///
+/// # Errors
+///
+/// As [`watched`], and [`NOTHING_TOLD`] where `done` is raised, the trip record stands and the fill was told
+/// of no fill whose key no later acknowledged act invalidates: a cut behind that hold would show nothing
+/// of what a client was told is stored.
+pub(super) fn watched_telling(
     (dir, base, ordinal): At<'_>,
     (instant, session, keys): (Instant, Option<u64>, u64),
     (asked, sent): (&AtomicU64, &AtomicBool),
     (done, word): (&AtomicBool, &OnceLock<Word>),
     (limit, now): (&Mutex<Option<u64>>, Shared<'_>),
     out: &mut impl Write,
+    heard: Option<&Mutex<Told>>,
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
@@ -572,14 +675,35 @@ pub(super) fn watched(
             (true, Some(point)) => super::point::held(dir, (base, ordinal), point)?,
         };
         if let Some(record) = read {
+            let counted = heard.map(|told| {
+                let told = told
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                told.counts()
+            });
+            let acked = match counted {
+                None => None,
+                Some((_, 0)) if last => return Err(NOTHING_TOLD.to_owned()),
+                Some((_, 0)) => {
+                    std::thread::sleep(WATCH);
+                    continue;
+                }
+                Some((fills, keys)) => Some(json!({"fills": fills, "keys": keys}).to_string()),
+            };
             let limit = limit.lock().unwrap();
             let late = limit.is_some_and(|end| !inside(now(), end));
             if late || word.set(Word::Taken).is_err() {
                 return Ok(false);
             }
             drop(limit);
-            let written = tagged(out, "HELD", record.trim_end())
-                .and_then(|()| tagged(out, "INSTANT", instant.word()));
+            let written = tagged(out, "HELD", record.trim_end()).and_then(|()| match acked {
+                None => tagged(out, "INSTANT", instant.word()),
+                // One write holds both lines, each as `tagged` writes a line.
+                Some(acked) => {
+                    let lines = format!("\n{ACKED} {acked}\n\nINSTANT {}\n", instant.word());
+                    out.write_all(lines.as_bytes()).and_then(|()| out.flush())
+                }
+            });
             return match written {
                 Ok(()) => Ok(true),
                 Err(error) => Err(format!("standard output: {:?}", error.kind())),
@@ -708,14 +832,7 @@ pub(super) fn streamed<C: Call>(
             "the ledger's rows are not the pattern's {acts} acts, each once in order under session {session}"
         ));
     }
-    let (keys, mut call) = (
-        filled(&ledger),
-        Relay {
-            noted,
-            ask: None,
-            claim: None,
-        },
-    );
+    let (keys, mut call) = (filled(&ledger), noted.relay());
     if keys.is_empty() {
         return Ok(());
     }
@@ -807,13 +924,96 @@ pub(crate) fn fill_command(var: Var<'_>) -> i32 {
 }
 
 pub(crate) fn fill_in(var: Var<'_>, exercise: Exercise, state: StateDir) -> i32 {
-    match Given::read(var).and_then(|given| given.leaving(var)) {
+    // The word of a state's second form is refused here where it names no cycle, ahead of the fill's
+    // hold of the state directory and of every act. Beside it the instant's variable names a state of
+    // the write path, which the crash's reader is handed as absent.
+    let behind = match super::instant::behind(var) {
+        Ok(behind) => behind,
+        Err(why) => return usage(&why),
+    };
+    let read = match behind {
+        Some(_) => Given::read(&super::instant::crash_words(var)),
+        None => Given::read(var),
+    };
+    match read.and_then(|given| given.leaving(var)) {
         Ok(given) => {
             let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
             let out = &mut Printed;
-            filling(&exercise, state, &given, commands::remote, timing, out)
+            let given = (&given, behind);
+            filling_behind(&exercise, state, given, commands::remote, timing, out)
         }
         Err(why) => usage(&why),
+    }
+}
+
+/// The tag of the line in which a fill behind a publication says what it was told. The gated check prints
+/// what it found of it under a tag of its own ([`super::check::READBACK`]).
+pub(crate) const ACKED: &str = "ACKED";
+
+/// `formed_as` holds a fill's words to the form that armed the hold of its last start, `last`, as the
+/// writes record of `dir` states it. `behind` is the state of a fill that was given the word
+/// `publication` ([`super::instant::behind`]): such a fill runs only behind the writer of a record that
+/// a state armed behind a publication, under the fill's own state, and the watcher then relays that
+/// writer's trip record. A fill that was given no such word does not run behind such a writer: its
+/// cycle's fill is the one that says what it was told. Every other pair is the armed record's to hold
+/// ([`armed_as`]).
+///
+/// # Errors
+///
+/// The variable of the word with the form the record states, or with the record that does not stand, is
+/// of another run, cycle, start or state, or does not read.
+pub(super) fn formed_as(
+    dir: &Path,
+    base: &Base,
+    last: u64,
+    behind: Option<State>,
+) -> Result<(), String> {
+    use super::hold::{self, Form, WRITES};
+    let name = Reader::name(super::instant::BEHIND);
+    let refused = |why: String| format!("{name}: {why}");
+    let stated = hold::standing(dir);
+    let Some(state) = behind else {
+        // A fill with no such word reads the record for that one form alone: a record that does not
+        // read states none to it, and the fill stands as it stood.
+        let writer = stated
+            .ok()
+            .flatten()
+            .filter(|header| header.ordinal == last);
+        let form = writer.and_then(|_| hold::formed(dir).ok().flatten());
+        return match form {
+            Some(Form::Behind) => Err(refused(format!(
+                "the last start was armed with {}, and this fill names no such word",
+                super::commands::armer(Form::Behind)
+            ))),
+            _ => Ok(()),
+        };
+    };
+    let writer = stated.map_err(refused)?;
+    let Some(header) = writer.filter(|header| header.ordinal == last) else {
+        return Err(refused(format!(
+            "no {WRITES} states start {last}: that start armed no hold, as a start behind the cycle's \
+             first tenure arms none"
+        )));
+    };
+    let form = hold::formed(dir).map_err(refused)?;
+    if (header.run.as_str(), header.cycle) != (base.run.as_str(), base.cycle)
+        || header.instant != state
+    {
+        return Err(refused(format!(
+            "{WRITES} is of another run or cycle, or states {} where this fill names {}",
+            header.instant.name(),
+            state.name()
+        )));
+    }
+    header.created(dir).map_err(refused)?;
+    match form {
+        Some(Form::Behind) => Ok(()),
+        Some(other) => Err(refused(format!(
+            "{WRITES} states a hold that {} armed, and this fill names {}",
+            super::commands::armer(other),
+            super::commands::armer(Form::Behind)
+        ))),
+        None => Err(refused(format!("{WRITES} states no arming of a hold"))),
     }
 }
 
@@ -908,7 +1108,24 @@ pub(crate) fn filling<C: Call>(
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
 ) -> i32 {
-    filling_with(
+    filling_behind(exercise, state, (given, None), connect, (clock, pause), out)
+}
+
+/// `filling_behind` is [`filling`] for a fill that was given `behind`, the state of a fill that the word
+/// `publication` stands beside, or none. With a state the fill holds its last start to the record that a
+/// state armed behind a publication ([`formed_as`]), serves that state as a point's fill serves its point,
+/// and says what the owner acknowledged to it ahead of its `INSTANT` line ([`watched_telling`]): it exits 1
+/// with neither line where it was told of no fill. With none it is [`filling`], and exits 2 behind a start
+/// that a state armed behind a publication.
+pub(crate) fn filling_behind<C: Call>(
+    exercise: &Exercise,
+    state: impl Into<StateDir>,
+    given: (&Given, Option<State>),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    (clock, pause): Timing<'_>,
+    out: &mut (impl Write + Send),
+) -> i32 {
+    filling_under(
         exercise,
         state,
         given,
@@ -961,6 +1178,34 @@ pub(super) fn filling_with<C: Call>(
     state: impl Into<StateDir>,
     given: &Given,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    timing: Timing<'_>,
+    out: &mut (impl Write + Send),
+    watcher: (
+        Shared<'_>,
+        impl for<'s> FnOnce(
+            &'s std::thread::Scope<'s, '_>,
+            Box<dyn FnOnce() -> Result<bool, String> + Send + 's>,
+        )
+            -> std::io::Result<std::thread::ScopedJoinHandle<'s, Result<bool, String>>>,
+    ),
+) -> i32 {
+    filling_under(
+        exercise,
+        state,
+        (given, None),
+        connect,
+        timing,
+        out,
+        watcher,
+    )
+}
+
+/// `filling_under` is [`filling_with`] for a fill that was given `behind`, as [`filling_behind`] states it.
+fn filling_under<C: Call>(
+    exercise: &Exercise,
+    state: impl Into<StateDir>,
+    (given, beside): (&Given, Option<State>),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
     (clock, pause): Timing<'_>,
     out: &mut (impl Write + Send),
     (now, spawn): (
@@ -998,6 +1243,9 @@ pub(super) fn filling_with<C: Call>(
     if let Err(why) = armed_as(given, armed.as_ref()) {
         return usage(&why);
     }
+    if let Err(why) = formed_as(dir, base, last, beside) {
+        return usage(&why);
+    }
     let behind_earlier = match instants::earlier(dir, base, last) {
         Ok(earlier) => earlier.is_some(),
         Err(why) => return usage(&why),
@@ -1013,6 +1261,8 @@ pub(super) fn filling_with<C: Call>(
         word: OnceLock::new(),
         lost: AtomicBool::new(false),
         failed: RefCell::new(None),
+        rowed: Cell::new(None),
+        told: Mutex::new(Told::default()),
     };
     let at: At<'_> = (dir, base, last);
     let (asked, finished) = (AtomicU64::new(0), AtomicBool::new(false));
@@ -1022,8 +1272,12 @@ pub(super) fn filling_with<C: Call>(
     let unrelayed = &noted.lost;
     let half = asks_behind(exercise.keys);
     // The instant that the fill itself serves: at an instant of the pass it serves none, and at `late` none.
+    // A fill behind a publication serves its state as a point's fill serves its point: the watcher relays
+    // the trip record of the writes, and says beside it what the fill was told.
     let instant =
         (given.instant).filter(|instant| instant.pass().is_none() && *instant != Instant::Late);
+    let instant = instant.or(beside.map(Instant::Point));
+    let heard = beside.map(|_| &noted.told);
     let ask = (instant == Some(Instant::Streaming)).then_some((at, half, asking));
     let any_launch = Base {
         launch: None,
@@ -1101,7 +1355,7 @@ pub(super) fn filling_with<C: Call>(
             let (asks, ends) = ((asking, sent), (done, word));
             Box::new(move || {
                 let of = (instant, session, exercise.keys);
-                let relayed = watched(at, of, asks, ends, (limit, now), out);
+                let relayed = watched_telling(at, of, asks, ends, (limit, now), out, heard);
                 unrelayed.store(relayed.is_err(), Ordering::Release);
                 relayed
             })
@@ -1121,6 +1375,10 @@ pub(super) fn filling_with<C: Call>(
                 stopping_short(call, book, session, acts)
             }),
         };
+        if standing == 0 {
+            // Behind a pattern that was sent whole the last acknowledged act has its row.
+            noted.rowed();
+        }
         let behind = match (standing, instant) {
             (0, None) => noted.session().and_then(|session| {
                 let counted = (noted.acked.get(), session);
@@ -2002,6 +2260,22 @@ impl Reads {
         let whole = self.keys == Some(self.read.len() as u64);
         self.silent || (whole && self.owed.is_empty())
     }
+
+    /// How `key` answered its first read: `hit`, `miss`, or `None` where that read took neither answer
+    /// or the key was not read.
+    pub(super) fn answered(&self, key: u64) -> Option<&'static str> {
+        match (self.hit.contains(&key), self.missed.contains(&key)) {
+            (true, _) => Some("hit"),
+            (false, true) => Some("miss"),
+            (false, false) => None,
+        }
+    }
+
+    /// The count of the refills that the owner acknowledged, each of which the standing check writes a
+    /// row for.
+    pub(super) fn refills(&self) -> usize {
+        self.refilled.len()
+    }
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
@@ -2016,7 +2290,8 @@ impl Reads {
 /// invalidated, is a read of the cycle's first invariant, and no state of the open record takes it from the
 /// judgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
-struct Tap<'n, C> {
+/// The gated check of a state behind a publication reads through the same tap ([`super::check::Heard`]).
+pub(super) struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
     pattern: Pattern,
@@ -2025,7 +2300,11 @@ struct Tap<'n, C> {
 }
 
 impl<'n, C> Tap<'n, C> {
-    fn over(call: C, reads: &'n RefCell<Reads>, (pattern, opening): (&Pattern, &Opening)) -> Self {
+    pub(super) fn over(
+        call: C,
+        reads: &'n RefCell<Reads>,
+        (pattern, opening): (&Pattern, &Opening),
+    ) -> Self {
         let mut fills: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for act in pattern.steps().filter(|act| act.op == Op::Fill) {
             fills.entry(act.key).or_default().push(act.version);
@@ -2038,6 +2317,12 @@ impl<'n, C> Tap<'n, C> {
             pinned: (opening.session).filter(|_| opening.open != Opened::Refused),
             fills,
         }
+    }
+
+    /// The connection under the tap.
+    #[cfg(test)]
+    pub(super) fn tapped(&self) -> &C {
+        &self.call
     }
 
     /// What the hit of `key` holds, for a reply that is a hit. `Err` is a hit with other bytes: the owner judged
