@@ -664,7 +664,9 @@ fn a_restart_passes_with_the_put_in_flight_only_behind_its_publication_and_witho
     for ((published, covered), served, passes) in rows {
         let judged = ledger(published).judge(covered, served);
         println!("published {published}, covered {covered}, {served:?}: {judged:?}");
-        assert_eq!(judged.is_ok(), passes, "{published}, {covered}, {served:?}");
+        let refused = judged.map_err(|failure| failure.starts_with("serves no prefix"));
+        let owed = if passes { Ok(()) } else { Err(true) };
+        assert_eq!(refused, owed, "{published}, {covered}, {served:?}");
     }
 }
 
@@ -966,8 +968,8 @@ impl Tried {
 }
 
 /// The wrong form is a start that loads the checkpoint named ahead of the last Publish and replays the journal from the cut
-/// of that Publish on, so it misses what the journal held between the two. The control gives a restart a record of that
-/// form.
+/// of that Publish on, so it misses what the journal held between the two. The control is the last part of the case, behind
+/// the sweep and its premises: it gives a restart a record of that form.
 #[test]
 fn a_power_cut_behind_each_turn_of_a_small_pass_restarts_on_the_whole_ledger_under_each_set_of_waiting_writes()
  {
