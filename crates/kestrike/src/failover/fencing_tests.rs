@@ -1077,7 +1077,7 @@ fn fenced_behind_a_rewrite(
 #[test]
 fn a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none()
  {
-    let arms = repeated(&[Arm::StaleCurrentRead, Arm::Pass], 6);
+    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 6);
     let own = session_at(record_of(1).generation.get(), 0).get();
     let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms, 0);
     assert_eq!(outcome, Ok(all_fenced(own, 1)));
@@ -1117,7 +1117,7 @@ fn a_page_another_writer_rewrites_ahead_of_each_of_six_writes_is_fenced_by_the_s
 /// such a store. The case below has a writer that a real store can have.
 #[test]
 fn a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start() {
-    let arms = repeated(&[Arm::StaleCurrentRead, Arm::Pass], 1_429);
+    let arms = repeated(&[Arm::StaleRead, Arm::Pass], 1_429);
     let (outcome, writes, waits, commits) = fenced_behind_a_rewrite(true, &arms, 0);
     assert_eq!(outcome, Err(FenceRefused::Unresolved { page: 0 }));
     assert_eq!(
