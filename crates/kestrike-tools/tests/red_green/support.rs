@@ -811,13 +811,14 @@ impl Fixture {
     }
 
     /// `lessor` starts the lessor of `place`, [`standins::lessor`], as a child of the case, ahead
-    /// of the run whose leg it leases. Its standard error goes to the file `lessor` of the place,
+    /// of the run whose leg it leases. With `refused` the lessor acts as on a mount that grants
+    /// no lease. Its standard error goes to the file `lessor` of the place,
     /// which [`Lessor::finish`] shows where the lessor's exit is no good one.
-    pub fn lessor(&self, place: &Place) -> Lessor {
+    pub fn lessor(&self, place: &Place, refused: bool) -> Lessor {
         let log = place.mark("lessor");
         let errors =
             fs::File::create(&log).unwrap_or_else(|error| panic!("{}: {error}", log.display()));
-        let (mut command, start) = standins::lessor_start(&place.0);
+        let (mut command, start) = standins::lessor_start(&place.0, refused);
         let child = command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -1299,6 +1300,18 @@ pub fn assert_alive(pid: i32) {
 pub fn kill(pid: i32, signal: i32) -> bool {
     // SAFETY: `kill` imposes no caller-side memory safety preconditions.
     unsafe { libc::kill(pid, signal) == 0 }
+}
+
+/// `not_run` says on standard error that a case, or an arm of one, was not run, with `reason`,
+/// and fails the case where the environment holds `KESTRIKE_REQUIRE_BODY`, the variable under
+/// which a run asks for the body of each case: such a run takes no case for held whose body
+/// the host could not run.
+pub fn not_run(reason: &str) {
+    assert!(
+        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+    );
+    eprintln!("not run: {reason}");
 }
 
 /// `wait_for` waits up to 30 s for `path` to exist and fails the case otherwise.

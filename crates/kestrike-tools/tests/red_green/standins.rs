@@ -1338,17 +1338,25 @@ fn leased(output: &Path, marker: &Path) {
 }
 
 /// The command that starts [`lessor`] for the marker prefix `marker`, with the token of its start.
-/// The caller sets the command's streams, owns the child and holds the token until the child has
-/// ended.
-pub(crate) fn lessor_start(marker: &Path) -> (Command, Start) {
+/// With `refused`, the lessor gets the word [`UNLEASABLE`] behind the marker and acts as on a
+/// mount that grants no lease. The caller sets the command's streams, owns the child and holds
+/// the token until the child has ended.
+pub(crate) fn lessor_start(marker: &Path, refused: bool) -> (Command, Start) {
     let exe = std::env::current_exe().expect("the test executable is known");
     let mut command = Command::new(exe);
     command
         .args(["--exact", LESSOR_ROLE, "--test-threads", "1", "--"])
         .arg(marker);
+    if refused {
+        command.arg(UNLEASABLE);
+    }
     let start = Start::of(&mut command, LESSOR_STARTED);
     (command, start)
 }
+
+/// The word behind the lessor's marker with which a case has the lessor act as on a mount that
+/// grants no lease, and the kind of the mark the lessor leaves for such a mount.
+const UNLEASABLE: &str = "unleasable";
 
 /// The mark `kind` of the marker prefix `marker`: the prefix, a dot and the kind.
 fn marked(marker: &Path, kind: &str) -> PathBuf {
@@ -1388,12 +1396,16 @@ const LEASE_WAIT: Duration = Duration::from_secs(30);
 
 /// The lessor is a child of the case, which starts it ahead of its run through [`lessor_start`],
 /// asks its good exit behind the run's end, and ends it where the case fails first. It takes the
-/// marker prefix as its one argument. Each mark is written under another name and renamed, so a
+/// marker prefix as its first argument, and the word [`UNLEASABLE`] behind it where the case has
+/// it act as on a mount that grants no lease. Each mark is written under another name and
+/// renamed, so a
 /// reader finds it whole, and each failed call or failed mark is a failing exit: the lessor first
 /// leaves `MARKER.failed` with the call and its error, which the case's waits read.
 ///
 /// The lessor waits up to [`READY_WAIT`] for `MARKER.ready`, in which the stub names the leg's
-/// attempt output. It opens that output with no wait, holds the descriptor to a regular file, and
+/// attempt output. Under the word [`UNLEASABLE`] it then leaves `MARKER.unleasable` and ends
+/// well, with no open of that output. Else it opens that output with no wait, holds the
+/// descriptor to a regular file, and
 /// takes a write lease on it. A mount that grants no lease answers `EINVAL`: the lessor leaves
 /// `MARKER.unleasable` with the error and ends well. The kernel answers `EAGAIN` while another
 /// open file description of the output stands, as a copy that a fork of another process holds
@@ -1420,8 +1432,10 @@ fn lessor() {
         .skip(1)
         .map(PathBuf::from)
         .collect();
-    let [marker] = args.as_slice() else {
-        panic!("the lessor takes a marker: {args:?}");
+    let (marker, refused) = match args.as_slice() {
+        [marker] => (marker, false),
+        [marker, word] if word.as_os_str() == UNLEASABLE => (marker, true),
+        _ => panic!("the lessor takes a marker and the word {UNLEASABLE}: {args:?}"),
     };
     let mark = |kind: &str, text: &str| published(&marked(marker, kind), text);
     let fail = |call: &str, error: &dyn std::fmt::Display| -> ! {
@@ -1446,6 +1460,9 @@ fn lessor() {
             ),
         }
     };
+    if refused {
+        return mark(UNLEASABLE, "the case has the lessor take no lease");
+    }
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
@@ -1473,7 +1490,7 @@ fn lessor() {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::EINVAL) => return mark("unleasable", &error.to_string()),
+            Some(libc::EINVAL) => return mark(UNLEASABLE, &error.to_string()),
             Some(libc::EAGAIN) if begun.elapsed() < LEASE_WAIT => {
                 std::thread::sleep(Duration::from_millis(10));
             }

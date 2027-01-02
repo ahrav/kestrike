@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use super::standins::{STANDIN_STARTS, recorder_child, recorder_exec, stub_runner};
 use super::support::{
-    Call, Done, Fixture, HOOKLESS, MADE, MAKE_TEMP, PROGRAM, Place, SPAWN, SPAWNED, assert_alive,
-    assert_gone, at, keys, pid_in, read, state_of, text, wait_for, write,
+    Call, Done, Fixture, HOOKLESS, Lessor, MADE, MAKE_TEMP, PROGRAM, Place, Running, SPAWN,
+    SPAWNED, assert_alive, assert_gone, at, keys, not_run, pid_in, read, state_of, text, wait_for,
+    write,
 };
 use crate::process_support::{Pinned, Stat};
 use crate::restart::shell_word;
@@ -481,21 +482,33 @@ fn a_temporary_directory_step_is_shielded_and_its_failure_is_refused() {
     assert_eq!(fx.build_legs(), Vec::<String>::new());
 }
 
-/// If SIGTERM arrives during the read of the base leg's evidence after the runner exits, red-green
-/// finishes judging the base and stops before the head leg starts. The read is held by a write lease
-/// on the leg's standard output, for whose holder the read waits: the run still lives when the
-/// lease is let go behind the signal. SIGTERM during runner execution stops the leg.
-#[test]
-fn a_signal_waits_once_the_runner_has_exited() {
+/// Whether the lessor's write lease holds the read of the `leg`'s evidence at `place` for the
+/// case's signal. On a mount that grants no lease nothing holds that read, and the arm is not
+/// run, by [`not_run`]: it says so on standard error, gives no verdict on the held read, and
+/// fails a run that asks for each case's body.
+fn read_held(lessor: &mut Lessor, place: &Place, leg: &str) -> bool {
+    let held = lessor.leased(place);
+    if !held {
+        not_run(&format!(
+            "the mount grants no write lease, so nothing holds the read of the {leg}'s evidence"
+        ));
+    }
+    held
+}
+
+/// Sends SIGTERM during the read of the base leg's evidence, behind its runner's exit, and
+/// holds the run to the base's judgment and a stop ahead of the head leg. With `refused` the
+/// lessor takes no lease, as on a mount that grants none.
+fn signal_during_the_base_s_read(refused: bool) {
     let fx = Fixture::new();
     fx.plan(r#"{"base": {"stub": "leased"}}"#);
     let place = fx.place("base-leased");
-    let mut lessor = fx.lessor(&place);
+    let mut lessor = fx.lessor(&place, refused);
     let running = fx.spawn(&Call {
         env: Some(stub_env(&fx, &[])),
         ..Call::default()
     });
-    if lessor.leased(&place) {
+    if read_held(&mut lessor, &place, "base") {
         running.signal_at(&place, libc::SIGTERM);
         let done = running.finish();
         lessor.finish();
@@ -504,10 +517,19 @@ fn a_signal_waits_once_the_runner_has_exited() {
         assert!(place.freed().exists());
         assert_eq!(fx.build_legs(), ["base"]);
     } else {
-        eprintln!("the mount grants no write lease, so the base's read is not held");
         running.finish();
         lessor.finish();
     }
+}
+
+/// If SIGTERM arrives during the read of the base leg's evidence after the runner exits, red-green
+/// finishes judging the base and stops before the head leg starts. The read is held by a write lease
+/// on the leg's standard output, for whose holder the read waits: the run still lives when the
+/// lease is let go behind the signal. On a mount that grants no lease that arm is not run, and
+/// says so. SIGTERM during runner execution stops the leg.
+#[test]
+fn a_signal_waits_once_the_runner_has_exited() {
+    signal_during_the_base_s_read(false);
     let fx = Fixture::new();
     interrupt(
         &fx,
@@ -520,11 +542,11 @@ fn a_signal_waits_once_the_runner_has_exited() {
     assert_gone(pid_in(&fx.state.join("grandchild.pid")));
 }
 
-/// If SIGTERM arrives during the read of the last leg's evidence after its runner exits, red-green
-/// finishes the run: the head leg of a proven run, and the base leg of a run refused for a passing
-/// base. The read is held by a write lease on the leg's standard output, as in the case above.
-#[test]
-fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
+/// Sends SIGTERM during the read of the last leg's evidence, behind its runner's exit, for the
+/// head leg of a proven run and for the base leg of a run refused for a passing base, and holds
+/// each run to its whole end. With `refused` the lessor takes no lease, as on a mount that
+/// grants none.
+fn signal_during_the_last_leg_s_read(refused: bool) {
     for (last, plan, code, line) in [
         (
             "head",
@@ -542,13 +564,12 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
         let fx = Fixture::new();
         fx.plan(plan);
         let place = fx.place(&format!("{last}-leased"));
-        let mut lessor = fx.lessor(&place);
+        let mut lessor = fx.lessor(&place, refused);
         let running = fx.spawn(&Call {
             env: Some(stub_env(&fx, &[])),
             ..Call::default()
         });
-        if !lessor.leased(&place) {
-            eprintln!("the mount grants no write lease, so the {last}'s read is not held");
+        if !read_held(&mut lessor, &place, last) {
             running.finish();
             lessor.finish();
             continue;
@@ -567,6 +588,77 @@ fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
             "{last}"
         );
         fx.assert_checkout_unchanged();
+    }
+}
+
+/// If SIGTERM arrives during the read of the last leg's evidence after its runner exits, red-green
+/// finishes the run: the head leg of a proven run, and the base leg of a run refused for a passing
+/// base. The read is held by a write lease on the leg's standard output, as in the case above,
+/// and on a mount that grants no lease each arm is not run, and says so.
+#[test]
+fn a_signal_after_the_head_runner_exits_lets_the_run_finish() {
+    signal_during_the_last_leg_s_read(false);
+}
+
+/// The variable under which [`an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body`]
+/// starts itself again as an arm whose lessor takes no lease: `base` for the arm of the base
+/// leg's read, `last` for the two of a last leg's read.
+const UNHELD: &str = "RED_GREEN_UNHELD_ARM";
+
+/// On a mount that grants no write lease nothing holds the read of a leg's evidence, so an arm
+/// that sends its signal during that read is not run: it says so, and a run that asks for each
+/// case's body fails there. The case starts itself as a child for the arm of the base leg's
+/// read and for the two of a last leg's read, each with a lessor that takes no lease, as on
+/// such a mount. The child with no `KESTRIKE_REQUIRE_BODY` ends well, and its standard error
+/// says `not run` with the leg. The child under `KESTRIKE_REQUIRE_BODY` fails by the words of a
+/// body that was required. An arm that ends quietly where nothing held its read passes under
+/// both and counts as a case that sent its signal.
+#[test]
+fn an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body() {
+    match std::env::var(UNHELD).as_deref() {
+        Ok("base") => return signal_during_the_base_s_read(true),
+        Ok(_) => return signal_during_the_last_leg_s_read(true),
+        Err(_) => {}
+    }
+    let name = "red_green::signals::\
+                an_arm_that_no_lease_holds_is_not_run_and_fails_a_run_that_asks_for_its_body";
+    let unheld = |leg: &str| {
+        format!(
+            "the mount grants no write lease, so nothing holds the read of the {leg}'s evidence"
+        )
+    };
+    for (arm, leg) in [("base", "base"), ("last", "head")] {
+        for required in [false, true] {
+            let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+            child
+                .args(["--exact", name, "--nocapture", "--test-threads=1"])
+                .env(UNHELD, arm)
+                .env_remove("KESTRIKE_REQUIRE_BODY");
+            if required {
+                child.env("KESTRIKE_REQUIRE_BODY", "1");
+            }
+            let done = Running::start(child).finish();
+            let (code, said) = match required {
+                false => (0, format!("not run: {}", unheld(leg))),
+                true => (
+                    101,
+                    format!(
+                        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {}",
+                        unheld(leg)
+                    ),
+                ),
+            };
+            assert_eq!(done.code, code, "{arm} {required}: {}", done.shown());
+            assert!(
+                done.stderr.contains(&said),
+                "{arm} {required}: {}",
+                done.shown()
+            );
+            if arm == "last" && !required {
+                let base = format!("not run: {}", unheld("base"));
+                assert!(done.stderr.contains(&base), "{arm}: {}", done.shown());
+            }
+        }
     }
 }
 
