@@ -1202,8 +1202,16 @@ fn measure_problems(
     problems
 }
 
+/// The worker's source, whose table of cases the required worker witnesses name.
+const WORKER: &str = "crates/kestrike/src/worker.rs";
+
+/// `worker_witnesses` holds the modules and the tests that the inventory requires of the
+/// worker's target to the worker's table of cases, as the reader of a table of cases gives
+/// it: a required test is the name of an entry, and a required module opens the name of
+/// one. The same text in a comment, or in a string outside the table, names no case, and
+/// neither does an entry behind an attribute, which is a case of some builds alone.
 fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
-    let text = source(&loaded.top.join("crates/kestrike/src/worker.rs"))?;
+    let text = source(&loaded.top.join(WORKER))?;
     let required = ["ordinary", "kestrike", "required", "sim_worker"];
     let mut problems = Vec::new();
     if !matches!(at(&loaded.declared, &required), Some(Value::Object(_))) {
@@ -1211,26 +1219,36 @@ fn worker_witnesses(loaded: &Loaded) -> Result<Vec<Text>, Error> {
             "the ordinary kestrike entry requires no sim_worker witnesses",
         ));
     }
+    let cases = match crate::control_text::root_cases(&text) {
+        Ok(cases) => cases,
+        Err(words) => {
+            problems.push(text!(WORKER, " ", words));
+            return Ok(problems);
+        }
+    };
     for module in text_list(at(
         &loaded.declared,
         &[&required[..], &["modules"]].concat(),
     )) {
-        let spelled = module.to_str();
-        if !spelled.is_some_and(|module| text.contains(&format!("\"{module}::"))) {
+        let spelled = module.to_str().map(|module| format!("{module}::"));
+        let opens = |head: &String| cases.iter().any(|case| case.starts_with(head));
+        if !spelled.as_ref().is_some_and(opens) {
             problems.push(text!(
                 "the required worker module ",
                 module,
-                " names no case of crates/kestrike/src/worker.rs"
+                " names no case of ",
+                WORKER
             ));
         }
     }
     for test in text_list(at(&loaded.declared, &[&required[..], &["tests"]].concat())) {
         let spelled = test.to_str();
-        if !spelled.is_some_and(|test| text.contains(&format!("\"{test}\""))) {
+        if !spelled.is_some_and(|test| cases.iter().any(|case| case == test)) {
             problems.push(text!(
                 "the required worker test ",
                 test,
-                " names no case of crates/kestrike/src/worker.rs"
+                " names no case of ",
+                WORKER
             ));
         }
     }

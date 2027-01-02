@@ -104,6 +104,7 @@ mod walk;
 #[cfg(test)]
 mod walk_tests;
 
+pub(crate) use cases::root_cases;
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use declarations::{ATTRIBUTE, nested, outermost};
 pub use expected::ExpectedPanic;

@@ -439,6 +439,21 @@ pub(crate) fn table_cases(text: &str) -> Result<Vec<String>, String> {
     cases_within(text, LIMIT)
 }
 
+/// `root_cases` returns the names of the cases of the one table `const CASES` of `text`, a
+/// target's root, wherever the table stands in it: [`table_cases`] of the scope that
+/// [`table_place`] finds, the root itself or the body of the innermost inline module that
+/// holds the table. It weighs no attribute of a module on the way, so its answer is of the
+/// text and of no one build: a rule that asks whether a name is an entry of the table at
+/// all reads it, and a reader of one build's cases follows the modules with its gate.
+///
+/// # Errors
+///
+/// The sentences of [`table_place`] and of [`table_cases`].
+pub(crate) fn root_cases(text: &str) -> Result<Vec<String>, String> {
+    let place = table_place(text)?;
+    table_cases(&text[place.scope])
+}
+
 /// `budget` limits the total charge for case names: each case is charged the size of its
 /// `String` and the bytes of its name before the name is copied.
 fn cases_within(text: &str, budget: u64) -> Result<Vec<String>, String> {

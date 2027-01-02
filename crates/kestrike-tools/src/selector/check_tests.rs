@@ -986,6 +986,33 @@ fn a_required_worker_module_with_no_case_is_a_problem() {
     );
 }
 
+/// A required worker test and a required worker module name a case of the worker's table
+/// of cases, and a string that stands elsewhere in the worker's source names none: the
+/// worker's own cases spell `"stub::passes"`, which is no entry of the table, so an
+/// inventory that requires that id, or the module `stub`, is refused.
+#[test]
+fn a_required_worker_id_that_only_a_string_outside_the_table_spells_is_a_problem() {
+    let worker = fs::read_to_string(top().join("crates/kestrike/src/worker.rs"));
+    let worker = worker.expect("the worker's source reads");
+    assert!(
+        worker.contains("\"stub::passes\""),
+        "the worker spells the id"
+    );
+    for (kind, name) in [("tests", "stub::passes"), ("modules", "stub")] {
+        let scratch = Top::new();
+        scratch.edit("scripts/test-inventory.json", |inventory| {
+            let path = ["ordinary", "kestrike", "required", "sim_worker", kind];
+            push_name(inventory, &path, name);
+        });
+        let found = rule(&scratch, super::worker_witnesses);
+        let singular = kind.trim_end_matches('s');
+        let missing = format!(
+            "the required worker {singular} {name} names no case of crates/kestrike/src/worker.rs"
+        );
+        assert_eq!(found, [missing], "{kind}");
+    }
+}
+
 #[test]
 fn a_required_worker_name_with_no_utf_8_spelling_is_a_missing_witness() {
     for (kind, name) in [
