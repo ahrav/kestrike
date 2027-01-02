@@ -172,8 +172,14 @@ fn a_run_writes_the_slot_s_contiguous_range_with_the_stage_s_bytes_in_order() {
 
 #[test]
 fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_back_does_not() {
-    use super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
-    for (counted, hold) in [(JOIN, HOLD_NEAR_FULL), (JOIN + 1, HOLD_WRITES)] {
+    use super::pace::{HOLD_EASY, HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    // The run's 16,384 bytes are 49,152 of work, 114,688 with one filled part of an upload. Twenty-two fifteenths of 78,196 and of 78,197 are 114,687.5 and 114,688.9.
+    for (counted, hold) in [
+        (JOIN, HOLD_NEAR_FULL),
+        (JOIN + 1, HOLD_WRITES),
+        (78_196, HOLD_WRITES),
+        (78_197, HOLD_EASY),
+    ] {
         let storage = storage(JOIN);
         let buffers = arena_maintaining(2, JOIN);
         let mut dev = Device::laid_out(&storage, &buffers, test_layout());
@@ -184,6 +190,7 @@ fn a_run_of_checkpoint_units_counts_in_the_rate_that_sets_the_hold_and_its_read_
         dev.control.clear_capture();
         dev.volume.pace = Pace::at(Some(4 * u64::from(counted)));
         dev.volume.begin_write_turn(8, 0);
+        dev.volume.pace.took_segment(65_536);
         dev.volume
             .stage_unit_run(&possible, &mut stage, (0, RUN))
             .unwrap();

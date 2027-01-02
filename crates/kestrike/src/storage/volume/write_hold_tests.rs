@@ -1,9 +1,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use super::super::super::budget::WorkBudget;
 use super::super::super::fill;
 use super::super::super::record::RecordConfig;
 use super::super::super::volume_fixture::OfKind;
-use super::super::pace::HOLD_WRITES;
+use super::super::pace::{HOLD_EASY, HOLD_WRITES, Pace};
 use super::super::volume_tests::{
     ATTEMPT, ATTEMPT_SERIAL, BUFFER, attach_shaped, device_granting, sized_units, storage_edited,
 };
@@ -1593,6 +1594,50 @@ fn a_run_of_small_records_ends_at_the_small_join_and_a_run_that_holds_a_large_re
             assert!(progress.is_ready(), "{what}: set {at}: {progress:?}");
         }
         assert_eq!(volume.write_held, 0, "{what}");
+    }
+}
+
+/// The driver sends the body's 69,632 bytes in two parts of up to 65,536 and would send the page in one, and one filled part stands beside them. Four parts in a window are 1,048,576 bytes a second. That is one byte more than the easy edge of a limit of 714,938, and one less than that of 714,939. By their bytes the three would be 2.125 parts.
+#[test]
+fn a_large_body_counts_at_the_easy_edge_as_the_parts_that_the_driver_sends_of_it_and_a_page_as_one()
+{
+    for (limit, hold) in [(714_938, HOLD_WRITES), (714_939, HOLD_EASY)] {
+        let record = RecordConfig { chunk_len: CHUNK };
+        let body_cap = 17 * IO_UNIT;
+        let payload = sized_units(record, body_cap) * IO_UNIT;
+        let storage = storage_edited(payload, (1, 1, 0), record, body_cap, |volume| {
+            volume.write_join = WIDE;
+            volume.slot_count = 24;
+        })
+        .expect("valid");
+        let arena = classed_arena();
+        let (mut volume, control) = classed(&storage, &arena);
+        let body = (0..body_cap as u32)
+            .find(|&body| storage.record.layout(0, body).record_units() == 17)
+            .expect("a body of 17 units");
+        let large = storage
+            .reserve(Some(0), Some(body as usize), &mut WorkBudget::new(64))
+            .expect("an extent");
+        let set = volume
+            .begin_fill(large.id(), large.locator(), 17, &ATTEMPT, ATTEMPT_SERIAL)
+            .expect("a set");
+        let sets = vec![(large, set), write_set(&storage, &mut volume, 1)];
+        control.clear_capture();
+        volume.pace = Pace::at(Some(limit));
+        volume.begin_write_turn(8, 0);
+        volume.pace.took_segment(65_536);
+        for (at, units) in [(0, 17), (1, 1)] {
+            assert_eq!(segment(&mut volume, &arena, sets[at].1, at, units), Ok(()));
+        }
+        volume.flush_writes();
+        assert_eq!(
+            accepted_writes(&control),
+            [(start(&storage, &sets, 0), 18 * UNIT)],
+            "premise: one run carries both"
+        );
+        volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(volume.pace.hold(), hold, "an edge of {limit}");
+        drain(&mut volume, &control);
     }
 }
 

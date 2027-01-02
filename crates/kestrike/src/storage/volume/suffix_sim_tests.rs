@@ -10335,6 +10335,38 @@ fn the_bytes_of_a_journal_command_on_hdd_count_in_the_rate_that_sets_the_hold() 
 }
 
 #[test]
+fn a_journal_command_on_hdd_carries_its_sixteen_blocks_at_each_hold_of_the_payload_writes() {
+    use super::super::pace::{HOLD_EASY, HOLD_NEAR_FULL, HOLD_WRITES, Pace};
+    let _kind = of_hdd();
+    let _region = super::sim_tests::regioned(64);
+    for (bytes, hold) in [
+        (0, HOLD_EASY),
+        (4_500_000, HOLD_WRITES),
+        (5_000_000, HOLD_NEAR_FULL),
+    ] {
+        let storage = storage(1);
+        let buffers = long_arena();
+        let mut dev = long_tenure(&storage, &buffers);
+        storage.platform.ticks(&[Some(1)]);
+        for slot in 0..LONG_BLOCKS {
+            sealed_removal(&storage, slot);
+        }
+        dev.volume.pace = Pace::at(Some(4 * 5_000_000));
+        dev.volume.begin_write_turn(8, 0);
+        dev.volume.pace.took_segment(65_536);
+        dev.volume.pace.sent(bytes);
+        dev.volume.begin_write_turn(8, Pace::WINDOW_US);
+        assert_eq!(dev.volume.pace.hold(), hold, "premise");
+        settle(&storage, &mut dev.volume, &dev.control);
+        assert_eq!(
+            delta_commands(&dev.control),
+            quarters(DELTA),
+            "a hold of {hold}: one command of sixteen blocks"
+        );
+    }
+}
+
+#[test]
 fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blocks_go_again_from_the_same_start()
  {
     let _kind = of_hdd();
