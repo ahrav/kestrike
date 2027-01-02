@@ -4043,8 +4043,9 @@ build holds them. No command of `kestrike-reconciler` reads a word. A lab
 build of a service calls the judgment ahead of an act on its plan, beside
 the lab gate and never in its place: the judgment constructs no gate.
 
-A word holds the host's number in the directory and the instance, the volume
-and the zone name of the host's own assignment, under a seal that verifies
+A word holds the host's number in the directory and the instance and the
+zone name of the host's own assignment, with that assignment's volume or
+with no volume, under a seal that verifies
 with the report key the directory lists for that number. It holds no key, no
 assignment, no time and no sequence, so a service that starts again takes
 the word it took before.
@@ -4056,18 +4057,27 @@ the word it took before.
 | 4 | 2 | the version, 1, big-endian |
 | 6 | 8 | the host's number in the directory, big-endian and nonzero |
 | 14 | 64 | the assignment's instance, ASCII, with zero bytes to the field's end |
-| 78 | 64 | the assignment's volume, in the same form |
+| 78 | 64 | the assignment's volume, in the same form, or zero bytes throughout for a host that binds no volume |
 | 142 | 64 | the assignment's zone name, in the same form |
 | 206 | 32 | the seal: HMAC-SHA256 under the host's report key over the label `ebs-zone-word-01` and the bytes ahead of it |
 
 A report carries another magic and another label, so no report verifies as
 a word and no word as a report.
 
+A word whose volume field is zero throughout says that its host binds no
+volume, as a listed standby does ahead of its attach. It is worth this much:
+the host is in this zone. It holds for its host under the same rules as a
+full word, it names no volume and it opens nothing, and a yes over such
+words alone names no volume. The judgment does not see whether such a host
+holds a volume after all: nobody then names that volume, and a plan that
+holds it is not carried out.
+
 On the host, as the owner's user, a lab build of the owner program makes the
 word:
 
 ```sh
 kestrike-owner zone-word --config FILE --host N --out PATH
+kestrike-owner zone-word --config FILE --host N --out PATH none
 ```
 
 The command takes the state directory's owner lock, asks the host whether it
@@ -4078,18 +4088,49 @@ the volume those mappings bind, and
 writes the word to `PATH` as one new file. It puts nothing in the place of
 an entry that stands at `PATH`. It ends at status 1 for a host whose
 instance or boot cannot be read, for a held lock, for a binary that another
-host built, for mappings of another instance or boot or with no volume, for
+host built, for mappings of another instance or boot, for mappings with no
+volume in a call that does not end with `none`, for
 an assignment that does not verify or that names another instance or another
-volume, and
+volume than the mappings bind, and
 for a file it did not write, and at status 2 for another command line and
 for a configuration it refuses. So a state directory that is carried to
 another machine gives no word there, and a word names the volume that its
-host holds at the making. The host key and the assignment leave the
+host holds at the making, or none. The host key and the assignment leave the
 host in no form. `N` is the number under which the zone's directory lists
 this host. A word under another host's number reads as a seal that does not
 hold for that host and as no word for this one, so no harm comes of a wrong
 number and no act either. A host with several volumes gives one word for
 each, from each owner's state directory.
+
+The last word `none` asks for the word of a host that binds no volume, and
+it is the one way to that word. In the place of the volume the command then
+requires that the mappings' record is absent, or that it reads, is of the
+instance and the boot that the host shows and binds no volume. A record is
+absent where its read and a look at its name under the lock both find
+nothing, as a release reads it. A record that does not read, a link at its
+name among them, is not absent: the command ends at status 1 for it, as it
+does for a record of another instance or boot and for one that binds a
+volume. Over an absent record nothing is held to the boot, and the
+assignment's instance ties the word to the machine. Without `none` a host
+whose mappings record no volume gets no word, and with it a host whose
+mappings bind a volume gets none and is told its call, the one without
+`none`, so a host that binds a volume hands in no
+word of no volume by this command. An owner's directory below a drive's
+record binds no volume of its own while its host holds the drive: under
+`none` the command reads the record above the state directory as well and
+ends at status 1 for such a directory, and where that record does not read.
+The assignment may name the volume that
+the host is to get: the word does not state it, and the command's line says
+so. `init` signs an assignment only for a volume that the host's records
+bind, so a host that never bound one has no assignment and gives no word
+until a program signs one for it.
+
+The command reads the record and no device. A host that holds a volume and
+whose record a person removed gets the word of no volume under `none`:
+nobody then names its volume, and no plan that holds it is carried out
+until its full word stands in the service's place. The look above an
+owner's directory has the same limit: with the drive's record removed, the
+command sees no drive.
 
 The operator carries the file to the place where the zone's service reads
 its words, where the service's own rule of owner and mode holds. The
@@ -4133,6 +4174,12 @@ takes the word of a volume that the host no longer has out of the service's
 place, ahead of the new word. Where that was the host's one word, the host
 has no word until the new one stands there: the zone's answer is no, and the
 acts on that host's disks are held.
+
+Nor can the judgment see that a host got a volume: its word of no volume
+holds while the directory lists the host under its instance, and it names
+nothing. Behind the attach the host gives its full word, which holds beside
+the earlier one or in its place and names the volume. Until it stands there
+nobody names that volume, and no plan that holds it is carried out.
 
 ## Status key file
 

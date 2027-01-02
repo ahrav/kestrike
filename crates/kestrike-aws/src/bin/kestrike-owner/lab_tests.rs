@@ -2132,7 +2132,7 @@ fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_t
         "--out",
         path,
     ];
-    let usage = "kestrike-owner: usage: kestrike-owner zone-word --config FILE --host N --out PATH\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file\n";
+    let usage = "kestrike-owner: usage: kestrike-owner zone-word --config FILE --host N --out PATH [none]\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file; the last word none asks for the word of a host that binds no volume, which states none\n";
     let others: [&[&str]; 7] = [
         &["zone-word"],
         &["zone-word", "--config", config, "--host", "12"],
@@ -2335,6 +2335,262 @@ fn the_word_zone_word_writes_one_new_file_whose_word_holds_under_the_report_key_
         assert!(!zone.names(&volume(SERVED)));
     }
     for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The word `none` behind the command line asks for the word of a host that binds no volume, and the command
+/// writes it where the state directory's record is absent and where it is this host's from this boot and binds
+/// none: the same word both times, with the volume's field zero throughout, which the zone's judgment takes
+/// for the host's number, instance and zone under the report key of its host key and which names no volume.
+/// The host's assignment names the volume the host is to get; the word does not state it and the line says so.
+/// Beside the full word of another host for that same volume, as a lab's run stands ahead of the attach, the
+/// zone's answer is yes and the full word alone names the volume. `init` signs for the volume that the record
+/// binds, so the record stands for `init` and goes behind it: the command reads the
+/// record and no device, so a host that holds its volume and whose record a person removed gets this word
+/// too, and nobody then names its volume. A command that stated the assignment's volume under `none`, or
+/// that changed the state directory, fails here.
+#[test]
+fn the_word_zone_word_with_none_writes_the_word_of_no_volume_where_the_record_is_absent_or_binds_none()
+ {
+    let _locks = locking();
+    let (files, state, config) = lab_host("zone-word-none", None);
+    let config = config.to_str().expect("a path of text");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let host = |number| OwnerHost::new(number).expect("a host's number");
+    let listed = |number, instance: &str, key: &[u8; 32]| Listed {
+        host: host(number),
+        instance: InstanceId::new(instance).expect("an instance's name"),
+        key: ReportKey::derive(key),
+    };
+    let key_of = |state: &Path| -> [u8; 32] {
+        let key = std::fs::read(state.join("host.key")).expect("the host key");
+        key.try_into().expect("a key of 32 bytes")
+    };
+    let key = key_of(&state);
+    let mapped = kestrike::bind::mappings_path(&state);
+    std::fs::remove_file(&mapped).expect("the mappings' removal");
+    let mut words = Vec::new();
+    for binds_none in [false, true] {
+        if binds_none {
+            record(&state, None);
+        }
+        let out = files.join(format!("word-{binds_none}"));
+        let path = out.to_str().expect("a path of text");
+        let before = snapshot([&state, &state]);
+        let line = [
+            "zone-word",
+            "--config",
+            config,
+            "--host",
+            "12",
+            "--out",
+            path,
+            "none",
+        ];
+        let done = format!(
+            "zone-word: the word of host 12 is written to {path}: it states that this host binds no \
+             volume, and not the volume that its assignment names\n"
+        );
+        assert_eq!(
+            invoked(&line, Some(INSTANCE)),
+            (Some(DONE), done, String::new())
+        );
+        assert_eq!(snapshot([&state, &state]), before);
+        let word = std::fs::read(&out).expect("the word's file");
+        assert_eq!(word.len(), WORD_LEN);
+        assert_eq!(word[78..142], [0; 64], "the volume's field");
+        let zone = judge(&[&word], &[listed(12, INSTANCE, &key)], ZONE);
+        assert_eq!(zone.hosts(), [(host(12), Ok(()))]);
+        assert!(zone.holds() && !zone.names(&volume(SERVED)));
+        words.push(word);
+    }
+    assert_eq!(words[0], words[1], "one word for both records");
+
+    // The host that binds the volume, under another instance and a key of its own, gives its full word.
+    let other = "i-0fedcba9876543210";
+    let (held_files, held_state, held_config) = lab_host("zone-word-none-beside", None);
+    let held_config = held_config.to_str().expect("a path of text");
+    let held_mapped = kestrike::bind::mappings_path(&held_state);
+    let own = {
+        let lock = OwnerLock::acquire(&held_state).expect("the owner lock");
+        lock.mappings().expect("the mappings")
+    };
+    std::fs::remove_file(&held_mapped).expect("the mappings' removal");
+    let elsewhere = Mappings {
+        instance: other.into(),
+        ..own
+    };
+    elsewhere.write(&held_mapped).expect("the mappings");
+    let (status, ..) = invoked(&["init", "--config", held_config], Some(other));
+    assert_eq!(status, Some(DONE));
+    let held_out = held_files.join("word");
+    let line = [
+        "zone-word",
+        "--config",
+        held_config,
+        "--host",
+        "11",
+        "--out",
+        held_out.to_str().expect("a path of text"),
+    ];
+    let (status, ..) = invoked(&line, Some(other));
+    assert_eq!(status, Some(DONE));
+    let full = std::fs::read(&held_out).expect("the word's file");
+    let listing = [
+        listed(11, other, &key_of(&held_state)),
+        listed(12, INSTANCE, &key),
+    ];
+    let zone = judge(&[&full, &words[0]], &listing, ZONE);
+    assert_eq!(zone.hosts(), [(host(11), Ok(())), (host(12), Ok(()))]);
+    assert!(zone.names(&volume(SERVED)));
+    let zone = judge(&[&words[0]], &listing[1..], ZONE);
+    assert!(zone.holds() && !zone.names(&volume(SERVED)));
+    for dir in [files, state, held_files, held_state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
+/// The word of no volume is written only where the call says `none` and the host shows that it binds none.
+/// Another last word than `none` is another command line. With `none`, a record of this host and boot that
+/// binds a volume is turned down with the call that host may use in its place, ahead of `init` and behind
+/// it, so a host that binds a volume hands in no
+/// word of no volume by this command; so are a record of another boot or another instance that binds none, a
+/// record whose text does not read and a link at the record's name, none of which is an absent record; and
+/// over an absent record, an assignment that names another instance than the host shows, one that does not
+/// verify under the key beside it, and a host whose instance or boot cannot be read; and an owner's
+/// directory below a drive's record, which binds no volume of its own while its host holds the drive.
+/// Without `none` the
+/// record that binds no volume and the absent record are turned down as a call of six words always was. A
+/// command that took the record's silence for the word `none`, took each failed read for an absent record,
+/// or skipped the record under `none` writes a word in one of these rows. The last row is open and shows the
+/// limit of the one before it: with the record above an owner's directory removed by a person, the command
+/// sees no drive and writes the word, as it does for a host whose own record a person removed.
+#[test]
+fn the_word_zone_word_writes_no_word_of_no_volume_without_the_word_none_or_against_the_host_s_record()
+ {
+    let _locks = locking();
+    let (files, state, config) = lab_host("zone-word-none-refused", None);
+    let config = config.to_str().expect("a path of text");
+    let out = files.join("word");
+    let path = out.to_str().expect("a path of text");
+    let plain = [
+        "zone-word",
+        "--config",
+        config,
+        "--host",
+        "12",
+        "--out",
+        path,
+    ];
+    let with = |last: &[&'static str]| [&plain[..], last].concat();
+    let none = with(&["none"]);
+    let usage = "kestrike-owner: usage: kestrike-owner zone-word --config FILE --host N --out PATH [none]\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file; the last word none asks for the word of a host that binds no volume, which states none\n";
+    for last in [&["None"][..], &["--none"], &[""], &["none", "none"]] {
+        let refused = (Some(REFUSED), String::new(), usage.to_owned());
+        assert_eq!(invoked(&with(last), Some(INSTANCE)), refused, "{last:?}");
+    }
+    let short = |line: &[&str], identity: Option<(&str, &str)>, reason: &str| {
+        let (status, written, err) = invoked_in(line, identity);
+        assert_eq!((status, written.as_str()), (Some(FAILED), ""), "{err}");
+        let told = format!("kestrike-owner: zone-word: {reason}");
+        assert!(err.starts_with(&told) && err.ends_with('\n'), "{err}");
+        assert!(!out.exists(), "{reason}");
+    };
+    let own = Some((INSTANCE, BOOT));
+    let bound = "the mappings bind a volume, and the word none is for a host that binds none: this host \
+                 gives its word by the call without none\n";
+    short(&none, own, bound);
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    short(&none, own, bound);
+
+    // A record that binds no volume: this host's from this boot without the word, and not this host's with it.
+    let mapped = kestrike::bind::mappings_path(&state);
+    std::fs::remove_file(&mapped).expect("the mappings' removal");
+    record(&state, None);
+    short(&plain, own, "the mappings record no volume\n");
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let unheld = "the mappings are not this host's from this boot";
+    short(&none, Some((INSTANCE, later)), &format!("{unheld}: Boot\n"));
+    let other = "i-0fedcba9876543210";
+    short(&none, Some((other, BOOT)), &format!("{unheld}: Instance\n"));
+
+    // A record that does not read is no absent record.
+    std::fs::write(&mapped, b"no record\n").expect("a text that is no record");
+    short(&none, own, "the mappings: Version\n");
+    std::fs::remove_file(&mapped).expect("the mappings' removal");
+    std::os::unix::fs::symlink(files.join("nowhere"), &mapped)
+        .expect("a link at the record's name");
+    short(&none, own, "the mappings: Io(");
+    std::fs::remove_file(&mapped).expect("the link's removal");
+
+    // The record is absent.
+    short(&plain, own, "the mappings: Io(");
+    short(&none, Some((other, BOOT)), "the assignment: Instance\n");
+    short(
+        &none,
+        None,
+        "the host's instance or its boot cannot be read\n",
+    );
+    let key_file = state.join("host.key");
+    std::fs::write(&key_file, [0x43; 32]).expect("another key in the host key's file");
+    short(&none, own, "the assignment: Assignment(Tag)\n");
+
+    // An owner's directory below a drive's record binds no volume of its own, and its host holds the drive.
+    let (range_files, root, range_config) = lab_host("zone-word-none-range", None);
+    let drive = NvmeBinding {
+        volume: "vol-0123456789abcd".into(),
+        ..mapping(DeviceKind::Nvme, 0xcd01)
+    };
+    record(&root, Some(&drive));
+    let owners = [0, 1].map(|owner| root.join(format!("owner.{owner}")));
+    for owner in &owners {
+        let made = DirBuilder::new().mode(0o700).create(owner);
+        made.expect("an owner's directory");
+        record(owner, None);
+    }
+    let text = std::fs::read_to_string(&range_config).expect("the configuration");
+    std::fs::write(&range_config, format!("{text}owners=2\n")).expect("the count of owners");
+    let range_config = range_config.to_str().expect("a path of text");
+    let (status, ..) = invoked(&["init", "--config", range_config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let (above, below) = (root.display().to_string(), owners[0].display().to_string());
+    let own_config = range_files.join("range.conf");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&own_config)
+        .expect("the owner's configuration file");
+    let own_text = text.replace(&format!("state={above}\n"), &format!("state={below}\n"));
+    file.write_all(own_text.as_bytes())
+        .expect("the configuration");
+    let own_config = own_config.to_str().expect("a path of text");
+    let ranged = [
+        "zone-word",
+        "--config",
+        own_config,
+        "--host",
+        "12",
+        "--out",
+        path,
+        "none",
+    ];
+    let above = "the state directory is an owner's below a drive's record, which binds a volume, and the \
+                 word none is for a host that binds none: this host gives its word by the call without \
+                 none over the drive's directory\n";
+    short(&ranged, own, above);
+    // Open, as for a host whose own record a person removed: with the record above removed the command sees
+    // no drive, and the same call writes the word of no volume for a host that holds the drive.
+    let above = kestrike::bind::mappings_path(&root);
+    std::fs::remove_file(above).expect("the removal of the record above");
+    let (status, ..) = invoked(&ranged, Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    let word = std::fs::read(&out).expect("the word's file");
+    assert_eq!((word.len(), &word[78..142]), (WORD_LEN, &[0; 64][..]));
+    for dir in [files, state, range_files, root] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
 }

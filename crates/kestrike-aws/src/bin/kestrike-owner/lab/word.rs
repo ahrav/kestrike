@@ -14,6 +14,23 @@
 //! that does not hold for that host and finds no word for this one. The command gets the word's bytes alone:
 //! the host key and the assignment stay in the kernel crate's call and leave the host in no form.
 //!
+//! `zone-word --config FILE --host N --out PATH none` asks, by its last word, for the word of a host that
+//! binds no volume, whose volume field is zero throughout. The command makes it on the same evidence but for
+//! the volume: the mappings' record is absent, or it reads, is this host's from this boot and binds no volume.
+//! A record is absent where its read and a look at its name under the lock both find nothing, as a release
+//! reads it; a record that does not read, a link at its name among them, is not absent and gives no word.
+//! Over an absent record nothing is held to the boot. The assignment may name the volume the host is to get:
+//! the word does not state it, and the command's line says so. The word `none` is the one way to that word:
+//! without it a host whose mappings record no volume gets none, and with it a host whose mappings bind a
+//! volume gets none and is told its call, the one without `none`, so a host that binds a volume hands in no
+//! word of no volume by this command. An owner's
+//! directory below a drive's record binds no volume of its own while its host holds the drive, so under `none`
+//! the command looks at the record above the state directory as well (`drive_above`) and gives no word for such
+//! a directory, or where that record does not read. The
+//! command reads the records and no device: a host that holds a volume and whose record was removed, its own
+//! or the one above an owner's directory, gets the
+//! word of no volume under `none`, and nobody then names its volume.
+//!
 //! Behind the lock's release it writes the bytes to `PATH` as one new file and syncs it. It puts nothing in
 //! the place of an entry that stands there, a link among them, and the file's mode is the process's own for a
 //! new file: the word holds no key. It starts nothing, opens no device, store or port and constructs no gate.
@@ -23,7 +40,9 @@
 //! The statuses are the lab module's: `DONE` for a word that stands in its file, `REFUSED` for another
 //! command line and for a configuration the loader refuses or whose places are not admitted, and `FAILED`
 //! for a host whose instance or boot cannot be read, a lock that is held, a binary that another host built,
-//! mappings of another instance or boot or with no volume, an assignment that does not verify or that names
+//! mappings of another instance or boot, mappings with no volume in a call without `none` and with one in a
+//! call with it, a record that does not read, an owner's directory below a drive's record in a call with
+//! `none`, an assignment that does not verify or that names
 //! another instance than the host shows or another volume than the mappings bind, and a file that was not
 //! written, one that stands among them.
 
@@ -32,6 +51,7 @@ use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::path::Path;
 
+use kestrike::bind::{MappingsError, OwnerLock, drive_above, mappings_path};
 use kestrike::failover::records::Host;
 use kestrike::host::lab::{lab_provision, lab_zone_word};
 
@@ -39,19 +59,27 @@ use super::acts::number;
 use super::{DONE, FAILED, Lab, REFUSED};
 
 const WORD: &str = "zone-word";
+/// The last word of a command line that asks for the word of a host that binds no volume.
+const NONE: &str = "none";
 
 /// The command line of `zone-word`, and below it what the word is: the help a refused command line prints.
-const USAGE: &str = "usage: kestrike-owner zone-word --config FILE --host N --out PATH\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file";
+const USAGE: &str = "usage: kestrike-owner zone-word --config FILE --host N --out PATH [none]\n       a lab build's word for the service of its zone: N is this host's number in the zone's directory, and PATH takes the word as one new file; the last word none asks for the word of a host that binds no volume, which states none";
 
 struct Words<'a> {
     config: &'a Path,
     host: Host,
     out: &'a Path,
+    /// Whether the command line ends with [`NONE`].
+    none: bool,
 }
 
 impl<'a> Words<'a> {
     fn read(rest: &'a [OsString]) -> Option<Self> {
-        let [config, file, host, listed, out, path] = rest else {
+        let (line, none) = match rest {
+            [line @ .., last] if rest.len() == 7 && last == NONE => (line, true),
+            line => (line, false),
+        };
+        let [config, file, host, listed, out, path] = line else {
             return None;
         };
         if config != "--config" || host != "--host" || out != "--out" {
@@ -61,7 +89,67 @@ impl<'a> Words<'a> {
             config: Path::new(file),
             host: Host::new(number(listed)?)?,
             out: Path::new(path),
+            none,
         })
+    }
+}
+
+/// The volume that the mappings of the state directory `state` bind on the host that shows `instance` and
+/// `boot`, for a full word, or `None` for the word of no volume, which `none` asks for.
+///
+/// # Errors
+///
+/// The line of a record that does not read, of one of another instance or boot, of one that binds no volume
+/// in a call without `none`, and of one that binds a volume in a call with it. An absent record is an error of
+/// the read in a call without `none`. In a call with it the record is absent, and no error, where the read
+/// and a look at the record's name through the lock's directory both find nothing, which is how a release
+/// reads an absent record: a `NotFound` from elsewhere in the read leaves the name standing. A call with
+/// `none` also ends with its line where `state` is an owner's directory below a drive's record, which binds
+/// the volume that this host holds, and where the record above `state` does not read.
+fn bound(
+    lock: &OwnerLock,
+    state: &Path,
+    (instance, boot): (&str, &str),
+    none: bool,
+) -> Result<Option<String>, String> {
+    let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+    let unlisted = || {
+        let record = mappings_path(state);
+        let looked = (record.file_name()).map(|name| lock.directory().link_metadata(name));
+        looked.is_some_and(|looked| looked.is_err_and(|look| unrecorded(&look)))
+    };
+    let mapped = match lock.mappings() {
+        Ok(mappings) => {
+            mappings.check_current(instance, boot).map_err(|other| {
+                format!("the mappings are not this host's from this boot: {other:?}")
+            })?;
+            mappings.nvme.map(|nvme| nvme.volume)
+        }
+        Err(MappingsError::Io(read)) if none && unrecorded(&read) && unlisted() => None,
+        Err(error) => return Err(format!("the mappings: {error:?}")),
+    };
+    let unasked = format!(
+        "and the word {NONE} is for a host that binds none: this host gives its word by the call \
+         without {NONE}"
+    );
+    match (mapped, none) {
+        (Some(volume), false) => Ok(Some(volume)),
+        (None, false) => Err("the mappings record no volume".to_owned()),
+        (Some(_), true) => Err(format!("the mappings bind a volume, {unasked}")),
+        (None, true) => {
+            let own = std::fs::canonicalize(state);
+            let own = own.map_err(|error| format!("the state directory: {error}"))?;
+            match drive_above(&own) {
+                Ok(None) => Ok(None),
+                Ok(Some(_)) => Err(format!(
+                    "the state directory is an owner's below a drive's record, which binds a volume, \
+                     {unasked} over the drive's directory"
+                )),
+                Err(error) => Err(format!(
+                    "the record above the state directory did not read: {error:?}"
+                )),
+            }
+        }
     }
 }
 
@@ -95,24 +183,24 @@ impl Lab<'_> {
         let made = (self.built)(self.host)
             .map_err(|refused| refused.to_string())
             .and_then(|here| {
-                let mappings = lock
-                    .mappings()
-                    .map_err(|error| format!("the mappings: {error:?}"))?;
-                mappings.check_current(&instance, &boot).map_err(|other| {
-                    format!("the mappings are not this host's from this boot: {other:?}")
-                })?;
-                let mapped = mappings.nvme.ok_or("the mappings record no volume")?;
-                lab_zone_word(&lock, here, words.host, &instance, &mapped.volume)
+                let mapped = bound(&lock, &config.state, (&instance, &boot), words.none)?;
+                lab_zone_word(&lock, here, words.host, &instance, mapped.as_deref())
                     .map_err(|error| format!("the assignment: {error:?}"))
             });
         drop(lock);
         self.swept(WORD, &swept, &config.state);
         let bytes = made.map_err(|short| self.ended(FAILED, format!("{WORD}: {short}")))?;
         let (host, out) = (words.host.get(), words.out.display());
+        let stated = match words.none {
+            true => {
+                ": it states that this host binds no volume, and not the volume that its assignment names"
+            }
+            false => "",
+        };
         match written(words.out, &bytes) {
             Ok(()) => Ok(self.ended(
                 DONE,
-                format!("{WORD}: the word of host {host} is written to {out}"),
+                format!("{WORD}: the word of host {host} is written to {out}{stated}"),
             )),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(self.ended(
                 FAILED,

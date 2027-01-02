@@ -40,6 +40,13 @@
 //!   volume holds for its host under every rule of a full word and names none, so a yes over such words alone
 //!   names no volume. The judgment does not see whether such a host holds a volume after all: a volume of that
 //!   host is then named by nobody, and no plan that holds it is carried out.
+//! - NONE-WHERE-ASKED: the maker of this module makes the word that states no volume only where its caller
+//!   passes no volume for the host, and it then states none whatever volume the assignment names, which may be
+//!   the volume the host is to get. Where its caller passes the volume that the host's mappings bind, it makes
+//!   the full word, and only of an assignment that names that volume. The owner program passes no volume only
+//!   for a call that asks for that word by the word `none`, over a state directory whose record is absent or is
+//!   this host's from this boot and binds no volume, and that is no owner's directory below a drive's record, so
+//!   a host whose record binds a volume hands in no word of no volume by it.
 //! - WORD-ENDS-WITH-ITS-ENTRY: a word carries no age, and no age would be right. What takes a word back is the
 //!   directory: the host's entry goes out of the directory first, ahead of any change on the host, and from the
 //!   next directory on the word names no listed host, so it gives no volume and opens nothing. A number that
@@ -73,13 +80,13 @@ pub const WORD_LEN: usize = BODY + TAG_LEN;
 
 const _: () = assert!(BODY == 206 && WORD_LEN == 238);
 
-/// What one host states of itself: its number in the zone's directory, and the instance, the volume and the
-/// zone's name of its verified assignment.
+/// What one host states of itself: its number in the zone's directory, the instance and the zone's name of its
+/// verified assignment, and the volume of that assignment, or `None` for a host that binds no volume.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ZoneWord {
     host: Host,
     instance: String,
-    volume: String,
+    volume: Option<String>,
     zone: String,
 }
 
@@ -90,7 +97,7 @@ impl ZoneWord {
         Self {
             host,
             instance: fields.instance.clone(),
-            volume: fields.volume.clone(),
+            volume: Some(fields.volume.clone()),
             zone: fields.az.clone(),
         }
     }
@@ -101,9 +108,15 @@ impl ZoneWord {
         body.extend_from_slice(MAGIC);
         body.extend_from_slice(&VERSION.to_be_bytes());
         body.extend_from_slice(&self.host.get().to_be_bytes());
-        for text in [&self.instance, &self.volume, &self.zone] {
-            // `of` is the one constructor, and a verified assignment holds each text inside the codec's rule.
-            assignment::text(&mut body, text).expect("a text of a verified assignment");
+        for text in [Some(&self.instance), self.volume.as_ref(), Some(&self.zone)] {
+            match text {
+                // Each text is a verified assignment's, which holds it inside the codec's rule.
+                Some(text) => {
+                    assignment::text(&mut body, text).expect("a text of a verified assignment");
+                }
+                // No volume: the field is zero throughout.
+                None => body.resize(body.len() + TEXT, 0),
+            }
         }
         let mut word = [0; WORD_LEN];
         word[..BODY].copy_from_slice(&body);
@@ -113,37 +126,47 @@ impl ZoneWord {
 }
 
 /// The word of the host that holds `lock`, for the number `host` under which its zone's directory lists it: the
-/// instance, the volume and the zone of the state directory's assignment, which verifies under the host key of
-/// the lock's one read, sealed under the report key of that host key. The key and the assignment stay in this
-/// call: the caller gets the word's bytes alone. The evidence `_here` is the host's answer that it built the
-/// program (BUILT-HERE), and `shown` is the instance the running host shows, by the reader a bind stamps its
-/// record by and a start holds its mappings to: the maker makes no word for an assignment that names another
-/// instance, so a state directory carried to another machine gives none there. `mapped` is the volume that the
-/// state directory's mappings bind on that host: the maker makes no word for an assignment that names another
-/// volume, so a word never names a volume that its host does not hold at the making. The call writes nothing
-/// and constructs no gate (WORDS-OPEN-NO-DOOR).
+/// instance and the zone of the state directory's assignment, which verifies under the host key of the lock's
+/// one read, and that assignment's volume or none, sealed under the report key of that host key. The key and
+/// the assignment stay in this call: the caller gets the word's bytes alone. The evidence `_here` is the host's
+/// answer that it built the program (BUILT-HERE), and `shown` is the instance the running host shows, by the
+/// reader a bind stamps its record by and a start holds its mappings to: the maker makes no word for an
+/// assignment that names another instance, so a state directory carried to another machine gives none there.
+/// `mapped` is the volume that the state directory's mappings bind on that host: the maker makes no word for an
+/// assignment that names another volume, so a word never names a volume that its host does not hold at the
+/// making. For a host that binds no volume `mapped` is `None`, and the word states none: the assignment may
+/// name the volume the host is to get, and the word does not state it (NONE-WHERE-ASKED). The call writes
+/// nothing and constructs no gate (WORDS-OPEN-NO-DOOR).
 ///
 /// # Errors
 ///
 /// The errors of `OwnerLock::verified_assignment`, then `Instance` for an assignment that names another
-/// instance than `shown`, then `Volume` for one that names another volume than `mapped`.
+/// instance than `shown`, then `Volume` for one that names another volume than a `mapped` that names one.
 #[cfg(kestrike_lab)]
 pub fn lab_zone_word(
     lock: &crate::bind::OwnerLock,
     _here: crate::host::BuiltHere,
     host: Host,
     shown: &str,
-    mapped: &str,
+    mapped: Option<&str>,
 ) -> Result<[u8; WORD_LEN], crate::failover::admission::AdmissionError> {
     use crate::failover::admission::AdmissionError;
     let (key, assignment) = lock.keyed_assignment()?;
     if assignment.fields().instance != shown {
         return Err(AdmissionError::Instance);
     }
-    if assignment.fields().volume != mapped {
-        return Err(AdmissionError::Volume);
-    }
-    Ok(ZoneWord::of(&assignment, host).sealed(&ReportKey::derive(&key)))
+    let word = ZoneWord::of(&assignment, host);
+    let word = match mapped {
+        Some(mapped) if assignment.fields().volume != mapped => {
+            return Err(AdmissionError::Volume);
+        }
+        Some(_) => word,
+        None => ZoneWord {
+            volume: None,
+            ..word
+        },
+    };
+    Ok(word.sealed(&ReportKey::derive(&key)))
 }
 
 /// A host as the zone's directory lists it: its number, its instance and its report key.

@@ -2,8 +2,9 @@
 
 A lab build holds a zone word (`crates/kestrike/src/failover/report/zone_word.rs`):
 a host's own statement of the zone it stands in, for the service of that zone.
-A word holds the host's number in the zone's directory and the instance, the
-volume and the zone name of the host's verified assignment, sealed under the
+A word holds the host's number in the zone's directory and the instance and
+the zone name of the host's verified assignment, with that assignment's
+volume or with no volume, sealed under the
 host's report key with the label `ebs-zone-word-01`. One function,
 `judge`, takes the words of a zone, the hosts its directory lists and the
 zone's configured name, and answers yes only where every listed host has a
@@ -14,12 +15,13 @@ word that holds. Its answer says whether it names a volume.
   the declaration and the maker in its seventh clause.
 - The maker, `lab_zone_word`, is a lab item behind the lab door. It reads the
   host key and the assignment through the owner lock's one read, makes a
-  word only where the assignment names the instance the host shows and the
+  full word only where the assignment names the instance the host shows and the
   volume the host's mappings bind, and
   returns the word's bytes alone. `kestrike-owner zone-word --config FILE
   --host N --out PATH` calls it behind `BuiltHere::ask`, holds the mappings
   to the host's instance and boot as a start of `run` does, and writes one
-  new file.
+  new file. The last word `none` behind that line asks for the word that
+  states no volume, which the maker makes where its caller passes no volume.
 - The seal is the tag of `report::sha256`, which seals a report and a status.
   The label and the magic are the word's own, so no report verifies as a
   word and no word as a report.
@@ -33,7 +35,7 @@ assignment, and the service holds neither and cannot read them as its user
 stands. The service holds each host's report key in its directory file, so
 it can check a seal of each host of its zone.
 
-Four choices stand with it:
+Five choices stand with it:
 
 - The host's number comes from the maker's command line. The assignment
   states none. The judgment holds the number: a word verifies under the key
@@ -47,6 +49,30 @@ Four choices stand with it:
   gives a word for each.
 - A word has no age. The directory takes it back: the host's entry goes out
   first, and from the next directory on the word names no listed host.
+- A word whose volume field is zero throughout says that its host binds no
+  volume. It holds for its host under the rules of a full word and names no
+  volume, so a listed standby gives its word ahead of its attach, and the
+  service that attaches it waits for nobody. The maker writes that word only
+  for a call that ends with the word `none`, over a record that is absent or
+  is this host's from this boot and binds no volume, in a directory that is
+  no owner's below a drive's record. A host that binds a volume hands in no
+  such word by it, and a host with no volume gets no word without the word
+  `none`. The assignment may name the volume the host is to get, and the
+  word does not state it.
+
+Open with the fifth choice: the maker reads the record and no device, so a
+host that holds a volume and whose record a person removed gets the word of
+no volume. Nobody then names its volume, and no plan that holds it is
+carried out. The look above an owner's directory has the same limit: with
+the drive's record removed by a person the command sees no drive. The look
+itself was found by a run: a configuration whose state directory was an
+`owner.<k>` below a drive that several owners share gave the maker a record
+of this host and boot with a network function alone, and the maker without
+the look wrote the word of no volume for a host that held the drive. The
+word of no volume has no age either: behind the attach it
+holds beside the host's full word and names nothing. `init` signs an
+assignment only for a volume that the host's records bind, so which program
+signs for a host that never bound one is not decided here.
 
 Not taken: a word the service reads from the host's own assignment. The
 service's user cannot read an owner's state directory, and no mode and no

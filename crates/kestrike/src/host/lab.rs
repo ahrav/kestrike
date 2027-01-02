@@ -66,7 +66,8 @@
 //!   host's number in the zone's directory with the instance, the volume and the zone of the locked state
 //!   directory's verified assignment, sealed under the report key of the host key that assignment verified
 //!   under. It makes none for an assignment that names another instance than the one its caller's host shows, or
-//!   another volume than the one that host's mappings bind. It
+//!   another volume than the one that host's mappings bind. For a host that binds no volume, where its caller
+//!   passes none, it makes the word that states no volume, whatever volume the assignment names. It
 //!   returns the word's bytes alone, so neither the key nor the assignment reaches its caller, and
 //!   it writes nothing and constructs no gate.
 //!
