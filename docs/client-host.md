@@ -465,7 +465,8 @@ that names a held stage it is refused at status 1 and removes nothing, as
 the hosted client is over such a record of its own format, and the owner
 of that escalation removes the record as above. The hosted client does not
 read the C program's format: over a record of that format that names a
-held stage it does not take the record as whole, goes on and removes it.
+held stage it does not take the record as whole and does not refuse on that
+record alone, so a start that nothing else refuses goes on and removes it.
 The C program is refused the same way over an `end` entry that does
 not read as a whole record with one `held` pair, where the hosted client
 goes on over a record it read and does not take as whole: the C program

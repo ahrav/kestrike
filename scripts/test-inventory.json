@@ -11350,6 +11350,7 @@
             "program::a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand",
             "program::a_start_reads_the_end_record_first_and_refuses_one_that_is_held_or_not_whole",
             "program::a_start_holds_the_hosted_program_s_lock_from_its_look_to_its_last_removal",
+            "program::a_refused_start_gives_the_hosted_program_s_lock_back_ahead_of_its_line",
             "program::a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused",
             "program::the_key_file_is_refused_in_each_state_of_its_rule_ahead_of_any_start",
             "program::each_value_the_programs_state_again_stands_once_in_its_rust_source_and_once_in_c",

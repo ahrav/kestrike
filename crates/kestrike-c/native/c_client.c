@@ -24,6 +24,7 @@
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, which it takes at one try
  * where that lock's entry `bind.lock` stands and keeps to its last removal,
+ * or to its refusal, whose line it writes with the lock given back,
  * takes its own, on the
  * entry `c_client.lock`, at one try, reads an `end` record that stands there,
  * removes the records `end` and `ready`
@@ -1569,7 +1570,8 @@ static int locked(int state, int how)
  * the caller holds it, no start of that program has it, and so none
  * publishes a record there. The caller gives it back behind its last
  * removal, ahead of the library's start, which takes the same entry's lock
- * where the mappings stand in the state directory. An entry that does not
+ * where the mappings stand in the state directory, or ahead of its line
+ * where it refuses the start. An entry that does not
  * stand is no such start's and has no lock to hold: `*lock` is then below
  * zero.
  */
@@ -1577,6 +1579,20 @@ static int unserved(int state, int *lock)
 {
 	*lock = openat(state, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
 	return *lock < 0 ? errno == ENOENT : flock(*lock, LOCK_EX | LOCK_NB) == 0;
+}
+
+/*
+ * A refusal of a start that holds `lock`, the hosted program's lock, where
+ * its entry stood: the lock goes back ahead of the line. A refused start
+ * removes nothing more, so it needs the lock no longer, and a line that a
+ * full error stream holds back then keeps no start of the hosted program
+ * out.
+ */
+static int refusal(int lock, const char *what, const char *reason)
+{
+	if (lock >= 0)
+		close(lock);
+	return failed(what, reason);
 }
 
 /*
@@ -1677,16 +1693,16 @@ static int serve(struct start *start)
 	if (!unserved(state, &hosted))
 		return failed("a hosted service holds the state directory's lock", "");
 	if (!locked(state, LOCK_EX | LOCK_NB))
-		return failed("the state directory's lock is held, or is no closed file", "");
+		return refusal(hosted, "the state directory's lock is held, or is no closed file", "");
 	/* The start's identity, which both its records hold. */
 	id = fopen("/proc/sys/kernel/random/uuid", "r");
 	if (id == NULL || fscanf(id, "%36s", run) != 1 || !run_formed(run))
-		return failed("the kernel gave the start no identity", "");
+		return refusal(hosted, "the kernel gave the start no identity", "");
 	fclose(id);
 	/* An entry `requests` that is no socket is no start's, and stays. */
 	if (fstatat(state, SOCKET, &entry, AT_SYMLINK_NOFOLLOW) == 0 ? !S_ISSOCK(entry.st_mode) :
 								       errno != ENOENT)
-		return failed("the state directory's entry requests is no socket", "");
+		return refusal(hosted, "the state directory's entry requests is no socket", "");
 	/*
 	 * An `end` record that stands is read ahead of every removal. One that
 	 * names a held stage is the one word of a stop that is unresolved, and
@@ -1702,28 +1718,30 @@ static int serve(struct start *start)
 				    strstr(end, "\nheld=");
 
 		if (stage == NULL || strstr(stage + 1, "\nheld=") != NULL)
-			return failed("the state directory's end record does not read as a whole "
-				      "record with one held pair, so it may name a held stage, ",
-				      "and this start removes nothing; start no client here and "
-				      "leave the records, and a start begins here only once that "
-				      "record reads held=none or is gone");
+			return refusal(hosted,
+				       "the state directory's end record does not read as a whole "
+				       "record with one held pair, so it may name a held stage, ",
+				       "and this start removes nothing; start no client here and "
+				       "leave the records, and a start begins here only once that "
+				       "record reads held=none or is gone");
 		if (strncmp(stage, "\nheld=none\n", 11) != 0)
-			return failed("the state directory's end record names a held stage: ",
-				      "that stop is unresolved, so this start removes nothing; "
-				      "start no client here and leave the records, and a start "
-				      "begins here only once the owner of the escalation has "
-				      "removed that record");
+			return refusal(hosted, "the state directory's end record names a held stage: ",
+				       "that stop is unresolved, so this start removes nothing; "
+				       "start no client here and leave the records, and a start "
+				       "begins here only once the owner of the escalation has "
+				       "removed that record");
 	}
 	/* The end record goes first: a removal cut short leaves no end alone. */
 	if ((unlinkat(state, "end", 0) != 0 && errno != ENOENT) ||
 	    (unlinkat(state, "ready", 0) != 0 && errno != ENOENT) ||
 	    (unlinkat(state, SOCKET, 0) != 0 && errno != ENOENT))
-		return failed("an earlier start's record could not be removed", "");
+		return refusal(hosted, "an earlier start's record could not be removed", "");
 	/*
-	 * The hosted program's lock, held since the look, goes back here,
-	 * behind the last removal: no start of that program had it meanwhile,
-	 * so none published an `end` record for a removal to take unread. The
-	 * library's start takes the same entry's lock.
+	 * The hosted program's lock, held since the look where its entry
+	 * stood, goes back here, behind the last removal. Where it was held, no
+	 * start of that program had it meanwhile, so none published an `end`
+	 * record for a removal to take unread. The library's start takes the
+	 * same entry's lock where the mappings stand in the state directory.
 	 */
 	if (hosted >= 0)
 		close(hosted);

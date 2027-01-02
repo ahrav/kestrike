@@ -17,10 +17,13 @@
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
 //! stand-in's script gives. The lock's case reads from the stand-in what an
-//! ask for the hosted program's lock meets ahead of each removal of a
-//! `serve` and at its start, and the end record's case reads each of its
-//! refusals a second time from a `serve` over the stand-in, whose start
-//! writes a line where it is entered. The exercise's case, the sessions' case, the
+//! ask for the hosted program's lock meets ahead of a `serve`'s look at an
+//! earlier start's `end` record, ahead of each of its removals
+//! and at its start, the refusal's case asks for that lock from outside
+//! while a refused start's line stands on an error stream with no room,
+//! and the end record's case reads each of its
+//! refusals a second time from a `serve` over the stand-in under its script
+//! `told`, by which its start writes a line where it is entered. The exercise's case, the sessions' case, the
 //! put's case, the unread session's case and the late wake's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
@@ -54,10 +57,10 @@ use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, Read, Write};
+use std::io::{self, BufRead, BufReader, ErrorKind, PipeReader, PipeWriter, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::net::{SocketAddr, UnixDatagram, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Output, Stdio};
@@ -156,6 +159,83 @@ fn ran_under(
     let run: Output = run.unwrap_or_else(|error| panic!("{program:?} did not start: {error}"));
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     (run.status.code(), text(&run.stdout), text(&run.stderr))
+}
+
+/// Linux's `O_NONBLOCK` in its generic table of open flags, which AArch64
+/// and x86-64 use.
+const NONBLOCK: i32 = 0o4000;
+
+/// Fills the pipe that `room` writes to, through an open of this call's own
+/// that does not block and so leaves `room` as it stood: line feeds, in
+/// portions that halve where the pipe turns one back, until it turns back
+/// one byte. A write to `room` then waits for the pipe's reader.
+fn brimmed(room: &PipeWriter) {
+    let own = format!("/proc/self/fd/{}", room.as_raw_fd());
+    let mut second = fs::OpenOptions::new();
+    let second = second.write(true).custom_flags(NONBLOCK).open(own);
+    let mut second = second.expect("the pipe is opened a second time");
+    let feeds = [b'\n'; 4096];
+    let mut portion = feeds.len();
+    while portion > 0 {
+        match second.write(&feeds[..portion]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::WouldBlock => portion /= 2,
+            Err(error) => panic!("the pipe could not be filled: {error}"),
+        }
+    }
+}
+
+/// Starts `program` with `words` over an error stream that is a pipe with
+/// no room, so the first line it writes there stands until this call reads.
+/// It waits until the scene's state directory holds the program's own
+/// lock's entry, `c_client.lock`, which a `serve` makes behind its look at
+/// the hosted program's lock, and then asks for the lock of the entry
+/// `bind.lock` every [`TURN`], through an open of its own and without a
+/// wait, until an ask takes it or [`LIMIT`] has passed. It reads whether the
+/// program is still up behind the asks, gives the lock back, reads the pipe
+/// to its end and waits for the program. Returns whether an ask took the
+/// lock with the program still up, so while its line's write stood, the
+/// program's status, and what it wrote behind the pipe's filling.
+///
+/// # Panics
+///
+/// Panics where a step of the run fails, and where the program ended or
+/// [`LIMIT`] passed with no entry of the program's own lock, which ends it.
+fn stalled(scene: &Scene, program: &Path, words: &[String]) -> (bool, Option<i32>, String) {
+    let (mut out, room) = io::pipe().expect("a pipe is made");
+    brimmed(&room);
+    // The command holds the pipe's write end, and the pipe ends only without it: the command drops with its block.
+    let mut run = {
+        let mut run = Command::new(program);
+        run.args(words).env_clear();
+        run.stdin(Stdio::null()).stdout(Stdio::null()).stderr(room);
+        run.spawn().expect("the program starts")
+    };
+    let (own, began) = (scene.state.join("c_client.lock"), Instant::now());
+    while !own.exists() {
+        let ended = run.try_wait().expect("the program is waited for");
+        if ended.is_some() || began.elapsed() > LIMIT {
+            let _ = run.kill();
+            let _ = run.wait();
+            panic!("the program made no entry of its own lock: {ended:?}");
+        }
+        thread::sleep(TURN);
+    }
+    let hosted = fs::File::open(scene.state.join("bind.lock")).expect("the lock's entry");
+    let began = Instant::now();
+    let mut took = hosted.try_lock().is_ok();
+    while !took && began.elapsed() < LIMIT {
+        thread::sleep(TURN);
+        took = hosted.try_lock().is_ok();
+    }
+    let up = run.try_wait().expect("the program is waited for").is_none();
+    drop(hosted);
+    let mut text = String::new();
+    let read = out.read_to_string(&mut text);
+    read.expect("the program's error stream is read");
+    let status = run.wait().expect("the program is waited for");
+    let said = text.trim_start_matches('\n').to_owned();
+    (took && up, status.code(), said)
 }
 
 fn entries(directory: &Path) -> Vec<String> {
@@ -877,7 +957,7 @@ mod program {
         FREED, HELD, HOLDS, HOSTED_HELD, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RUNS, SEED, STAGES,
         STATED, Scene, Served, UNREAD, UNRESOLVED, WRITE_SIGNALS, asked, bound, checked, client,
         complete, entries, filled, held, idle, keyed, nonce, probed, ran, ran_under, reload,
-        replied, scripted, served, serving, sessionless, shipped, symlink, valued,
+        replied, scripted, served, serving, sessionless, shipped, stalled, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -1110,8 +1190,9 @@ mod program {
     /// group can write, a directory, and a link to a whole record. Each
     /// refused start leaves the entry, the `ready` record and the socket
     /// as they stood, the record byte for byte. Each refusal is read a
-    /// second time from the service over the stand-in, whose start writes a
-    /// line on the error stream where it is entered: the refused start
+    /// second time from the service over the stand-in under its script
+    /// `told`, by which its start writes a line on the error stream where
+    /// it is entered: the refused start
     /// ends with its own line alone, and the control, a start over a record
     /// it goes on over, leaves the stand-in's line.
     ///
@@ -1276,19 +1357,23 @@ mod program {
     /// A start that finds the hosted program's lock free, the lock of the
     /// state directory's entry `bind.lock`, holds it from its look to its
     /// last removal and gives it back ahead of the library's start, which
-    /// takes the same entry's lock. The service runs over the stand-in under
+    /// takes the same entry's lock where the mappings stand in the state
+    /// directory. The service runs over the stand-in under
     /// its lock script, in a state directory where that entry and an earlier
     /// start's whole `end` record stand: the stand-in asks for the lock
-    /// itself, through an open of its own and without a wait, ahead of each
-    /// removal and at the start, and says what the ask met. At the removals
+    /// itself, through an open of its own and without a wait, ahead of the
+    /// look at `end`, ahead of each removal and at the start, and says what
+    /// the ask met. At the look at `end` and at the removals
     /// of `end`, of `ready` and of the socket, in that order, another open
     /// holds the lock, which is the service's, and at the start it is free.
     ///
     /// The case rejects a look that gives the lock back at once: a hosted
-    /// start then takes the lock between the look and a removal and
-    /// publishes an `end` record, which the removal takes unread. It
-    /// rejects as well a start that keeps the lock past its last removal,
-    /// which the library's start would find held.
+    /// start can then take the lock between the look and a removal and
+    /// publish an `end` record, which the removal takes unread. It rejects
+    /// a start that gives the lock back, reads `end` with no lock and takes
+    /// the lock again ahead of its removals, and a start that keeps the
+    /// lock past its last removal, which the library's start would find
+    /// held where the mappings stand in the state directory.
     #[test]
     fn a_start_holds_the_hosted_program_s_lock_from_its_look_to_its_last_removal() {
         let scene = Scene::made();
@@ -1297,14 +1382,59 @@ mod program {
         keyed(&scene.state.join("end"), FREED, 0o600);
         let script = [("KESTRIKE_SCRIPT_LOCK", "told")];
         let said = asked(&scene, &scene.words(&scene.key), &service, &script, &[]).1;
-        let met: Vec<&str> = said.lines().take(4).collect();
+        let met: Vec<&str> = said.lines().take(5).collect();
         let expected = [
+            "scripted: look end lock=held",
             "scripted: removal end lock=held",
             "scripted: removal ready lock=held",
             "scripted: removal requests lock=held",
             "scripted: start lock=free",
         ];
         assert_eq!(met, expected);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A start that refuses behind its look at the hosted program's lock
+    /// gives that lock back ahead of its line. The program, linked against
+    /// the shipped library, starts over a free `bind.lock` and an entry that
+    /// refuses it, with an error stream that is a pipe with no room, so the
+    /// write of its line stands until the case reads. Once the program has
+    /// made its own lock's entry, which it makes behind that look, an ask
+    /// from outside takes the lock of `bind.lock` while the program is
+    /// still up. The case then reads the pipe: the program ends at 1 with
+    /// its line, and the state directory holds what stood and the
+    /// program's own lock's entry. The rows are the refusals a case can
+    /// arrange behind the look: an entry `requests` that is no socket, an
+    /// `end` entry that does not read, and a record that names a held stage.
+    ///
+    /// The case rejects a refusal that writes its line with the lock held:
+    /// a reader that stalls the error stream then keeps every start of the
+    /// hosted program out of the directory for as long as it stalls.
+    #[test]
+    fn a_refused_start_gives_the_hosted_program_s_lock_back_ahead_of_its_line() {
+        let scene = Scene::made();
+        let words = scene.words(&scene.key);
+        let (end, requests) = (scene.state.join("end"), scene.state.join("requests"));
+        keyed(&scene.state.join("bind.lock"), "", 0o600);
+        let refused = |name: &str, line: &str, stand: &[&str]| {
+            let _ = fs::remove_file(scene.state.join("c_client.lock"));
+            let ended = stalled(&scene, client(), &words);
+            let said = format!("c_client: {line}\n");
+            assert_eq!(ended, (true, Some(1), said), "{name}");
+            assert_eq!(entries(&scene.state), stand, "what stood behind: {name}");
+        };
+        fs::write(&requests, "").expect("a file stands");
+        refused(
+            "an entry requests that is no socket",
+            "the state directory's entry requests is no socket",
+            &["bind.lock", "c_client.lock", "requests"],
+        );
+        fs::remove_file(&requests).expect("the file is removed");
+        let stand = ["bind.lock", "c_client.lock", "end"];
+        keyed(&end, SEED, 0o600);
+        refused("an end entry that does not read", UNREAD, &stand);
+        keyed(&end, HOSTED_HELD, 0o600);
+        refused("a record that names a held stage", UNRESOLVED, &stand);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

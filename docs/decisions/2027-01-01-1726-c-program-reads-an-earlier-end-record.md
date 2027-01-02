@@ -35,7 +35,9 @@ one try. Where the entry stands, it keeps the lock from that look to the
 point directly behind its third removal and gives it back there, ahead of
 the library's start, which takes the same entry's lock where the mappings
 stand in the state directory. Its own lock, on the entry `c_client.lock`, is
-asked at one try as well, so no start of this program waits on another.
+asked at one try as well, so no start of this program waits on another. A
+start that refuses behind that look gives the hosted client's lock back
+ahead of its line.
 
 The record is read by `record_read`, the reader `stop` reads its records by,
 which now takes the record's bound from its caller: 512 bytes for a record of
@@ -93,7 +95,11 @@ gave it back at once, and the read of the `end` record and the three removals
 came behind it: a start of the hosted client that began in between held that
 lock and could publish an `end` record that names a held stage, which a
 removal then took unread. The lock is not kept longer, since the library's
-start takes the lock of the same entry.
+start takes the lock of the same entry where the mappings stand in the state
+directory. A refusal gives it back ahead of its line: a refused start removes
+nothing more, so it needs the lock no longer, and a line written with the lock held
+would keep every start of the hosted client out of the directory for as long
+as a full error stream holds the write back.
 
 The size the descriptor reported: `record_read` asked once for a byte more
 than the bound and judged the last byte it was given, so a read that
@@ -123,8 +129,8 @@ record fit, and a record of another run's form is none that a `serve` wrote.
   holds its own lock and the hosted client's, and each program publishes its
   records under its lock. This program asks each lock once. A start of the
   hosted client that begins meanwhile tries that lock again for up to its own
-  bound, gets it behind this start's third removal and goes on beside the
-  `serve` of this program, as it did before this entry.
+  bound, may take it behind this start's third removal and then goes on
+  beside the `serve` of this program, as it did before this entry.
 - Where the entry `bind.lock` does not stand, the look has no lock to hold,
   and the start goes on as before. This program makes no such entry: the rule
   for who makes it, and as what, stands in `crates/kestrike/src/bind/lock.rs`
@@ -161,8 +167,13 @@ identity of another form: the program reads one fixed file of the kernel. A
 run of `stop` ends at 0 only on a host with a free hugepage of the record's
 pool, so on a host with none the rows at the record's bound are held to
 their lines alone. The lock's case reads the lock from the stand-in for the
-library, whose own `unlinkat` asks for it ahead of each removal and whose
-start asks again: it shows the lock held at the three removals and free at
-the start, and runs no start of the hosted client beside the program. No
+library, whose own `fstatat` and `unlinkat` ask for it ahead of the look at
+`end` and ahead of each removal and whose start asks again: it shows the
+lock held at the look and at the three removals and free at
+the start, and runs no start of the hosted client beside the program. The
+refusal's case asks for the lock from outside while a refused start's line
+stands on an error stream with no room, for three refusals; the refusals
+over the program's own lock, over the kernel's identity and over a removal
+that fails have no row. No
 fixture arranges a short read of a regular file, so no case rejects a reader
 that judges the bytes of one read without the entry's size.

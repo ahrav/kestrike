@@ -4,13 +4,15 @@
  * the thirteen calls the service makes, with no runtime behind them, and
  * `poll`, which the service calls for room on standard output ahead of a
  * line's write, and `nanosleep`, its wait ahead of a request it submits
- * again, and `unlinkat`, its call for each removal. A case builds it under
+ * again, and `unlinkat`, its call for each removal, and `fstatat`, its call
+ * for a look at an entry. A case builds it under
  * the library's file name and links the
  * service against it. The ready line's case reads what a `serve` does behind
  * a `READY` line that went out inside its bound and behind one that went out
  * past it, the signals' case reads which signals a `serve` that is up
  * ignores, the two peers' case reads what a start was given, the lock's case
- * reads what an ask for the hosted program's lock meets at each removal of a
+ * reads what an ask for the hosted program's lock meets at the look for an
+ * earlier start's `end` record, at each removal of a
  * `serve` and at its start, the peers'
  * fact's case reads what `status` answers for the rows a script gives, and
  * the owner change's cases read what the request steps answer over a
@@ -45,11 +47,14 @@
  * removal's directory ahead of the removal, through an open of its own and
  * without a wait, and writes one line on the error stream: `scripted:
  * removal <name> lock=<met>`, where `<met>` reads `held` for a lock that
- * another open holds, `free` for one the ask took, which it gives back, and
- * `absent` for an entry that could not be opened. The start writes
- * `scripted: start lock=<met>` for the directory of the last removal. A
- * service that holds the lock from ahead of a removal reads `held` there,
- * and one that gave it back ahead of its start reads `free` there.
+ * another open holds, `free` for one the ask took, which it gives back,
+ * `absent` for an entry that does not stand, and `failed` for an open or an
+ * ask that failed otherwise. Its `fstatat` asks the same way ahead of a look
+ * at the entry `end` and writes `scripted: look end lock=<met>`. The start
+ * writes `scripted: start lock=<met>` for the directory of the last removal. A
+ * service that holds the lock from ahead of its look at `end` reads `held`
+ * there and at each removal, and one that gave it back ahead of its start
+ * reads `free` there.
  *
  * The rows' call answers by the header's rule for the count its script
  * gives, with the rows of ROWS: with no script, a count of zero, as a runtime
@@ -150,6 +155,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -467,18 +473,31 @@ static int removals = -1;
 
 /*
  * What an ask for the lock of the entry `bind.lock` of `directory` meets,
- * through an open of this call's own and without a wait: `held` where
- * another open holds the lock, `free` where the ask took it, which the
- * close gives back, and `absent` where the entry could not be opened.
+ * through an open of this call's own and without a wait: `free` where the
+ * ask took the lock, which the close gives back, `held` where the ask
+ * failed with EWOULDBLOCK alone, so where another open holds the lock,
+ * `absent` where the open found no entry, and `failed` for every other
+ * error of the open or of the ask.
  */
 static const char *lock_met(int directory)
 {
 	int lock = openat(directory, "bind.lock", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-	const char *met = lock < 0 ? "absent" : flock(lock, LOCK_EX | LOCK_NB) == 0 ? "free" : "held";
+	int took = lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0;
+	const char *met = took ? "free" :
+			  lock < 0 && errno == ENOENT ? "absent" :
+			  lock >= 0 && errno == EWOULDBLOCK ? "held" : "failed";
 
 	if (lock >= 0)
 		close(lock);
 	return met;
+}
+
+/* Whether the script of KESTRIKE_SCRIPT_LOCK stands, under which the stand-in tells what the lock meets. */
+static int lock_told(void)
+{
+	const char *script = getenv("KESTRIKE_SCRIPT_LOCK");
+
+	return script != NULL && strcmp(script, "told") == 0;
 }
 
 /*
@@ -489,13 +508,26 @@ static const char *lock_met(int directory)
  */
 int unlinkat(int directory, const char *name, int flags)
 {
-	const char *script = getenv("KESTRIKE_SCRIPT_LOCK");
-
-	if (script != NULL && strcmp(script, "told") == 0) {
+	if (lock_told()) {
 		removals = directory;
 		dprintf(STDERR_FILENO, "scripted: removal %s lock=%s\n", name, lock_met(directory));
 	}
 	return (int)syscall(SYS_unlinkat, directory, name, flags);
+}
+
+/*
+ * The C library's `fstatat`, by the kernel's call, which fills the C
+ * library's record on AArch64 and on x86-64, and which the service calls
+ * for its look at an entry. Under the script of KESTRIKE_SCRIPT_LOCK it
+ * first writes what an ask for the hosted program's lock meets in the
+ * directory of a look at the entry `end`, as the head of this file states
+ * the line.
+ */
+int fstatat(int directory, const char *restrict name, struct stat *restrict entry, int flags)
+{
+	if (lock_told() && strcmp(name, "end") == 0)
+		dprintf(STDERR_FILENO, "scripted: look end lock=%s\n", lock_met(directory));
+	return (int)syscall(SYS_newfstatat, directory, name, entry, flags);
 }
 
 int32_t kestrike_start(const kestrike_config *config,
@@ -503,9 +535,8 @@ int32_t kestrike_start(const kestrike_config *config,
 {
 	const char *script = getenv("KESTRIKE_SCRIPT_START");
 	const char *acts = getenv("KESTRIKE_SCRIPT_OWNER");
-	const char *lock = getenv("KESTRIKE_SCRIPT_LOCK");
 
-	if (lock != NULL && strcmp(lock, "told") == 0)
+	if (lock_told())
 		dprintf(STDERR_FILENO, "scripted: start lock=%s\n", lock_met(removals));
 	if (script != NULL && strcmp(script, "told") == 0)
 		told(config);
