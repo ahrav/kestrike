@@ -818,9 +818,11 @@ answer and can hold its first bytes. Exit 2: a refused command line, with
 the usage, or a refused
 `{config}`, on the line that `verdict` prints for it. A failure ahead of
 the word is `sudo`'s own end, with a first line that is not the
-program's, the CPU check's exit 126, or a start that could not set the
-core limit or the file size signal's action, which exits 1 with that
-step's line. Discard what standard output holds unless the word ended 0.
+program's, the CPU check's exit 126, or a start whose step for the file
+size signal's action failed, or whose step for the core limit failed for
+another cause than a hard limit of zero, which exits 1 with that
+step's line. Under a hard limit of zero that the process may not raise,
+the start goes on to the word with no line of the limit. Discard what standard output holds unless the word ended 0.
 An exit 0 shows
 that the reader of the build that ran takes the seal under the key file
 as it stands at that run, and shows nothing of the alarm evaluator's
@@ -917,8 +919,9 @@ answer and can hold its first bytes.
 Exit 2: a refused command line, with the usage, a refused `{config}` or a
 refused directory file, one of another zone than `{config}` names among
 them. A failure ahead of the word is `sudo`'s own end, the CPU check's
-exit 126, or a start that could not set the core limit or the file size
-signal's action. Discard what standard output holds unless the word
+exit 126, or a start whose step for the file size signal's action
+failed, or whose step for the core limit failed for another cause than a
+hard limit of zero, under which the start goes on to the word. Discard what standard output holds unless the word
 ended 0. The file that holds a host's report:
 `TBD - BLOCKS EXECUTION`. On this tree no production binary runs an owner
 process or a host agent and none seals a host report, so no host
