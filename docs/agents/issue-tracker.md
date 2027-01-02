@@ -23,10 +23,21 @@ Read a specification or ticket, and then its comments:
 
 The second command keeps the comments of all `Bot` accounts, and of accounts
 reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
-A comment of another account is no part of the ticket. Do not read a ticket
-with `--comments` and without `--json`: into a pipe, that option prints the
-comments of every account without the ticket's title and body, and nothing
-where the ticket has no comment.
+A comment of another account is no part of the ticket. The list comes in pages,
+so a comment that is deleted during the read can hide another one. Do not read
+a ticket with `--comments` and without `--json`: into a pipe, that option
+prints the comments of every account without the ticket's title and body, and
+nothing where the ticket has no comment.
+
+For the ticket and those comments as one object, whose member `comments` is an
+empty list where there is none, run both reads and join them. A read that fails
+ends the recipe with its status, and no object is printed:
+
+```bash
+TICKET=$(gh issue view -R ahrav/kestrike <number> --json title,body,labels,state,url) &&
+  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}') &&
+  printf '%s\n' "$TICKET" "$COMMENTS" | jq -s '.[0] + {comments: .[1:]}'
+```
 
 Find an issue by its work-item marker, including closed issues:
 

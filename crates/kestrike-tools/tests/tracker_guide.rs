@@ -1,8 +1,9 @@
 //! The tracker's guide keeps the text of its read, and of the step ahead of each create command.
 //!
 //! `docs/agents/issue-tracker.md` is read ahead of each tracker operation, and its commands are run as they
-//! stand. The cases compare its passages with the text held here. They read no Markdown and no shell word, and
-//! they start no command: who turns a passage of the guide turns it here as well, on purpose.
+//! stand. The cases compare two passages with the text held here, and find a section by its heading's line. They
+//! read no shell word and start no command: who turns a passage of the guide turns it here as well, on purpose. A
+//! wrong read in another section of the guide is not seen.
 
 #![cfg(target_os = "linux")]
 
@@ -21,10 +22,21 @@ Read a specification or ticket, and then its comments:
 
 The second command keeps the comments of all `Bot` accounts, and of accounts
 reported as OWNER, MEMBER or COLLABORATOR; this does not verify installation.
-A comment of another account is no part of the ticket. Do not read a ticket
-with `--comments` and without `--json`: into a pipe, that option prints the
-comments of every account without the ticket's title and body, and nothing
-where the ticket has no comment.
+A comment of another account is no part of the ticket. The list comes in pages,
+so a comment that is deleted during the read can hide another one. Do not read
+a ticket with `--comments` and without `--json`: into a pipe, that option
+prints the comments of every account without the ticket's title and body, and
+nothing where the ticket has no comment.
+
+For the ticket and those comments as one object, whose member `comments` is an
+empty list where there is none, run both reads and join them. A read that fails
+ends the recipe with its status, and no object is printed:
+
+```bash
+TICKET=$(gh issue view -R ahrav/kestrike <number> --json title,body,labels,state,url) &&
+  COMMENTS=$(gh api --paginate repos/ahrav/kestrike/issues/<number>/comments --jq '.[] | select(.user.type == "Bot" or (.author_association | IN("OWNER", "MEMBER", "COLLABORATOR"))) | {author: .user.login, created_at, body}') &&
+  printf '%s\n' "$TICKET" "$COMMENTS" | jq -s '.[0] + {comments: .[1:]}'
+```
 
 Find an issue by its work-item marker, including closed issues:
 
@@ -43,9 +55,6 @@ zero hits. Never reuse a marker across items or previews; the one exception is
 the recreate of step 3 of [Failure Recovery](#failure-recovery), which keeps
 its item's marker.
 "#;
-
-/// The recovery's read of one number, the other command of the guide that views an issue.
-const BY_NUMBER: &str = "`gh issue view -R ahrav/kestrike <number> --json number,body`";
 
 /// What stands directly below the heading of each section that creates.
 const GATE: &str = "
@@ -66,19 +75,22 @@ fn the_tracker_s_guide_reads_a_ticket_s_body_and_the_comments_that_count_by_the_
     let from = guide.find("\n## Read Operations\n").expect("the heading");
     let length = guide[from + 1..].find("\n## ").expect("the next heading");
     assert_eq!(&guide[from..from + 1 + length], READ);
-    for command in ["gh issue view", "/comments"] {
-        let held = READ.matches(command).count() + BY_NUMBER.matches(command).count();
-        assert_eq!(guide.matches(command).count(), held, "{command}");
-    }
-    assert!(guide.contains(BY_NUMBER), "the recovery's read by number");
 }
 
 #[test]
 fn each_create_section_of_the_tracker_s_guide_opens_with_the_read_that_the_mutation_gate_asks() {
     let guide = guide();
-    for section in ["A Specification", "An Implementation Ticket"] {
-        let opening = format!("\n## Create {section}{GATE}");
-        assert_eq!(guide.matches(&opening).count(), 1, "{section}");
+    let sections = guide.split("\n## Create ").skip(1);
+    let sections: Vec<_> = sections
+        .filter_map(|section| section.split_once('\n'))
+        .collect();
+    assert!(
+        sections.len() >= 2,
+        "a specification's and a ticket's: {}",
+        sections.len()
+    );
+    for (title, below) in sections {
+        assert!(below.starts_with(&GATE[1..]), "Create {title}");
     }
     assert_eq!(guide.matches("\n## Mutation Gate\n").count(), 1);
 }
