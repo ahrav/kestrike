@@ -1,11 +1,13 @@
 # 2027-01-02. A port whose stop is not shown asks for containment before the kernel crate can end the process or unwind past the request for want of memory
 
-**A port whose stop is not shown asks for containment before this crate
-can end the process or unwind past the request for want of memory.**
-From the entry of the port's stop to the first statement of its
+**From the entry of a port's stop to the first statement of its
 supervisor's `contain`, no step of this crate on that thread asks the
-allocator in a way whose being turned down ends the process, and no step
-panics on an answer of the kernel.
+allocator in a way whose being turned down ends the process, and none
+panics on an answer of the kernel.** The rule ends at that first
+statement. What stands behind it is the supervisor's, and this decision
+neither touches it nor says anything new of it. The code of a supervisor
+that comes from outside this crate, its two answers at the loss among
+it, is not under the rule either.
 
 The rule is stated in `crates/kestrike/src/native/ena.rs` (NOTHING OF
 THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST) and held by the cases
@@ -14,24 +16,8 @@ of `crates/kestrike/src/native/containment_no_memory_tests.rs`.
 Reason: a refused allocation ends a Rust process at once, and so does a
 panic whose text gets no memory. The memory of a process that ended goes
 to other programs of the host, and a device whose stop is not shown may
-still write it. The call of the supervisor is what brings the answer
-from outside, or the park that keeps the memory.
-
-Three things are kept apart in this file and in the sources. The port's
-call of `contain` is an attempt to ask. A request is out once the
-controller's channel has taken it. A park is a thread that stays. The
-rule ends at the attempt: what follows it is the supervisor's.
-
-## One step on the road does ask
-
-The queue's copy of a line that a native library logs on the stopping
-thread is asked of the allocator, by a call that hands its answer back
-(`Handoff::offer_behind`). It stays. Turned down, it loses that one
-line, which is counted, and changes nothing else. Storage for the whole
-queue, made ahead, would be held by each process for good.
-
-So "asks the allocator for nothing" is said of the port's own steps and
-of nothing more.
+still write it. The port's call of `contain` is its attempt to ask for
+the answer from outside, or for the park that keeps the memory.
 
 ## What is guaranteed, road by road
 
@@ -42,219 +28,162 @@ of nothing more.
   reset of the function are both tried. Each answers a reset that is not
   shown with a value of fixed size (`Why` of
   `crates/kestrike/src/native/pci.rs`).
-- **A wait that the host turns down.** The pause of the wait for
+- **A wait whose sleep the host refuses.** The pause of the wait for
   Transactions Pending, the pauses of the device's own reset and the
-  pause between two reads behind the kernel's reset are `idle` of
-  `crates/kestrike/src/bind/tool.rs`, which waits in `poll(2)` and hands
-  the answer of that call back. A wait that is turned down ends that
-  attempt as not shown, with the system's error as its reason, and the
-  kernel's reset is still tried behind a first reset whose wait was
-  turned down. Where the kernel's reset then shows the stop, nobody is
-  asked. The standard library's sleep panics there.
-- **The clock of a wait.** `idle` reads the monotonic clock by
-  `clock_gettime` and hands the call's error back, as a value of fixed
-  size that carries the system's number. A read that is refused is no
-  time that passed and no stop that is shown: the wait ends there as a
-  wait whose `poll` was turned down ends. The standard library's clock
-  panics on that answer.
+  pause between two reads behind the kernel's reset are one sleep for a
+  relative time on the monotonic clock (`slept` of
+  `crates/kestrike/src/native/pci.rs`), the call that the standard
+  library's sleep makes. It reads no clock. A call that a signal
+  interrupts goes on with the rest that the kernel wrote back. Any other
+  answer comes back as an error that holds the plain number, or as a
+  fixed error where the answer is no error number. A refused sleep ends
+  that attempt as not shown: the wait for Transactions Pending ends the
+  stop, and a pause of the device's own reset ends that reset, behind
+  which the kernel's reset is tried. Where the kernel's reset then
+  shows the stop, nobody is asked. The standard library's sleep panics
+  on a refused call.
+- **A read-back behind the kernel's reset that fails.** It is made
+  again, whatever failed in it, a refused wait for Transactions Pending
+  among them, and the last read-back's answer stands. No read-back is
+  taken for shown without its own read of each register and of the
+  pending bit.
 - **The environment's record.** The record of an environment's first
   lost address names the storage of the port's claim of that address,
   which the port keeps for the life of the process. It stands ahead of
   the line and the request. An attach makes no copy of the address
   beside the claim's.
 - **The supervisor's answers.** What the line states of the supervisor,
-  whether it leaves its process and whether it shares it, is asked where
-  the port is lent the writer of its line, once each, and read from the
-  port at its loss. A port that is lent no writer asks neither and
-  writes no line and no reason. A hosted client's port is lent none.
+  whether it leaves its process and whether it shares it, is asked at
+  the loss, where the port writes the line, once each, as on the main
+  branch. A start that loses nothing asks neither, and an answer that
+  changed behind the attach is the one the line states. What the two
+  calls do is the supervisor's: the supervisors of this crate answer
+  with no call of the allocator. A port that is lent no writer writes
+  no line and no reason and asks neither; a hosted client's port is
+  lent none.
 - **A stop that panics inside a port's drop.** The stop runs caught on
-  either entry into the drop. The drop finishes the loss or makes the
-  request that is owed, and the address stays claimed. On a thread that
-  does not unwind the stop's panic then goes on with its own payload, a
-  panic of the supervisor's `contain` among them.
-- **A native log line on the way.** See above: dropped and counted where
-  its copy gets no memory. The same holds for every writer of a
-  `Handoff`: a write whose copy gets no memory answers `OutOfMemory` and
-  counts its line as refused.
-
-## The owner program
-
-`kestrike-owner` sends no request. Its supervisor's answer to a stop
-that is not shown is a line and then a park, or, for an owner whose
-devices' memory stands in named files, a line and the process's own end.
-
-- **The park.** The line is made in an array of the supervisor's frame
-  and keeps its custody tag, its instruction and its line feed whatever
-  the length of its reason (`last_line` of
-  `crates/kestrike/src/native/last_line.rs`).
-- **The end in the place of a park.** The end comes with the status
-  that was chosen, also where the process gets no memory. The line is
-  made by `last_line` in a room that the run took ahead of its devices,
-  and the queue in front of standard error takes the room as it stands.
-  The end's waits are bounded, and their pauses hand their error back.
-  Then the
-  process leaves with its status. The last words can be lost, and the
-  status stands: where the queue is full, where the handoff has ended,
-  where the room could not be had, and where the host turns a wait down.
-- **What becomes of the memory** where an owner with named files ends in
-  the place of a park: that end removes nothing more. Its line states
-  neither the files nor the mark: the next start proves the devices
-  quiet or asks for a reboot of the host where it finds the mark of
-  this boot, and goes on where it finds none.
-- **The end of a store cycle.** An end with status 9 holds "no start
-  follows until an operator has made the reset" in the part of its line
-  that no cut reaches, once, ahead of what the next start does: the
-  supervisor starts no child behind that status, so the reset comes
-  first. The reason ahead of it names the cycle's end and leaves the
-  sentence to that part. One constant holds the sentence for the end of
-  one owner and of several (`RESET` of
-  `crates/kestrike/src/host/range_process.rs`).
-- **One line.** A line break inside a reason is written as a space.
-
-## Open faults of the owner program
-
-Three places of `kestrike-owner` make a reason through the allocator
-ahead of the process's answer. They stand on the main branch as they
-stand here. This decision leaves them as they are, and none of them is
-an allowed end.
-
-- `crates/kestrike-aws/src/bin/kestrike-owner/run/ranges.rs`, the hold
-  of an owners' loop that did not start, formats the refusal into its
-  reason. It stands ahead of every port's stop.
-- `crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs`, the hold
-  behind a drive's halt that was not shown, takes a reason that
-  `Stage::halt` of `run/stage.rs` wrote out. It stands ahead of the
-  port's stop as well.
-- `closed` of `run/ranges.rs` ends several owners behind a release that
-  left a device in reach. The port asked its supervisor, which for
-  several owners counts and comes back; the process's answer is the
-  hold, and `Finished::of` of `crates/kestrike/src/host/range_process.rs`
-  makes a line between the two.
-
-A process that ends at one of the first two for want of memory ends as
-a killed owner ends, with a device that nobody has told to stop. On a
-host that may run without an IOMMU the mark of the boot was laid ahead
-of the device's work and stays (`crates/kestrike/src/bind/mark_guard.rs`,
-`crates/kestrike/src/host/several_start.rs`), the device's memory stands
-in named files that keep their pages
-(`crates/kestrike/src/bind/held_memory.rs`), and the next start proves
-the volume's controller and each recorded network function quiet or
-refuses with its mark kept
-(`crates/kestrike/src/storage/device/spdk/marked_start.rs`).
+  either entry into the drop. The drop finishes the port's loss and asks
+  in the stop's place, once, and on a thread that does not unwind the
+  stop's panic then goes on to the drop's caller.
+- **A native log line on the way.** The queue's copy of a line that a
+  native library logs on the stopping thread is asked of the allocator
+  by a call that hands its answer back (`Handoff::offer_behind` of
+  `crates/kestrike/src/native/handoff.rs`). Turned down, it loses that
+  one line, which is counted, and changes nothing else. So "asks the
+  allocator for nothing" is said of the port's own steps and of nothing
+  more.
 
 ## What changes for a caller
 
 - In the port's line, a reason that holds a code of the system, the
   clear's or a reset's, names the code by its kind's words and its
   number. On the main branch both named it by the system's text.
-- A wait of the stop that the host turns down, or whose read of the
-  clock is refused, ends that attempt as not shown: the wait for the
-  function's pending request ends the stop so, and a wait of the
-  device's own reset ends that reset, behind which the kernel's reset is
-  tried. Where the kernel's reset shows the stop, nobody is asked. On
-  the main branch the wait panicked.
-- The line of several owners' end with status 9 holds the reset's
-  sentence behind its reason and ahead of its instruction, where the
-  reason held it, and a reason of any length leaves it whole.
-- A supervisor's answers on leaving and sharing are asked where the port
-  is lent its writer, and never for a port with none. An implementor
-  keeps one answer for the supervisor's life: where an answer changes
-  behind the asking, the line states its act by the earlier one and can
-  tell an operator a wrong act.
+- A sleep of the stop that the host refuses ends that attempt as not
+  shown. On the main branch it panicked. The stop of the functions that
+  a start was allowed, and the look for a pending request in the proof
+  of a quiet port, take the same sleep.
 - A lost port keeps its claim of its address from its loss on.
-- A line whose copy gets no memory is lost and counted. On the main
-  branch the process ended there.
-- The owner's line, in the park and in the end, cuts a long reason at a
-  character's boundary to keep its instruction. On the main branch the
-  line was written whole at any length, through the allocator.
-- The owner's line of an end goes out through the run's own queue,
-  behind the run's earlier lines. On the main branch a thread of its own
-  wrote it to standard error.
+- A native log line whose copy gets no memory is lost and counted. On
+  the main branch the process ended there.
+- The last wait for the native libraries' lines tries the stream's lock
+  at each look, where a count of dropped lines stands, and does not
+  wait for it. Where another thread holds the lock through the whole
+  wait, the wait ends at its bound with the count unwritten. On the
+  main branch the wait took the lock with no bound. The gain is a
+  process that leaves. The price is one count: a lock that other
+  threads hold at each of the wait's looks, which come 200 microseconds
+  apart with one more as the bound is found passed, leaves the count
+  unwritten, where the main branch's wait would have had the lock at one
+  of their turns.
 
-## What stays outside
+## What this decision does not give
 
+Each of these stands as on the main branch.
+
+- **The owner program's own line and its end.** The line of a port
+  under a supervisor that leaves says "this process ends and removes
+  nothing more". That end is `kestrike-owner`'s, and it asks the
+  allocator for its line: where it gets no memory the process is
+  aborted. It still ends and removes nothing, its status can be a
+  signal's, and no status is claimed here. The owner's park makes its
+  line the same way.
+- **The hosted client's wake**, which reads the standard library's
+  clock, and whatever a supervisor does behind the first statement of
+  its `contain`.
+- **The deadline's road.** A stop that passes its deadline is asked for
+  on the watchdog's thread, which takes its time from the standard
+  library's clock and waits on a condition with a timeout
+  (`crates/kestrike/src/native/watchdog.rs`; the recovery's watch
+  stands on the same timer). A host that refuses the clock panics
+  there. The rule above speaks of the port's stop and not of this road.
+- **The last wait for the native libraries' lines, beyond its lock.**
+  A refused copy leaves a count on a queue that has room, where the
+  main branch's process ended at that copy, so this decision adds one
+  way to the stream's lock in that wait (`written` of
+  `crates/kestrike/src/native/log.rs`), and for that way the lock is
+  tried and not waited for. The wait is the main branch's in everything
+  else: its order, its bound, its sleep and its read of the clock.
 - **Another cause that ends the process** ahead of the call: a signal,
   another thread's refused allocation, an abort inside a native library.
-- **A native heap.** The native driver's stop and the access to the
-  device's registers run in the native libraries, whose memory this
-  crate does not govern.
-- **What `contain` does.** What it asks of the allocator, and whether a
-  request goes out, is its supervisor's rule. The controller supervisor
-  states its own: NOTHING IS ALLOCATED IN A CONTAINMENT. A channel that
-  takes no byte holds the asking thread.
-- **The clock of the two drains.** The wait of an owner's end for its
-  handoff (`Drained::within` of `crates/kestrike/src/native/handoff.rs`)
-  and the wait for the native libraries' last lines (`written` of
-  `crates/kestrike/src/native/log.rs`) read the time they began through
-  the standard library, which panics where `clock_gettime` answers an
-  error. Their pauses are `idle`'s. Neither wait stands between a
-  port's stop and its request.
+  The native driver's stop and the access to the device's registers run
+  in the native libraries, whose memory this crate does not govern.
 - **A start's release that finds a function with no port not shown
   stopped.** It makes its reasons as text and asks no supervisor there.
 
 ## Sentences of `docs/DECISIONS.md` against this decision
 
 The search read each entry that names the reset's walk, the queue's
-offer, the supervisor's answers and the owner's end. It found three
-sentences that the first form of this decision did not keep word for
-word. Two are kept again, and one is not kept.
+offer and the supervisor's answers. Two sentences are kept word for
+word, and one is not kept in one case.
 
 1. The entry of 2026-12-29 that opens "An ENA function that a start put
    to work": "The sequence is `reset_shown`
-   (`crates/kestrike/src/native/ena_reset.rs`)." KEPT. The walk bears
-   that name at that place again and the port's stop calls it; the case
-   `native::ena_reset::tests::a_reset_seen_on_and_off_with_its_queue_addresses_gone_is_shown`
-   walks it.
+   (`crates/kestrike/src/native/ena_reset.rs`)." KEPT.
 2. The entry of 2026-12-29 that opens "A sequence of nine steps": "The
    reset and its read-back are `reset_shown` of `native/ena_reset.rs`,
-   the one walk that a port's stop makes as well (the entry of this date
-   that opens "An ENA function that a start put to work"); this sequence
-   puts the open of a killed owner's function ahead of it and the closes
-   behind it, and reads each refusal of the walk at a step of its own."
-   KEPT, by the same function.
-3. The entry of 2026-12-27 on the kept native log: "Reason: the path
-   from the request to contain to the park allocates nothing, since a
-   refused allocation ends the process the park keeps, and the queue's
-   offer copies each line it takes on the offering thread
-   (`Handoff::offer` in `crates/kestrike/src/native/handoff.rs`); the
-   write of the kept log is cut at the bound of the start's last lines,
-   and the queue's one wait ends no write, so the lines it took would
-   follow the park's notice for as long as the log lasts; and with no
-   destination the queue's echo writes on standard error with no bound."
-   NOT KEPT, in one case: a line that its writer made ahead, in storage
-   it took from the queue, is taken as it stands and is not copied
-   (`Handoff::offer_made`, `Drained::offer_made`). A port's line of a
-   stop that is not shown and an owner's last line are such lines.
-   `Handoff::offer` copies each line it takes, as the sentence says. The
-   case
+   the one walk that a port's stop makes as well". KEPT, by the same
+   function.
+3. The entry of 2026-12-27 on the kept native log: "the queue's offer
+   copies each line it takes on the offering thread (`Handoff::offer`
+   in `crates/kestrike/src/native/handoff.rs`)". NOT KEPT, in one case:
+   a port's line of a stop that is not shown is made ahead, in storage
+   the port took from the queue, and is taken as it stands
+   (`Handoff::offer_made`). `Handoff::offer` copies each line it takes,
+   as the sentence says. The case
    `native::containment_no_memory_tests::a_driver_s_stop_that_fails_is_followed_by_the_request_with_no_allocation_between`
-   shows it: the line is written whole and the stopping thread's count
-   of allocator calls does not move.
+   shows it.
 
 ## Not shown
 
 The cases run over a scripted card, a file-backed command register and
-pipes. The refusal is the test allocator's; the cases that refuse every
-allocation of a process run in a child process of their own. A wait is
-turned down by a seccomp filter of the stopping thread. One case makes
-the native layer log on the stopping thread: the line is the ethdev
-layer's, for a port ID that names no port. The ENA driver's own logger
-runs over a probed card alone, and no case opens one.
-
-No owner was started on a device for this decision. The owner program
-builds under the lab's attribute alone: its file `run/hold.rs` was read
-by the compiler and by clippy as a copy with stand-ins, its own cases
-run in the lab lane, and the cases of its line and of its end run in the
-kernel crate over the functions it calls.
+pipes. The refusal is the test allocator's, in a build with debug
+assertions; the cases that refuse every allocation of a process run in a
+child process of their own. A sleep is refused by a seccomp filter of
+the stopping thread, and scripted, as the clock's refusal is, by the
+test executable's own definition of the call. The stream's lock is held
+by a thread of the case inside a write to a pipe that takes nothing.
+One case makes the native
+layer log on the stopping thread: the line is the ethdev layer's, for a
+port ID that names no port. The ENA driver's own logger runs over a
+probed card alone, and no case opens one. The attach itself is run by
+no case: the count of the claim's storage is taken over the cases'
+builder.
 
 ## Rejected
 
+- A wait that reads the clock and polls, as `idle` of
+  `crates/kestrike/src/bind/tool.rs` does. A refused read of the clock
+  then ends a wait that the main branch's sleep would have made, and a
+  stop behind a quiet device is not shown.
+- The supervisor's two answers asked ahead of the loss, at the port's
+  lending or ahead of its attach, and kept. A start that loses nothing
+  then runs the supervisor's code, and a supervisor whose answer changes
+  is told by an old one.
 - A contract on `Supervisor::leaves` and `Supervisor::shares` that
   forbids them to allocate or to panic. It holds no implementation by
-  code, and the port needs each answer once.
+  code.
 - A request ahead of the environment's record and the line. A
   supervisor may hold the asking thread for good, and a record or a line
   behind such a call would never be made.
-- Storage for the native log's whole queue, made ahead. See above.
-- A second wait beside `idle`. `idle` is the bind module's, and one
-  wait serves both.
+- Storage for the native log's whole queue, made ahead. It would be
+  held by each process for good.

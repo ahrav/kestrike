@@ -127,9 +127,9 @@
 //!   - Process-level work allocates from the process heap uncharged:
 //!     environment initialization and teardown, the environment's arguments,
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
-//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address, the
-//!     copy of that address that its environment's record of a lost port
-//!     takes over, and its
+//!     and readiness flag, an [`EnaPort`]'s claim of its PCI address, whose
+//!     storage its environment's record of a lost port names and the port
+//!     keeps from its loss on, and its
 //!     reset flag, which stays allocated for the process's life, and, where
 //!     the port was lent a writer, the storage of its line of a stop that is
 //!     not shown, of that writer's longest line and a byte, each

@@ -29,10 +29,15 @@
 //! stop is not shown calls `contain` before a step of this crate on its
 //! thread can end the process for want of memory: from the entry of the
 //! port's stop to this first statement no such step asks the allocator in a
-//! way whose being turned down ends the process, none panics on an answer
-//! of the kernel, and nothing else of the supervisor is called (NOTHING OF
-//! THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST, `ena`). A watchdog's
-//! worker calls from under its lock and its clock. The call is an attempt
+//! way whose being turned down ends the process, and none panics on an
+//! answer of the kernel (NOTHING OF
+//! THE PORT'S OWN IS ALLOCATED AHEAD OF THE REQUEST, `ena`). A port that
+//! was lent a writer asks its supervisor's two other answers where it
+//! writes its line, ahead of this call; what they do is the supervisor's,
+//! and this one's answer with no call of the allocator. A watchdog's
+//! worker calls from under its lock, behind a wait on the standard
+//! library's clock: its road is no port's stop, and that rule says
+//! nothing of it. The call is an attempt
 //! to ask. The request is out once the channel has taken its frame, and
 //! where the channel is lost the caller is parked: both stand behind the
 //! first statement, under this supervisor's own rule. Ahead of the call,
