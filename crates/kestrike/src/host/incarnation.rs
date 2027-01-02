@@ -538,7 +538,11 @@ pub struct Unbegun<'a, D: Disk> {
 /// (LENT-DROPS in [`super`]). A
 /// takeover's
 /// tenure returns as a sequence's does. A wait that ends ahead of a tenure returns the end [`stand_by`] gave:
-/// its exit, which parks nowhere, its cause, its refusal's class and what its fencer released.
+/// its exit, which parks nowhere, its cause, its refusal's class and what its fencer released. One such end
+/// hands its host a final status, as a restart's hold does: a takeover that held at the tenure of its own write
+/// because its last shard read was no successor of the record that write committed (LAST-READ-JUDGED in
+/// `failover::takeover`). [`held_status`] builds it with the entry of that hold, the link's cell takes it, or it
+/// returns unpublished ([`Unbegun::unpublished`]).
 #[expect(
     clippy::too_many_arguments,
     reason = "the phase takes both gates, the announcement, the role's inputs, the record sources, the device, \
@@ -713,11 +717,31 @@ where
         let published = (announce.link, announce.run, &mut settling);
         let selected = (inputs, instance, &mut vet as Vet<'_, S, L>);
         let gates = (gate, enrolling, time);
-        return match standby(
-            gates, published, selected, records, device, clock, recovery, waiting,
-        ) {
+        let waited = standby(
+            gates,
+            published,
+            selected,
+            records,
+            device,
+            clock,
+            &mut *recovery,
+            waiting,
+        );
+        return match waited {
             Ok(tenure) => Begun::Tenure { tenure, role },
-            Err(end) => Begun::Ended(unbegun(end, Some(role))),
+            Err(end) => {
+                // A takeover that holds at its own tenure hands its host the final status of that hold, dated
+                // as a restart's is below: the reading is taken only for an end that builds the status, inside
+                // an unwind boundary of its own.
+                let status_at = |at| held_status(key, &end.exit, recovery, at);
+                let last = status_at(started)
+                    .map(|_| contain(&mut now_us).unwrap_or(started))
+                    .and_then(status_at);
+                let unpublished = last.and_then(|status| hand_over(cell, status, tries).err());
+                let mut end = unbegun(end, Some(role));
+                end.unpublished = unpublished;
+                Begun::Ended(end)
+            }
         };
     }
     // HOLD-UNDER-NAMED-SHARD: the two records of the role read decide whether its retired role is the refusal of

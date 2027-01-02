@@ -120,6 +120,9 @@ mod refused_connect;
 #[path = "incarnation_held_sequence_tests.rs"]
 mod held_sequence;
 
+#[path = "incarnation_turn_down_tests.rs"]
+mod turn_down;
+
 #[path = "incarnation_close_tests.rs"]
 mod close;
 #[path = "incarnation_refused_starts_tests.rs"]

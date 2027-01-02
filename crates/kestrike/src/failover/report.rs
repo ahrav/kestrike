@@ -50,7 +50,10 @@
 //!   no restart held. The tenure identifies that record and can equal the tenure of the earlier session that set
 //!   `E`. Every other field of the entry handed over reads null or unavailable, so the entry starts a series of its
 //!   recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery part
-//!   whose next step is `hold` only in one of the held shapes.
+//!   whose next step is `hold` only in one of the held shapes. A takeover has one such shape: the hold of a last
+//!   shard read that was no successor of the record its own write committed, kind `takeover` with the check
+//!   `records` and the store class `successor`, at the `(g, 2E)` of the tenure that write made (LAST-READ-JUDGED
+//!   in `failover::takeover`).
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.
@@ -1178,6 +1181,13 @@ impl Recovery {
                 Some(HeldShape::Lineage)
             }
             (Some(RecoveryKind::Restart), Some(_)) => Some(HeldShape::Refusal),
+            // A takeover holds at one check: its last shard read was no successor of the record its own write
+            // committed (LAST-READ-JUDGED in `failover::takeover`).
+            (Some(RecoveryKind::Takeover), Some(RecoveryCheck::Records))
+                if self.store == Some(StoreClass::Successor) =>
+            {
+                Some(HeldShape::Refusal)
+            }
             _ => None,
         }
     }
