@@ -4743,7 +4743,10 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
 /// A gate constructed in the owner binary's `main` fails clause 1 by the construction and clause 5 by the
 /// file's `unsafe`: the binary's root file holds that keyword where the default build sets its write signals,
 /// so a subject named there is a finding of its own. The planted table, whose rows draw one finding each,
-/// holds no row for it.
+/// holds no row for it. The same construction in the end-to-end program's root, a binary source that holds
+/// no `unsafe`, draws clause 1 and no other finding: the construction is found by itself, and a rule that
+/// reached a binary source's constructions through its reading of the file's `unsafe` alone would find
+/// nothing there.
 #[test]
 fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_by_the_file_s_unsafe()
  {
@@ -4760,6 +4763,25 @@ fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_b
         [
             "clause 1: crates/kestrike-aws/src/bin/kestrike-owner/main.rs constructs HostGate in main, which is no listed constructor",
             "clause 5: crates/kestrike-aws/src/bin/kestrike-owner/main.rs holds `unsafe`, in a binary source that names a subject",
+        ]
+    );
+    const END_TO_END: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
+    const STARTS: &str = "fn main() -> std::process::ExitCode {";
+    let source = &tree()[END_TO_END];
+    assert_eq!(source.matches(STARTS).count(), 1);
+    assert!(
+        !tokens(source).contains(&"unsafe"),
+        "premise: the end-to-end program's root holds no `unsafe`"
+    );
+    let constructed = |text: &str| {
+        let planted = format!("{STARTS}\n    let _gate = kestrike::host::HostGate(());");
+        text.replacen(STARTS, &planted, 1)
+    };
+    let files = edited(tree().clone(), END_TO_END, constructed);
+    assert_eq!(
+        findings(&files),
+        [
+            "clause 1: crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs constructs HostGate in main, which is no listed constructor"
         ]
     );
 }

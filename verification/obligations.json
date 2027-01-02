@@ -3208,6 +3208,10 @@
           "violation": "crates/kestrike-aws/src/bin/kestrike-owner/main.rs constructs HostGate in main, which is no listed constructor"
         },
         {
+          "test": "gates_closed_tests::a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_by_the_file_s_unsafe",
+          "violation": "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs constructs HostGate in main, which is no listed constructor"
+        },
+        {
           "test": "gates_closed_tests::each_planted_opening_fails_its_own_clause",
           "violation": "crates/kestrike-aws/src/bin/kestrike-owner/main.rs names HostGate inside an unsafe block"
         },
