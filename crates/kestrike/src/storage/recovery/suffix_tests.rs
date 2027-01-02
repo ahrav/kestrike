@@ -3375,9 +3375,13 @@ fn a_resend_behind_a_posted_error_carries_the_same_blocks_or_none() {
 /// A command that left at a pressed pass's price and failed is sent again whole once the pass has ended, though its
 /// blocks at their full bytes are more than the bucket ever holds (JOURNAL-PRICE beside RESEND-WHOLE). The bucket
 /// holds five blocks and drains one a tick. At a quarter of the price the first send charges each of its eight blocks
-/// alone, two blocks' bytes in all. The resend asks one charge for the eight: two blocks' bytes where the price
-/// stands, which leaves three blocks' bytes free, and eight where it has gone, of which the bucket is charged the five
-/// that it holds and is left full, so a further block fits one tick later and not at that tick.
+/// alone, two blocks' bytes in all, so directly behind it three blocks' bytes more fit and not a byte above them.
+/// Those two blocks' bytes drain by tick 2. The resend asks one charge for the eight: two blocks' bytes where the
+/// price stands, which fit at once, and eight where it has gone, of which the bucket is charged the five that it
+/// holds: that charge fits the empty bucket alone and leaves it full, so a further block fits one tick later and
+/// not at that tick. At tick 1, where one block's bytes of the first send are still held, the resend at the price
+/// leaves two blocks' bytes free and the resend without it does not leave; from tick 2 the first leaves three
+/// free and the second leaves.
 #[test]
 fn a_command_taken_at_a_pressed_pass_s_price_is_sent_again_once_the_pass_has_ended() {
     use super::IoClass::Suffix;
@@ -3389,8 +3393,17 @@ fn a_command_taken_at_a_pressed_pass_s_price_is_sent_again_once_the_pass_has_end
         let (taken, _) = bytes.as_chunks::<UNIT_LEN>();
         Some((lsn, taken[..count].to_vec()))
     };
-    // The price at the resend, and the bytes that the resend's charge leaves free in the bucket of five blocks.
-    for (price, free) in [(PRESSED, 3 * block_bytes), (None, 0)] {
+    // The price at the resend, the tick of the resend, and the bytes that the resend's charge leaves free in the
+    // bucket of five blocks, or `None` where the bucket does not hold the charge and the command stays.
+    let rows = [
+        (PRESSED, 1, Some(2 * block_bytes)),
+        (PRESSED, 2, Some(3 * block_bytes)),
+        (PRESSED, 1_000, Some(3 * block_bytes)),
+        (None, 1, None),
+        (None, 2, Some(0)),
+        (None, 1_000, Some(0)),
+    ];
+    for (price, now, free) in rows {
         let roomy = SuffixLimits {
             queue_blocks: 16,
             ..LIMITS
@@ -3411,18 +3424,30 @@ fn a_command_taken_at_a_pressed_pass_s_price_is_sent_again_once_the_pass_has_end
             (0, 8),
             "premise: at a quarter of the price the bucket of five blocks takes a command of eight"
         );
+        assert_eq!(
+            (
+                share.holds(0, 3 * block_bytes, Suffix),
+                share.holds(0, 3 * block_bytes + 1, Suffix)
+            ),
+            (true, false),
+            "the first send of eight blocks at a quarter of the price is charged two blocks' bytes, so three of \
+             the bucket's five stay free"
+        );
         log.failed(0);
         share.price_journal(price);
-        let now = 1_000;
         let again = take_at(&mut log, &mut share, now);
         assert_eq!(
             again.as_ref().map(|(lsn, units)| (*lsn, units.len())),
-            Some((0, 8)),
-            "price {price:?}: 125 intervals behind the posted error the bucket is empty and the command leaves again"
+            free.map(|_| (0, 8)),
+            "price {price:?}, tick {now}: the command leaves again where the bucket holds its one charge, and at \
+             tick 1,000, 125 intervals behind the posted error, the bucket is empty"
         );
+        let Some(free) = free else {
+            continue;
+        };
         assert!(
             again.is_some_and(|(_, units)| units == first),
-            "price {price:?}: the resend carries the eight blocks with the bytes of the first attempt"
+            "price {price:?}, tick {now}: the resend carries the eight blocks with the bytes of the first attempt"
         );
         assert_eq!(
             (
@@ -3430,11 +3455,12 @@ fn a_command_taken_at_a_pressed_pass_s_price_is_sent_again_once_the_pass_has_end
                 share.holds(now, free + 1, Suffix)
             ),
             (true, false),
-            "price {price:?}: the resend is charged what the bucket of five blocks holds and no more, so {free} bytes stay free"
+            "price {price:?}, tick {now}: the resend is charged what the bucket of five blocks holds and no more, \
+             so {free} bytes stay free"
         );
         assert!(
             share.holds(now + 1, free + block_bytes, Suffix),
-            "price {price:?}: the charge drains as any other, one block a tick"
+            "price {price:?}, tick {now}: the charge drains as any other, one block a tick"
         );
     }
 }
