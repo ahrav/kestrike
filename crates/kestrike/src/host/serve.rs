@@ -1781,7 +1781,7 @@ impl std::fmt::Display for FillsWait {
             let until = match held.cause {
                 HeldCause::Tail => "the log opens",
                 HeldCause::Unit => {
-                    "the first Publish, behind a checkpoint unit that failed its check"
+                    "the first Publish, as the load left something its restored units do not cover"
                 }
                 HeldCause::LeftOut => "the first Publish, as units the load left out",
             };
