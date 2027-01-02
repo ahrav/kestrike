@@ -16,9 +16,9 @@
 //!
 //! Two rows outside those six and both tables have cases here. The case of `capture-side-list` holds that the row fires
 //! once for a run of matching reports of one host, shard and volume, across tenures. The case of
-//! `withdrawn-regression` holds that the row fires for each withdrawn tenure of a run, and the class the row ships
-//! with, which the validator leaves to either value. A case beside it holds the same under each watermark label, on
-//! the row that pages the withdrawal there, and every other report row's count with it.
+//! `withdrawn-regression` holds that the row fires once for each withdrawn tenure, and the class the row ships with,
+//! which the validator leaves to either value. Two cases beside it hold the same under each watermark label, on the row
+//! that pages the withdrawal there, and every other report row's count with it.
 
 use serde_json::{Value, json};
 
@@ -360,12 +360,13 @@ fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
     assert_eq!(on, [at[0], at[2]], "another label ends the run");
 }
 
-/// `withdrawn-regression` fires for each tenure withdrawn for a store regression. A second tenure withdrawn in the
-/// report behind the first fires of its own, with or without a serving tenure's entry between the two. A further
-/// report of a withdrawal that fired adds nothing to its run, directly behind the first one or behind the next
-/// tenure's withdrawal. A row that fired once for a run would leave the second owner's withdrawal with no page, and a
-/// row that kept the last tenure alone would page the first withdrawal twice. The row ships as a protocol event: the
-/// label it reads is a cause the serving machine records, and it holds no threshold of an operator.
+/// `withdrawn-regression` fires once for each tenure withdrawn for a store regression. A second tenure withdrawn in the
+/// report behind the first fires of its own, with or without a serving tenure's entry or a report with no entry between
+/// the two. A further report of a withdrawal that fired adds nothing, directly behind the first one, behind the next
+/// tenure's withdrawal or behind a report with no entry. A row that fired once for a run would leave the second owner's
+/// withdrawal with no page and page the first one again behind the gap, and a row that kept the last tenure alone would
+/// page the first withdrawal twice. The row ships as a protocol event: the label it reads is a cause the serving
+/// machine records, and it holds no threshold of an operator.
 #[test]
 fn the_regression_row_fires_for_each_withdrawn_tenure_of_a_run() {
     let regression = row(&catalog(), "withdrawn-regression");
@@ -393,6 +394,67 @@ fn the_regression_row_fires_for_each_withdrawn_tenure_of_a_run() {
     let late = [withdrawn(2), withdrawn(4), withdrawn(2)];
     let (on, at) = firing_times(&regression, &late);
     assert_eq!(on, [at[0], at[1]], "a late report of the first withdrawal");
+    let omitted = || Step::Report {
+        host: 1,
+        state: Box::new(controls::host_state()),
+        entries: Vec::new(),
+    };
+    let parted = [withdrawn(2), omitted(), withdrawn(2)];
+    let (on, at) = firing_times(&regression, &parted);
+    assert_eq!(on, [at[0]], "one withdrawal that a report leaves out");
+    let later = [withdrawn(2), omitted(), withdrawn(4)];
+    let (on, at) = firing_times(&regression, &later);
+    assert_eq!(on, [at[0], at[2]], "a later tenure's behind that report");
+}
+
+/// The entry of the tenure at the activated epoch `epoch` under `watermark`: withdrawn for `withdrawal`, or serving
+/// where that is `None`.
+fn of_tenure(epoch: u32, withdrawal: Option<Withdrawal>, watermark: Watermark) -> VolumeEntry {
+    VolumeEntry {
+        serving: Some(match withdrawal {
+            Some(_) => State::Withdrawn,
+            None => State::Serving,
+        }),
+        withdrawal,
+        watermark,
+        tenure: Some((
+            ShardGeneration::new(1).unwrap(),
+            ActivatedEpoch::new(epoch).unwrap(),
+        )),
+        ..controls::owner()
+    }
+}
+
+/// The row that pages a withdrawal for a store regression under `watermark`, and how often a run of serving entries
+/// under that label fires it.
+fn pages(watermark: Watermark) -> (&'static str, usize) {
+    match watermark {
+        Watermark::Unavailable | Watermark::Clear => ("withdrawn-regression", 0),
+        Watermark::Regression | Watermark::Log | Watermark::Checkpoint => ("store-regression", 1),
+        Watermark::Namespace => ("store-instance-change", 1),
+    }
+}
+
+/// Each report row that fires over `stretches`, with its count of firings, in the order of the ids. A stretch is a run
+/// of reports longer than every report window, each of which holds the stretch's one entry, or none.
+fn fired_over(catalog: &Value, stretches: &[Option<VolumeEntry>]) -> Vec<(String, usize)> {
+    let longest = (catalog["rows"].as_array().unwrap().iter())
+        .filter(|row| row["source"] == "report")
+        .filter_map(|row| row["window"]["reports"].as_u64())
+        .max()
+        .unwrap();
+    let steps: Vec<Step> = (stretches.iter())
+        .flat_map(|&entry| {
+            (0..=longest).map(move |_| Step::Report {
+                host: 1,
+                state: Box::new(controls::host_state()),
+                entries: entry.into_iter().collect(),
+            })
+        })
+        .collect();
+    let mut fired = report_rows_fired(catalog, &steps);
+    fired.sort_unstable();
+    fired
 }
 
 /// Under each watermark label two tenures withdrawn for a store regression, one behind the other and each in a run of
@@ -404,46 +466,22 @@ fn the_regression_row_fires_for_each_withdrawn_tenure_of_a_run() {
 #[test]
 fn each_of_two_withdrawn_tenures_pages_under_each_watermark_and_no_other_count_moves() {
     let catalog = catalog();
-    let longest = (catalog["rows"].as_array().unwrap().iter())
-        .filter(|row| row["source"] == "report")
-        .filter_map(|row| row["window"]["reports"].as_u64())
-        .max()
-        .unwrap();
     let (deferred, _) = controls::registrant_deferred();
     let rows = |watermark, registrants, tenures: &[(u32, Option<Withdrawal>)]| {
-        let steps: Vec<Step> = (tenures.iter())
-            .flat_map(|&(epoch, withdrawal)| {
-                let entry = VolumeEntry {
-                    serving: Some(match withdrawal {
-                        Some(_) => State::Withdrawn,
-                        None => State::Serving,
-                    }),
-                    withdrawal,
-                    watermark,
+        let stretches: Vec<Option<VolumeEntry>> = (tenures.iter())
+            .map(|&(epoch, withdrawal)| {
+                Some(VolumeEntry {
                     registrants,
-                    tenure: Some((
-                        ShardGeneration::new(1).unwrap(),
-                        ActivatedEpoch::new(epoch).unwrap(),
-                    )),
-                    ..controls::owner()
-                };
-                (0..=longest).map(move |_| report(entry))
+                    ..of_tenure(epoch, withdrawal, watermark)
+                })
             })
             .collect();
-        let mut fired = report_rows_fired(&catalog, &steps);
-        fired.sort_unstable();
-        fired
+        fired_over(&catalog, &stretches)
     };
     let plain = controls::owner().registrants;
     let regressed = Some(Withdrawal::Regression);
     for &watermark in WATERMARKS {
-        let (pages, alarm) = match watermark {
-            Watermark::Unavailable | Watermark::Clear => ("withdrawn-regression", 0),
-            Watermark::Regression | Watermark::Log | Watermark::Checkpoint => {
-                ("store-regression", 1)
-            }
-            Watermark::Namespace => ("store-instance-change", 1),
-        };
+        let (pages, alarm) = pages(watermark);
         let withdrawals = [(2, regressed), (4, regressed)];
         let foreign = ("registrant-foreign", 1);
         let cases = [
@@ -464,6 +502,64 @@ fn each_of_two_withdrawn_tenures_pages_under_each_watermark_and_no_other_count_m
             );
         }
     }
+}
+
+/// Under each watermark label one withdrawal for a store regression fires the row that pages it there once, however
+/// its reports are parted: by reports with no entry, by another tenure's serving entry, or by a later tenure's own
+/// withdrawal, which fires of its own. An entry that serves under a label of the client's alarm fires at each start of
+/// its run, also where the run opened on a withdrawal that had fired. No other report row fires.
+#[test]
+fn a_parted_withdrawal_pages_once_under_each_watermark_and_a_serving_entry_at_each_return() {
+    let catalog = catalog();
+    let mut refused = Vec::new();
+    for &watermark in WATERMARKS {
+        let (pages, alarm) = pages(watermark);
+        let withdrawn = |epoch| Some(of_tenure(epoch, Some(Withdrawal::Regression), watermark));
+        let serving = |epoch| Some(of_tenure(epoch, None, watermark));
+        let clear = Some(of_tenure(4, None, Watermark::Clear));
+        let cases = [
+            ("omitted", vec![withdrawn(2), None, withdrawn(2)], 1),
+            ("another value", vec![withdrawn(2), clear, withdrawn(2)], 1),
+            ("a later one", vec![withdrawn(2), None, withdrawn(4)], 2),
+            (
+                "the first one late",
+                vec![withdrawn(2), withdrawn(4), withdrawn(2)],
+                2,
+            ),
+            (
+                "a later one behind the returned one",
+                vec![withdrawn(2), None, withdrawn(2), withdrawn(4)],
+                2,
+            ),
+            (
+                "the first one behind a later one",
+                vec![withdrawn(2), None, withdrawn(4), None, withdrawn(2)],
+                2,
+            ),
+            ("serving", vec![serving(2), None, serving(2)], 2 * alarm),
+            (
+                "serving, then withdrawn",
+                vec![serving(2), None, withdrawn(2), None, withdrawn(2)],
+                alarm + 1,
+            ),
+            (
+                "serving behind the returned one",
+                vec![withdrawn(2), None, withdrawn(2), serving(4)],
+                1 + alarm,
+            ),
+        ];
+        for (name, stretches, count) in cases {
+            let fired = fired_over(&catalog, &stretches);
+            let expected = match count {
+                0 => Vec::new(),
+                count => vec![(pages.to_owned(), count)],
+            };
+            if fired != expected {
+                refused.push(format!("{watermark:?}, {name}: {fired:?} for {expected:?}"));
+            }
+        }
+    }
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
 }
 
 #[test]

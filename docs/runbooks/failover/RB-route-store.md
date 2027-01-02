@@ -139,17 +139,17 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   shows nothing of the log is not an end. For other alarms record the end, subject to the exceptions below. For
   `withdrawn-regression`, an exception to that rule, no later read is an end.
   Record each later read with its report's writer host, writer boot and sequence. The evaluator fires the row
-  once for a run of consecutive accepted reports from one host in which the entry for the same shard and volume
-  reads `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, and inside that run
-  once more for each further `entries.tenure` that reads so. So a second page whose report names another tenure
-  is another owner's withdrawal for a store regression and no repeat of the first page: take it through this step
-  by the report that raised it. A second page whose report names the same tenure is the same withdrawal, read again
-  behind a report that did not show it. `store-regression` and `store-instance-change` fire for each such tenure
-  as well, also inside a run that began on their own label: there a second page of one tenure can be the client's
-  alarm first and the withdrawal behind it. Where a later report shows the label at another `entries.tenure`,
-  record that entry's `entries.tenure` and `entries.watermark` as well. If the report lacks that withdrawal,
-  record what the entry reads or that the report holds no entry of the series, and that the read shows no repair
-  of the store. In step G2 open the procedure the table names; opening the store restore authorizes no step of it.
+  once for each `entries.tenure` at which the accepted reports of one host read, in the entry for the same shard
+  and volume, `entries.withdrawal` `regression` with `entries.watermark` `unavailable` or `clear`, also where
+  reports between them leave that entry out or read another value there. So a second page is a second withdrawal
+  for a store regression, at another tenure, and no repeat of the first page: take it through this step by the
+  report that raised it. A later report that shows the first withdrawal again brings no page. `store-regression`
+  and `store-instance-change` fire once for each such tenure as well, also inside a run that began on their own
+  label: there a second page of one tenure can be the client's alarm first and the withdrawal behind it. Where a
+  later report shows the label at another `entries.tenure`, record that entry's `entries.tenure` and
+  `entries.watermark` as well. If the report lacks that withdrawal, record what the entry reads or that the report
+  holds no entry of the series, and that the read shows no repair of the store. In step G2 open the procedure the
+  table names; opening the store restore authorizes no step of it.
   For `coverage-saturated` no later read is an end. For `coverage-page-near-cap`, a `largest` below nine tenths
   is that end only where the same host report reads both gauges and its `entries.coverage.saturated` reads 0
   used; a gauge that reads `unavailable` and a report with no entry of the series are no end. Where

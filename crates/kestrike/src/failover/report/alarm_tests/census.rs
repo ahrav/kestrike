@@ -3,22 +3,24 @@
 //!
 //! A standing series holds the row's condition on every record. A returning series holds it for a phase, clears it for
 //! a phase and holds it again. A flipping series holds and clears it in turn. The census takes a row's shape from the
-//! row's operator, source, signal, window and `again` count and names no row, so a row that joins the catalog is
-//! walked as it stands, and a row whose operator has no series here fails the case. It reads those fields from the
-//! catalog's JSON and asks the evaluator for none of them, so a field that the evaluator misreads can move the firings
-//! and never the expected count, which stays where the catalog puts it. Some misreadings move no count over these
-//! series. A returning series moves the tenure of the entry and that of its ended exit together, so a key by the
+//! row's operator, source, signal, window and `again` count and from whether its control ends on an entry withdrawn for
+//! a store regression. It names no row, so a row that joins the catalog is walked as it stands, and a row whose
+//! operator has no series here fails the case. It reads the fields from the catalog's JSON and the entry from the
+//! control's last record, and asks the evaluator for none of them, so a field that the evaluator misreads can move
+//! the firings and never the expected count, which stays where the catalog puts it. Some misreadings move no count over
+//! these series. A returning series moves the tenure of the entry and that of its ended exit together, so a key by the
 //! entry's tenure alone gives the counts of the exit's own key; the case that refuses it is
 //! `an_ended_exit_fires_once_across_an_omitted_entry_and_a_second_exit_in_the_next_report_fires_again`. A firing
 //! counts for a row only under the row's own id and severity; one under another id or severity fails the row's series
 //! whatever their count.
 //!
 //! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
-//! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
-//! as read. A row over `entries.ended_exit` compares the exit's tenure and operation with those it last fired on. The
-//! later tenure of a returning series is activated and carries its own ended exit, so each of the three reads another
-//! key there. A returning series of such a row shows each tenure with its condition clear before it first holds, so a
-//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold.
+//! through the one keyed by the activated tenure, and an `above` row of the report and a row whose control ends on an
+//! entry withdrawn for a store regression through the one keyed by the tenure as read. A row over `entries.ended_exit`
+//! compares the exit's tenure and operation with those it last fired on. The later tenure of a returning series is
+//! activated and carries its own ended exit, so each of the four reads another key there. A returning series of such a
+//! row shows each tenure with its condition clear before it first holds, so a row that takes the key of a tenure it has
+//! not fired on misses the firing. Its other series open on a hold.
 //!
 //! For a row over `entries.retention` a record with no account stands in the place of a clear one. The report contract
 //! fixes a tenure's account once it is known and keeps it behind a record with none, so such a record ends no
@@ -123,7 +125,9 @@ impl<'r> Shape<'r> {
         let stated = (row.get("again")).map_or(1, |again| again["reports"].as_u64().unwrap());
         let above = op == "above" && row["source"] == "report";
         let per = match (op, stated) {
-            _ if above || ONCE.iter().any(|part| signal.starts_with(part)) => Per::Tenure,
+            _ if above || ONCE.iter().any(|part| signal.starts_with(part)) || regressed(row) => {
+                Per::Tenure
+            }
             ("delta", 0) => Per::Rise,
             _ => Per::Start,
         };
@@ -367,6 +371,19 @@ fn leaves(row: &Value) -> bool {
     })
 }
 
+/// Whether the last record of the row's control holds an entry withdrawn for a store regression. Each such withdrawal
+/// pages once, so the row fires once a tenure, where a row over the same field whose control holds another withdrawal
+/// fires at each start of its condition.
+fn regressed(row: &Value) -> bool {
+    let control = controls::history(row, row["control"].as_str().unwrap());
+    let inputs = accepted(&row["id"], &control);
+    let Some(Input::Record { view, .. }) = inputs.last() else {
+        return false;
+    };
+    let mut entries = view["entries"].as_array().into_iter().flatten();
+    entries.any(|entry| entry["withdrawal"] == "regression")
+}
+
 /// Moves `entry` to its shard's next tenure, and its ended exit with it.
 fn next_tenure(entry: &mut VolumeEntry) {
     let (generation, epoch) = entry.tenure.unwrap();
@@ -417,6 +434,40 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
         refusals.extend(refused);
     }
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+}
+
+/// A withdrawal row's count comes from the entry of its control, whatever the row's id: each shipped row over
+/// `entries.withdrawal` walks under another one's id as under its own. `withdrawn-regression`, whose control holds an
+/// entry withdrawn for a store regression, fires once over a hold that returns inside one tenure and again in a later
+/// one. The two rows whose controls hold another withdrawal fire at each return that fills their window.
+#[test]
+fn a_withdrawal_row_s_count_comes_from_its_control_s_entry_under_any_id() {
+    let catalog = catalog();
+    for (id, other, counts) in [
+        (
+            "withdrawn-regression",
+            "hold-no-holder-serving",
+            "Standing 1, Returning 1, Across 2, Flipping 1 of 6",
+        ),
+        (
+            "withdrawn-unverified",
+            "withdrawn-regression",
+            "Standing 1, Returning 2, Flipping 0 of 60",
+        ),
+        (
+            "hold-no-holder-serving",
+            "withdrawn-regression",
+            "Standing 1, Returning 2, Flipping 6 of 6",
+        ),
+    ] {
+        let mut row = row(&catalog, id);
+        for name in [id, other] {
+            row["id"] = name.into();
+            let (line, refusals) = walk(&row);
+            assert_eq!(refusals, [""; 0], "{id} under the id {name}");
+            assert!(line.ends_with(counts), "{id} under the id {name}: {line}");
+        }
+    }
 }
 
 /// The shipped row `id` with `key` counting `count` of `unit`, a number that the owner of the edited row chooses. The

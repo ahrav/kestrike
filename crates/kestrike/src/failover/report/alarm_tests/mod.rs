@@ -25,11 +25,11 @@
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
 //! rest as any other record. A held record leaves its series unchanged. A record outside the
-//! row's `where` filter ends the run. A row over the withdrawal label or the store client's alarm also fires inside a
-//! run, on an entry withdrawn for a store regression under a tenure whose withdrawal it has not fired on
-//! (`Rule::withdrawn`). A `positive` row that states `again` 0 also fires inside a run, on a record
-//! whose count exceeds the last count the run read (`Rule::counted`). The evaluator caps severity at `ticket` for
-//! rows with an assumed number. A
+//! row's `where` filter ends the run. A row over the withdrawal label or the store client's alarm fires once on each
+//! tenure whose entry is withdrawn for a store regression, whether or not a run starts there, and on every other entry
+//! where its run starts (`Rule::withdrawn`). A `positive` row that states `again` 0 also fires inside a run, on a
+//! record whose count exceeds the last count the run read (`Rule::counted`). The evaluator caps severity at `ticket`
+//! for rows with an assumed number. A
 //! counter forms deltas within the reset identity its contract names, as `rise` states. A `flat` row reads a
 //! counter of the report contract the other way: its run counts the consecutive records of one reset identity that
 //! show no rise over the identity's highest reading, and the first reading of a run is its baseline, which counts
@@ -996,8 +996,8 @@ const RETENTION: &str = "entries.retention";
 const ENDED: &str = "entries.ended_exit";
 
 /// The signals of the rows that page an entry withdrawn for a store regression: the withdrawal's own label, and the
-/// store client's alarm beside it. A row over one of them fires for each such withdrawal, also where one tenure's
-/// stands directly behind another's ([`Rule::withdrawn`]).
+/// store client's alarm beside it. A row over one of them fires once for each such withdrawal, also where one tenure's
+/// stands directly behind another's and where a report between leaves it out ([`Rule::withdrawn`]).
 const WITHDRAWN: [&str; 2] = ["entries.withdrawal", "entries.watermark"];
 
 /// A counter's reading within one reset identity and the tick of the zone part that carried it.
@@ -1523,14 +1523,21 @@ impl<'r> Rule<'r> {
         starts
     }
 
-    /// A row over one of [`WITHDRAWN`] fires where its run starts ([`Rule::run`]) and, inside a run that fired, on an
-    /// entry withdrawn for a store regression under a tenure whose withdrawal it has not fired on. An entry with no
-    /// such withdrawal adds no firing to a run, whatever its tenure.
+    /// A row over one of [`WITHDRAWN`] fires on an entry withdrawn for a store regression where it has not fired on
+    /// that tenure's withdrawal, whether or not a run starts there: the set of tenures outlives the end of a run, so
+    /// one withdrawal fires once whatever reports stand between. Every other entry fires where its run starts
+    /// ([`Rule::run`]). A run that opens on a withdrawal the row has fired on raises nothing and keeps its latch clear,
+    /// so it starts for the serving entry behind it.
     fn withdrawn(&self, state: &mut Series, scope: &Value, holds: bool) -> bool {
         let starts = self.run(state, holds);
-        let regressed = holds && state.fired && scope["withdrawal"] == "regression";
-        let unpaged = self.above(state, scope, regressed);
-        starts || unpaged
+        if scope["withdrawal"] != "regression" {
+            return starts;
+        }
+        let unpaged = self.above(state, scope, holds && state.fired);
+        if starts && !unpaged {
+            state.fired = false;
+        }
+        unpaged
     }
 
     /// What a firing that `record` raised names of it: `Some` for a row whose condition is `in` over one report,
