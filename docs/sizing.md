@@ -647,8 +647,9 @@ of its read of its role, and a tenure keeps it from pass to pass: the copy in
 chunks of 65,536 bytes, which hold 744 entries each and take 24 bytes of a
 list, and 88 bytes an entry for the side list. The headroom and the allowance
 charge these bytes already, so no budget and no largest `keys_max` moves with
-them. The copy and side list are at their largest from the start, on a waiting
-standby as well. The figures below are for those two allocations alone.
+them. When the startup reservations succeed, the copy and the side list are at
+their largest from the start, on a waiting standby as well. The figures below
+are for those two allocations alone.
 What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
 177,391,280 at 1,000,000 and 320,189,320 at 1,817,671, of which the copy
@@ -1466,8 +1467,8 @@ and a read holds 3 commands ahead of its first: the record of the largest
 object leaves in four commands at once, and a record of
 65,536 bytes or fewer in one. With 48 bytes of metadata, a body of up to 65,344
 bytes fits one read there, and a body of 65,536 needs two. A volume of 32,000
-operations and the same
-bytes reads it in two commands of 131,072 bytes. A volume of 16,000
+operations and the same bytes reads the largest object's record in two commands
+of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
 table's shares, the gets and the puts are those of whole buffers at each
@@ -3847,9 +3848,11 @@ that a key takes.
 write of its key's page, and one store call carries 16 of the pages that hold
 a waiting purge. While a store call brings 16 keys or fewer, up to 1,600
 purges a second at a call of 10 ms and 800 at one of 20 ms, the page count
-costs a purge nothing. Each store call is followed by one synced write to the
-disk of the state directory, so the rate is 16 over the time of the two
-together. The two figures are then the most, at a write that takes no time.
+costs a purge nothing. After a successful batch the owner makes the raised page
+watermarks durable together in the state directory, before it answers the
+purges. With one purge a page, a full batch serves 16 purges in the time of the
+store call and of that update together. The two figures assume that the update
+takes no time. A page write can carry several purges.
 Above that rate the pages that wait grow with `B`, up
 to the round of `B / 16` store calls that [a purge the owner
 declines](agents/hosted-client.md#a-purge-the-owner-declines) states, 27 calls

@@ -265,8 +265,8 @@ fn a_reader_of_the_newest_97_in_100_keeps_its_keys_behind_two_restarts() {
 /// one read in 256, and some reads of the newest keys miss. In a second pool it is put again ahead of each filling, from
 /// the start on, and none of them misses. Another workload need not read the same.
 #[test]
-fn one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing_it_from_the_start_avoids_them()
-{
+fn in_this_pool_one_old_key_read_every_256_gets_costs_newest_hits_and_refreshing_it_from_the_start_avoids_them()
+ {
     let missed = [None, Some(19_000)].map(|again| {
         let mut pool = Pool::full(false);
         assert!(!pool.misses(0), "premise: the oldest key stands");
