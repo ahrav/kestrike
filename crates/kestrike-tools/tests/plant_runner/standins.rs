@@ -966,14 +966,14 @@ fn proof_place() -> (PathBuf, PathBuf) {
 }
 
 /// The variable whose presence has the stand-ins write the traces of the tool's Cargo calls beside
-/// the proof log: `cargo-versions`, `cargo-calls`, `lockfile-paths`, `rerun-images`, `rerun-commands`
-/// and `signal-masks`. A case that reads a trace sets it.
+/// the proof log: `cargo-versions`, `cargo-calls`, `lockfile-paths`, `opt-levels`, `rerun-images`,
+/// `rerun-commands` and `signal-masks`. A case that reads a trace sets it.
 pub const TRACES: &str = "STANDIN_TRACES";
 
 /// `cargo` acts out the tool's call of Cargo, `-V`, `metadata` or the build `test`. Under [`TRACES`]
 /// it appends a line to `cargo-versions` for each `-V` call, and for each `metadata` and `test` call
-/// the arguments as a JSON list to `cargo-calls` and the value of `CARGO_RESOLVER_LOCKFILE_PATH`, or
-/// `unset`, as a line of `lockfile-paths`.
+/// the arguments as a JSON list to `cargo-calls` and the values of `CARGO_RESOLVER_LOCKFILE_PATH` and
+/// `CARGO_PROFILE_DEV_OPT_LEVEL`, or `unset`, as a line each of `lockfile-paths` and `opt-levels`.
 fn cargo(args: &[String], out: &mut File) -> i32 {
     let call = args.first().map(String::as_str);
     let traced = var(TRACES).is_some();
@@ -991,9 +991,13 @@ fn cargo(args: &[String], out: &mut File) -> i32 {
             &place.join("cargo-calls"),
             &format!("{}\n", json::text(&words)),
         );
-        let lockfile =
-            std::env::var("CARGO_RESOLVER_LOCKFILE_PATH").unwrap_or_else(|_| "unset".to_owned());
-        append(&place.join("lockfile-paths"), &format!("{lockfile}\n"));
+        for (trace, name) in [
+            ("lockfile-paths", "CARGO_RESOLVER_LOCKFILE_PATH"),
+            ("opt-levels", "CARGO_PROFILE_DEV_OPT_LEVEL"),
+        ] {
+            let value = std::env::var(name).unwrap_or_else(|_| "unset".to_owned());
+            append(&place.join(trace), &format!("{value}\n"));
+        }
     }
     match call {
         Some("metadata") => metadata(&place, &log, out),

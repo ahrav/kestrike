@@ -1629,7 +1629,7 @@ pub(crate) const BOOT_INVALIDATE: u8 = 1;
 
 /// The format tag [`Config::identity`] hashes first.
 pub(crate) const IDENTITY_TAG: &[u8] =
-    b"fleet-v128-a-shard-s-report-names-the-checkpoint-slot-units-that-each-recovery-s-load-read";
+    b"fleet-v129-a-view-period-steps-the-target-of-a-handoff-that-waits-beside-the-standby-the-record-names";
 
 /// One tenure that started, loaded from the source it carried and opened its client session: warm from the
 /// checkpoint its shard record named, or cold where the record named none, as on a replacement volume.
@@ -2890,109 +2890,157 @@ impl Drop for IgnoredShare {
     }
 }
 
-/// Panics by name when one of these thread-local test controls is armed on the calling thread, each read by a
-/// fleet run's recoveries, warm loads, serving tenures, host agents or zone loop: `checkpoint::PLANT`, the recovery
-/// helpers' `PARK`, the zone loop's `LOST_PROBERS_COUNTED`, the fencer's `KEEPS_COMMAND`, the write guard, the host
-/// agent, serving duties, planned exit machine and restart plants, the coverage plants `ACK_ON_UNKNOWN`,
-/// `UNBOUND_REPLIES` and `SHRINKS`, the
-/// recovery share's `IGNORE` and `NO_RESERVE`, the warm load's `HOLD_SKIPS_RESTORE`, `REFUSE_ABSENT`,
-/// `RETAIN_ABSENT` and `OVER_RESERVE`, the suffix's `NO_QUEUE` and `FLOORLESS`, the delta replay's `PLANT`, and the
-/// checkpoint jobs' `PER_WINDOW`, `KEEP_SUPERSEDED`, `SKIP_UNCLASSIFIED`, `PANIC`, `WINDOW_PANIC`, `REPLAY_PANIC`,
-/// `ROOM_REFUSED`, `CHUNKS_REFUSED` and `SEAL_REFUSED`.
-/// A fleet run panics if `host::fallback::PLANT` or `failover::flip::plant::BREAK` holds `Some(_)` on the calling
-/// thread.
-fn refuse_armed_controls() {
-    let fallback = crate::host::fallback::PLANT.with(std::cell::Cell::get);
-    assert!(
-        fallback.is_none(),
-        "the fallback's PLANT is armed: {fallback:?}"
-    );
-    let broken = crate::failover::flip::plant::BREAK.with(std::cell::Cell::get);
-    assert!(
-        broken.is_none(),
-        "the tenure writers' BREAK is armed: {broken:?}"
-    );
-    let plant = crate::storage::checkpoint::PLANT.with(std::cell::Cell::get);
-    assert!(plant.is_none(), "checkpoint::PLANT is armed: {plant:?}");
-    let replay = crate::storage::DELTA_REPLAY_PLANT.with(std::cell::Cell::get);
-    assert!(replay.is_none(), "delta_replay::PLANT is armed: {replay:?}");
-    use crate::storage::{
-        RECOVERY_CHUNKS_REFUSED, RECOVERY_KEEP_SUPERSEDED, RECOVERY_PANIC, RECOVERY_PER_WINDOW,
-        RECOVERY_REPLAY_PANIC, RECOVERY_ROOM_REFUSED, RECOVERY_SEAL_REFUSED,
-        RECOVERY_SKIP_UNCLASSIFIED, RECOVERY_WINDOW_PANIC,
-    };
-    let jobs = [
-        ("PER_WINDOW", &RECOVERY_PER_WINDOW),
-        ("KEEP_SUPERSEDED", &RECOVERY_KEEP_SUPERSEDED),
-        ("SKIP_UNCLASSIFIED", &RECOVERY_SKIP_UNCLASSIFIED),
-        ("PANIC", &RECOVERY_PANIC),
-        ("WINDOW_PANIC", &RECOVERY_WINDOW_PANIC),
-        ("REPLAY_PANIC", &RECOVERY_REPLAY_PANIC),
-        ("ROOM_REFUSED", &RECOVERY_ROOM_REFUSED),
-        ("CHUNKS_REFUSED", &RECOVERY_CHUNKS_REFUSED),
-    ];
-    for (name, control) in jobs {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the checkpoint jobs' {name} is armed: {armed}");
+/// One listed test control: the words its refusal opens with, and the reader of the calling thread's state, which
+/// returns an armed control's value as the refusal prints it.
+type Listed = (&'static str, fn() -> Option<String>);
+
+/// The value of an armed optional control, as its refusal prints it.
+fn held<T: Copy + std::fmt::Debug>(
+    control: &'static std::thread::LocalKey<std::cell::Cell<Option<T>>>,
+) -> Option<String> {
+    let value = control.with(std::cell::Cell::get);
+    value.is_some().then(|| format!("{value:?}"))
+}
+
+/// The value of a set flag, as its refusal prints it.
+fn set(control: &'static std::thread::LocalKey<std::cell::Cell<bool>>) -> Option<String> {
+    on(control.with(std::cell::Cell::get))
+}
+
+/// `true`, as a refusal prints it, where a family's reader reads `armed`.
+fn on(armed: bool) -> Option<String> {
+    armed.then(|| true.to_string())
+}
+
+/// The thread-local test controls that [`refuse_armed_controls`] refuses, in the order it reads them. Each is read
+/// by a fleet run's recoveries, warm loads, serving tenures, host agents or zone loop. A family with a reader of
+/// its own, `armed`, stands here as one entry: the write guard, the host agent, the serving duties, the planned
+/// exit machine, the restart, the rollout gate, the serving duties' transfer controls with the roll driver's
+/// plants, the owner's drain and the deploy phase. A control joins a fleet run's refusal by an entry here, or by a
+/// read in its family's reader.
+const LISTED_CONTROLS: &[Listed] = &[
+    ("the fallback's PLANT", || {
+        held(&crate::host::fallback::PLANT)
+    }),
+    ("the tenure writers' BREAK", || {
+        held(&crate::failover::flip::plant::BREAK)
+    }),
+    ("checkpoint::PLANT", || {
+        held(&crate::storage::checkpoint::PLANT)
+    }),
+    ("delta_replay::PLANT", || {
+        held(&crate::storage::DELTA_REPLAY_PLANT)
+    }),
+    ("the checkpoint jobs' PER_WINDOW", || {
+        set(&crate::storage::RECOVERY_PER_WINDOW)
+    }),
+    ("the checkpoint jobs' KEEP_SUPERSEDED", || {
+        set(&crate::storage::RECOVERY_KEEP_SUPERSEDED)
+    }),
+    ("the checkpoint jobs' SKIP_UNCLASSIFIED", || {
+        set(&crate::storage::RECOVERY_SKIP_UNCLASSIFIED)
+    }),
+    ("the checkpoint jobs' PANIC", || {
+        set(&crate::storage::RECOVERY_PANIC)
+    }),
+    ("the checkpoint jobs' WINDOW_PANIC", || {
+        set(&crate::storage::RECOVERY_WINDOW_PANIC)
+    }),
+    ("the checkpoint jobs' REPLAY_PANIC", || {
+        set(&crate::storage::RECOVERY_REPLAY_PANIC)
+    }),
+    ("the checkpoint jobs' ROOM_REFUSED", || {
+        set(&crate::storage::RECOVERY_ROOM_REFUSED)
+    }),
+    ("the checkpoint jobs' CHUNKS_REFUSED", || {
+        set(&crate::storage::RECOVERY_CHUNKS_REFUSED)
+    }),
+    ("the checkpoint jobs' SEAL_REFUSED", || {
+        held(&crate::storage::RECOVERY_SEAL_REFUSED)
+    }),
+    ("the recovery helpers' PARK", || {
+        set(&crate::storage::PARK_RECOVERY)
+    }),
+    ("the zone loop's LOST_PROBERS_COUNTED", || {
+        set(&crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED)
+    }),
+    ("the zone loop's UNSHOWN", || {
+        set(&crate::failover::zone_loop::UNSHOWN)
+    }),
+    ("the fencer's KEEPS_COMMAND", || {
+        set(&crate::host::fencer::KEEPS_COMMAND)
+    }),
+    ("the write guard", || {
+        on(crate::storage::write_guard::armed())
+    }),
+    ("a host agent plant", || {
+        on(crate::host::agent::tests::armed())
+    }),
+    ("a serving duties plant", || {
+        on(crate::host::duties::tests::armed())
+    }),
+    ("a planned exit machine plant", || {
+        on(crate::failover::planned::machine::tests::armed())
+    }),
+    ("a restart plant", || {
+        on(crate::failover::restart::tests::armed())
+    }),
+    ("a coverage plant", || {
+        use crate::storage::page_coverage::{ACK_ON_UNKNOWN, UNBOUND_REPLIES};
+        on(ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get))
+    }),
+    ("the coverage merge's SHRINKS", || {
+        set(&crate::storage::page_coverage::SHRINKS)
+    }),
+    ("the warm load's HOLD_SKIPS_RESTORE", || {
+        set(&crate::storage::warm_sim::HOLD_SKIPS_RESTORE)
+    }),
+    ("the warm load's REFUSE_ABSENT", || {
+        set(&crate::storage::warm_sim::REFUSE_ABSENT)
+    }),
+    ("the warm load's RETAIN_ABSENT", || {
+        set(&crate::storage::warm_sim::RETAIN_ABSENT)
+    }),
+    ("the warm load's KEPT_PAIRS_ALONE", || {
+        set(&crate::storage::warm_sim::KEPT_PAIRS_ALONE)
+    }),
+    ("the warm load's OVER_RESERVE", || {
+        set(&crate::storage::warm_sim::OVER_RESERVE)
+    }),
+    ("the suffix's NO_QUEUE", || {
+        set(&crate::storage::warm_sim::NO_QUEUE)
+    }),
+    ("the suffix's FLOORLESS", || {
+        set(&crate::storage::warm_sim::FLOORLESS)
+    }),
+    ("the recovery share's IGNORE", || {
+        set(&crate::storage::IGNORE_SHARE)
+    }),
+    ("the recovery share's NO_RESERVE", || {
+        set(&crate::storage::NO_RESERVE_SHARE)
+    }),
+    ("a rollout gate plant", || {
+        on(crate::failover::rollout::tests::armed())
+    }),
+    ("a serving duties transfer control", || {
+        on(crate::host::duties::transfer_tests::armed())
+    }),
+    ("an owner drain plant", || {
+        on(crate::net::owner_drain_tests::armed())
+    }),
+    ("a deploy phase plant", || {
+        on(crate::failover::zone_loop::tests::deploy::armed())
+    }),
+];
+
+/// Panics by name when a control of [`LISTED_CONTROLS`] is armed on the calling thread: the first armed entry in
+/// the list's order, as `<the entry's words> is armed: <its value>`. The guard reads the list and nothing else.
+pub(super) fn refuse_armed_controls() {
+    for (control, armed) in LISTED_CONTROLS {
+        if let Some(value) = armed() {
+            panic!("{control} is armed: {value}");
+        }
     }
-    let seal = RECOVERY_SEAL_REFUSED.with(std::cell::Cell::get);
-    assert!(
-        seal.is_none(),
-        "the checkpoint jobs' SEAL_REFUSED is armed: {seal:?}"
-    );
-    let parked = crate::storage::PARK_RECOVERY.with(std::cell::Cell::get);
-    assert!(!parked, "the recovery helpers' PARK is armed: {parked}");
-    let counted = crate::failover::zone_loop::plan::LOST_PROBERS_COUNTED.with(std::cell::Cell::get);
-    assert!(
-        !counted,
-        "the zone loop's LOST_PROBERS_COUNTED is armed: {counted}"
-    );
-    let unshown = crate::failover::zone_loop::UNSHOWN.get();
-    assert!(!unshown, "the zone loop's UNSHOWN is armed: {unshown}");
-    let kept = crate::host::fencer::KEEPS_COMMAND.with(std::cell::Cell::get);
-    assert!(!kept, "the fencer's KEEPS_COMMAND is armed: {kept}");
-    let guarded = crate::storage::write_guard::armed();
-    assert!(!guarded, "the write guard is armed: {guarded}");
-    let planted = crate::host::agent::tests::armed();
-    assert!(!planted, "a host agent plant is armed: {planted}");
-    let planted = crate::host::duties::tests::armed();
-    assert!(!planted, "a serving duties plant is armed: {planted}");
-    let planted = crate::failover::planned::machine::tests::armed();
-    assert!(!planted, "a planned exit machine plant is armed: {planted}");
-    let planted = crate::failover::restart::tests::armed();
-    assert!(!planted, "a restart plant is armed: {planted}");
-    use crate::storage::page_coverage::{ACK_ON_UNKNOWN, SHRINKS, UNBOUND_REPLIES};
-    let planted =
-        ACK_ON_UNKNOWN.with(std::cell::Cell::get) || UNBOUND_REPLIES.with(std::cell::Cell::get);
-    assert!(!planted, "a coverage plant is armed: {planted}");
-    let shrinks = SHRINKS.with(std::cell::Cell::get);
-    assert!(!shrinks, "the coverage merge's SHRINKS is armed: {shrinks}");
-    use crate::storage::warm_sim::{
-        FLOORLESS, HOLD_SKIPS_RESTORE, KEPT_PAIRS_ALONE, NO_QUEUE, OVER_RESERVE, REFUSE_ABSENT,
-        RETAIN_ABSENT,
-    };
-    let warm = [
-        ("HOLD_SKIPS_RESTORE", &HOLD_SKIPS_RESTORE),
-        ("REFUSE_ABSENT", &REFUSE_ABSENT),
-        ("RETAIN_ABSENT", &RETAIN_ABSENT),
-        ("KEPT_PAIRS_ALONE", &KEPT_PAIRS_ALONE),
-        ("OVER_RESERVE", &OVER_RESERVE),
-    ];
-    for (name, control) in warm {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the warm load's {name} is armed: {armed}");
-    }
-    for (name, control) in [("NO_QUEUE", &NO_QUEUE), ("FLOORLESS", &FLOORLESS)] {
-        let armed = control.with(std::cell::Cell::get);
-        assert!(!armed, "the suffix's {name} is armed: {armed}");
-    }
-    let ignored = crate::storage::IGNORE_SHARE.with(std::cell::Cell::get);
-    assert!(!ignored, "the recovery share's IGNORE is armed: {ignored}");
-    let unreserved = crate::storage::NO_RESERVE_SHARE.with(std::cell::Cell::get);
-    assert!(
-        !unreserved,
-        "the recovery share's NO_RESERVE is armed: {unreserved}"
-    );
 }
 
 /// What a watch compares of a shard between two samples: its record's generation, attempts and owner, and its
@@ -3002,6 +3050,14 @@ struct Seen {
     named: (u64, u32, u64),
     route: Option<HighWater>,
 }
+
+/// A process that waits on a shard: its member, and the target and active volume of the shard record version its last
+/// role read returned while that read named it standby.
+type Waiting = (
+    usize,
+    crate::failover::retire::Target,
+    crate::failover::records::VolumeId,
+);
 
 /// `Charge` records the storage share and byte counts for one tenure's attach on its host. `load` is the larger of
 /// peak window bytes and load-read bytes; `pass` counts capture-pass read-back bytes ([`device_reads`]).
@@ -3087,11 +3143,12 @@ struct Cell {
     /// other than `Exit::Stopped`. Between a record write and the process's next role read the status stands, as a
     /// process publishes it between two role reads; with no witness-bearing period and no incarnation between, that
     /// read is the next view period's.
-    waiting: Option<(
-        usize,
-        crate::failover::retire::Target,
-        crate::failover::records::VolumeId,
-    )>,
+    waiting: Option<Waiting>,
+    /// The wait of the process whose host the shard record names owner while another member holds the shard, the
+    /// target of a planned handoff, from the moment the standby that the record names waits beside it: that standby
+    /// takes the entry of `waiting`, and this one stands until the target's own period reads its role, or its wait
+    /// ends (`Fleet::end_wait`).
+    target_waits: Option<Waiting>,
     /// While a rerun's restart runs, the round its tenure ended, which the recovery's rounds count from.
     rerun_from: Option<u64>,
     /// The tenure whose `Fenced` step a takeover emitted where its compare-and-swap committed, until its bring-up
@@ -3388,6 +3445,7 @@ impl Cell {
             wait_exits: Vec::new(),
             unmodeled_waits: Vec::new(),
             waiting: None,
+            target_waits: None,
             fresh_from: 0,
             rerun_from: None,
             fenced: None,

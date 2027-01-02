@@ -121,7 +121,8 @@ const HUGE: Table = Table {
 
 #[derive(Debug, Default)]
 pub(super) struct UnitCommands {
-    stall_us: Option<u64>,
+    pub(super) stall_us: Option<u64>,
+    one_arm: bool,
     open: Vec<(u64, bool, u64)>,
     most_open: usize,
     busy_us: u64,
@@ -131,6 +132,14 @@ pub(super) struct UnitCommands {
 }
 
 impl UnitCommands {
+    /// With `one_arm` the device serves one command at a time, in the order it took them.
+    pub(super) fn of(one_arm: bool) -> Self {
+        Self {
+            one_arm,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn answer(&mut self, round: &Round<'_, '_>, unit_us: u64, late: bool) {
         let (now, control) = (round.now, round.control);
         control.advance_to(now);
@@ -141,7 +150,10 @@ impl UnitCommands {
             let [.., write, more, less, high, mid, low] = candidate.0;
             let start = u64::from(u32::from_be_bytes([0, high, mid, low]));
             let stall_us = self.stall_us.filter(|_| late).unwrap_or(0);
-            let until = now - TURN_ROUNDS.get() * ROUND_US + unit_us + stall_us;
+            let sent = now - TURN_ROUNDS.get() * ROUND_US;
+            let ahead = self.open.iter().map(|(until, ..)| *until);
+            let begins = ahead.filter(|_| self.one_arm).fold(sent, u64::max);
+            let until = begins + unit_us + stall_us;
             if !slots.contains(&start) || control.try_delay(token, until).is_err() {
                 continue;
             }

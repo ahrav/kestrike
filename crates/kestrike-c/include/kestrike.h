@@ -40,7 +40,8 @@
  * and elsewhere replays none of it, which is no promise of silence there:
  * the
  * capture takes the environment's log stream and no other sink, and where
- * it cannot be set up the initialization runs with that stream as it stood)
+ * it cannot be set up the start returns KESTRIKE_START_STAGE_ENVIRONMENT
+ * ahead of the initialization)
  * and from the thread of a call that panics (the panic's report, ahead of
  * the guard's return). On AArch64 the load of the library writes one line
  * there and ends the process with status 126 where the CPU lacks a feature
@@ -163,7 +164,10 @@ extern "C" {
  * KESTRIKE_START_STARTED where one did. KESTRIKE_START_CONFIG_RECORD is the
  * record itself: its size or its version is not the library's own, so the
  * program was built against another header. Every other number names the
- * member the refusal is corrected at.
+ * member whose check refused first. A check that holds one member to another
+ * names one of the two, and the cure can lie in either: a client's `batch`
+ * above `reserve` returns KESTRIKE_START_CONFIG_CLIENTS_BATCH where
+ * `reserve` is the one that is wrong.
  *
  * The numbers KESTRIKE_START_STAGE_*: a stage of the start refused, behind
  * the release of what the start acquired. What a stage's number that the
@@ -212,7 +216,7 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_RECORD 100
 /* `nodes` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_NODES 101
-/* `pools` */
+/* `pools`; kestrike_pool states the least `buffer_len` of each kind */
 #define KESTRIKE_START_CONFIG_DATAPLANE_POOLS 102
 /* `recovery_us` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_RECOVERY 103
@@ -220,7 +224,10 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_DATAPLANE_TEARDOWN 104
 /* `port` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_PORT 105
-/* `peers` */
+/*
+ * `peers`, also where its count is not that of `clients` or where the port
+ * ranges of two peers at one address meet
+ */
 #define KESTRIKE_START_CONFIG_DATAPLANE_PEERS 106
 /* `hugepage_dir` */
 #define KESTRIKE_START_CONFIG_DATAPLANE_HUGEPAGE_DIR 107
@@ -246,13 +253,22 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_RETRY_US 115
 /* a client's `fetch_attempts` */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_ATTEMPTS 116
-/* a client's `bootstrap_attempts` */
+/* a client's `bootstrap_attempts`: 3 or more */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS 117
-/* a client's `bootstrap_retry_us` */
+/*
+ * a client's `bootstrap_retry_us`: zero, or so large that
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us` passes 64 bits
+ */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US 118
-/* `backoff_ceiling_us` */
+/*
+ * `backoff_ceiling_us`: below a client's
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us`
+ */
 #define KESTRIKE_START_CONFIG_BACKOFF_CEILING_US 119
-/* `silence_floor_us` */
+/*
+ * `silence_floor_us`: below the larger of a client's `fetch_retry_us` and
+ * `upload_retry_us`
+ */
 #define KESTRIKE_START_CONFIG_SILENCE_FLOOR_US 120
 /* `metadata_cap` and `body_cap`, both zero */
 #define KESTRIKE_START_CONFIG_BODY_CAP 121
@@ -531,7 +547,14 @@ extern "C" {
 /* The bytes of the principal's credential. */
 #define KESTRIKE_KEY_LEN 32
 
-/* One pool of the arena: `count` buffers of `buffer_len` bytes each. */
+/*
+ * One pool of the arena: `count` buffers of `buffer_len` bytes each. A
+ * `buffer_len` is a power of two of 4096 or more that divides the size of
+ * `page`. One buffer of KESTRIKE_POOL_READ_RESPONSE holds up to 8192 bytes of
+ * a put, so its least `buffer_len` is 8192. One of KESTRIKE_POOL_PACKET_RECEIVE
+ * holds the frame around them, so its least `buffer_len` is 16384. A body may
+ * be shorter than either.
+ */
 typedef struct kestrike_pool {
 	uint32_t kind; /* a KESTRIKE_POOL_* value */
 	uint32_t count;
@@ -543,8 +566,9 @@ typedef struct kestrike_pool {
  * port, a number in the host's byte order as the record's `port`, the
  * client's own base port, is: 9000 is written 9000, with no htons, and a
  * program that copies from a sockaddr_in passes ntohs(sin_port). A start
- * takes a base port of 0 through 65528 and refuses one only where the
- * eight ports from it pass 65535. So a start does not catch a port that
+ * takes a base port of 0 through 65528. It refuses one where the eight ports
+ * from it pass 65535, and two peers at one address whose eight ports meet:
+ * their base ports lie 8 or more apart. So a start does not catch a port that
  * went through htons: on a host whose byte order is little-endian the swap
  * turns all but six of the ports a start takes into a port it takes as
  * well, and but for a port whose two bytes are equal the client then
