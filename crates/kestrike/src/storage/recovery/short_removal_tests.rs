@@ -1,7 +1,7 @@
 use super::capture::CaptureEntry;
 use super::delta::{
     Block, BlockHole, Cause, KINDS_READ, PART_HEADER, Packer, Record, Removed, UNIT_LEN,
-    identity_of, name, room_under, seal_under,
+    identity_of, restate, room_under, seal_under,
 };
 use super::delta_replay::{Fate, Hole, Seek};
 use super::delta_replay_oracle::{Report, alike};
@@ -47,7 +47,7 @@ fn sealed(
     payloads: impl IntoIterator<Item = (u64, Vec<u8>)>,
 ) -> Vec<Unit> {
     let seal = |(lsn, (distance, mut payload)): (u64, (u64, Vec<u8>))| {
-        name(&mut payload, distance);
+        restate(&mut payload, distance);
         let block = Block {
             shard: shard(),
             session,

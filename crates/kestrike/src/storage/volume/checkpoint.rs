@@ -18,8 +18,9 @@
 //! the write of the run behind it has its buffer full, so the two leave in one tick, the read-back first. The recovery
 //! I/O share then has bulk room for both.
 //!
-//! The journal cell carries the tenure's suffix blocks beside the unit cells, so a block write and a unit command
-//! can be outstanding together (UNIT-BESIDE-JOURNAL, the `metadata` module). A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
+//! The journal cell carries the tenure's suffix blocks beside the unit cells, one block a command (BLOCK-A-COMMAND of
+//! `suffix`), so a block write and a unit command can be outstanding together (UNIT-BESIDE-JOURNAL, the `metadata`
+//! module). A block write is admitted under the checkpoint-unit kind, its failure keeps the block queued with
 //! its payload for the next stage, which encodes the same bytes (UNIQUE-BLOCK), and only its `Written` terminal,
 //! which the persistence profile makes the block's persistence, advances the log's durable prefix, which the tick
 //! then publishes to the journal words' prefix word (HOLD-UNTIL-DURABLE).
@@ -182,7 +183,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     ///
     /// RETRY-FIRST: `unit_share_holds` returns `false` while `metadata.delta_retry.1 > 0` and `metadata.delta_shut`
     /// is `false`.
-    /// The room asked is `metadata::unit_room` (JOURNAL-ROOM).
     pub(crate) fn unit_share_holds(&mut self, units: u32) -> bool {
         let staged = |command: &&Command<'_>| command.buffer.is_some();
         let waiting = (self.metadata.unit_commands().filter(staged))
@@ -191,12 +191,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let bytes = u64::from(units) * UNIT_LEN as u64 + waiting;
         let bytes = super::super::recovery::priced(self.metadata.unit_price, bytes);
         let retried = self.metadata.delta_retry.1 > 0 && !self.metadata.delta_shut;
-        let facts = self.table.attach_facts();
-        let blocks = facts.map_or(0, |facts| {
-            AttachShape::unit_beside(facts.kind, self.journal_run)
-        });
-        let room = super::metadata::unit_room(blocks, &self.recovery_io, bytes);
-        !retried && (self.recovery_io).holds(self.recovery.now(), room, IoClass::Bulk)
+        !retried && (self.recovery_io).holds(self.recovery.now(), bytes, IoClass::Bulk)
     }
 
     /// Whether a run's read-back leaves beside the write of the run behind it (JOINED-RUNS).
@@ -561,8 +556,9 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The delta writer's one wake condition, which the tick's readiness and the writer share: a delta result waits,
-    /// or the journal cell is empty and the log's published due time, and any retry time, passed. An idle log costs
-    /// one relaxed load; a waiting one adds one clock sample and no mutex try.
+    /// or the log's published due time, and any retry time, passed while the journal cell is empty. On a kind whose late
+    /// writes lend the queue blocks the cell may hold the write that is out: the log's due time then is that of the next
+    /// loan. An idle log costs one relaxed load; a waiting one adds one clock sample and no mutex try.
     /// [`stage_delta`](Self::stage_delta) takes that sample in the same tick: nothing of the tick waits between the two, and an older sample only holds a block back until the next tick.
     pub(super) fn delta_wake(&self) -> bool {
         let sampled = std::cell::Cell::new(None);
@@ -583,7 +579,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         let pool = self.storage.live_pool()?;
         let due = pool.suffix_due.load(Ordering::Relaxed);
-        if due == u64::MAX || self.metadata.commands[JOURNAL].is_some() {
+        if due == u64::MAX {
+            return None;
+        }
+        let facts = self.table.attach_facts();
+        let lends = facts.is_some_and(|facts| AttachShape::suffix_late(facts.kind).is_some());
+        if self.metadata.commands[JOURNAL].is_some() && !lends {
             return None;
         }
         sample()
@@ -636,15 +637,15 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             log.strayed();
         }
         let kind = self.table.attach_facts().map(|facts| facts.kind);
-        let most = kind.map_or(1, AttachShape::suffix_run);
-        log.runs(
-            most.min(u64::from(self.journal_run)) as usize,
-            kind.map_or(0, AttachShape::suffix_wait_ns),
-        );
-        log.joins(kind.is_some_and(AttachShape::suffix_joins));
         let retry_ns = log
             .flush_ns()
             .min(kind.map_or(1, AttachShape::suffix_retry_ns));
+        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own. A retry lies `retry_ns` nanoseconds behind the sample.
+        let now = woken_at.or_else(|| self.storage.platform.now_ticks());
+        // The log looks at the time ahead of the delta result, so a write ends at the sample that found its end.
+        if let Some(now) = now {
+            log.look(now, kind.and_then(AttachShape::suffix_late));
+        }
         let mut failures = self.metadata.delta_retry.1;
         if let Some((lsn, written)) = self.metadata.delta.take() {
             if written {
@@ -658,8 +659,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 failures = failures.saturating_add(1);
             }
         }
-        // The sample that woke the stage serves it: nothing but the capture mutex's try lies between. A stage woken by a delta result takes its own. A retry lies `retry_ns` nanoseconds behind the sample.
-        let now = woken_at.or_else(|| self.storage.platform.now_ticks());
         let mut retry = match now {
             Some(now) => {
                 log.flush_due(now);
@@ -675,8 +674,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         if shut {
             retry = u64::MAX;
         }
-        let staging = now.filter(|&now| {
-            !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.ready(now)
+        let staging = now.filter(|_| {
+            !fatal && !shut && self.metadata.commands[JOURNAL].is_none() && log.pending()
         });
         // While `unit_owed` is set, the next eligible journal staging attempt yields so the checkpoint-unit command
         // can retry acquiring a maintenance buffer.
@@ -690,21 +689,17 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             // stays queued.
             let (share, tick) = (&mut self.recovery_io, self.recovery.now());
             let taken = buffer.and_then(|mut buffer| {
-                let (lsn, count) = log.take_within(share, tick, buffer.bytes_mut())?;
-                Some((buffer, lsn, count))
+                let unit = buffer.bytes_mut().first_chunk_mut::<UNIT_LEN>()?;
+                let lsn = log.take_within(share, tick, unit)?;
+                Some((buffer, lsn))
             });
             match taken {
-                Some((buffer, lsn, count)) => {
+                Some((buffer, lsn)) => {
                     let area = &self.metadata.area;
-                    let whole = |at: u64| {
-                        let first = area.unit_range(at)?;
-                        for next in 1..count as u64 {
-                            area.unit_range(at.checked_add(next)?)?;
-                        }
-                        let len = u32::try_from(count * UNIT_LEN).ok()?;
-                        DeviceRange::new(first.start(), len).ok()
-                    };
-                    match log.unit(lsn).and_then(|at| Some((at, whole(at)?))) {
+                    match log
+                        .unit(lsn)
+                        .and_then(|at| Some((at, area.unit_range(at)?)))
+                    {
                         Some((unit, range)) => {
                             let command = Command::unit(Target::Delta(lsn), unit, range, buffer);
                             self.metadata.stage(JOURNAL, command);

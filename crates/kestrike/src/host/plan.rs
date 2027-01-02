@@ -438,7 +438,7 @@ impl AskedRegion {
             least: AttachShape::least_region(kind),
             by_rate: asks(0),
             region: asks(pass_units(objects)),
-            sealed: AttachShape::sealed_blocks(kind, rates),
+            sealed: AttachShape::journal_blocks(kind, rates),
         }
     }
 }
@@ -526,13 +526,13 @@ pub(super) const SUFFIX_SMALL: SuffixBounds = SuffixBounds {
     margin: 32,
 };
 
-/// The device kind supplies the row's `uncertified` and `queue` limits through `AttachShape::suffix_uncertified` and
-/// `AttachShape::suffix_queue`. With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
+/// The device kind supplies the row's queue (`AttachShape::suffix_queue`) in every region, and its `uncertified` limit
+/// (`AttachShape::suffix_uncertified`). With `step = uncertified` and `margin = uncertified / 2`, `suffix_bounds` returns
 /// the row when `held <= region`, with `held = 2 * (step + margin) + uncertified` evaluated using saturating `u64`
-/// arithmetic. Every result carries `flush_ns` and `rest_ns`.
+/// arithmetic. Every result carries `queue_blocks`, `flush_ns` and `rest_ns`.
 pub(crate) fn suffix_bounds(
-    (flush_ns, rest_ns): (u32, u32),
-    (uncertified, queue, gathered): (u64, usize, u64),
+    (queue_blocks, flush_ns, rest_ns): (usize, u32, u32),
+    uncertified: u64,
     region: u64,
 ) -> SuffixBounds {
     let (step, margin) = (uncertified, uncertified / 2);
@@ -540,19 +540,11 @@ pub(crate) fn suffix_bounds(
     let bounds = match (held <= region, SUFFIX_REGION <= region) {
         (true, _) => SuffixBounds {
             limits: SuffixLimits {
-                queue_blocks: queue,
                 uncertified,
                 ..SUFFIX.limits
             },
             step,
             margin,
-        },
-        (false, true) if gathered > 1 => SuffixBounds {
-            limits: SuffixLimits {
-                queue_blocks: queue.min(SUFFIX.limits.uncertified as usize),
-                ..SUFFIX.limits
-            },
-            ..SUFFIX
         },
         (false, true) => SUFFIX,
         (false, false) => SUFFIX_SMALL,
@@ -561,6 +553,7 @@ pub(crate) fn suffix_bounds(
         limits: SuffixLimits {
             flush_ns,
             rest_ns,
+            queue_blocks,
             ..bounds.limits
         },
         ..bounds
@@ -1066,13 +1059,13 @@ pub(crate) fn maintain_work<P: Platform>(storage: &Storage<P>, multiple: u32) ->
 /// holds as text and as no function.
 ///
 /// The retired allowance holds `rest.units` above the greater of the PUT cap's charge and the charge of the
-/// REMOVE records of two log commands of `gathered` blocks each. The free-slot floor is the greater of the spare
+/// REMOVE records of two journal blocks. The free-slot floor is the greater of the spare
 /// slots, `config.volume.slot_count - keys`, and the kind's share of the slots with `rest.slots` above it.
 pub(crate) fn watermarked(
     mut config: StorageConfig,
     (keys, above): (usize, usize),
     (requests, puts): (u32, (u32, u32)),
-    (share, gathered): (usize, u64),
+    share: usize,
     rest: Rest,
 ) -> Result<(StorageConfig, ValidatedConfig), String> {
     let refused = |error| format!("storage config: {error:?}");
@@ -1085,9 +1078,7 @@ pub(crate) fn watermarked(
         .checked_mul(largest)
         .zip(u64::from(small).checked_mul(largest.min(SMALL_UNITS)))
         .and_then(|(large, small)| large.checked_add(small));
-    let removed = removals_written_a_block(config.volume.short_removals)
-        .checked_mul(gathered)
-        .and_then(|objects| objects.checked_mul(largest));
+    let removed = removals_written_a_block(config.volume.short_removals).checked_mul(largest);
     let retired = charges(promised)
         .zip(charges(removed))
         .map(|(puts, blocks)| puts.max(blocks.min(payload / ALLOWANCE_SHARE)))
@@ -1551,12 +1542,7 @@ impl Plan {
         let most = form.most;
         let kind = mapped.map_or(AttachShape::UNMAPPED, |entry| entry.kind);
         let flush_ns = AttachShape::suffix_flush_ns(kind);
-        let both = config.volume_iops.is_some() && config.volume_bytes_per_sec.is_some();
-        let kept = (
-            AttachShape::suffix_uncertified(kind),
-            AttachShape::suffix_queue_of(kind, both),
-            AttachShape::suffix_gathered(kind),
-        );
+        let uncertified = AttachShape::suffix_uncertified(kind);
         let reach = mapped.map_or(Reach::Shared, |entry| identity_reach(entry.kind, entry.pci));
         let owners = mapped.map_or(1, owners_of);
         let queue_pairs = mapped.map_or(1, |entry| AttachShape::queue_pairs(entry.kind));
@@ -1623,8 +1609,9 @@ impl Plan {
         let layout =
             layout(config.keys_max, largest as u64, spare, most).map_err(refused(&ENTRIES))?;
         let region = crate::failover::records::delta_blocks(&layout);
-        let aged = (flush_ns, AttachShape::suffix_rest_ns(kind));
-        let suffix = suffix_bounds(aged, kept, region);
+        let rest_ns = AttachShape::suffix_rest_ns(kind);
+        let held = (AttachShape::suffix_queue(kind), flush_ns, rest_ns);
+        let suffix = suffix_bounds(held, uncertified, region);
         let keys = usize::try_from(config.keys_max)
             .map_err(|_| typed(&KEYS, "the key count passes its type"))?;
         // The storage's object slots are the layout's entry cap, and the index admits an entry for each slot, so
@@ -1738,10 +1725,7 @@ impl Plan {
             volume,
         };
         let marked = (requests.slots(), (shaped.puts, shaped.small_puts));
-        let share = (
-            AttachShape::free_slot_share(kind),
-            AttachShape::suffix_gathered(kind),
-        );
+        let share = AttachShape::free_slot_share(kind);
         // A sizing whose marks do not hold the rest plans without it.
         let rested = watermarked(storage, (keys, above), marked, share, kept);
         let (rest, (configured, storage)) = match rested {
@@ -1807,7 +1791,7 @@ impl Plan {
         let guard = storage.volume().recovery.input_bytes;
         // `warm_terms` includes the charge measured by the first `CapturePolicy::new` call when sizing the
         // warm-start allowance.
-        let queue = suffix.limits.queue_blocks.saturating_mul(IO_UNIT);
+        let queue = AttachShape::suffix_queue_most(kind).saturating_mul(IO_UNIT);
         let fixed = (side.used(), backing, storage.place_bytes(), queue);
         let terms = warm_terms(
             &layout,

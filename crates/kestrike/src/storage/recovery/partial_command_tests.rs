@@ -16,8 +16,7 @@ use super::delta_tests::{SESSION, remove, shard, wide};
 use super::durable::LSN_SHIFT;
 use super::load_guard::LoadLimits;
 use super::suffix::{SuffixLimits, SuffixLog};
-use super::suffix_tests::{layout, take_long, take_run};
-use super::{HostShare, IoClass, IoShare};
+use super::suffix_tests::{layout, take_long};
 use crate::bind::DeviceKind::Ebs;
 use crate::failover::records::Suffix;
 use crate::storage::device::{AttachShape, BlockWrite};
@@ -553,51 +552,6 @@ fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_as_of_
             "{row}: {:?}",
             second.report.tails
         );
-    }
-}
-
-#[test]
-fn a_resend_that_ends_at_the_region_s_last_unit_carries_the_failed_command_s_blocks_or_none() {
-    for blocks in 1..=RUN {
-        let first = REGION - blocks as u64;
-        let mut log = log_of(SESSION, first);
-        log.runs(RUN, 0);
-        log.turns();
-        let base = base();
-        for change in changes(&base, RUN) {
-            log.append(1, &change).expect("the log takes the change");
-            log.seal();
-        }
-        let sent = take_run(&mut log, RUN).expect("the command up to the turn");
-        assert_eq!((sent.0, sent.1.len()), (first, blocks));
-        log.failed(first);
-        for slot in RUN..RUN + 8 {
-            let entry = wide(slot, 8 * slot as u64, 1);
-            log.append(1, &Record::Insert(entry)).expect("the change");
-            log.seal();
-        }
-        let host = HostShare {
-            bytes: 64 * UNIT_LEN as u64,
-            interval: 64,
-            owners: 1,
-        };
-        let mut share = IoShare::of(host, 16 * UNIT_LEN as u64).expect("the share");
-        let command = blocks as u64 * UNIT_LEN as u64;
-        while share.holds(0, command, IoClass::Suffix) {
-            assert!(share.admit(0, UNIT_LEN as u64, IoClass::Suffix));
-        }
-        let mut units = vec![0; RUN * UNIT_LEN];
-        let short = log.take_within(&mut share, 0, &mut units);
-        assert_eq!(short, None, "the share is one block short of the {blocks}");
-        assert_eq!(take_run(&mut log, blocks - 1), None, "{blocks} blocks");
-        let again = take_run(&mut log, RUN).expect("the resend");
-        assert!(
-            again == sent,
-            "{blocks} blocks: the places and bytes of the first attempt"
-        );
-        log.written(first);
-        let (next, units) = take_run(&mut log, RUN).expect("the command behind the turn");
-        assert_eq!((next, units.len()), (REGION, (RUN + 8 - blocks).min(RUN)));
     }
 }
 

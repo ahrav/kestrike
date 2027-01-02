@@ -1562,7 +1562,7 @@ fn the_serving_gate_refuses_a_single_host_kind_s_own_plan_by_its_kind_with_no_as
 }
 
 /// A pass's command holds as many units as the driver's transfer. Under a transfer of 32,768 bytes its commands of 8 units
-/// would go ahead of the journal's 16 blocks in the recovery share, so no such owner may start.
+/// each take a turn of the recovery share beside the journal's block, so no such owner may start.
 #[test]
 fn an_ebs_plan_is_refused_over_a_driver_that_grants_less_than_its_pass_s_command_of_64_units() {
     let ebs = Composed::of(DeviceKind::Ebs);
@@ -1577,18 +1577,15 @@ fn an_ebs_plan_is_refused_over_a_driver_that_grants_less_than_its_pass_s_command
 }
 
 /// An owner's least volume drains 64 MiB a second. Its empty share holds a 64th of that and a command of 64 units, 320
-/// units, where a pass's command asks for 64 and the journal's 16 blocks. A pass that asks for more than an empty share
+/// units, where a pass's command asks for 64 and the journal's block for one. A pass that asks for more than an empty share
 /// holds never ends.
 #[test]
-fn the_smallest_ebs_plan_s_empty_share_holds_a_pass_s_command_and_the_journal_s_beside_it() {
+fn the_smallest_ebs_plan_s_empty_share_holds_a_pass_s_command_and_the_journal_s_block_beside_it() {
     let least = Composed::over(&six_keys(), &mapped(DeviceKind::Ebs));
     let io = crate::storage::warm_sim::share_of(&least.storage);
     assert_eq!((io.bytes, io.interval, io.owners), (64 << 20, 1_000_000, 1));
     let empty = (io.bytes / 64 + 262_144) / IO_UNIT as u64;
-    assert_eq!(
-        (empty, AttachShape::unit_beside(DeviceKind::Ebs, 64)),
-        (320, 16)
-    );
+    assert_eq!(empty, 320);
 }
 
 fn told_next_start<D: Disk>(
@@ -2045,10 +2042,11 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
         (ebs, (None, None), 16 * GIB - 4_096, 1_566_915, 16_387),
         (ebs, (Some(3_000), None), 16 * GIB, 1_915_121, 16_387),
         (ebs, (Some(3_000), None), 16 * GIB, 1_915_122, 65_539),
-        (ebs, both, 64 * GIB, 90_000, 16_387),
-        (ebs, both, 64 * GIB, 300_000, 65_539),
-        (ebs, both, 64 * GIB, 600_000, 262_147),
-        (ebs, both, 64 * GIB - 4_096, 600_000, 65_539),
+        (ebs, both, 64 * GIB, 2_002_686, 16_387),
+        (ebs, both, 64 * GIB, 2_002_687, 65_539),
+        (ebs, both, 64 * GIB, 8_010_446, 65_539),
+        (ebs, both, 64 * GIB, 8_010_447, 262_147),
+        (ebs, both, 64 * GIB - 4_096, 8_010_447, 65_539),
         (nvme, (None, None), 700 * GIB, 100_000, 65_539),
         (nvme, (None, None), 700 * GIB, 900_000, 262_147),
         (nvme, (None, None), 64 * GIB, 335_831, 65_539),
@@ -2064,7 +2062,7 @@ fn a_new_volume_s_region_follows_its_keys_its_stated_rates_and_its_bytes() {
             volume_iops,
             volume_bytes_per_sec,
             object_bytes: 1 << 10,
-            engine_bytes: 8 * ENGINE_BYTES,
+            engine_bytes: 16 * ENGINE_BYTES,
             ..configured()
         };
         let plan = planned_on(&config, kind).expect("the sizing plans");
@@ -13224,7 +13222,7 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
     assert_eq!(allowance(1 << 40).0, by_blocks + 1_638, "1 TiB");
     let kinds = [
         (DeviceKind::Ebs, 55, 976_563),
-        (DeviceKind::Hdd, 256 * 55, 131_836),
+        (DeviceKind::Hdd, 55, 131_836),
         (DeviceKind::Nvme, 159, 1_464_844),
     ];
     for (kind, removals, rate) in kinds {
@@ -13237,7 +13235,7 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
         assert_eq!(
             marks.retired_units,
             2 * removals * LARGEST_UNITS + 1 + rate * 172 / 1_000,
-            "{kind}: the removals of two journal commands in the form that the kind writes, and those of 172 ms"
+            "{kind}: the removals of two journal blocks in the form that the kind writes, and those of 172 ms"
         );
     }
 }

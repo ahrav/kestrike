@@ -129,7 +129,6 @@ pub(super) struct Plan {
     /// Units one checkpoint-unit command carries at most.
     pass_run: u32,
     joins_runs: bool,
-    journal_run: u32,
     /// The checkpoint-unit read-back copy holds `unit_copy` bytes.
     unit_copy: usize,
     read_share: ReadShare,
@@ -429,9 +428,6 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     /// `max(min(long_write, long_read), geometry.max_transfer())`.
     pub(super) pass_run: u32,
     pub(super) joins_runs: bool,
-    /// `journal_run` caps each suffix-block command at
-    /// `max(1, min(maintenance buffer length, max(long_write, geometry.max_transfer())) / UNIT_LEN)` units.
-    pub(super) journal_run: u32,
     /// The most chunks a header whose lengths fill at most `max_units` units can name: each read slot's share of `crcs`.
     pub(super) max_chunks: u32,
     /// Units of the largest admissible extent; a read of a longer locator is refused.
@@ -698,7 +694,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                 cells,
                 pass_run,
                 joins_runs,
-                journal_run,
                 unit_copy,
                 read_share,
                 whole_unit,
@@ -827,7 +822,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             write_part,
             pass_run,
             joins_runs,
-            journal_run,
             max_chunks,
             max_units,
             reads: Records::new(read_ops),
@@ -944,14 +938,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     /// reads zero while they number `most` or more.
     pub(crate) fn bound_open_writes(&mut self, most: u32) {
         self.open_writes = most;
-    }
-
-    /// Holds each journal command to the run of an owner whose volume's rates are `stated`
-    /// (`AttachShape::suffix_run_of`). The serving start calls it behind the attach.
-    pub(crate) fn bound_journal_run(&mut self, stated: bool) {
-        let kind = self.table.attach_facts().map(|facts| facts.kind);
-        let most = kind.map_or(1, |kind| AttachShape::suffix_run_of(kind, stated));
-        self.journal_run = self.journal_run.min(most as u32);
     }
 
     pub(crate) fn bound_gets(&mut self, bytes: Option<u64>) {
@@ -1277,8 +1263,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         )?;
         // A run's charge fits the share's bulk room, so an empty bucket holds every checkpoint-unit command.
         let pass_run = (bytes.min(io.bulk_room()) / UNIT_LEN as u64).max(1) as u32;
-        let long = maintenance.min(driven.long_write.max(geometry.max_transfer()));
-        let journal_run = (long as usize / UNIT_LEN).max(1) as u32;
         Ok(Plan {
             read_windows,
             read_fine,
@@ -1295,7 +1279,6 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             cells,
             pass_run,
             joins_runs,
-            journal_run,
             unit_copy,
             read_share: facts.read_share,
             whole_unit: AttachShape::facts(facts.kind).whole_unit,

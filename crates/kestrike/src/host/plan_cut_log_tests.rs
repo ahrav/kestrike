@@ -61,8 +61,9 @@ fn started(
     };
     let threads = helpers == Helpers::Threads;
     let recovery = if threads { eight_cpus() } else { cpus() };
-    let plan = Plan::of(&config, recovery, Some(&mapped(kind))).map(AskedTwice::paced);
-    let plan = plan.expect("the sizing plans");
+    let recorded = topped(KEYS, region - 3);
+    let plan = Plan::recorded(&config, recovery, Some(&mapped(kind)), &recorded);
+    let plan = plan.map(AskedTwice::paced).expect("the sizing plans");
     let (bytes, arena, layout) = (VOLUME, arena_of(&plan), plan.layout());
     assert_eq!(delta_blocks(&layout), region, "{kind}");
     let (transfer, facts) = match kind {

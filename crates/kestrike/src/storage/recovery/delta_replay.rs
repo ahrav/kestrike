@@ -9,9 +9,11 @@
 //!   incarnation. A tail hole ends its suffix's exclusions.
 //! - NO-SKIP: An INSERT applies only before its suffix's first hole. A hole is damage below the certified end, in a
 //!   block that passed its identity and crc checks, or where a later block of the suffix passed them and names a
-//!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`, COMMAND-START of `suffix`). Every other
-//!   hole is the tail. Replay counts the inserts it drops behind damage and drops the records behind a tail. A block
-//!   that passed its identity and crc checks and fails its content check names its own LSN.
+//!   command that starts above the hole (BLOCK-NAMES-COMMAND of `delta`). Every other hole is the tail. An owner sends
+//!   one block a command (BLOCK-A-COMMAND of `suffix`), so in its journal each later block that passed shows damage.
+//!   A block behind a tail is of a command of several blocks, which an earlier build sent. Replay counts the inserts
+//!   it drops behind damage and drops the records behind a tail. A block that passed its identity and crc checks and
+//!   fails its content check names its own LSN.
 //! - CLOSED-TAIL: if a later suffix in the ancestry belongs to a different session, replay stops at the first LSN in
 //!   the earlier suffix's range at or above its certified end. The stop is that suffix's first hole when no earlier
 //!   hole stands, and it is a tail: the report stays installable. Replay reads the ancestry's last suffix, and a
@@ -571,6 +573,8 @@ pub(crate) enum Plant {
     ForgetHole,
     /// Reads each verified block as a command of its own: the block's own LSN stands as its command's start.
     OwnStart,
+    /// A hole at or above the certified end stays the tail whatever block behind it passed its checks.
+    TailUnderChecked,
 }
 
 #[cfg(test)]
@@ -981,7 +985,10 @@ impl Fold {
             first.behind = first.behind.saturating_add(1);
             #[cfg(test)]
             let named = if planted(Plant::OwnStart) { lsn } else { named };
-            if (if opened { named } else { lsn }) > first.hole.lsn {
+            let above = (if opened { named } else { lsn }) > first.hole.lsn;
+            #[cfg(test)]
+            let above = above && !planted(Plant::TailUnderChecked);
+            if above {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(
                         self.open.range.is_none(),

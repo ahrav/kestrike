@@ -1131,7 +1131,7 @@ fn suffix_blocks_drain_one_per_interval_under_the_recovery_io_share() {
     let mut written = Vec::new();
     for now in 0..60 {
         let mut bytes = [0; BLOCK_LEN];
-        match (log.take_within(&mut share, now, &mut bytes)).map(|(lsn, _)| lsn) {
+        match log.take_within(&mut share, now, &mut bytes) {
             Some(lsn) => {
                 assert_eq!(now % 10, 0, "one block per interval");
                 let (expected, block) = take(&mut twin).map(|(lsn, block)| (lsn, *block)).unwrap();

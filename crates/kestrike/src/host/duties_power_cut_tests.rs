@@ -5732,12 +5732,9 @@ const RUNS: Shape = Shape {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Commands {
     cuts: usize,
-    several: usize,
     longest: u64,
     unlanded: usize,
-    whole: usize,
-    front: usize,
-    holed: usize,
+    landed: usize,
     at_wrap: usize,
     lost: usize,
 }
@@ -5757,20 +5754,9 @@ fn commands_of(swept: &Swept) -> Commands {
             );
             commands.longest = commands.longest.max(units);
             commands.at_wrap += usize::from(unit + units == journal.end);
-            if units == 1 {
-                continue;
-            }
-            let landed: Vec<bool> = (unit..unit + units)
-                .map(|at| row.changed.contains(&at))
-                .collect();
-            let count = landed.iter().filter(|landed| **landed).count();
-            let ahead = landed.iter().take_while(|landed| **landed).count();
-            commands.several += 1;
-            match (count, ahead) {
-                (0, _) => commands.unlanded += 1,
-                (count, _) if count == landed.len() => commands.whole += 1,
-                (count, ahead) if count == ahead => commands.front += 1,
-                _ => commands.holed += 1,
+            match row.changed.contains(&unit) {
+                true => commands.landed += 1,
+                false => commands.unlanded += 1,
             }
         }
         if let Some(prefix) = row.prefix {
@@ -5780,19 +5766,10 @@ fn commands_of(swept: &Swept) -> Commands {
     commands
 }
 
-struct Maintained(u32);
-
-impl Drop for Maintained {
-    fn drop(&mut self) {
-        MAINTENANCE_LEN.set(self.0);
-    }
-}
-
 fn runs_swept(shape: Shape, (prior, draws): (usize, u64), plant: Option<Planted>) -> Swept {
     use crate::bind::DeviceKind;
     use crate::storage::volume_fixture::OfKind;
     let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
-    let _maintained = Maintained(MAINTENANCE_LEN.replace(ATOMIC_UNIT));
     let run = || swept(1, prior, draws, shape, Base::Single(INSTANCE));
     match plant {
         Some(plant) => planted(plant, run),
@@ -5800,13 +5777,7 @@ fn runs_swept(shape: Shape, (prior, draws): (usize, u64), plant: Option<Planted>
     }
 }
 
-fn run_of_nvme() -> u64 {
-    let fixture = u64::from(ATOMIC_UNIT) / IO_UNIT as u64;
-    crate::storage::AttachShape::suffix_run(crate::bind::DeviceKind::Nvme).min(fixture)
-}
-
 fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
-    let run = run_of_nvme();
     on_case_threads(arms.len(), |at| {
         let (blocks, prior) = arms[at];
         let shape = Shape {
@@ -5820,21 +5791,12 @@ fn timed_cuts(late: u64, arms: &[(bool, usize)], draws: u64) {
         let commands = commands_of(&swept);
         println!("timed cuts: {name}: {commands:?}");
         assert!(commands.cuts >= 40, "{name}: {commands:?}");
-        assert_eq!(commands.longest, run, "{name}: {commands:?}");
-        assert_eq!(commands.several > 0, run > 1, "{name}: {commands:?}");
+        assert_eq!(commands.longest, 1, "{name}: {commands:?}");
         assert!(commands.at_wrap > 0, "{name}: {commands:?}");
-        if blocks && run > 1 {
-            let shapes = [
-                commands.unlanded,
-                commands.whole,
-                commands.front,
-                commands.holed,
-            ];
-            assert!(
-                shapes.iter().all(|cuts| *cuts > 0),
-                "{name}: each shape of a torn command is reached: {commands:?}"
-            );
-        }
+        assert!(
+            !blocks || commands.landed > 0 && commands.unlanded > 0,
+            "{name}: a cut finds the block that is out landed, and one finds it absent: {commands:?}"
+        );
     });
 }
 
@@ -5867,7 +5829,6 @@ fn a_cut_at_every_round_of_an_nvme_tenure_whose_journal_write_takes_4_1_ms_resta
 #[test]
 fn an_acknowledged_cover_keeps_its_object_missing_behind_a_cut_of_an_nvme_tenure_whose_journal_write_is_slow()
  {
-    let run = run_of_nvme();
     let shape = Shape {
         late: Some(1_000),
         blocks: true,
@@ -5882,28 +5843,8 @@ fn an_acknowledged_cover_keeps_its_object_missing_behind_a_cut_of_an_nvme_tenure
     println!("timed cuts: covered: {commands:?}");
     let behind = (covered.rows.iter()).filter(|row| row.covered > 0).count();
     assert!(behind > 0, "no cut fell behind an acknowledged cover");
-    assert_eq!(commands.longest, run, "{commands:?}");
+    assert_eq!(commands.longest, 1, "{commands:?}");
     let paged = runs_swept(shape, (0, 4), Some(Planted::Pages));
     let failure = failure_of("covered", &paged);
     assert!(failure.contains("COVERED: object"), "{failure}");
-}
-
-#[test]
-fn control_a_replay_that_reads_on_behind_a_hole_fails_the_cuts_that_tear_a_journal_command_of_several_blocks()
- {
-    let shape = Shape {
-        late: Some(1_000),
-        blocks: true,
-        ..RUNS
-    };
-    let plant = Planted::Replay(ReplayPlant::SkipHoles);
-    let skipping = runs_swept(shape, (1, 4), Some(plant));
-    match run_of_nvme() {
-        1 => unmarked("one block a command", &skipping),
-        _ => {
-            let failure = failure_of("several blocks a command", &skipping);
-            assert!(failure.contains("PREFIX:"), "{failure}");
-            assert!(skipping.marked("PREFIX") > 0);
-        }
-    }
 }

@@ -12,12 +12,13 @@
 //! - PAD: A zero-part block qualifies as a pad only if payload bytes `0..8` equal [`PAD_MARK`] and every byte after
 //!   the distance byte is zero. [`Assembler::admit`] accepts a pad exactly when `self.open` is `None`.
 //! - BLOCK-NAMES-COMMAND: a block names its command by the command's first LSN, its own LSN less the distance in
-//!   payload byte 9, which lies under the chunk crc ([`command`]). The writer sends one command at a time and starts
-//!   it at its durable end, so a block that names the first LSN `S` proves a completed write of every block below
-//!   `S`. A block at distance 0 is the first block of its command, so a log whose every block states 0 holds
-//!   commands of one block. A writer states a distance below [`COMMAND_BLOCKS`]. A reader admits a distance below
-//!   [`COMMAND_BLOCKS_READ`] on every device kind. `decode` returns `Content` if the distance exceeds the block's
-//!   LSN.
+//!   payload byte 9, which lies under the chunk crc ([`command`]). An owner sends one block a command and starts each
+//!   command at its durable end (BLOCK-A-COMMAND of `suffix`), so every block it writes states 0, the value a
+//!   sealed payload holds there, and proves a completed write of every block below it. An earlier build sent
+//!   commands of up to 256 blocks by the same rule and stated each block's distance, so its block that names the first
+//!   LSN `S` proves a completed write of every block below `S`. A reader takes both forms on every device kind: it
+//!   admits a distance below [`COMMAND_BLOCKS_READ`]. `decode` returns `Content` if the distance exceeds the
+//!   block's LSN.
 //! - RECORD-ATOMIC: both halves of a REPLACE reach a reader in one record, and neither applies until that record
 //!   decodes whole, every part arrived and [`Record::decode`] returning it. What each half of a decoded REPLACE then
 //!   does is the replay's: FRONTIER and NO-SKIP of `delta_replay`, under which the REMOVE half excludes its identity
@@ -55,11 +56,8 @@ const COUNT_AT: usize = 8;
 /// The payload byte that holds the block's distance from the first LSN of its write command.
 const COMMAND_AT: usize = 9;
 
-/// The most blocks one write command of a suffix log carries. A writer states a distance below it.
-pub const COMMAND_BLOCKS: u64 = 256;
-
-/// The most blocks of one write command that a reader admits on every device kind. The distance byte holds each
-/// distance below it.
+/// The most blocks of one write command that a reader admits on every device kind: the most that an earlier build
+/// sent. The distance byte holds each distance below it.
 pub const COMMAND_BLOCKS_READ: u64 = 256;
 
 /// A pad stores this marker in payload bytes `0..8`.
@@ -707,7 +705,6 @@ const _: () = assert!(header_bytes(ROOM as u64, UNIT_LEN as u64) as usize + ROOM
 // count fits in `COUNT_AT`. `COMMAND_AT` stores the distance.
 const _: () = assert!((ROOM - PARTS_AT) / (PART_HEADER + 1) <= u8::MAX as usize);
 const _: () = assert!(COMMAND_AT == COUNT_AT + 1 && PARTS_AT == COMMAND_AT + 1);
-const _: () = assert!(COMMAND_BLOCKS <= COMMAND_BLOCKS_READ);
 const _: () = assert!(COMMAND_BLOCKS_READ <= u8::MAX as u64 + 1);
 
 const SECTORED_ROOM: usize = sector::room(header_bytes(UNIT_LEN as u64, UNIT_LEN as u64) as usize);
@@ -872,18 +869,24 @@ impl Packer {
     }
 }
 
-/// Writes `distance` into `payload`, which [`Packer`] sealed: the block's LSN less the first LSN of the write
-/// command that carries it (BLOCK-NAMES-COMMAND).
+/// The most blocks of one write command of an earlier build's suffix log, for the cases that lay its journal by hand.
+#[cfg(test)]
+pub const COMMAND_BLOCKS: u64 = 256;
+
+/// Writes `distance` into `payload`, which [`Packer`] sealed, as an earlier build's writer did: the block's LSN less the
+/// first LSN of the write command that carried it (BLOCK-NAMES-COMMAND).
 ///
 /// # Panics
 ///
 /// `name` panics if `distance >= COMMAND_BLOCKS` or `payload.len() <= COMMAND_AT`.
+#[cfg(test)]
 pub fn name(payload: &mut [u8], distance: u64) {
     assert!(distance < COMMAND_BLOCKS, "a command holds its blocks");
     payload[COMMAND_AT] = distance as u8;
 }
 
-/// Writes into `payload` a `distance` that a decode admitted, at the byte [`name`] writes.
+/// Writes into `payload`, which [`Packer`] sealed, a `distance` that a decode admitted: the block's LSN less the first
+/// LSN of the command of an earlier build that carried it (BLOCK-NAMES-COMMAND).
 ///
 /// # Panics
 ///

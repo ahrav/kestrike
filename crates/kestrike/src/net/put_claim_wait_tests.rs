@@ -614,7 +614,7 @@ pub(super) const JOURNAL: SuffixLimits = SuffixLimits {
     queue_blocks: 8,
     oldest_ns: 1 << 41,
     uncertified: 16,
-    rest_ns: 50_000_000,
+    rest_ns: u32::MAX,
 };
 
 pub(super) fn open_log(scene: &Scene<'_, '_>, end: u64) {

@@ -365,12 +365,7 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
             None => planned(config),
         };
         let new = new.expect("a new volume plans").layout();
-        let longer = match config.volume_iops {
-            Some(_) => 65_536 - 16_384,
-            None => 0,
-        };
-        let units = STANDING.units + longer;
-        assert_eq!(new, Layout { units, ..STANDING }, "{row}: a new volume");
+        assert_eq!(new, STANDING, "{row}: a new volume");
     }
 }
 

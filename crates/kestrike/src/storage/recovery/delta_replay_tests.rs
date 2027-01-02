@@ -4071,24 +4071,6 @@ fn one_command(session: u64, records: &[(u64, Record)]) -> Medium {
 }
 
 #[test]
-fn ebs_and_nvme_carry_16_suffix_blocks_a_command_with_no_wait_and_hdd_256_behind_its_wait() {
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    use crate::storage::device::AttachShape;
-    assert_eq!([Ebs, Nvme, Hdd].map(AttachShape::suffix_run), [16, 16, 256]);
-    assert_eq!(
-        [Ebs, Nvme, Hdd].map(AttachShape::suffix_wait_ns),
-        [0, 0, 215_000_000]
-    );
-    assert_eq!(
-        [Ebs, Nvme, Hdd].map(AttachShape::suffix_gathered),
-        [1, 1, 256],
-        "the blocks a command waits to gather, which the plan's queue over a smaller region and its retired \
-         allowance count"
-    );
-    assert_eq!(COMMAND_BLOCKS, 256);
-}
-
-#[test]
 fn a_first_hole_is_the_tail_while_no_checked_block_of_a_later_command_stands_behind_it() {
     let x = owner(9, &[(72, 1)]);
     let v = owner(8, &[(64, 1)]);

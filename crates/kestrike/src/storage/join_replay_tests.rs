@@ -572,7 +572,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let (storage, states) = (self.storage, (&before.suffix, &after.suffix));
         // The volume writes a block that no comparison took ahead of it.
         if matches!(step, Step::BlockDone | Step::Land)
-            && !self.printed(host).contains("outstanding: None, sent: 0,")
+            && !self.printed(host).contains("outstanding: None,")
         {
             return Err("the front block was taken ahead of its write".into());
         }

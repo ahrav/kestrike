@@ -138,7 +138,7 @@ pub(crate) fn packed_in<'a>(
 
 pub(crate) fn renamed(block: Block, command: u64, unit: &[u8]) -> Box<[u8; UNIT_LEN]> {
     let mut payload = unit[UNIT_LEN - room()..].to_vec();
-    restate(&mut payload, block.lsn - command);
+    name(&mut payload, block.lsn - command);
     seal(Crc32c::detect(), block, &payload)
 }
 
@@ -665,9 +665,9 @@ fn a_reader_of_run_forms_0_to_1_refuses_a_block_at_a_distance_above_0_on_every_k
         let payload = packer.sealed.pop_front().unwrap();
         let mut today = [0; UNIT_LEN];
         seal_under(crc, write, block, &payload, &mut today);
-        for distance in 0..COMMAND_BLOCKS_READ {
+        for distance in 0..COMMAND_BLOCKS {
             let mut named = payload.clone();
-            restate(&mut named, distance);
+            name(&mut named, distance);
             let mut unit = [0; UNIT_LEN];
             seal_under(crc, write, block, &named, &mut unit);
             assert_eq!(

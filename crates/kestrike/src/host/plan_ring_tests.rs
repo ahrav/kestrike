@@ -3820,13 +3820,14 @@ fn a_fresh_tenure_on_an_ebs_volume_at_30_000_fills_a_second_starts_its_first_pas
 #[test]
 fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_removal_with_no_wrong_byte()
  {
-    let wrong = "the wrong form is a start that reads a torn command of 16 blocks as damage, or that serves a \
-                 version whose INVALIDATE was acknowledged";
+    let wrong = "the wrong form is a start that reads the torn block of the write that is out as damage, or that serves \
+                 a version whose INVALIDATE was acknowledged";
     let slow = Slow {
         write_us: 5_000,
-        removals_a_round: 12,
+        removals_a_round: 1,
     };
     LIMITS.set(Some(configured().limits));
+    let (mut whole, mut kinds) = (Vec::new(), (0_u64, 0_u64));
     for drawn in [150, 311, 502, 760, 1_023, 1_400] {
         let planted = Planted {
             slow: Some(slow),
@@ -3838,20 +3839,26 @@ fn a_cut_beside_journal_writes_of_5_milliseconds_restarts_on_each_acknowledged_r
             "premise: a record waited longer than one write: {back:?}"
         );
         let (landed, sent) = back.landed_blocks;
-        assert!(
-            sent > 8 && 0 < landed && landed < sent,
-            "premise: the cut lands some blocks of the command that is out whole and tears the others: {back:?}"
-        );
+        assert_eq!(sent, 1, "one block is out at the cut: {back:?}");
+        whole.push(landed == 1);
         assert_eq!(
             (&back.removed_but_served, &back.older, &back.other),
             (&Vec::new(), &Vec::new(), &Vec::new()),
             "{wrong}: {back:?}"
         );
         assert!(back.lost.is_empty(), "{wrong}: {back:?}");
-        assert!(
-            back.removed_and_missing >= 2 && back.replaced_and_served >= 1,
-            "premise: the cut finds keys of both kinds: {back:?}"
+        kinds = (
+            kinds.0 + back.removed_and_missing,
+            kinds.1 + back.replaced_and_served,
         );
     }
+    assert!(
+        kinds.0 >= 2 && kinds.1 >= 1,
+        "premise: the cuts find keys of both kinds: {kinds:?}"
+    );
+    assert!(
+        whole.contains(&true) && whole.contains(&false),
+        "premise: some cuts land the block that is out whole and some tear it: {whole:?}"
+    );
     LIMITS.set(None);
 }

@@ -29,6 +29,8 @@
 //! A result that follows its grants holds at most one PUT of either class per [`SLOTS_A_PUT`] free slots in
 //! [`HostGrant::free_slots`].
 
+use std::num::NonZeroU32;
+
 use super::super::checkpoint::READ_DEPTH;
 use super::super::geometry::{EXTENT_CHARGE_LIMIT, LOCAL_HEADER_LIMIT};
 use super::super::kept::KEPT_MAX;
@@ -36,6 +38,7 @@ use super::super::kept::KeptBytes;
 use super::super::os::Platform;
 use super::super::owner::Storage;
 use super::super::record::first_window_end;
+use super::super::recovery::suffix::Late;
 use super::super::tail_page::MEMBER_UNITS;
 use super::super::volume::MAX_READ_AHEAD;
 use super::acceptance::serving_selected;
@@ -491,11 +494,6 @@ impl HostGrant {
         matches!(self.operations, Some(operations) if operations >= FAST_OPERATIONS)
     }
 
-    /// Whether both rates of the owner's volume are stated.
-    pub(crate) const fn states_rates(&self) -> bool {
-        self.operations.is_some() && self.bytes.is_some()
-    }
-
     /// The commands of at most `buffer` bytes the volume is stated to complete in a second: the lesser of the
     /// stated operations and of the stated bytes over one command's, or `None` where neither is stated. Both
     /// count, since a volume ends a command no sooner than either rate admits.
@@ -679,15 +677,11 @@ impl ShapeHeld {
     }
 }
 
-// Each kind's run form lies in the range this build writes, and its run fits the distance byte.
+// A joined write is one placement group, and a part of a write holds the widest member of a run.
 const _: () = {
-    let written = (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG);
     let kinds = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
     let mut at = 0;
     while at < kinds.len() {
-        let form = AttachShape::run_form(kinds[at]);
-        assert!(written.0 <= form && form <= written.1);
-        assert!(AttachShape::suffix_run(kinds[at]) <= 256);
         let facts = AttachShape::facts(kinds[at]);
         let group = super::super::extent::GROUP_UNITS * super::super::IO_UNIT as u64;
         assert!(facts.pages_out.is_none() || facts.write_join as u64 == group);
@@ -1176,11 +1170,45 @@ impl AttachShape {
         }
     }
 
+    /// The blocks that a tenure's journal holds past its durable end on a device of `kind` while no write is late, the
+    /// open one among them. An upload enters the log with room for the widest record alone, so a queue of 7 lets one sealed
+    /// block go ahead of its own and a queue of 8 two. A volume and a rotating disk take the longer one, since with 7 a
+    /// wave of uploads whose room comes at once meets a turn that grants none of them.
+    pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
+        match kind {
+            DeviceKind::Nvme => 7,
+            DeviceKind::Ebs | DeviceKind::Hdd => 8,
+        }
+    }
+
+    /// How the queue lengthens behind a late journal write on a device of `kind` (LATE-WRITE of the `suffix` module). The
+    /// usual time of a write is that of the blocks a second a drive is counted at
+    /// ([`DRIVE_BLOCKS`](Self::DRIVE_BLOCKS)). The queues of the other kinds keep their length.
+    pub(crate) const fn suffix_late(kind: DeviceKind) -> Option<Late> {
+        match kind {
+            DeviceKind::Nvme => Some(Late {
+                usual_ns: NonZeroU32::new((1_000_000_000 / Self::DRIVE_BLOCKS) as u32).unwrap(),
+                most: 128,
+            }),
+            DeviceKind::Ebs | DeviceKind::Hdd => None,
+        }
+    }
+
+    /// The most blocks that a tenure's journal ever holds past its durable end on a device of `kind`.
+    pub(crate) const fn suffix_queue_most(kind: DeviceKind) -> usize {
+        match Self::suffix_late(kind) {
+            Some(late) => late.most as usize,
+            None => Self::suffix_queue(kind),
+        }
+    }
+
+    /// The time that the open block of a tenure's journal gathers records on a device of `kind`, from its first one. Each
+    /// journal write on a rotating disk is a visit to another place, so a block there gathers the longest.
     pub(crate) const fn suffix_flush_ns(kind: DeviceKind) -> u32 {
         match kind {
             DeviceKind::Nvme => 250_000,
             DeviceKind::Ebs => 2_000_000,
-            DeviceKind::Hdd => 1,
+            DeviceKind::Hdd => 215_000_000,
         }
     }
 
@@ -1188,15 +1216,6 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 50_000_000,
             DeviceKind::Ebs => 10_000_000,
-        }
-    }
-
-    /// On a device of `kind`, a journal command that takes every sealed block may also carry the open block when
-    /// `suffix_joins` returns `true` and the block has waited its flush interval and its pace (`SuffixLog::joins`).
-    pub(crate) const fn suffix_joins(kind: DeviceKind) -> bool {
-        match kind {
-            DeviceKind::Ebs => true,
-            DeviceKind::Nvme | DeviceKind::Hdd => false,
         }
     }
 
@@ -1239,52 +1258,6 @@ impl AttachShape {
         }
     }
 
-    /// The most blocks of a tenure's suffix log that one write command carries on a device of `kind`.
-    pub(crate) const fn suffix_run(kind: DeviceKind) -> u64 {
-        match kind {
-            DeviceKind::Hdd => 256,
-            DeviceKind::Nvme | DeviceKind::Ebs => 16,
-        }
-    }
-
-    /// [`suffix_run`](Self::suffix_run) of an owner on a device of `kind`, `stated` where its configuration states both
-    /// rates of its volume. A volume with a rate left out keeps one block a command: longer commands carry more blocks
-    /// than a pass over a full table gives back.
-    pub(crate) const fn suffix_run_of(kind: DeviceKind, stated: bool) -> u64 {
-        match (kind, stated) {
-            (DeviceKind::Ebs, false) => 1,
-            _ => Self::suffix_run(kind),
-        }
-    }
-
-    /// [`suffix_queue`](Self::suffix_queue) by the same rule as [`suffix_run_of`](Self::suffix_run_of).
-    pub(crate) const fn suffix_queue_of(kind: DeviceKind, stated: bool) -> usize {
-        match (kind, stated) {
-            (DeviceKind::Ebs, false) => 8,
-            _ => Self::suffix_queue(kind),
-        }
-    }
-
-    /// The blocks that a tenure's sealed blocks wait to gather for one write command on a device of `kind`: the
-    /// kind's run where a sealed block waits [`suffix_wait_ns`](Self::suffix_wait_ns) for more blocks, and one
-    /// block where a command goes at once with the blocks that are sealed then.
-    pub(crate) const fn suffix_gathered(kind: DeviceKind) -> u64 {
-        match Self::suffix_wait_ns(kind) {
-            0 => 1,
-            _ => Self::suffix_run(kind),
-        }
-    }
-
-    /// The journal blocks whose room a checkpoint-unit command on a device of `kind` asks of the recovery share beside
-    /// its own, where a journal command carries up to `run` blocks: the kind's run on a volume, and none on the other
-    /// kinds and where each command carries one block.
-    pub(crate) const fn unit_beside(kind: DeviceKind, run: u32) -> u64 {
-        match kind {
-            DeviceKind::Ebs if run > 1 => Self::suffix_run(kind),
-            DeviceKind::Ebs | DeviceKind::Nvme | DeviceKind::Hdd => 0,
-        }
-    }
-
     /// `REGIONS` lists the delta-block limits of a volume's layout in ascending order.
     pub(crate) const REGIONS: [u64; 3] = [16_384, 65_536, 262_144];
 
@@ -1296,9 +1269,18 @@ impl AttachShape {
         }
     }
 
-    /// `maintenance_bytes` returns the larger of `buffer_bytes` and the bytes of `suffix_run(kind)` delta blocks.
+    /// The least checkpoint units that a maintenance buffer holds for one command of a capture pass on a device of
+    /// `kind`.
+    const fn pass_command_units(kind: DeviceKind) -> u64 {
+        match kind {
+            DeviceKind::Hdd => 256,
+            DeviceKind::Nvme | DeviceKind::Ebs => 16,
+        }
+    }
+
+    /// `maintenance_bytes` returns the larger of `buffer_bytes` and the bytes of `pass_command_units(kind)` units.
     pub(crate) const fn maintenance_bytes(kind: DeviceKind, buffer_bytes: u32) -> u32 {
-        let run = Self::suffix_run(kind).saturating_mul(super::super::recovery::UNIT_BYTES);
+        let run = Self::pass_command_units(kind).saturating_mul(super::super::recovery::UNIT_BYTES);
         if run > buffer_bytes as u64 {
             run as u32
         } else {
@@ -1326,7 +1308,7 @@ impl AttachShape {
         (pass_ns, pass_units): (u64, u64),
         volume_bytes: u64,
     ) -> u64 {
-        let blocks = Self::journal_blocks(kind, operations, bytes);
+        let blocks = Self::journal_blocks(kind, (operations, bytes));
         let lets = 2 * pass_ns as u128 * blocks as u128 / 1_000_000_000;
         let start_bytes = Self::start_bytes(kind, bytes, volume_bytes);
         let read = 2 * Self::HALF_READ_S as u128 * start_bytes as u128;
@@ -1346,7 +1328,13 @@ impl AttachShape {
         region
     }
 
-    const fn journal_blocks(kind: DeviceKind, operations: Option<u64>, bytes: Option<u64>) -> u64 {
+    /// The journal blocks a second that an owner on a device of `kind` is counted at, one block a write command: at
+    /// most [`JOURNAL_COMMANDS`](Self::JOURNAL_COMMANDS) on a volume, within nine tenths of each stated rate, and one
+    /// for each visit of a rotating disk.
+    pub(crate) const fn journal_blocks(
+        kind: DeviceKind,
+        (operations, bytes): (Option<u64>, Option<u64>),
+    ) -> u64 {
         const fn tenths(rate: Option<u64>) -> u64 {
             match rate {
                 Some(rate) => (rate as u128 * 9 / 10) as u64,
@@ -1355,11 +1343,8 @@ impl AttachShape {
         }
         match kind {
             DeviceKind::Nvme => Self::DRIVE_BLOCKS,
-            DeviceKind::Hdd => {
-                Self::ROTATING_MOST / super::super::IO_UNIT as u64 / Self::FILLS_A_BLOCK
-            }
+            DeviceKind::Hdd => Self::ROTATING_VISITS,
             DeviceKind::Ebs => {
-                let run = Self::suffix_run_of(kind, operations.is_some() && bytes.is_some());
                 let commands = tenths(operations);
                 let commands = if commands < Self::JOURNAL_COMMANDS {
                     commands
@@ -1367,24 +1352,12 @@ impl AttachShape {
                     Self::JOURNAL_COMMANDS
                 };
                 let by_bytes = tenths(bytes) / super::super::IO_UNIT as u64;
-                if commands * run < by_bytes {
-                    commands * run
+                if commands < by_bytes {
+                    commands
                 } else {
                     by_bytes
                 }
             }
-        }
-    }
-
-    pub(crate) const fn sealed_blocks(
-        kind: DeviceKind,
-        (operations, bytes): (Option<u64>, Option<u64>),
-    ) -> u64 {
-        let blocks = Self::journal_blocks(kind, operations, bytes);
-        if blocks < Self::OWNER_BLOCKS {
-            blocks
-        } else {
-            Self::OWNER_BLOCKS
         }
     }
 
@@ -1402,23 +1375,6 @@ impl AttachShape {
         match kind {
             DeviceKind::Nvme | DeviceKind::Hdd => 256,
             DeviceKind::Ebs => 1_024,
-        }
-    }
-
-    pub(crate) const fn suffix_wait_ns(kind: DeviceKind) -> u64 {
-        match kind {
-            DeviceKind::Hdd => 215_000_000,
-            DeviceKind::Nvme | DeviceKind::Ebs => 0,
-        }
-    }
-
-    /// The most blocks of a tenure's suffix log that are not yet durable on a device of `kind`, the open block
-    /// included.
-    pub(crate) const fn suffix_queue(kind: DeviceKind) -> usize {
-        match kind {
-            DeviceKind::Nvme => 128,
-            DeviceKind::Hdd => 1_100,
-            DeviceKind::Ebs => 32,
         }
     }
 
@@ -1443,21 +1399,10 @@ impl AttachShape {
         }
     }
 
-    pub(crate) const RUN_FORM_WRITTEN: u32 = 2;
-
-    /// `RUN_FORM_LONG` is the run form of a command of more than 64 blocks.
-    pub(crate) const RUN_FORM_LONG: u32 = 3;
+    /// The run form that a journal of one block a write command has, on every kind.
+    pub(crate) const RUN_FORM_WRITTEN: u32 = 0;
 
     pub(crate) const RUN_FORMS_READ: (u32, u32) = (0, 4);
-
-    /// `run_form` returns `RUN_FORM_LONG` when `suffix_run(kind)` exceeds 64 blocks and `RUN_FORM_WRITTEN` otherwise.
-    pub(crate) const fn run_form(kind: DeviceKind) -> u32 {
-        if Self::suffix_run(kind) > 64 {
-            Self::RUN_FORM_LONG
-        } else {
-            Self::RUN_FORM_WRITTEN
-        }
-    }
 
     pub(crate) const JOURNAL_COMMANDS: u64 = 3_300;
 
@@ -1466,10 +1411,8 @@ impl AttachShape {
     /// `ROTATING_MOST` is the most bytes an `st1` volume carries in a second.
     const ROTATING_MOST: u64 = 500 << 20;
 
-    /// One journal block holds the records of 22 fills that each evict an object.
-    const FILLS_A_BLOCK: u64 = 22;
-
-    pub(crate) const OWNER_BLOCKS: u64 = 7_300;
+    /// `ROTATING_VISITS` is the most commands a second that an `st1` volume ends at another place than the last.
+    pub(crate) const ROTATING_VISITS: u64 = 500;
 
     pub(crate) const REGION_SHARE: u64 = 64;
 
@@ -1994,14 +1937,14 @@ mod tests {
             (EBS, (Some(3_000), None), 3_034_259_260, (16_384, 65_536)),
             (EBS, (None, FAST), 2_482_575_758, (16_384, 65_536)),
             (EBS, (None, FAST), 9_929_848_485, (65_536, 262_144)),
-            (EBS, (Some(256_000), FAST), 155_160_985, (16_384, 65_536)),
-            (EBS, (Some(256_000), FAST), 620_615_531, (65_536, 262_144)),
-            (EBS, (Some(3_000), FAST), 189_641_204, (16_384, 65_536)),
-            (EBS, (Some(3_000), FAST), 758_530_093, (65_536, 262_144)),
+            (EBS, (Some(256_000), FAST), 2_482_575_758, (16_384, 65_536)),
+            (EBS, (Some(256_000), FAST), 9_929_848_485, (65_536, 262_144)),
+            (EBS, (Some(3_000), FAST), 3_034_259_260, (16_384, 65_536)),
+            (EBS, (Some(3_000), FAST), 12_136_481_482, (65_536, 262_144)),
             (
                 EBS,
                 (Some(3_000), Some(125_000_000)),
-                298_288_732,
+                3_034_259_260,
                 (16_384, 65_536),
             ),
             (
@@ -2020,9 +1963,9 @@ mod tests {
             AttachShape::new_delta_region(DeviceKind::Hdd, (None, None), (pass_ns, 0), volume)
         };
         assert_eq!(
-            [5_632_261_945, 5_632_261_946].map(rotating),
+            [65_536_999_999, 65_537_000_000].map(rotating),
             [65_536, 262_144],
-            "by hand: 128,000 units a second are 5,818 blocks at 22 fills each"
+            "by hand: one block for each of 500 visits a second"
         );
         let ends = [
             (EBS, (None, None), (16_384, 65_536)),

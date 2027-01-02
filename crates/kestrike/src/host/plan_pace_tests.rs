@@ -740,9 +740,10 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
     let asks = "the volume's block rate asks a region of 65536 blocks, and it holds";
     let holds = format!("{asks} that region");
     // A region of 262,144 blocks asks 64 GiB, so a volume of 60 GiB takes 65,536 at every count of keys.
-    // By hand, one pass: 292,684 units at 15,625 ns and 12,000,000 objects at 840 ns are 14.653 s, and 3,676,157
-    // objects 4.489 s. With no rate stated a unit takes 30,518 ns, 19.012 s. On `nvme` 3,000,000 objects take
-    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s, and on `hdd` as many at 122,071 ns and 840, 11.452 s.
+    // By hand, one pass: 292,684 units at 15,625 ns and 12,000,000 objects at 840 ns are 14.653 s, and 8,132,137
+    // objects 9.930 s. With no rate stated a unit takes 30,518 ns, 19.012 s. On `nvme` 3,000,000 objects take
+    // 73,172 units at 20,480 ns and 4,250 ns each, 14.249 s, and on `hdd` 20,000,000 take 487,806 units at 122,071 ns
+    // and 840 ns each, 76.347 s.
     let rows = [
         (
             DeviceKind::Ebs,
@@ -750,7 +751,7 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
             60,
             STATED,
             (65_539, 2_236),
-            past(7_300, longest),
+            past(3_300, longest),
         ),
         (
             DeviceKind::Ebs,
@@ -763,19 +764,19 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
         ),
         (
             DeviceKind::Ebs,
-            3_676_157,
+            8_132_137,
             60,
             STATED,
-            (65_539, 7_300),
+            (65_539, 3_300),
             holds,
         ),
         (
             DeviceKind::Ebs,
-            3_676_158,
+            8_132_138,
             60,
             STATED,
-            (65_539, 7_299),
-            past(7_300, longest),
+            (65_539, 3_299),
+            past(3_300, longest),
         ),
         (
             DeviceKind::Ebs,
@@ -795,18 +796,18 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
         ),
         (
             DeviceKind::Hdd,
-            3_000_000,
+            20_000_000,
             4_369,
             UNSTATED,
-            (65_539, 2_861),
-            past(5_818, longest),
+            (65_539, 429),
+            past(500, longest),
         ),
         (
             DeviceKind::Hdd,
-            3_000_000,
+            20_000_000,
             12_800,
             UNSTATED,
-            (262_147, 11_445),
+            (262_147, 1_716),
             "the volume's block rate asks a region of 262144 blocks, and it holds that region"
                 .to_owned(),
         ),
@@ -825,8 +826,8 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
         plan.expect("the record plans").region_line()
     };
     let standing = {
-        let config = config(3_000_000, 12_800, UNSTATED);
-        let recorded = super::topped(3_000_000, 65_536);
+        let config = config(20_000_000, 12_800, UNSTATED);
+        let recorded = super::topped(20_000_000, 65_536);
         let plan = super::recorded_on(&config, Some(DeviceKind::Hdd), &recorded);
         let plan = plan.expect("the record plans");
         assert_eq!(
@@ -838,13 +839,12 @@ fn a_plan_whose_owner_can_seal_more_blocks_a_second_than_two_passes_leave_room_f
     };
     let kept = "the volume's block rate asks a region of 262144 blocks, and it holds the shorter one, by its volume \
                 record";
-    assert_eq!(standing, line(65_539, 3_000_000, 2_861, &past(5_818, kept)));
+    assert_eq!(standing, line(65_539, 20_000_000, 429, &past(500, kept)));
     let shorter = format!("{asks} the shorter one, by its volume record");
     let longer = format!("{asks} a longer one, by its volume record");
     for (keys, most, (blocks, carried), rest) in [
-        (12_000_000, 16_384, (16_387, 559), past(7_300, &shorter)),
+        (12_000_000, 16_384, (16_387, 559), past(3_300, &shorter)),
         (12_000_000, 262_144, (262_147, 8_945), longer),
-        (15_000_000, 262_144, (262_147, 7_156), past(7_300, longest)),
     ] {
         assert_eq!(
             record(keys, most),

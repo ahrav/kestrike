@@ -1839,6 +1839,8 @@ impl<P: Platform> Storage<P> {
             .is_none_or(|queue| queue.blocks < queue.limit / SUFFIX_QUEUE_HALF_A_BATCH_LEAVES_FREE))
     }
 
+    /// Asks the journal for the record that the stage waits for: on a device whose open block gathers for long, that
+    /// block goes ahead of its interval ([`SuffixLog::ask`](super::recovery::suffix::SuffixLog::ask)).
     fn ask_suffix(&self) {
         let due = self.pool.suffix_due.load(Ordering::Relaxed);
         if due == 0 || due == u64::MAX {

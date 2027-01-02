@@ -124,6 +124,13 @@ const SHORT_REMOVAL_RECORD: u32 = 7;
 const SHORT_REMOVAL_READ: bool = true;
 const SHORT_REMOVAL_WRITTEN: bool = AttachShape::SHORTENS_REMOVALS;
 
+/// A rule of the writer and no form of a record: an owner sends one journal block a write command, each behind the
+/// durable end of the one ahead. A start takes a lost block with a whole one behind it for damage in such a journal
+/// alone, so a build that writes this version stands beside no build that can send several blocks in one command.
+const ONE_BLOCK_RECORD: u32 = 8;
+const ONE_BLOCK_READ: bool = true;
+const ONE_BLOCK_WRITTEN: bool = false;
+
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,
     "a build that writes the forms of a shared page declares that it starts over a volume that holds them"
@@ -151,6 +158,14 @@ const _: () = assert!(
 const _: () = assert!(
     SHORT_REMOVAL_RECORD == MOVED_PAGE_RECORD + 1 && (MOVED_PAGE_READ || !SHORT_REMOVAL_READ),
     "a short removal's version follows that of a MOVE, so a range that reaches it holds every version below it"
+);
+const _: () = assert!(
+    ONE_BLOCK_READ || !ONE_BLOCK_WRITTEN,
+    "a build that writes one block a command stands beside itself"
+);
+const _: () = assert!(
+    ONE_BLOCK_RECORD == SHORT_REMOVAL_RECORD + 1 && (SHORT_REMOVAL_READ || !ONE_BLOCK_READ),
+    "the version of one block a command follows that of a short removal, so a range that reaches it holds every version below it"
 );
 const _: () = assert!(
     crate::storage::CHECKPOINT_WRITTEN_FORM != 1 || CHECKPOINT_WRITES.saturating_sub(1) != 0,
@@ -450,7 +465,7 @@ impl FormatSet {
             },
             Family::SuffixRun => Versions {
                 reads: AttachShape::RUN_FORMS_READ,
-                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_LONG),
+                writes: (AttachShape::RUN_FORM_WRITTEN, AttachShape::RUN_FORM_WRITTEN),
             },
             Family::SuffixBound => Versions {
                 reads: crate::storage::SUFFIX_BOUNDS_CHARGED,
@@ -463,6 +478,7 @@ impl FormatSet {
         .sharing(SHARED_PAGE_READ, SHARED_PAGE_WRITTEN)
         .moving(MOVED_PAGE_READ, MOVED_PAGE_WRITTEN)
         .shortening(SHORT_REMOVAL_READ, SHORT_REMOVAL_WRITTEN)
+        .singling(ONE_BLOCK_READ, ONE_BLOCK_WRITTEN)
     }
 
     pub(super) fn sharing(mut self, read: bool, written: bool) -> Self {
@@ -500,6 +516,18 @@ impl FormatSet {
         }
         if written {
             run.writes.1 = SHORT_REMOVAL_RECORD;
+        }
+        self
+    }
+
+    /// A writer of [`ONE_BLOCK_RECORD`] declares it alone: a build that reads it reads every version below it.
+    pub(super) fn singling(mut self, read: bool, written: bool) -> Self {
+        let run = &mut self.0[Family::SuffixRun.position()];
+        if read {
+            run.reads.1 = ONE_BLOCK_RECORD;
+        }
+        if written {
+            run.writes = (ONE_BLOCK_RECORD, ONE_BLOCK_RECORD);
         }
         self
     }

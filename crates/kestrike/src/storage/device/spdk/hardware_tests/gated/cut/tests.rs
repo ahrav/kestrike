@@ -32,7 +32,7 @@ use crate::storage::{
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
 const PREEMPTED: DeviceStatus = DeviceStatus::Nvme(0x4000 | (0x1b << 1));
-/// More keys than a cut can take fills: [`most_lost`] is 1,319.
+/// More keys than a cut can take fills: [`most_lost`] is 330.
 const KEYS: u64 = 1_333;
 const RATED: &str = r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
 
@@ -630,16 +630,16 @@ impl Scene {
 }
 
 /// A block's payload of 3,980 bytes leaves 3,970 behind its head, and a fill's record takes 96 at the least, 16
-/// of them the part's header. Packed from one carried body byte on, each of 32 blocks ends 41 records, and the
-/// first and each fifth one behind it end 42: the first carries 79 body bytes into the second, the next four carry
-/// 61, 43, 25 and 7, and the sixth ends with 11 bytes, too few for a header and a byte. The next four carry 62, 44,
-/// 26 and 8, the eleventh ends with 10 bytes, and those five repeat. Together they end 32 x 41 + 7 records.
+/// of them the part's header. Packed from one carried body byte on, each of 8 blocks ends 41 records, and the
+/// first and the fifth behind it end 42: the first carries 79 body bytes into the second, the next four carry
+/// 61, 43, 25 and 7, and the sixth ends with 11 bytes, too few for a header and a byte. Together they end 8 x 41 + 2
+/// records.
 #[test]
 fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() {
     let paced = SuffixBounds {
         limits: SuffixLimits {
             flush_ns: 2_000_000,
-            queue_blocks: 32,
+            queue_blocks: 8,
             uncertified: 2_048,
             rest_ns: 10_000_000,
             ..SUFFIX.limits
@@ -648,7 +648,7 @@ fn a_cut_whose_records_and_answers_agree_with_what_the_client_was_told_passes() 
         margin: 1_024,
     };
     assert_eq!(CUT_BOUNDS, paced);
-    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 1_319));
+    assert_eq!((crate::storage::delta_room(), most_lost()), (3_980, 330));
     let (verdict, judged) = Scene::killed().judged();
     assert_eq!(verdict, Verdict::Pass);
     assert_eq!(

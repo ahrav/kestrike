@@ -425,18 +425,15 @@ impl Journal {
         let region = delta_blocks(&layout);
         let kind = facts.map_or(AttachShape::UNMAPPED, |facts| facts.kind);
         let (paced, _) = AttachShape::pass_share(kind);
-        let aged = (
+        let held = (
+            AttachShape::suffix_queue(kind),
             AttachShape::suffix_flush_ns(kind),
             AttachShape::suffix_rest_ns(kind),
         );
-        let kept = (
-            AttachShape::suffix_uncertified(kind),
-            AttachShape::suffix_queue(kind),
-            AttachShape::suffix_gathered(kind),
-        );
         let pressed = AttachShape::pressed_share(kind, None);
         let capture = capture(storage.pool().records().len(), (paced, pressed));
-        Some((layout, suffix_bounds(aged, kept, region), capture))
+        let bounds = suffix_bounds(held, AttachShape::suffix_uncertified(kind), region);
+        Some((layout, bounds, capture))
     }
 
     pub(crate) fn members(storage: &Storage<TestPlatform>) -> usize {

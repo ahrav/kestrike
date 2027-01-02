@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 7)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -78,7 +78,7 @@ const TABLE: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 7)),
+    ("SuffixRun", (0, 8), (0, 7)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -1260,10 +1260,8 @@ fn a_rule_number_that_moved_with_no_recorded_break_is_reported() {
 }
 
 #[test]
-fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_that_reads_no_short_removal_in_both_roles_and_both_orders()
+fn this_build_stands_beside_the_long_writer_and_the_writer_of_one_block_a_command_which_are_refused_beside_each_other()
  {
-    use crate::bind::DeviceKind;
-    use crate::storage::AttachShape;
     let current = FormatSet::current();
     let run = Family::SuffixRun;
     let with = |reads: (u32, u32), writes: (u32, u32)| {
@@ -1280,16 +1278,23 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
     let move_reader = with((0, 6), (2, 3));
     let short_reader = with((0, 7), (2, 3));
     let writer = with((0, 7), (2, 7));
+    let crossing = with((0, 8), (0, 7));
+    let one_block = with((0, 8), (8, 8));
     assert_eq!(
-        current, writer,
-        "this build reads versions 0 to 7 and writes 2, 3 and 7"
-    );
-    assert_eq!(
-        [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd].map(AttachShape::run_form),
-        [2, 2, 3],
-        "form 3 is the form of hdd alone"
+        current, crossing,
+        "this build reads versions 0 to 8 and writes 0 and 7"
     );
     for rollback in [false, true] {
+        assert_eq!(
+            compatible(&writer, &one_block, rollback),
+            Err(FormatRefusal::PresentReads(run)),
+            "a start or a rollback of the writer of one block a command over a build that sends several"
+        );
+        assert_eq!(
+            compatible(&one_block, &writer, rollback),
+            Err(FormatRefusal::TargetReads(run)),
+            "a rollback or a start from the writer of one block a command to a build that sends several"
+        );
         for (one, other, named) in [
             (
                 &earlier,
@@ -1319,7 +1324,17 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
             (
                 &short_reader,
                 &writer,
-                "the reader of short removals and this build",
+                "the reader of short removals and the writer of long commands",
+            ),
+            (
+                &writer,
+                &crossing,
+                "the writer of long commands and this build",
+            ),
+            (
+                &crossing,
+                &one_block,
+                "this build and the writer of one block a command",
             ),
         ] {
             assert_eq!(compatible(one, other, rollback), Ok(()), "{named}");
@@ -1335,12 +1350,12 @@ fn this_build_writes_run_form_3_on_hdd_alone_and_is_refused_beside_each_build_th
             (&move_reader, "versions 0 to 6"),
         ] {
             assert_eq!(
-                compatible(&writer, less, rollback),
+                compatible(&current, less, rollback),
                 Err(FormatRefusal::TargetReads(run)),
                 "a rollback or a start from this build to a reader of {named}"
             );
             assert_eq!(
-                compatible(less, &writer, rollback),
+                compatible(less, &current, rollback),
                 Err(FormatRefusal::PresentReads(run)),
                 "a start or a rollback of this build over a reader of {named}"
             );

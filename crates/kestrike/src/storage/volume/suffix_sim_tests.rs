@@ -8608,50 +8608,6 @@ fn three_sealed_blocks<'s, 'a>(
     (dev, possible, stage, first)
 }
 
-/// Each row charges the share until it holds one unit and 16 journal blocks, and then a block less. A pass whose
-/// command asks for its own room alone goes ahead of the journal's blocks there. A pressed pass pays for one unit in four, and
-/// a volume that adds the journal's blocks ahead of that price asks for 5 units where 17 stand here.
-#[test]
-fn a_checkpoint_unit_asks_for_a_journal_command_s_room_beside_its_own_on_ebs_alone() {
-    use super::super::super::recovery::IoClass;
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    let rows = [(Ebs, false), (Nvme, true), (Hdd, true)];
-    let prices = [(1, None), (4, Some((1, 4)))];
-    for ((kind, goes), (units, price)) in rows
-        .into_iter()
-        .flat_map(|row| prices.map(|price| (row, price)))
-    {
-        let _kind = of_kind(kind);
-        let storage = storage(1);
-        let buffers = run_arena();
-        let mut dev = tenure(&storage, &buffers, 16);
-        settle(&storage, &mut dev.volume, &dev.control);
-        dev.volume.price_units(price, false);
-        let (now, unit) = (dev.volume.recovery.now(), IO_UNIT as u64);
-        let share = &mut dev.volume.recovery_io;
-        let taken = share
-            .bulk_room()
-            .checked_sub(17 * unit)
-            .expect("premise: an empty share holds 17 units");
-        assert!(share.admit(now, taken, IoClass::Bulk));
-        assert!(
-            dev.volume.unit_share_holds(units),
-            "{kind} {price:?}: room for 17"
-        );
-        assert!(dev.volume.recovery_io.admit(now, unit, IoClass::Bulk));
-        assert_eq!(
-            dev.volume.unit_share_holds(units),
-            goes,
-            "{kind} {price:?}: room for 16"
-        );
-        dev.volume.bound_journal_run(false);
-        assert!(
-            dev.volume.unit_share_holds(units),
-            "{kind} {price:?}: a volume that states no rate sends one block a command, or the kind keeps no such room"
-        );
-    }
-}
-
 #[test]
 fn a_sealed_block_that_found_no_buffer_on_ebs_goes_at_the_next_poll_and_waits_for_no_second_interval()
  {
@@ -8957,11 +8913,11 @@ mod admitted_layout;
 #[path = "suffix_lost_try_tests.rs"]
 mod lost_tries;
 
-#[path = "suffix_run_resend_tests.rs"]
-mod run_resends;
+#[path = "suffix_bounded_tests.rs"]
+mod bounded;
 
-#[path = "suffix_run_share_tests.rs"]
-mod run_share;
+#[path = "suffix_one_block_tests.rs"]
+mod one_block;
 
 fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     super::super::super::volume_fixture::OfKind::hold(|facts| {
@@ -9008,14 +8964,6 @@ fn of_nvme() -> super::super::super::volume_fixture::OfKind {
     })
 }
 
-fn run_arena() -> super::super::super::device::BufferArena<TestPlatform> {
-    use super::super::super::volume_fixture::MAINTENANCE_LEN;
-    MAINTENANCE_LEN.with(|len| len.set(8 * IO_UNIT as u32));
-    let buffers = arena_with(4, 9);
-    MAINTENANCE_LEN.with(|len| len.set(0));
-    buffers
-}
-
 fn delta_commands(control: &SimControl) -> Vec<(u64, u32)> {
     (submitted(control, Operation::Write).into_iter())
         .map(|(token, start)| {
@@ -9044,86 +8992,17 @@ fn log_ends(storage: &Storage<TestPlatform>) -> (u64, u64) {
 }
 
 #[test]
-fn on_every_kind_the_sealed_blocks_go_in_one_command() {
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    for kind in [Ebs, Nvme, Hdd] {
-        let _kind = of_kind(kind);
-        let storage = storage(1);
-        let buffers = run_arena();
-        let mut dev = tenure(&storage, &buffers, 16);
-        open_flushing(&storage);
-        storage.platform.ticks(&[Some(1)]);
-        for slot in 0..3 {
-            assert_eq!(sealed_removal(&storage, slot), slot as u64);
-        }
-        assert_eq!(log_ends(&storage), (3, 0));
-        settle(&storage, &mut dev.volume, &dev.control);
-        assert_eq!(delta_commands(&dev.control), [(DELTA, 3)], "{kind}");
-        assert_eq!(log_ends(&storage), (3, 3), "{kind}");
-        for lsn in 0..3 {
-            assert_eq!(
-                block_records(&dev.control, lsn).len(),
-                1,
-                "{kind}: the block of LSN {lsn} on its unit"
-            );
-        }
-    }
-}
-
-#[test]
-fn a_failed_or_short_journal_command_on_every_kind_is_outstanding_until_its_terminal_and_its_blocks_go_again()
- {
-    let failed = Fault::Status(DeviceStatus::Kernel(-5));
-    use crate::bind::DeviceKind::{Ebs, Hdd, Nvme};
-    for (fault, kind) in [failed, Fault::Short { units: 1 }]
-        .into_iter()
-        .flat_map(|fault| [Ebs, Nvme, Hdd].map(|kind| (fault, kind)))
-    {
-        let _kind = of_kind(kind);
-        let storage = storage(1);
-        let buffers = run_arena();
-        let mut dev = tenure(&storage, &buffers, 16);
-        open_flushing(&storage);
-        storage.platform.ticks(&[Some(1)]);
-        for slot in 0..3 {
-            sealed_removal(&storage, slot);
-        }
-        let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
-        dev.control.hold(token);
-        sealed_removal(&storage, 3);
-        for _ in 0..8 {
-            tick(&mut dev.volume, &dev.control);
-        }
-        assert_eq!(
-            delta_commands(&dev.control),
-            [(DELTA, 3)],
-            "{fault:?}: no second command ahead of the first one's terminal"
-        );
-        assert_eq!(log_ends(&storage), (4, 0), "{fault:?}");
-        dev.control.fault(token, fault);
-        dev.control.release(token);
-        settle(&storage, &mut dev.volume, &dev.control);
-        assert_eq!(
-            delta_commands(&dev.control),
-            [(DELTA, 3), (DELTA, 3), (DELTA + 3, 1)],
-            "{fault:?}: the next command is the failed one's three blocks, and the block sealed since follows it"
-        );
-        assert_eq!(log_ends(&storage), (4, 4), "{fault:?}");
-    }
-}
-
-#[test]
 fn a_checkpoint_unit_waits_from_a_journal_command_s_posted_error_until_its_retry_completes() {
     let _kind = of_hdd();
     let storage = storage(1);
-    let buffers = run_arena();
+    let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     open_flushing(&storage);
     storage.platform.ticks(&[Some(1)]);
     for slot in 0..3 {
         sealed_removal(&storage, slot);
     }
-    let token = first_write(&mut dev, 0).expect("the command of blocks 0 to 2");
+    let token = first_write(&mut dev, 0).expect("the write of block 0");
     dev.control.hold(token);
     assert!(
         dev.volume.unit_share_holds(1),
@@ -9165,7 +9044,7 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
     use super::super::super::recovery::delta_tests::wide;
     let _kind = of_hdd();
     let storage = storage(1);
-    let buffers = run_arena();
+    let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     open_flushing(&storage);
     storage.platform.ticks(&[Some(1)]);
@@ -9508,7 +9387,7 @@ fn completed_commands_row(
     const BYSTANDER: u8 = 2;
     let _kind = of_kind(kind);
     let storage = storage(1);
-    let buffers = run_arena();
+    let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     let media = dev.control.shared_media();
     let session = predecessor_session().get();
@@ -9722,7 +9601,7 @@ fn in_flight_row(
     const BLOCKS: usize = 4;
     let _kind = of_kind(kind);
     let storage = storage(1);
-    let buffers = run_arena();
+    let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
     if invalidated {
         // The log of a volume rests no block.
@@ -9961,10 +9840,10 @@ fn no_landing_of_a_command_that_took_the_open_block_along_brings_back_the_fill_a
     }
 }
 
-/// On `hdd` a sealed block waits for the further blocks of its command. Three fills take the three slots of the
+/// On `hdd` the open block gathers records for 215 ms. Three fills take the three slots of the
 /// pool, so the Headroom stage evicts one member, and the evicted slot stays in flight until the block of its
-/// REMOVE is durable. The stage's next call finds no free slot and one in flight and asks the journal, which sends
-/// the block with the clock standing; the slot then returns and a fourth fill publishes.
+/// REMOVE is durable. The stage finds no free slot and one in flight and asks the journal, which seals
+/// and sends the block with the clock standing; the slot then returns and a fourth fill publishes.
 #[test]
 fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_for_the_block_on_hdd()
  {
@@ -9979,8 +9858,15 @@ fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_f
         spare_rights: 0,
     };
     let storage = super::sim_tests::storage_of_under(3, [3, 3], marks);
-    let buffers = run_arena();
+    let buffers = arena_with(4, 9);
     let mut dev = tenure(&storage, &buffers, 16);
+    let hdd = crate::bind::DeviceKind::Hdd;
+    let limits = SuffixLimits {
+        flush_ns: crate::storage::device::AttachShape::suffix_flush_ns(hdd),
+        rest_ns: crate::storage::device::AttachShape::suffix_rest_ns(hdd),
+        ..SUFFIX_LIMITS
+    };
+    open_under(&storage, limits);
     let sealed = |storage: &Storage<TestPlatform>| {
         storage
             .with_suffix(|log| log.seal())
@@ -10002,33 +9888,24 @@ fn a_headroom_stage_that_finds_no_free_slot_and_one_in_flight_asks_the_journal_f
     );
 
     let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
-    for _ in 0..4 {
-        let _ = storage.certify(&mut generous()).unwrap();
-        let _ = storage.service(&mut generous()).unwrap();
-    }
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-    }
     let domain = storage.domain_report().unwrap();
     assert_eq!(
         (domain.free_slots, domain.in_flight, domain.members),
         (0, 1, 2),
         "premise: the stage evicted one member, whose slot awaits its block: {domain:?}"
     );
-    let waiting = log_ends(&storage);
+    let waiting = storage.with_suffix(|log| (log.head(), log.queued().0));
     assert_eq!(
-        waiting,
-        (filled.0 + 1, filled.1),
-        "premise: the REMOVE's block is sealed and waits for its command while the clock stands"
+        (waiting, log_ends(&storage)),
+        (Ok((filled.0, 1)), filled),
+        "premise: the REMOVE's block stands open"
     );
-
-    let _ = storage.maintain(&mut WorkBudget::new(1 << 20)).unwrap();
     for _ in 0..8 {
         tick(&mut dev.volume, &dev.control);
     }
     assert_eq!(
         log_ends(&storage),
-        (waiting.0, waiting.0),
+        (filled.0 + 1, filled.0 + 1),
         "the stage asked the journal, and the block went with the clock standing"
     );
     for _ in 0..4 {
@@ -10117,137 +9994,19 @@ fn a_caller_that_asks_the_word_returns_each_removed_slot_in_the_turn_of_a_caller
     );
 }
 
-const LONG_BLOCKS: usize = 16;
-
-fn long_tenure<'s, 'a>(
-    storage: &'s Storage<TestPlatform>,
-    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
-) -> Device<'s, 'a> {
-    use super::super::super::volume_fixture::LONG_WRITE;
-    LONG_WRITE.set((LONG_BLOCKS * IO_UNIT) as u32);
-    let dev = tenure(storage, buffers, 64);
-    LONG_WRITE.set(0);
-    let limits = SuffixLimits {
-        flush_ns: 10,
-        queue_blocks: 40,
-        uncertified: 64,
-        ..SUFFIX_LIMITS
-    };
-    let own = Suffix {
-        session: predecessor_session().get(),
-        start: 0,
-        certified: 0,
-        end: 64,
-    };
-    let mut log = SuffixLog::default();
-    assert!(log.open((Crc32c::detect(), shard()), (limits, &layout()), own, 0));
-    storage.with_suffix(|current| *current = log).unwrap();
-    dev
-}
-
-fn long_arena() -> super::super::super::device::BufferArena<TestPlatform> {
-    use super::super::super::volume_fixture::MAINTENANCE_LEN;
-    MAINTENANCE_LEN.with(|len| len.set((LONG_BLOCKS * IO_UNIT) as u32));
+/// The report counts beside the failed commands each journal write of which the driver took only a part. The device posts
+/// no error for such a write, and the block is not sent again.
+#[test]
+fn a_journal_block_that_the_driver_took_in_part_reads_failed_never_written_and_ends_the_metadata() {
+    let storage = storage(1);
     let buffers = arena_with(4, 9);
-    MAINTENANCE_LEN.with(|len| len.set(0));
-    buffers
-}
-
-fn sent_parts(dev: &mut Device<'_, '_>) -> Vec<super::super::super::device::CommandToken> {
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-        if let Some(parts) = dev.control.long_parts().pop() {
-            return parts;
-        }
-    }
-    panic!("the journal's long command reached the device");
-}
-
-fn quarters(at: u64) -> Vec<(u64, u32)> {
-    (0..4).map(|part| (at + 4 * part, 4)).collect()
-}
-
-#[test]
-fn a_journal_command_of_sixteen_blocks_on_hdd_goes_as_four_parts_and_only_the_last_part_s_end_moves_the_durable_end()
- {
-    let _kind = of_hdd();
-    let _region = super::sim_tests::regioned(64);
-    let storage = storage(1);
-    let buffers = long_arena();
-    let mut dev = long_tenure(&storage, &buffers);
+    let mut dev = tenure(&storage, &buffers, 16);
+    open_flushing(&storage);
     storage.platform.ticks(&[Some(1)]);
-    for slot in 0..LONG_BLOCKS {
-        assert_eq!(sealed_removal(&storage, slot), slot as u64);
-    }
-    let parts = sent_parts(&mut dev);
-    assert_eq!(parts.len(), 4, "one transfer of four blocks a part");
-    assert_eq!(delta_commands(&dev.control), quarters(DELTA));
-    for part in &parts {
-        dev.control.hold(*part);
-    }
-    let prefix = || (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
-    for part in [2, 0, 3] {
-        dev.control.release(parts[part]);
-        for _ in 0..3 {
-            tick(&mut dev.volume, &dev.control);
-        }
-        assert_eq!(log_ends(&storage), (16, 0), "part {part} landed");
-        assert_eq!(prefix(), 0, "part {part} landed");
-    }
-    sealed_removal(&storage, 16);
-    for _ in 0..4 {
-        tick(&mut dev.volume, &dev.control);
-    }
-    assert_eq!(
-        delta_commands(&dev.control),
-        quarters(DELTA),
-        "one command is outstanding until its last part ends"
-    );
-    dev.control.release(parts[1]);
-    settle(&storage, &mut dev.volume, &dev.control);
-    assert_eq!(log_ends(&storage), (17, 17));
-    assert_eq!(prefix(), 17);
-    let mut sent = quarters(DELTA);
-    sent.push((DELTA + 16, 1));
-    assert_eq!(delta_commands(&dev.control), sent);
-    for lsn in 0..17 {
-        assert_eq!(block_records(&dev.control, lsn).len(), 1, "LSN {lsn}");
-    }
-}
-
-#[test]
-fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_never_written_and_ends_the_metadata()
- {
-    use super::super::super::device::{RefusalReason, SubmitRefusal};
-    let _kind = of_hdd();
-    let _region = super::sim_tests::regioned(64);
-    let storage = storage(1);
-    let buffers = long_arena();
-    let mut dev = long_tenure(&storage, &buffers);
-    storage.platform.ticks(&[Some(1)]);
-    for slot in 0..LONG_BLOCKS {
-        sealed_removal(&storage, slot);
-    }
-    dev.control.refuse_part(
-        1,
-        SubmitRefusal {
-            reason: RefusalReason::QueueFull,
-            code: None,
-        },
-    );
-    let parts = sent_parts(&mut dev);
-    assert_eq!(parts.len(), 1, "the device took the first part alone");
-    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
-    dev.control.hold(parts[0]);
-    for _ in 0..4 {
-        tick(&mut dev.volume, &dev.control);
-    }
-    assert_eq!(
-        dev.volume.metadata_outcome(),
-        MetadataOutcome::Open,
-        "the terminal waits for the part the device took"
-    );
-    dev.control.release(parts[0]);
+    sealed_removal(&storage, 0);
+    let token = first_write(&mut dev, 0).expect("the block goes");
+    dev.control
+        .fault(token, Fault::Status(DeviceStatus::Unsent));
     for _ in 0..16 {
         tick(&mut dev.volume, &dev.control);
     }
@@ -10255,18 +10014,13 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
         dev.volume.metadata_outcome(),
         MetadataOutcome::MetadataFailed
     );
-    assert_eq!(log_ends(&storage), (16, 0), "the durable end stands");
+    assert_eq!(log_ends(&storage), (1, 0), "the durable end stands");
     let prefix = (dev.volume.journal_words.prefix).load(std::sync::atomic::Ordering::Acquire);
     assert_eq!(prefix, 0);
     assert_eq!(
         delta_commands(&dev.control),
-        [(DELTA, 4)],
-        "the journal sends no block again"
-    );
-    assert_eq!(
-        block_records(&dev.control, 0).len(),
-        1,
-        "the taken part landed"
+        [(DELTA, 1)],
+        "the journal sends the block no second time"
     );
     assert_eq!(dev.volume.report.write_errors, 1);
 }
@@ -10274,54 +10028,30 @@ fn a_planted_refusal_behind_the_first_part_of_a_journal_command_reads_failed_nev
 #[test]
 fn the_bytes_of_a_journal_command_on_hdd_count_in_the_rate_that_sets_the_hold() {
     use super::super::pace::{HOLD_NEAR_FULL, HOLD_WRITES, Pace};
-    const BYTES: u64 = (LONG_BLOCKS * IO_UNIT) as u64;
+    const BLOCKS: usize = 6;
+    const BYTES: u64 = (BLOCKS * IO_UNIT) as u64;
     let _kind = of_hdd();
-    let _region = super::sim_tests::regioned(64);
     for (counted, hold) in [(BYTES, HOLD_NEAR_FULL), (BYTES + 1, HOLD_WRITES)] {
         let storage = storage(1);
-        let buffers = long_arena();
-        let mut dev = long_tenure(&storage, &buffers);
+        let buffers = arena_with(4, 9);
+        let mut dev = tenure(&storage, &buffers, 16);
+        open_flushing(&storage);
         storage.platform.ticks(&[Some(1)]);
-        for slot in 0..LONG_BLOCKS {
+        for slot in 0..BLOCKS {
             sealed_removal(&storage, slot);
         }
         dev.volume.pace = Pace::at(Some(4 * counted));
         dev.volume.begin_write_turn(8, 0);
         settle(&storage, &mut dev.volume, &dev.control);
         assert_eq!(
-            delta_commands(&dev.control),
-            quarters(DELTA),
-            "premise: one command of sixteen blocks"
+            delta_commands(&dev.control).len(),
+            BLOCKS,
+            "premise: a command for each block"
         );
         dev.volume.begin_write_turn(8, Pace::WINDOW_US);
         assert_eq!(dev.volume.pace.hold(), hold, "{counted} bytes a window");
     }
 }
 
-#[test]
-fn a_part_of_a_journal_command_that_posts_an_error_fails_the_command_and_its_blocks_go_again_from_the_same_start()
- {
-    let _kind = of_hdd();
-    let _region = super::sim_tests::regioned(64);
-    let storage = storage(1);
-    let buffers = long_arena();
-    let mut dev = long_tenure(&storage, &buffers);
-    storage.platform.ticks(&[Some(1)]);
-    for slot in 0..LONG_BLOCKS {
-        sealed_removal(&storage, slot);
-    }
-    let parts = sent_parts(&mut dev);
-    dev.control
-        .fault(parts[1], Fault::Status(DeviceStatus::Kernel(-5)));
-    settle(&storage, &mut dev.volume, &dev.control);
-    let sent = delta_commands(&dev.control);
-    assert_eq!(sent[..4], quarters(DELTA)[..]);
-    assert_eq!(
-        sent[4].0, DELTA,
-        "the resend starts at the failed command's first block"
-    );
-    assert_eq!(log_ends(&storage), (16, 16));
-    assert_eq!(dev.volume.metadata_outcome(), MetadataOutcome::Open);
-}
 #[path = "cut_identity_tests.rs"]
 mod cut_identity;

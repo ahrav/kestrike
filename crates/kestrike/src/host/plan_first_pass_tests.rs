@@ -6,7 +6,7 @@ use super::pace::{Projected, UnitCommands};
 use super::{
     LAB, LIMITS, REQUESTS, ROUND_US, Round, SlotRun, Stepping, SuffixBounds, Volume, WHOLE_SLOT,
     WORDS, configured, get, hdd_facts, journal_at_rest, media, nvme_facts, opened, planned_on, put,
-    rotating, single_reach_served, tenure_under,
+    recorded_on, rotating, single_reach_served, tenure_under, topped,
 };
 use crate::bind::DeviceKind;
 use crate::failover::fresh::tests as fresh_tests;
@@ -135,7 +135,8 @@ fn asked_in(scene: Scene) -> Asked {
         ..configured()
     };
     let bytes = config.volume_bytes;
-    let plan = planned_on(&config, scene.kind).expect("the sizing plans");
+    let recorded = topped(scene.members, 65_536);
+    let plan = recorded_on(&config, Some(scene.kind), &recorded).expect("the sizing plans");
     assert_eq!(delta_blocks(&plan.layout()), 65_539, "premise");
     let volume = volume_of(scene.kind, &plan, bytes);
     LIMITS.set(stated.then_some(config.limits));
@@ -679,7 +680,7 @@ fn a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_o
         mib: 340,
         kind: DeviceKind::Nvme,
         members: 1_000_000,
-        unit_us: 100,
+        unit_us: 2_000,
         fills_ahead_of_the_first_pass: 400,
         fills_from_the_first_pass_on: 1_200_000,
         at: At::HalfTheUnits,

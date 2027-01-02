@@ -2687,10 +2687,7 @@ pub(crate) fn plan_marked(
     String,
 > {
     use crate::storage::{AttachShape, Rest};
-    let share = (
-        AttachShape::free_slot_share(kind),
-        AttachShape::suffix_gathered(kind),
-    );
+    let share = AttachShape::free_slot_share(kind);
     let bare = config
         .validate()
         .map_err(|error| format!("storage config: {error:?}"))?;

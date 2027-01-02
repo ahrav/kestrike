@@ -4641,12 +4641,18 @@ its completion. [The suffix model](#the-ring-of-a-tenure-of-single-reach),
 
 The model's load excludes an entry by each tombstone that stands on the
 journal at or above the cut (`tombVisible`), whatever block is missing ahead
-of it. The code's load cuts the tombstones behind a tail hole
-(`storage/recovery/delta_replay.rs`), as the suffix model does (`counted`,
-`cutBehind`): where a command of two blocks tears and its second block alone
-landed with the removal of a checkpoint's row, this model leaves the entry out
-and the code installs it. So `NoResurrection` here says more than the code
-does of an eviction's tombstone behind a hole. The rule is not taken into
+of it. What the code's load does there goes by who wrote the journal
+(`storage/recovery/delta_replay.rs`). An owner of today sends one block a
+write command, each behind the durable end of the one ahead. In its journal a
+whole block behind a missing one shows that a completed write was lost: the
+hole is damage, the load installs nothing, and no entry comes back that this
+model leaves out. In a journal that an earlier build wrote with commands of
+several blocks the load cuts the tombstones behind a tail hole, as the suffix
+model does (`counted`, `cutBehind`): where a command of two blocks tears and
+its second block alone landed with the removal of a checkpoint's row, this
+model leaves the entry out and the code installs it. So over such a journal,
+and over no other, `NoResurrection` here says more than the code does of an
+eviction's tombstone behind a hole. The rule on a hole is not taken into
 this model, whose tombstones complete each by itself: a completed tombstone
 can stand behind one that never landed, which no journal of the code holds,
 and the rule over that history names a loss that no fault made. An

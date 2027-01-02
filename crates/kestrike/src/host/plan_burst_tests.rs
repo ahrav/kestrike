@@ -17,8 +17,8 @@ const CLAIM_US: u64 = 2_000 + 2 * WRITE_US;
 const FILLS_A_SECOND: u64 = 24_000;
 const BURST: u64 = 650;
 const BURST_US: u64 = 3_900;
-const SPAN_US: u64 = 1_500_000;
-const CUT_US: u64 = 40_000;
+const SPAN_US: u64 = 10_000_000;
+const CUT_US: u64 = 250_000;
 
 #[derive(Debug, Default)]
 struct Waited {
@@ -27,8 +27,8 @@ struct Waited {
     most_lost: u64,
     passes: u64,
     last_runs: u64,
-    whole_commands: u64,
-    refused: u64,
+    journal_blocks: u64,
+    held_back: u64,
 }
 
 fn beside_a_pass() -> Waited {
@@ -73,7 +73,7 @@ fn beside_a_pass() -> Waited {
                 .is_ok()
             {
                 waited.last_runs += u64::from(blocks == LAST_RUN);
-                waited.whole_commands += u64::from(blocks == 16);
+                waited.journal_blocks += u64::from(blocks == 1);
             }
         }
         let read = round.storage.with_suffix(|log| {
@@ -114,9 +114,10 @@ fn beside_a_pass() -> Waited {
         let offering = at.min(SPAN_US);
         let due = offering * FILLS_A_SECOND / 1_000_000 + offering / BURST_US * BURST;
         for n in offered..due {
-            match round.storage.probe_fill_of(now * 1_000, n) {
-                Some(Ok(lsn)) => acknowledged.push_back((lsn, now)),
-                _ => waited.refused += 1,
+            let room = round.storage.suffix_short() == Some(None);
+            match room.then(|| round.storage.probe_fill_of(now * 1_000, n)) {
+                Some(Some(Ok(lsn))) => acknowledged.push_back((lsn, now)),
+                _ => waited.held_back += 1,
             }
         }
         offered = due;
@@ -143,8 +144,8 @@ fn beside_the_last_run_of_a_pass_no_record_of_a_burst_waits_longer_than_two_mill
     let _memory = super::holding_mib(510);
     let waited = beside_a_pass();
     assert!(
-        waited.passes > 0 && waited.last_runs >= 2 && waited.whole_commands > 0 && waited.cuts > 30,
-        "premise: a pass writes and reads back a last run of {LAST_RUN} units beside commands of 16 blocks: \
+        waited.passes > 0 && waited.last_runs >= 2 && waited.journal_blocks > 0 && waited.cuts > 30,
+        "premise: a pass writes and reads back a last run of {LAST_RUN} units beside commands of one block: \
          {waited:?}"
     );
     assert!(

@@ -39,8 +39,9 @@ enum Beside {
 struct Arm {
     write_us: u64,
     beside: Beside,
-    /// The blocks a command and the queue, where the arm replaces the volume's.
-    row: Option<(usize, usize)>,
+    /// Whether each fill asks for the journal's room ahead of its record, as an owner's upload does
+    /// (`Storage::suffix_short`).
+    asks: bool,
     /// Whether the owner's configuration states both rates of its volume.
     stated: bool,
 }
@@ -68,7 +69,6 @@ impl Drop for Projected {
         project_members(None);
         WHOLE_SLOT.set(None);
         BEGUN.take();
-        SuffixLog::hold_runs(0);
         LIMITS.set(None);
     }
 }
@@ -105,17 +105,6 @@ fn cut(arm: Arm, at: u64) -> Lost {
             each,
         )));
     }
-    let row = plan.suffix;
-    let bounds = arm.row.map(|(run, queue)| {
-        SuffixLog::hold_runs(run);
-        SuffixBounds {
-            limits: SuffixLimits {
-                queue_blocks: queue,
-                ..row.limits
-            },
-            ..row
-        }
-    });
     let mut lost = Lost::default();
     let (mut open, mut rounds, mut began) = (false, 0_u64, None::<u64>);
     let mut acked = std::collections::VecDeque::<(u64, u64)>::new();
@@ -235,6 +224,9 @@ fn cut(arm: Arm, at: u64) -> Lost {
         };
         let mut taken = 0;
         while taken / 23 < held {
+            if arm.asks && round.storage.suffix_short() != Some(None) {
+                break;
+            }
             match round.storage.probe_fill(round.now * 1_000) {
                 Some(Ok(_)) => {
                     let block = round.storage.with_suffix(|log| log.last_block());
@@ -249,7 +241,6 @@ fn cut(arm: Arm, at: u64) -> Lost {
     let stepping = Stepping {
         view_us: 500_000,
         store_us: 10_000,
-        bounds,
         ..LAB
     };
     let fresh = (Role::Fresh, &volume);
@@ -270,10 +261,10 @@ fn arm_of(arm: Arm) -> Vec<Lost> {
 }
 
 /// The claim of a volume's journal, an acknowledged fill is on the volume within 2 ms and two writes, at 40 cuts an
-/// arm. The one long write of [`Beside::Stall`] is one of the two. Under one block a command and a queue of 8 the same
-/// judge finds a fill 7.9 ms old at 1.0 ms a write.
+/// arm. The one long write of [`Beside::Stall`] is one of the two. Fills that enter the log with no question for its room
+/// fill the whole queue, and the same judge then finds one that is older at 1.0 ms a write.
 #[test]
-fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
+fn no_cut_loses_a_change_older_than_the_interval_and_two_writes() {
     // Sixteen cuts hold 115 MiB each.
     let _memory = holding_mib(1_850);
     let mut oldest = Vec::new();
@@ -282,7 +273,7 @@ fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
             let cuts = arm_of(Arm {
                 write_us,
                 beside,
-                row: None,
+                asks: true,
                 stated: true,
             });
             let long_us = if beside == Beside::Stall {
@@ -304,9 +295,9 @@ fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
                 "{row}"
             );
             assert!(
-                cuts.iter().all(|cut| cut.longest == 16)
+                cuts.iter().all(|cut| cut.longest == 1)
                     && cuts.iter().filter(|cut| cut.fills > 0).count() >= 36,
-                "premise, commands of 16 blocks and cuts that take fills, {row}"
+                "premise, commands of one block and cuts that take fills, {row}"
             );
             let met = cuts.iter().filter(|cut| match beside {
                 Beside::Load | Beside::Stall => true,
@@ -317,33 +308,33 @@ fn no_cut_loses_a_change_older_than_the_interval_and_two_writes_at_16_blocks() {
             oldest.push(most);
         }
     }
-    let single = arm_of(Arm {
+    let unasked = arm_of(Arm {
         write_us: 1_000,
         beside: Beside::Load,
-        row: Some((1, 8)),
+        asks: false,
         stated: true,
     });
-    let most = single.iter().map(|cut| cut.oldest_us).max().unwrap_or(0);
+    let most = unasked.iter().map(|cut| cut.oldest_us).max().unwrap_or(0);
     assert!(
         most > INTERVAL_US + 2_000,
-        "control: {most} us, beside {oldest:?}: {single:?}"
+        "control: {most} us, beside {oldest:?}: {unasked:?}"
     );
 }
 
 #[test]
-fn an_owner_sends_16_blocks_a_command_where_its_volume_states_both_rates_and_one_where_it_states_none()
- {
+fn an_owner_sends_one_block_a_command_where_its_volume_states_both_rates_and_where_it_states_none()
+{
     let longest = [true, false].map(|stated| {
         let arm = Arm {
             write_us: 1_000,
             beside: Beside::Load,
-            row: None,
+            asks: true,
             stated,
         };
         let lost = cut(arm, 0);
         (lost.longest, lost.commands > 10)
     });
-    assert_eq!(longest, [(16, true), (1, true)]);
+    assert_eq!(longest, [(1, true), (1, true)]);
 }
 
 const SMALL_KEYS: u64 = 6;
@@ -361,10 +352,10 @@ fn object_of(n: u64, version: u64) -> Vec<u8> {
     bytes
 }
 
-/// A client's PUT of key 0 is published into the open block behind 18 sealed blocks, so the second command behind it
-/// takes the block along, and the client's INVALIDATE of that version is acknowledged. The power is cut `after_us`
-/// behind the acknowledgment, and the owner restarts. Returns whether a command carried the open block ahead of the cut,
-/// the records of the tail, and what each key answers.
+/// A client's PUT of key 0 is published into the open block behind two sealed blocks, and the client's INVALIDATE of that
+/// version is acknowledged while the block waits for its write. The power is cut `after_us` behind the acknowledgment, and
+/// the owner restarts. Returns whether the PUT's block was sealed and not durable ahead of the cut, the records of the
+/// tail, and what each key answers.
 fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) {
     use super::{get, put};
     use crate::net::{Outcome as Fetched, UploadOutcome};
@@ -420,7 +411,7 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
             if sent == SMALL_KEYS && upload.is_some() && block.is_none() {
                 while round
                     .storage
-                    .with_suffix(|log| log.head() < log.durable() + 18)
+                    .with_suffix(|log| log.head() < log.durable() + 2)
                     == Ok(true)
                 {
                     let taken = round.storage.probe_append(round.now * 1_000);
@@ -468,7 +459,7 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
 }
 
 #[test]
-fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open_block_that_a_command_took_along()
+fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_while_its_put_s_block_waited_for_its_write()
  {
     let _memory = holding_mib(630);
     let cuts: Vec<_> = std::thread::scope(|scope| {
@@ -490,7 +481,7 @@ fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open
         .count();
     assert!(
         taken >= 4,
-        "premise: cuts with the command out that took the open block along: {cuts:?}"
+        "premise: cuts with the PUT's block sealed and not durable: {cuts:?}"
     );
 }
 
@@ -751,9 +742,9 @@ fn no_cut_beside_a_pass_of_1_s_or_of_9_s_takes_a_put_older_than_the_claim_or_bri
         assert!(
             met(|cut| cut.inside > 0) >= 36
                 && met(|cut| cut.taken > 0) >= 4
-                && met(|cut| cut.longest >= 15) == 40,
+                && met(|cut| cut.longest == 1) == 40,
             "premise, {write_us} us and a pass of {pass_us} us: changes acknowledged inside the pass, cuts that take one, and \
-             commands of 15 blocks or more: {cuts:?}"
+             commands of one block: {cuts:?}"
         );
     }
 }

@@ -143,6 +143,8 @@ test_module! { mod layout_tests; }
 mod load_guard_tests;
 pub(crate) mod look;
 #[cfg(test)]
+mod one_block_tests;
+#[cfg(test)]
 mod partial_command_tests;
 mod persisted;
 #[cfg(test)]

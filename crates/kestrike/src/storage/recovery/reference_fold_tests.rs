@@ -8,7 +8,7 @@ use super::checkpoint::{
     Checkpoint, Cut, Done, Reread, SlotDecode, UNIT_LEN, Units, encode_counted, run,
 };
 use super::checkpoint_tests::{no_suffix, routing, settle};
-use super::delta::{Block, Cause, Packer, Record, identity_of, name, seal_under};
+use super::delta::{Block, Cause, Packer, Record, identity_of, restate, seal_under};
 use super::delta_tests::{Joins, move_body, placed_body, push, remove, shard, short_body};
 use crate::failover::records::{FIRST_SLOT_UNIT, Layout, Suffix};
 use crate::storage::checkpoint::READ_LEN;
@@ -575,7 +575,7 @@ impl Writer {
         self.packer.seal();
         let first = self.lsn;
         for mut payload in self.packer.sealed.drain(..) {
-            name(&mut payload, self.lsn - first);
+            restate(&mut payload, self.lsn - first);
             self.landed.insert(self.lsn, payload);
             self.lsn += 1;
         }

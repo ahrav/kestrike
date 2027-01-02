@@ -1409,7 +1409,7 @@ pub use recovery::look::{HeldBack, Unwritten};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::BOUND_VERSION as SUFFIX_BOUND_VERSION;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-pub(crate) use recovery::suffix::{INVALIDATE_ROOM, SuffixRefusal, sealed_cut};
+pub(crate) use recovery::suffix::{INVALIDATE_ROOM, LENDS_NONE, SuffixRefusal, sealed_cut};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use recovery::suffix::{SuffixBacklog, SuffixLog, SuffixShort};
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]

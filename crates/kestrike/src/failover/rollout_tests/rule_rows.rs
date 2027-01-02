@@ -753,7 +753,6 @@ fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move
     let [reader, writer] = short_builds();
     let next = short_reader();
     assert_eq!(next.shortening(true, true), writer);
-    assert_eq!(FormatSet::current(), writer, "this build writes version 7");
     assert_eq!(
         unrefused(&short_pairs(), UNREAD_SHORT),
         Vec::<String>::new()
@@ -769,8 +768,16 @@ fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move
             reader,
             "a reader up to a MOVE over the reader of short removals",
         ),
-        (next, writer, "this build over the reader of short removals"),
-        (writer, next, "the reader of short removals over this build"),
+        (
+            next,
+            writer,
+            "the writer of short removals over their reader",
+        ),
+        (
+            writer,
+            next,
+            "the reader of short removals over their writer",
+        ),
     ] {
         for (command, kind) in commands() {
             let (outcome, installed) = decided(command, present, target);
@@ -780,6 +787,58 @@ fn a_writer_of_a_short_removal_is_refused_beside_a_build_that_reads_up_to_a_move
     }
     let failures = with_plant(Plant::HostRowOut(RUN), || {
         unrefused(&short_pairs(), UNREAD_SHORT)
+    });
+    assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
+}
+
+/// The writer of journal commands of several blocks, and the writer of one block a command.
+fn command_builds() -> [FormatSet; 2] {
+    let run = |reads, writes| {
+        let reads = (0, reads);
+        with_row(FormatSet::current(), RUN, Versions { reads, writes })
+    };
+    [run(7, (2, 7)), run(8, (8, 8))]
+}
+
+const OTHER_COMMANDS: &str =
+    "a wave was admitted beside a build that reads a missing journal block by another rule";
+
+fn command_pairs() -> Vec<Pair> {
+    let [several, one] = command_builds();
+    let named = |role: &str| format!("the writer of one block a command as {role}");
+    let (present, target) = (
+        FormatRefusal::TargetReads(RUN),
+        FormatRefusal::PresentReads(RUN),
+    );
+    vec![
+        (named("present"), one, several, present),
+        (named("target"), several, one, target),
+    ]
+}
+
+#[test]
+fn a_writer_of_one_block_a_command_is_refused_beside_one_of_several_and_this_build_goes_in_beside_both()
+ {
+    let [several, one] = command_builds();
+    let this = FormatSet::current();
+    assert_eq!(
+        unrefused(&command_pairs(), OTHER_COMMANDS),
+        Vec::<String>::new()
+    );
+    for (present, target, pair) in [
+        (several, this, "this build over the writer of several"),
+        (this, several, "the writer of several over this build"),
+        (this, one, "the writer of one over this build"),
+        (one, this, "this build over the writer of one"),
+    ] {
+        for (command, kind) in commands() {
+            let (outcome, installed) = decided(command, present, target);
+            assert_eq!(outcome.decisions, [Decision::Accepted], "{kind}: {pair}");
+            assert!(installed, "{kind}: {pair}");
+        }
+    }
+    let failures = with_plant(Plant::HostRowOut(RUN), || {
+        unrefused(&command_pairs(), OTHER_COMMANDS)
     });
     assert_eq!(failures.len(), 4, "the row's control: {failures:?}");
 }
