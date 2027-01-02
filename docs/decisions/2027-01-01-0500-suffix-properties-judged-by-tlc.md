@@ -25,12 +25,13 @@ none of the three, and no sum of the runtime was recorded with the checks. The
 JDK that `verification/tlc/expected.json` declares is the repository's lane's: the
 same version, built for x64.
 
-Each status is a bounded check of a model and neither is a conformance check, and
-none of them says what an owner on a device does. At the checked pin no trace tied
-either model to the code. Since the change that added the record
-`suffix-closed-trace-correspondence` two traces of eight steps each tie
-`suffixClosed` to the code. They do so on their own two runs alone and support
-neither verdict. No trace ties `attempt`. So the clause "that no trace ties to the
+Each status is a bounded check of a model. No trace ties either model to the
+code, so neither is a conformance check, and none of them says what an owner on
+a device does. [The clause on the traces is of the checked pin. Since the change
+that added the record `suffix-closed-trace-correspondence` two traces of eight
+steps each tie `suffixClosed` to the code. They do so on their own two runs alone
+and support neither verdict, and neither is a conformance check still. No trace
+ties `attempt`.] So the clause "that no trace ties to the
 code" of the entry of 2027-01-01 in `docs/DECISIONS.md` no longer holds for
 `suffixClosed`, and that file keeps its words. The other properties of the two
 modules stay with the Quint lane alone.
