@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::os::unix::fs::symlink;
 
 use super::super::hosted::runtime::{Rig, public};
-use super::super::hosted::{Config, ConfigError, HEARD, UNFOLLOWED, WALKED, checked};
+use super::super::hosted::{Config, ConfigError, HEARD, MappingsKind, UNFOLLOWED, WALKED, checked};
 use super::super::watchdog::Supervisor;
 use super::*;
 
@@ -617,7 +617,9 @@ fn a_path_that_names_a_regular_file_keeps_each_step_s_refusal() {
 
     let config = client.start.hosted(&credential());
     let refused = linked_start(&config).map(drop);
-    assert_eq!(refused, Err(format!("the lock of {file:?}: {unheld}")));
+    // The duplication of the judged descriptor as a directory's fails ahead of any lock entry: a refusal of the directory, under the sentence of the step that holds the lock.
+    let sentence = format!("the lock of {file:?}: {unheld}");
+    assert_eq!(refused, Err((MappingsKind::Directory, sentence)));
 }
 
 #[test]
@@ -653,7 +655,9 @@ fn a_path_the_kernel_declines_to_follow_keeps_each_step_s_refusal() {
     decline();
     let refused = linked_start(&config).map(drop);
     let bound = &client.bound;
-    assert_eq!(refused, Err(format!("the lock of {bound:?}: {unfollowed}")));
+    // The kernel's lookup of the directory as spelled fails ahead of any lock entry: a refusal of the directory.
+    let sentence = format!("the lock of {bound:?}: {unfollowed}");
+    assert_eq!(refused, Err((MappingsKind::Directory, sentence)));
     assert!(!bound.join("bind.lock").exists(), "no lock was tried");
     assert_eq!(UNFOLLOWED.take(), None, "each step made its lookup");
 }
@@ -664,11 +668,14 @@ impl Supervisor for Unasked {
     fn contain(&self) {}
 }
 
-fn linked_start(config: &Config) -> Result<Rig<Native, LinuxPlatform>, String> {
+/// The rig of a linked start over the process's native stages, or its refusal of the mappings as a caller holds it: the kind beside the whole sentence.
+fn linked_start(config: &Config) -> Result<Rig<Native, LinuxPlatform>, (MappingsKind, String)> {
     let rig = public(config, native_stages(), LinuxPlatform, Arc::new(Unasked));
     WALKED.set(None);
     rig.map_err(|refused| match refused {
-        StartError::Config(ConfigError::Mappings(cause)) => cause.to_string(),
+        StartError::Config(ConfigError::Mappings(refusal)) => {
+            (refusal.kind(), refusal.sentence().to_owned())
+        }
         other => panic!("refused as the configuration's mappings: {other:?}"),
     })
 }
@@ -713,11 +720,8 @@ fn a_linked_start_refuses_a_mappings_directory_replaced_between_its_walk_and_its
             }
         };
         let line = led_elsewhere(&client.bound, &judged, &named);
-        assert_eq!(
-            refused,
-            Err(format!("the mappings' directory: {line}")),
-            "{what}"
-        );
+        let sentence = format!("the mappings' directory: {line}");
+        assert_eq!(refused, Err((MappingsKind::Directory, sentence)), "{what}");
         assert!(free_lock(&judged), "{what}: the judged directory's lock");
         assert!(
             !named.join("bind.lock").exists(),
@@ -814,10 +818,11 @@ fn a_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
 #[test]
 fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
     let _live = Live::enter();
-    for (reader, rule) in [
-        (proc_for_a_file as Reader, PROC),
-        (unread_for_a_file, UNREAD),
-        (served_for_a_file, SERVED),
+    // The pin's refusal is the file's but where the pin stands on a proc file system, which has a kind of its own.
+    for (reader, rule, kind) in [
+        (proc_for_a_file as Reader, PROC, MappingsKind::Proc),
+        (unread_for_a_file, UNREAD, MappingsKind::File),
+        (served_for_a_file, SERVED, MappingsKind::File),
     ] {
         let client = Client::new("serve", false);
         let config = client.start.hosted(&credential());
@@ -829,7 +834,7 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
         crate::bind::STAND_IN_TYPE.set(Some(reader));
         let refused = linked_start(&config).map(drop);
         crate::bind::STAND_IN_TYPE.set(None);
-        assert_eq!(refused, Err(format!("{entry:?} {rule}")));
+        assert_eq!(refused, Err((kind, format!("{entry:?} {rule}"))));
         assert!(
             lock.exists(),
             "{rule}: the refused start left the lock file, so its refusal came behind the lock step"
@@ -841,4 +846,43 @@ fn a_linked_start_holds_the_pin_its_mappings_are_read_from_to_the_proc_rule() {
             "the control decodes the pinned file"
         );
     }
+}
+
+/// A linked start whose thread cannot read the kernel's overflow user ID is refused as `RuleUnread`, by what could not be read, ahead of its walk of the directory and of its lock: the rule of owner has no user to hold an entry to. The stand-in of the file stands on the thread that starts, the one that reads the rule.
+///
+/// The case rejects a start that names a failed read of the rule as the directory's or the lock's, and one that walks or locks the directory with no rule read.
+#[test]
+fn a_linked_start_that_cannot_read_the_overflow_user_id_is_refused_as_rule_unread() {
+    let _live = Live::enter();
+    let client = Client::new("serve", false);
+    let config = client.start.hosted(&credential());
+    let inventory = mappings(false);
+    inventory.write(&client.bound.join("mappings")).unwrap();
+    let lock = client.bound.join("bind.lock");
+    let walked = Rc::new(std::cell::Cell::new(false));
+    let noted = Rc::clone(&walked);
+    let refused_under = |stood: StandInOverflow| {
+        let noted = Rc::clone(&noted);
+        behind_the_walk_of(&client.bound, move || noted.set(true));
+        let refused = linked_start(&config).map(drop);
+        drop(stood);
+        refused
+    };
+
+    let file = client.root.join("overflowuid");
+    let absent = refused_under(StandInOverflow::reading(&file));
+    let sentence = format!(
+        "the rule of owner: {}: No such file or directory (os error 2)",
+        file.display()
+    );
+    assert_eq!(absent, Err((MappingsKind::RuleUnread, sentence)));
+
+    let malformed = refused_under(StandInOverflow::holding(&client.root, "none\n"));
+    let sentence = format!("the rule of owner: {} reads \"none\\n\"", file.display());
+    assert_eq!(malformed, Err((MappingsKind::RuleUnread, sentence)));
+
+    assert!(!walked.get(), "no directory was walked");
+    assert!(!lock.exists(), "no lock was tried");
+    let rig = linked_start(&config).expect("the control: the kernel's own file");
+    assert_eq!(rig.mappings, inventory, "the control decodes the inventory");
 }
