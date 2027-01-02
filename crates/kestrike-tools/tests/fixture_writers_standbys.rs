@@ -388,7 +388,9 @@ const DESCENDANT: &str = "KESTRIKE_STANDBYS_DESCENDANT";
 const REQUESTED: u64 = 20;
 
 /// The seconds behind its own start at which the job's leader ends by itself: half a limit
-/// behind the requested limit and half a limit ahead of twice that limit.
+/// behind the requested limit and half a limit ahead of twice that limit. A right writer whose
+/// look at its limit comes that half limit late meets the ended leader as well and fails the
+/// case, which names that end by the writer's own words and not the stop.
 #[cfg(target_os = "linux")]
 const OWN_END: u64 = REQUESTED * 3 / 2;
 
@@ -413,16 +415,20 @@ const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
 /// ended, so a writer that starts its job late is pinned as a prompt one is. The writer then
 /// runs into its limit. `bounded` returns with the writer collected no sooner than the
 /// requested seconds behind a reading taken ahead of the writer's spawn, with the sentence of
-/// that limit, and the pinned descendant has ended, which the SIGKILL of the group's stop alone
-/// brings about.
+/// that limit, and the pinned descendant has ended, which a signal of the group's stop that the
+/// descendant does not ignore brings about: the case does not read which signal.
 ///
 /// That span holds more than the job's own time: the writer's spawn, its set-up ahead of the
 /// job, its stop of the job and its collection. A writer whose whole run ends inside the
 /// requested seconds fails the case; one that gives its job a limit shorter than the requested
-/// one by less than those four take is not told apart. A writer that waits for twice the limit,
-/// or for any span past [`OWN_END`] seconds, meets a leader that has ended by itself: it stops
-/// no group, whatever sentence it writes, and the descendant lives at the case's look. A wait
-/// that overruns the limit by less than that is not told apart.
+/// one by less than those four take is not told apart. Neither is a writer that clamps every
+/// limit at the requested seconds or above them: the case asks for that one value. A writer
+/// that waits for twice the limit, or for any span past [`OWN_END`] seconds, meets a leader
+/// that has ended by itself: it stops no group, whatever sentence it writes, and the descendant
+/// lives at the case's look. A wait that overruns the limit by less than that is not told
+/// apart. Where the descendant lives, the case reads the writer's sentence: the limit's
+/// sentence says that the writer stopped the group, and any other says that the writer stopped
+/// none, as behind a leader that ended ahead of the writer's look.
 ///
 /// The writer runs under `bounded` with the case's cutoff [`WITHIN`], so a writer that has
 /// started and never returns fails the case there, ahead of any look at the descendant. The job
@@ -486,7 +492,10 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let pinned = records(&marker)
-            .map_err(|error| error.to_string())
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => String::from("the job published no marker"),
+                _ => error.to_string(),
+            })
             .and_then(|named| {
                 let [record] = named.as_slice() else {
                     return Err(format!("the marker names {} processes", named.len()));
@@ -508,11 +517,28 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (done, ran, pinned)
     });
-    let pinned = pinned.unwrap_or_else(|error| panic!("setup: {error}"));
+    let message = String::from_utf8_lossy(&done.stderr);
+    let pinned = pinned.unwrap_or_else(|error| {
+        panic!(
+            "setup: {error}; the writer ended with {} and wrote: {message}",
+            done.status
+        )
+    });
     let looked = Instant::now();
     while !pinned.ended() && looked.elapsed() < Duration::from_secs(10) {
         std::thread::sleep(Duration::from_millis(5));
     }
+    let sentence = format!(
+        "standbys_fixtures: run_capRefusesSecond: Quint ran past {REQUESTED} seconds; \
+         its leader ended and its process group was sent the stop's signals"
+    );
+    assert!(
+        pinned.ended() || message.starts_with(&sentence),
+        "the writer stopped no group and the descendant {} of its job lives, as behind a leader \
+         that ended by itself, {OWN_END} seconds behind its start, ahead of the writer's look \
+         at its limit. The writer wrote: {message}",
+        pinned.pid
+    );
     assert!(
         pinned.ended(),
         "the descendant {} outlived the stop of its job's process group",
@@ -520,11 +546,6 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
     );
     assert_eq!(done.status.code(), Some(1), "{}", done.status);
     assert!(done.stdout.is_empty());
-    let message = String::from_utf8_lossy(&done.stderr);
-    let sentence = format!(
-        "standbys_fixtures: run_capRefusesSecond: Quint ran past {REQUESTED} seconds; \
-         its leader ended and its process group was sent the stop's signals"
-    );
     assert!(
         message.starts_with(&sentence) && message.lines().count() == 1,
         "{message}"

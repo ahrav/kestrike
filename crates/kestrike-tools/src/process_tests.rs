@@ -1907,7 +1907,9 @@ const LOOKS: usize = 32;
 /// left to the cutoff and the read of `/proc` as `leader_left_by` gives them, with the read
 /// counted. A pause is a sleep of the calling thread, so the case reads [`waits`] at the entry,
 /// at the start and the end of the read, and at the return: a rise ahead of the read or behind
-/// it is a pause there, and the read's own waits in the kernel stay out of both. The thread can
+/// it is a pause there, and the read's own waits in the kernel stay out of both. The counts see
+/// a sleep alone: a wait that spins on its processor ahead of the read or behind it raises
+/// neither and passes. The thread can
 /// also give up its processor where the wait asks for no pause, as at a page the kernel brings
 /// in. A pause of the wait comes with every call and such a wait of the kernel's does not, so
 /// behind a first call the case takes the counted call up to [`LOOKS`] times and holds the

@@ -5,6 +5,7 @@ standbys writer's case of `crates/kestrike-tools/tests/fixture_writers_standbys.
 passed cutoff of `crates/kestrike-tools/src/process_tests.rs` are test code. Five forms were chosen for
 them. No line of a tool changes, so each form stays inside what test code can see.
 
+<!-- figures: bound -->
 **A case's own cutoff rests on no limit it tests.** A case that waits on `led` or `led_by` under the limit
 it tests runs in a role that `rerun` starts and ends at its budget of 300 seconds, and takes `rescued` as
 its signal record: no signal for `RESCUE`, sixty seconds, and SIGTERM from then on. The held start of the

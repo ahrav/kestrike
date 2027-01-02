@@ -818,7 +818,8 @@ const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
 /// writer that [`gated`] holds stays open, so a member that has ended while its case looks was
 /// ended by a signal, and a member that takes its gate behind that writer's close ends at its
 /// read. Its standard streams are the null device, so a member that outlives its case holds
-/// none of the case's pipes.
+/// none of the case's pipes. No case reads which signal ended its member: the member ignores
+/// SIGTERM alone, so a stop that ends it by another signal than the group's SIGKILL passes each.
 #[cfg(target_os = "linux")]
 fn grouped(token: &str, rest: &str) -> String {
     use crate::process_support::GATE_TAKEN;
@@ -901,11 +902,14 @@ fn in_role(name: &str, start: &str) -> bool {
 #[cfg(target_os = "linux")]
 const BEGAN: &str = "KESTRIKE_POOL_ROLE_BEGAN";
 
-/// What a role's setup leaves of the role's budget: the bounds of the role's assertions behind
-/// the setup, which come to thirty seconds where they are longest, and as much again for the
-/// role's own start and end.
+/// What a role's setup leaves of the role's budget: [`RESCUE`] and thirty seconds. Behind the
+/// setup of a role that takes [`rescued`] stand eighty seconds where they are longest: the
+/// sixty of [`RESCUE`], at which a wait that lost its limit gets its signal, the ten that the
+/// stop then gives the leader to end, and the ten of the case's look at its member. The last
+/// ten are the role's own end, with its report. The role's start stands ahead of the setup and
+/// counts as spent there.
 #[cfg(target_os = "linux")]
-const KEPT: Duration = Duration::from_secs(60);
+const KEPT: Duration = Duration::from_secs(RESCUE.as_secs() + 30);
 
 /// The host's monotonic clock in nanoseconds, which the processes of a host read alike.
 #[cfg(target_os = "linux")]
@@ -1061,42 +1065,64 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
     );
 }
 
-/// The close of a gate's last writer releases a member that has not opened the gate yet, with no
-/// further writer and no signal. The case makes the gate and its stand-in, closes the gate's one
-/// writer and only then starts the leader, so the member's shell comes to a gate that no process
-/// holds for writing. The member takes its read end without a wait, publishes its marker and
-/// ends at its read, and the leader, which waits for its member alone, exits 0 inside
-/// [`STARTED`], which spans both starts beside other cases. The marker shows that the member
-/// ran to its read.
+/// The close of a gate's last writer releases a member that has not opened the gate yet and one
+/// that waits at it, with no further writer and no signal.
+///
+/// The first row makes the gate and its stand-in, closes the gate's one writer and only then
+/// starts the leader, so the member's shell comes to a gate that no process holds for writing.
+/// The member takes its read end without a wait, publishes its marker and ends at its read, and
+/// the leader, which waits for its member alone, exits 0 inside [`STARTED`], which spans both
+/// starts beside other cases. The marker shows that the member ran to its read.
+///
+/// The second row holds the writer while the leader starts, pins the member behind its marker
+/// and reads it as running: it stands at its read of the gate, or at the few words between its
+/// marker and that read. The row then closes the writer, and the leader exits 0 inside
+/// [`STARTED`] of that close. A gate that keeps a writer behind the case's own, as a copy that
+/// the leader took over at its start, holds the member and fails the row there. The row does
+/// not read that the member had come to its read at the close.
 ///
 /// A member that opens such a gate for reading alone waits in that open for a writer that never
 /// comes: its leader outlives the bound, and the guard of the case ends the group.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_close_of_a_gate_s_last_writer_releases_a_member_that_opens_the_gate_behind_it() {
-    let scratch = Scratch::new("pool-gate-closed");
-    let quint = scratch.0.join("quint");
-    let token = format!("closed-{}", std::process::id());
-    drop(gated(&quint, &token, "wait"));
-    let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
-    let begun = std::time::Instant::now();
-    let left = loop {
-        match child.try_wait().expect("the leader's handle reads") {
-            None if begun.elapsed() < STARTED => {
-                thread::sleep(Duration::from_millis(5));
+    for row in ["closed", "waiting"] {
+        let scratch = Scratch::new("pool-gate-closed");
+        let quint = scratch.0.join("quint");
+        let token = format!("{row}-{}", std::process::id());
+        let gate = gated(&quint, &token, "wait");
+        let gate = (row == "waiting").then_some(gate);
+        let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
+        let waiting = gate.is_some().then(|| {
+            let pinned = member(&scratch.0.join("member"), &token);
+            pinned.map(|pinned| (pinned.ended(), pinned))
+        });
+        drop(gate);
+        let begun = std::time::Instant::now();
+        let left = loop {
+            match child.try_wait().expect("the leader's handle reads") {
+                None if begun.elapsed() < STARTED => {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                left => break left,
             }
-            left => break left,
+        };
+        let published = crate::process_support::records(&scratch.0.join("member"));
+        drop(child);
+        if let Some(pinned) = waiting {
+            let (ended, _pinned) = pinned.unwrap_or_else(|error| panic!("{row}: {error}"));
+            assert!(!ended, "{row}: the member left a gate whose writer stood");
         }
-    };
-    let published = crate::process_support::records(&scratch.0.join("member"));
-    drop(child);
-    let status = left.expect("the member ends at its read of a gate that has no writer");
-    assert!(
-        status.success(),
-        "the leader waited for its member: {status}"
-    );
-    let published = published.expect("the member published its marker behind its gate");
-    assert_eq!(published.len(), 1, "{published:?}");
+        let status = left.unwrap_or_else(|| {
+            panic!("{row}: the member ends at its read of a gate that has no writer")
+        });
+        assert!(
+            status.success(),
+            "{row}: the leader waited for its member: {status}"
+        );
+        let published = published.expect("the member published its marker behind its gate");
+        assert_eq!(published.len(), 1, "{row}: {published:?}");
+    }
 }
 
 /// The stand-in's shell and its member make up the job's process group at the limit. The member
@@ -1288,21 +1314,18 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
 /// signal, and the writer returns inside twenty seconds of that reading, however long the
 /// member's marker took. A writer that returns ahead of the signal gave no answer to it. The
 /// wait for the marker is the role's setup and has [`setup`] as its bound, so a marker that
-/// stays away is the role's own report.
+/// stays away is the role's own report: behind a setup that failed the thread sends no signal
+/// and records SIGTERM through the writer's own record, as the writer's handler does. A signal
+/// sent there could come ahead of the writer's handlers, which the role's other thread
+/// installs, and end the role with its report unsaid.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
     use crate::restart::{rerun, started_again};
     use std::time::Instant;
 
-    const START: &str = "KESTRIKE_POOL_SIGNAL_START";
-    let Some(directory) = started_again(START) else {
-        return rerun(
-            timed(),
-            module_path!(),
-            "a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code",
-            START,
-        );
+    let Some(directory) = started_again(SIGNAL_START) else {
+        return rerun(timed(), module_path!(), SIGNALLED, SIGNAL_START);
     };
     fs::create_dir(directory.join("quint")).unwrap();
     fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
@@ -1336,9 +1359,13 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         let pin = scope.spawn(|| {
             let pinned = member_within(&marker, &token, setup());
             let sent = Instant::now();
-            // SAFETY: `kill` takes two integers and touches no memory of the caller.
-            let signalled = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
-            assert_eq!(signalled, 0, "the role signals itself");
+            if pinned.is_ok() {
+                // SAFETY: `kill` takes two integers and touches no memory of the caller.
+                let signalled = unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+                assert_eq!(signalled, 0, "the role signals itself");
+            } else {
+                crate::process::INTERRUPT.record(libc::SIGTERM);
+            }
             (pinned, sent)
         });
         let code = write_pooled(&pool, &directory, &args, traces, accept);
@@ -1365,6 +1392,37 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
     assert!(!out.join("first.itf.json").exists());
 }
 
+/// The name of the case whose role is a writer that a signal ends.
+#[cfg(target_os = "linux")]
+const SIGNALLED: &str =
+    "a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code";
+
+/// The variable that names the start of that case's role.
+#[cfg(target_os = "linux")]
+const SIGNAL_START: &str = "KESTRIKE_POOL_SIGNAL_START";
+
+/// A role of [`SIGNALLED`] whose setup is spent at its first look reports that itself. The case
+/// hands the role a reading of zero in [`BEGAN`], the clock's earliest, once the clock stands a
+/// whole budget of a role behind it, so the role's [`setup`] is zero and its wait for the
+/// marker fails at once, ahead of the writer's handlers or behind them. The clock is the host's
+/// monotonic one, which counts from the boot: on a host that booted less than a budget ago the
+/// case sleeps until that budget has passed, 300 seconds at the longest. The role ends by
+/// libtest's status and by no signal, which `rerun_failed` requires, and its report holds the
+/// setup's sentence.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_signal_role_whose_setup_is_spent_reports_that_itself() {
+    while Duration::from_nanos(monotonic()) < crate::restart::RERUN {
+        thread::sleep(Duration::from_millis(100));
+    }
+    let mut launcher =
+        std::process::Command::new(std::env::current_exe().expect("the test executable"));
+    launcher.env(BEGAN, "0");
+    let (stdout, _, report) =
+        crate::restart::rerun_failed(launcher, module_path!(), SIGNALLED, SIGNAL_START);
+    assert!(stdout.contains("setup: no member published"), "{report}");
+}
+
 /// The leader ends on its own while its member runs, and the writer's signal is recorded
 /// between two reads of the leader: the first read of the record returns `None`, and the leader
 /// is waitable by the next read of it. `led` reads the leader and leaves it unreaped, finds the
@@ -1381,7 +1439,7 @@ fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
     let token = format!("led-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
     let _gate = gated(&quint, &token, rest);
-    let mut child = leader(&quint, &scratch.0);
+    let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
     let pinned = member(&scratch.0.join("member"), &token);
     let (pid, go) = (child.id(), scratch.0.join("go"));
     let reads = std::cell::Cell::new(0_u32);
@@ -1525,7 +1583,7 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     let token = format!("refused-ended-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
     let _gate = gated(&quint, &token, rest);
-    let mut child = leader(&quint, &scratch.0);
+    let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
     let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
     fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
@@ -1639,7 +1697,7 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
     let token = format!("unread-ended-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
     let _gate = gated(&quint, &token, rest);
-    let mut child = leader(&quint, &scratch.0);
+    let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
     let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
     fs::write(scratch.0.join("go"), "").expect("the case releases the leader");
@@ -1769,7 +1827,9 @@ fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_
     };
     let limit = Duration::from_millis(300);
     let open = &mut crate::process::pidfd;
+    let at = std::time::Instant::now();
     let outcome = led_by(&mut child, limit, &rescued(), open, &mut interrupted);
+    let elapsed = at.elapsed();
     let member_ended = pinned
         .as_ref()
         .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
@@ -1782,6 +1842,10 @@ fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_
         panic!("{outcome:?}");
     };
     assert!(matches!(cause, Cause::Limit(passed) if passed == limit));
+    assert!(
+        elapsed >= limit,
+        "the wait ended {elapsed:?} behind its start"
+    );
     let status = end
         .expect("the stop succeeds")
         .expect("the stop reaped the leader");

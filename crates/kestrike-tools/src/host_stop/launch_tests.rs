@@ -1352,7 +1352,10 @@ exec /bin/sleep 10"#;
 /// reads the calling thread's processor time over the whole call against one second. The
 /// reading excludes the thread's waits for a processor. A wait that blocks uses a small part of
 /// a second in those ten, and a wait whose blocks end too early to rest its thread uses a
-/// processor for a large part of them. The call also starts the child and two reader threads on
+/// processor for a large part of them. The child counts no turn behind the two it saw: a wait
+/// that blocks for its first turns and returns at once from a later one passes where its thread
+/// shares a processor and gets under a second of it in those ten. The call also starts the
+/// child and two reader threads on
 /// that thread's time, and the one second stands clear of such a start beside other cases.
 #[test]
 fn output_blocks_between_the_turns_of_its_wait() {
