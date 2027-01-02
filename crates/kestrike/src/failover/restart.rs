@@ -180,7 +180,11 @@
 //!   returned no value, requests nothing, so a stale restart never retires a successor or a fresh volume. A record
 //!   read that failed outside the lineage arm ([`Check::Records`]), a deposition ([`Check::Deposed`]), a suffix-only
 //!   record ([`Check::SuffixOnly`]), a named checkpoint the volume's layout cannot hold at step 2 ([`Check::Named`])
-//!   and every [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint.
+//!   and every [`Check::Local`] refusal but a retained one request no flip and carry no recovery hint. A retained
+//!   refusal that this attachment's local record carries is read ahead of step 1's answer to a suffix-only
+//!   record and keeps its flip there: the Confirm of a first acquisition turns such a record down and retains
+//!   the turn-down (CONFIRM-JUDGED in [`fresh`](crate::failover::fresh)), and the restart behind it requests the
+//!   same flip at its local record.
 //! - DEVICE-FAILURE-HOLD: a driver refusal ([`Check::Driver`]), a device step that ends without success, whatever
 //!   its status, a Report that is no observation ([`NotSole::Unreadable`], [`Check::Unobserved`]) and a bump without
 //!   an acknowledged success ([`Check::Bump`]) request no flip and carry a target in [`Refused::recovery`], as a
@@ -456,7 +460,9 @@ pub enum Check {
     /// Step 1: the shard record names suffixes and no checkpoint. The warm read replays suffixes only over a named
     /// checkpoint, so the restart refuses before any write with no flip, no recovery hint and the record unchanged;
     /// every restart and takeover of the record refuses the same way, and the shard stays unavailable until an
-    /// operator rewrites the record or its volume is replaced.
+    /// operator rewrites the record or its volume is replaced. One refusal stands ahead of it: where the local
+    /// record of this attachment carries a retained refusal, the restart refuses [`Local::Retained`] and keeps
+    /// that refusal's flip.
     SuffixOnly,
     /// Step 2, behind the local record's read: the shard record names a checkpoint the volume's layout cannot hold
     /// (`layout_holds`): a slot at or past the layout's slots, a unit count outside one slot's units, or a byte range
@@ -777,7 +783,18 @@ impl Restart<'_> {
         let read = Target::of(shard.value());
         let refuse = |check: Check| Refused::at(check, read);
 
-        self.judge(shard.value(), &volume, None).map_err(refuse)?;
+        self.judge(shard.value(), &volume, None)
+            .map_err(|check| match check {
+                // RetainedRefusal in `failover::fresh`: a refusal that this attachment retained keeps its flip
+                // over a record with a suffix and no checkpoint, which the Confirm that retained it turned down.
+                Check::SuffixOnly
+                    if matches!(bound(&self.holder, local, &volume), Err(Local::Retained)) =>
+                {
+                    Check::Local(Local::Retained)
+                }
+                check => check,
+            })
+            .map_err(refuse)?;
         let own = bound(&self.holder, local, &volume);
         #[cfg(test)]
         let own = tests::step_two(own, &self.holder, local, &volume);

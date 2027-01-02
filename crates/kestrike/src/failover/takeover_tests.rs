@@ -4437,6 +4437,58 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
 }
 
+/// A takeover on a host whose local record retains a refusal, as the sequence stands. The first row is the
+/// sentence kept: over a record that step 1 passes, the takeover is turned down at its local record,
+/// `Local::Retained` with no recovery tenure, no compare-and-swap, no device command and the record as it
+/// stood. The second row is the corner where that sentence is NOT KEPT: over a shard record that names suffixes
+/// and no checkpoint step 1 answers first, so the takeover ends `SuffixOnly` ahead of its local record, whatever
+/// marker stands beside it, with no flip, no write and the record as it stood, and the row `suffix-only` pages
+/// on that attempt as it does on a host with no marker.
+///
+/// A takeover that takes a marker for nothing goes on to its compare-and-swap in the first row. A takeover that
+/// reads the marker ahead of step 1's answer refuses `Local::Retained` in the second, and the one page that
+/// tells of such a record stays quiet. Each fails the assertion of the check.
+#[test]
+fn not_kept_over_suffixes_a_takeover_with_a_retained_marker_ends_suffix_only_ahead_of_its_local_record()
+ {
+    use crate::failover::restart::tests::Marked;
+    let suffix_only = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ..shard_record()
+    };
+    let rows = [
+        (
+            "a record step 1 passes",
+            shard_record(),
+            Check::Local(Local::Retained),
+        ),
+        ("suffixes and no checkpoint", suffix_only, Check::SuffixOnly),
+    ];
+    for (name, record, check) in rows {
+        let store = restart_tests::store(record, with_c());
+        let unwritten = restart_tests::writes(&store);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let path = takeover_of(&store, c_host());
+        let refused = path
+            .run(&mut client(&store), &Marked(c_record()), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check.clone(), refused.recovery),
+            (check, None),
+            "{name}"
+        );
+        assert!(matches!(path.next(&refused), Next::Stop), "{name}");
+        assert!(card.log.is_empty(), "{name}: no device command");
+        assert_eq!(
+            restart_tests::writes(&store),
+            unwritten,
+            "{name}: no compare-and-swap is sent"
+        );
+        assert_eq!(shard_now(&store), record, "{name}: the record stands");
+    }
+}
+
 /// The owner attempts three page writes: the first is acknowledged, the second commits and its reply times out,
 /// and the third times out uncommitted. The takeover's fence writes commit each page's stored value under the
 /// takeover's session, and the fencing it returns answers `acknowledged_blocks` for exactly the two entries the

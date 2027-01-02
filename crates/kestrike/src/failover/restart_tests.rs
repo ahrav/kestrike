@@ -592,6 +592,25 @@ pub(crate) fn sample() -> Stored {
     Stored(Ok(local_record()))
 }
 
+/// A host-local record with a refusal marker beside it, as a source that reads a marker returns it
+/// ([`LocalSource::local_where`]): `live` judges the decoded record ahead of the marker's read, so the source
+/// answers `Local::Retained` only for a record `live` passes and the error of `live` for every other one.
+pub(crate) struct Marked(pub(crate) LocalRecord);
+
+impl LocalSource for Marked {
+    fn local(&self) -> Result<LocalRecord, Local> {
+        Err(Local::Retained)
+    }
+
+    fn local_where(
+        &self,
+        live: &dyn Fn(&LocalRecord) -> Result<(), Local>,
+    ) -> Result<LocalRecord, Local> {
+        live(&self.0)?;
+        Err(Local::Retained)
+    }
+}
+
 /// A local record that holds the sample record's pair under `binding`.
 pub(crate) fn bound(binding: Binding) -> LocalRecord {
     let pair = local_record().pair();
@@ -4002,6 +4021,92 @@ fn a_restart_with_a_retained_refusal_reissues_its_flip_over_a_record_it_cannot_c
         );
         assert!(card.log.is_empty(), "no device command: {:?}", card.log);
         assert_eq!(writes(&store), unwritten, "no write is sent");
+    }
+}
+
+/// The marker of a retained refusal wins over a suffix beside no checkpoint. The shard record names this host at
+/// `E = 2`, holds one suffix and names no checkpoint, the record a first acquisition's Confirm turns down as no
+/// successor of its bump's, and the host-local record carries the marker that turn-down retained, bound to this
+/// attachment and enrolled. Step 1 answers such a record `SuffixOnly`, which requests nothing; the restart reads
+/// the local record ahead of that answer, refuses `Local::Retained` and requests the flip of the tenure it read,
+/// with no device command and no write.
+///
+/// A restart that judges the suffix ahead of the marker parks `SuffixOnly` with no request. It fails the
+/// assertion of the check.
+#[test]
+fn a_restart_with_a_retained_refusal_reissues_its_flip_over_a_record_with_a_suffix_and_no_checkpoint()
+ {
+    let record = with_a_suffix_alone(shard_record(2));
+    let store = store(record, volume_record());
+    let unwritten = writes(&store);
+    let mut card = Card::new();
+    let refused = restart()
+        .run(&mut client(&store), &Marked(local_record()), &mut card)
+        .unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip, refused.recovery),
+        (
+            Check::Local(Local::Retained),
+            Some(Target::of(&record)),
+            None
+        )
+    );
+    assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(writes(&store), unwritten, "no write is sent");
+    assert_eq!(
+        shard_now(&store),
+        record,
+        "the record stands as it was read"
+    );
+}
+
+/// Control of the marker's precedence: a marker that this attachment did not retain is not taken. Over the same
+/// record with a suffix and no checkpoint, a marker stands beside a local record bound to another instance, beside
+/// one bound to another volume, and beside one whose pair the volume record does not enroll for this host. The
+/// source judges the binding and the enrollment ahead of the marker, so none reads as retained, and the restart
+/// keeps step 1's answer: `SuffixOnly` with no flip, no recovery hint, no device command and no write.
+///
+/// A restart that takes any marker beside the local record requests the flip of a tenure that another attachment
+/// or host refused. It fails the assertion of the check.
+#[test]
+fn control_a_marker_of_another_attachment_or_host_leaves_a_suffix_and_no_checkpoint_its_own_refusal()
+ {
+    let record = with_a_suffix_alone(shard_record(2));
+    let elsewhere = bound(Binding {
+        instance: "i-0fffffffffffffff0".into(),
+        ..local_record().binding().clone()
+    });
+    let another_volume = bound(Binding {
+        volume: "vol-0fffffffffffffff0".into(),
+        ..local_record().binding().clone()
+    });
+    let unenrolled = VolumeRecord {
+        pairs: Vec::new(),
+        ..volume_record()
+    };
+    let rows = [
+        ("another instance", elsewhere, volume_record()),
+        ("another volume", another_volume, volume_record()),
+        (
+            "a pair the volume record does not enroll",
+            local_record(),
+            unenrolled,
+        ),
+    ];
+    for (name, local, volume) in rows {
+        let store = store(record, volume);
+        let unwritten = writes(&store);
+        let mut card = Card::new();
+        let refused = restart()
+            .run(&mut client(&store), &Marked(local), &mut card)
+            .unwrap_err();
+        assert_eq!(
+            (refused.check, refused.flip, refused.recovery),
+            (Check::SuffixOnly, None, None),
+            "{name}"
+        );
+        assert!(card.log.is_empty(), "{name}: no device command");
+        assert_eq!(writes(&store), unwritten, "{name}: no write is sent");
     }
 }
 

@@ -25,11 +25,14 @@
 //!   comparison (`restart::keeps_layout`). The tenure binds the reread's layout, and a volume record keeps its
 //!   layout under every write of the product, so a reread of another layout refuses `Check::Confirm` of
 //!   `StoreError::Successor`, as the Confirm refuses a record that is no successor of the bumped one
-//!   (CONFIRM-JUDGED in [`super`]): `flip` `None`, no refusal marker, no medium command and no page fenced. The
-//!   turn-down leaves the resume the admitted layout and the record its bump committed. It reaches one run: the
-//!   next start is not held yet, and it is a restart that admits the replaced layout as its first read.
+//!   (CONFIRM-JUDGED in [`super`]): it requests the flip of the bumped tenure and retains the refusal, with no
+//!   medium command and no page fenced. The
+//!   turn-down leaves the resume the admitted layout and the record its bump committed. The marker holds each
+//!   later start of this attachment at or before its local-record step while the local record stands. It does
+//!   not hold a start of another attachment or host, which has the replaced record as its first read of the
+//!   volume record and admits its layout by the floor.
 
-use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused};
+use super::{Activated, Check, Device, Fresh, LocalRecords, Refusals, Refused, retained};
 use crate::failover::attachments::ControlPlane;
 use crate::failover::evidence::{Holding, NotSole, Registrant};
 use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
@@ -283,7 +286,20 @@ impl Fresh {
                     },
                     _ => refused,
                 })?;
-        let volume = self.rebound(client, &record, committed.value(), &layout)?;
+        let volume = self
+            .rebound(client, &record, committed.value(), &layout)
+            .map_err(|refused| match refused.check {
+                // LAYOUT-ADMITTED: the turn-down of the reread's layout asks for the flip of the bumped tenure
+                // and is retained, as the Confirm's turn-down of a record that is no successor is.
+                Check::Confirm(StoreError::Successor(_)) => {
+                    let asked = Refused {
+                        flip: Some(own_target),
+                        ..refused
+                    };
+                    retained(local, &record, asked)
+                }
+                _ => refused,
+            })?;
         self.look(device, &fenced, (volume.layout.units, &session))?;
         let tenure = (&session, own_target, &committed);
         let fencing = self.served(client, local, device, &fenced, tenure, &record)?;

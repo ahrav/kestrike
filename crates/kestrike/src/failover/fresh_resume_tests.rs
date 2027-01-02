@@ -1102,7 +1102,8 @@ fn bumped_and_admitted() -> Kept {
 /// resume's bump and ahead of its Confirm, with one that counts a page fewer, and in a second row with one whose
 /// page cap stands one byte higher; each keeps every other member, and no writer of the product writes either
 /// (`SuccessorRule::Pages`, `SuccessorRule::PageCap`). The Confirm's read turns the resume down `Confirm` of that
-/// rule with no flip request and no refusal marker, behind every device command and with no coverage page
+/// rule, asks for the flip of the bumped tenure and writes the refusal marker, behind every device command and
+/// with no coverage page
 /// fenced, and hands the caller what a keep needs: the record the resume's bump committed and the admitted
 /// layout.
 ///
@@ -1140,7 +1141,10 @@ fn a_resume_s_confirm_refuses_a_record_with_a_page_fewer_or_another_page_cap_put
         let turned = refused(resumed);
         assert_eq!(
             (turned.check, turned.flip),
-            (Check::Confirm(StoreError::Successor(rule)), None),
+            (
+                Check::Confirm(StoreError::Successor(rule)),
+                Some(bumped_target())
+            ),
             "{rule:?}"
         );
         assert_eq!(
@@ -1150,7 +1154,10 @@ fn a_resume_s_confirm_refuses_a_record_with_a_page_fewer_or_another_page_cap_put
             ],
             "{rule:?}"
         );
-        assert!(!ended.local.refused, "{rule:?}: no refusal marker");
+        assert!(
+            ended.local.refused,
+            "{rule:?}: the marker of a retained turn-down"
+        );
         assert_eq!(
             (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
             (0, 0),
@@ -1194,7 +1201,8 @@ fn resumed_under(slots: u32) -> (Resumed, Ended) {
 /// The resume completes only under the layout that its admission read. A writer outside the product replaces the
 /// volume record at the resume's fresh Report with one of a checkpoint slot more under the same units, which the
 /// layout's floor admits and no writer of the product writes (`SuccessorRule::Layout`). The resume's reread of
-/// the volume record turns it down `Confirm` of `Successor(Layout)` with no flip request and no refusal marker,
+/// the volume record turns it down `Confirm` of `Successor(Layout)`, asks for the flip of the bumped tenure and
+/// writes the refusal marker,
 /// ahead of its look at the volume and of every medium command, and with no coverage page fenced. It hands the
 /// caller what a keep needs: the record the resume's bump committed and the layout the admission read.
 ///
@@ -1213,7 +1221,7 @@ fn a_resume_refuses_a_volume_record_of_another_layout_read_behind_its_bump() {
         (turned.check, turned.flip),
         (
             Check::Confirm(StoreError::Successor(SuccessorRule::Layout)),
-            None
+            Some(bumped_target())
         )
     );
     assert_eq!(
@@ -1221,7 +1229,7 @@ fn a_resume_refuses_a_volume_record_of_another_layout_read_behind_its_bump() {
         ["report", "register", "acquire", "report"],
         "no look and no activation write"
     );
-    assert!(!ended.local.refused, "no refusal marker");
+    assert!(ended.local.refused, "the marker of a retained turn-down");
     assert_eq!(
         (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
         (0, 0),
@@ -1233,6 +1241,66 @@ fn a_resume_refuses_a_volume_record_of_another_layout_read_behind_its_bump() {
         Some(bumped_and_admitted()),
         "what a keep needs"
     );
+}
+
+/// The starts behind a resume's turn-down end at its marker and serve nothing. A resume turned down by its reread
+/// of the volume record, which held another layout than its admission read, and a resume turned down by its
+/// Confirm over a record that counts a page fewer, each asked for the flip of the bumped tenure and retained the
+/// turn-down. The fixture's local record carries the marker that this resume wrote, and the two records stand
+/// as the turn-down left them. The second start of the host is a restart: it refuses `Local::Retained` at its
+/// local record, ahead of its device, and requests the flip of the same tenure, so it reaches no Report and no
+/// resume. The third start does the same. Neither issues a device command, writes a record or fences a page.
+///
+/// A turn-down that retains nothing leaves the second start a restart that admits the replaced layout, or the
+/// replaced page count, as its first read and completes on it. It fails the assertion on the marker.
+#[test]
+fn the_starts_behind_a_resume_s_turn_down_end_at_its_marker_and_serve_nothing() {
+    let relaid = resumed_under(1);
+    let fewer = {
+        let mut ended = ended(2);
+        let store = ended.store.clone();
+        let replace = move || shard_edit(&store, restart::tests::a_page_fewer);
+        ended.card.on = Some(("read", Box::new(replace)));
+        (ended.resume(), ended)
+    };
+    let rows = [
+        ("the volume record's layout", relaid),
+        ("the Confirm's page count", fewer),
+    ];
+    for (name, (resumed, mut ended)) in rows {
+        let turned = refused(resumed);
+        assert_eq!(
+            turned.flip,
+            Some(bumped_target()),
+            "{name}: the turn-down asks for the flip"
+        );
+        assert!(ended.local.refused, "{name}: the turn-down is retained");
+        let stood = ended.writes();
+        let before = ended.log.borrow().clone();
+        for start in ["the second start", "the third start"] {
+            let restarted = restart_run(&ended.store, &ended.local, &mut ended.card).unwrap_err();
+            assert_eq!(
+                (restarted.check, restarted.flip, restarted.recovery),
+                (
+                    restart::Check::Local(Local::Retained),
+                    Some(bumped_target()),
+                    None
+                ),
+                "{name}, {start}"
+            );
+        }
+        assert_eq!(
+            *ended.log.borrow(),
+            before,
+            "{name}: no start issues a command"
+        );
+        assert_eq!(ended.writes(), stood, "{name}: no start writes a record");
+        assert_eq!(
+            (fence_of(&ended.store, 0), fence_of(&ended.store, 1)),
+            (0, 0),
+            "{name}: no page fence"
+        );
+    }
 }
 
 /// Control of the layout's comparison: the same resume over a volume record replaced at the fresh Report with

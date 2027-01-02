@@ -32,8 +32,7 @@
 //!   refusals request nothing: a read that returned no value or shows another owner, another active volume or
 //!   `E > 0`; a bump that failed its version condition, after which the next start rereads the stored record; a
 //!   deposing or controller-event status on the activation command; a Confirm whose write or intervening reread ends
-//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a Confirm whose read returned a
-//!   record that is no successor of the bumped one (CONFIRM-JUDGED); a shard record superseded before
+//!   unavailable or unknown, in `StoreError::Refused(_)` or in [`StoreError::Log`]; a shard record superseded before
 //!   Confirm; every refusal of the
 //!   coverage fence, whose record and pages a replacement volume reads unchanged, and for the same reason a page cap
 //!   below the encoded empty page, which the record checks refuse ([`Check::PageCap`]) before the local record, the
@@ -59,6 +58,8 @@
 //! - RetainedRefusal: a refusal from the activation write onward that requests a flip calls
 //!   [`LocalRecords::retain_refusal`], so the next restart refuses at its local-record step with `Local::Retained` and
 //!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before `Fresh::run` returns.
+//!   A resume's turn-down of a volume record that it read again under another layout calls it as well, ahead of
+//!   the look at the volume (LAYOUT-ADMITTED in `failover::restart`).
 //!   Every other end of a run, the end of its process included, writes no retention. A failed retention refuses with
 //!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; when the removal
 //!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
@@ -80,15 +81,21 @@
 //!   writes the bumped value, so it holds by itself. Where that condition is lost the Confirm reads the record,
 //!   and behind its checks of the tenure, the active volume and the named checkpoint it holds the read record to
 //!   the bumped one. A record with another page count or page cap, or with a suffix beside no checkpoint, refuses
-//!   [`Check::Confirm`] of `StoreError::Successor`, and one at the own tenure with another reach, label or
-//!   binding refuses [`Check::Superseded`]. Neither requests a flip and neither writes a refusal marker: a flip
-//!   carries the record as it reads to the spare, whose first acquisition has that record as its first read and
-//!   sizes its coverage from it. No page is fenced. A shard record keeps its page count and its page cap from
+//!   [`Check::Confirm`] of `StoreError::Successor`, requests the flip of the own tenure and retains the refusal
+//!   (RetainedRefusal), as each other store answer of the Confirm that `confirm_flips` names does. One at the own
+//!   tenure with another reach, label or binding refuses [`Check::Superseded`] with no flip and no marker. No
+//!   page is fenced. A shard record keeps its page count and its page cap from
 //!   creation, and a key's page follows from the count, so a coverage sized from another count leaves
 //!   acknowledged invalidations outside it (PAGE-COUNT in `storage::cache::coverage`). The resume shares the
-//!   Confirm. The comparison reaches one run: the next start is not held yet. It is a restart, which has the
-//!   refused record as its first read, finds its own pair holding from the Acquire, bumps and completes on that
-//!   record where its fence passes the count.
+//!   Confirm. A flip carries the page count and the page cap to the spare's generation as the record reads
+//!   (`flip::flipped`), so the request is one to serve only over a shard record and a volume record that are
+//!   shown to be the committed ones or are repaired: `Reconciler::flip_for` serves it under an operator's
+//!   release alone, and the retirement runbook holds it at no exit until then. What the marker holds: each
+//!   later start of this attachment refuses at or before its local-record step while the local record stands,
+//!   a restart with `Local::Retained` and the flip of the same tenure, ahead of its step 1's answer to a suffix
+//!   beside no checkpoint, so none completes on the refused record. What it does not hold: a start of another
+//!   attachment or host, which reads the record as it stands, and a restart over a record whose cut or suffix
+//!   end lies past the journal's limit, which parks ahead of its local record.
 
 use crate::failover::attachments::ControlPlane;
 use crate::failover::bounds::Bounds;
@@ -220,8 +227,8 @@ pub enum Check {
     /// A store answer of the Confirm or of the closing write. The Confirm's read also refuses so, with
     /// `StoreError::Successor`, a record at the own tenure that breaks a successor rule other than the tenure's
     /// against the record the bump committed (CONFIRM-JUDGED), and the resume's reread of the volume record a
-    /// record of another layout than its admission read (LAYOUT-ADMITTED in `failover::restart`). Neither requests
-    /// a flip, and neither fences a page.
+    /// record of another layout than its admission read (LAYOUT-ADMITTED in `failover::restart`). Each requests
+    /// the flip of the own tenure and is retained, and neither fences a page.
     Confirm(StoreError),
     /// The shard record names another `(g, owner, E)` or another active volume, or at the Confirm's read the own
     /// tenure with another reach, label or binding than the bump committed (CONFIRM-JUDGED).
@@ -431,7 +438,8 @@ pub(crate) struct Parts {
 /// the last refusal's check. Beside the last refusal it holds what that refusal hands the caller for a keep: the
 /// record the acquisition's bump committed and the layout its first read of the volume record admitted, where
 /// the Confirm turned the record it read down as no successor of the bumped one (CONFIRM-JUDGED) or the resume
-/// turned its reread of the volume record down for its layout, and `None` behind every other refusal.
+/// turned its reread of the volume record down for its layout, whether or not the turn-down's marker could be
+/// written, and `None` behind every other refusal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Refusals {
     pub before_commands: u64,
@@ -451,7 +459,12 @@ impl Refusals {
         } += 1;
         self.flip_requests += u64::from(refused.flip.is_some());
         self.last = Some(refused.check.clone());
-        let turned = matches!(refused.check, Check::Confirm(StoreError::Successor(_)));
+        // A turn-down whose retention failed is the turn-down that the retention's refusal wraps.
+        let turned = match &refused.check {
+            Check::Retention { original, .. } => original.as_ref(),
+            check => check,
+        };
+        let turned = matches!(turned, Check::Confirm(StoreError::Successor(_)));
         self.kept = kept.filter(|_| turned);
     }
 }
@@ -879,9 +892,9 @@ impl Fresh {
     /// CONFIRM-JUDGED: the record that read returns is confirmed, and its pages fenced, only as a successor of
     /// `bumped`, the record the acquisition's own bump committed (`restart::succeeds_own`). The comparison stands
     /// behind the checks of the tenure, the active volume and the named checkpoint. A break of the tenure's rule
-    /// refuses [`Check::Superseded`] and any other break `Check::Confirm` of `StoreError::Successor`, each with
-    /// no flip request and no write: a flip would carry the record as it reads to the spare, whose first
-    /// acquisition has it as its first read.
+    /// refuses [`Check::Superseded`] with no flip request. Any other break refuses `Check::Confirm` of
+    /// `StoreError::Successor` with the flip of the own tenure, which `served` retains. Neither writes
+    /// the record.
     fn confirm<S: Store, L: WatermarkLog>(
         &self,
         client: &mut Client<S, L>,
@@ -974,14 +987,15 @@ fn uncommitted(error: &StoreError) -> bool {
 }
 
 /// Whether a store answer of the Confirm requests the flip of the own tenure. A broken successor rule requests
-/// none: the Confirm's writes each write the value they read, so the store client refuses none of them by that
-/// rule, and the answer is the Confirm's own comparison of the read record with the bumped one (CONFIRM-JUDGED).
+/// it. The Confirm's writes each write the value they read, so the store client refuses none of them by that
+/// rule: the answer is the Confirm's own comparison of the read record with the bumped one (CONFIRM-JUDGED).
 fn confirm_flips(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::Throttled
             | StoreError::Absent
             | StoreError::Codec(_)
+            | StoreError::Successor(_)
             | StoreError::Flip(_)
             | StoreError::Stale(_)
             | StoreError::AttemptsExhausted
