@@ -618,6 +618,8 @@ pub use binder::{
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
 pub(crate) use binder::{Trusted, VFIO, owned};
 pub use block_device::Part;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use boot_mark::judged_marks;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
 pub use eni::{Eni, EniClass, EniClasses, EniError, NetState, is_eni_id, one_station};

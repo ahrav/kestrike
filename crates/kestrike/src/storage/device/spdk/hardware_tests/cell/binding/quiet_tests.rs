@@ -1,8 +1,9 @@
 //! The cell's start under a stop mark of this boot: the proof of a quiet controller ahead of the environment, the mark's lift by that proof alone, the host's hugepage counts, and the cause of an environment that does not initialize.
 //!
-//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold eight obligations:
+//! The cases run the start path's own function, `unmarked`, with the read a start makes of the mark, [`proved`], over the scripted controller of the proof's own cases, and with the environment's start behind [`pooled`], on a host rooted in a scratch directory. They hold nine obligations:
 //!
 //! - ADMITTED-BEHIND-THE-PROOF: a start under a mark of this boot starts its environment only behind the proof's whole order, with the mark removed by the proof's last step and the lock of the controller's address given back.
+//! - ASIDE-REFUSES: a start beside a mark of this boot at a name that a removal set the mark aside to, with a mark of this boot at the mark's own name or with none there, is refused ahead of the proof by the standing words behind the aside entry's path: the controller is not called, each entry stands with its bytes, and no environment starts.
 //! - REFUSED-WITH-THE-MARK: each refusal, of a step of the proof, of a competing lock or of a hugepage count, leaves the mark with its bytes and starts no environment, in a line that names what refused and ends with the standing words on the reboot.
 //! - COMPETING-LOCK: a second incarnation, which holds the owner lock, and a bind, which holds the lock of the controller's address, each keep the proof from its first call of the controller.
 //! - IDENTITY: a function at the recorded address whose PCI pair is not the record's, or cannot be read, is refused ahead of any call of it, with the mark kept.
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use super::super::super::super::quiet::tests::{CALLS, DISABLED, Double, LEFT, ORDER, Scene};
 use super::super::device::{initialized, pooled, unmarked};
 use super::super::measure::{UNSTOPPED, Untenured, marked};
-use super::super::measure_steps_tests::{freed, made_host};
+use super::super::measure_steps_tests::{aside_of_another, freed, made_host};
 use super::super::owner::{Refused, cpus_of};
 use super::super::owner_tests::Scratch;
 use super::super::said::{Deferred, waiting};
@@ -269,6 +270,71 @@ fn a_start_under_a_mark_of_this_boot_starts_its_environment_behind_the_proof_tha
         "one environment, behind every call"
     );
     assert_eq!(address, Ok(()), "the lock of the controller's address");
+}
+
+/// What a start left: its result, the controller's calls, what the mark's own name and a name aside hold, and the count of environments started.
+type Left = (
+    Result<(), Untenured>,
+    Vec<&'static str>,
+    [Option<String>; 2],
+    u32,
+);
+
+/// A start in a place whose state directory holds a mark of this boot at a name that a removal of another process set the mark aside to, and a mark of this boot at the mark's own name where `own` is set. It returns what the start left and what ASIDE-REFUSES holds that to: the refusal by the standing words behind the aside entry's path, under the directory's resolved path; no call of the controller; each entry with the bytes it held; and no environment.
+fn beside_a_mark_aside(own: bool) -> [Left; 2] {
+    let place = Place::new();
+    let name = aside_of_another();
+    fs::write(place.state.join(name), &place.boot).unwrap();
+    if own {
+        place.killed();
+    }
+    let double = Double::over(Scene::killed());
+    let (began, starts, _) = place.begin(&double, true);
+    let held = [place.marker(), place.state.join(name)].map(|entry| fs::read_to_string(entry).ok());
+    let entry = fs::canonicalize(&place.state).unwrap().join(name);
+    let refused = format!(
+        "{}: a driver's stop was unproven in this boot: reboot the host before the next bind",
+        entry.display()
+    );
+    let kept = [own.then(|| place.boot.clone()), Some(place.boot.clone())];
+    [
+        (began, double.log(), held, starts),
+        (Err(Untenured::marked(refused)), Vec::new(), kept, 0),
+    ]
+}
+
+/// ASIDE-REFUSES, beside a mark of this boot at the mark's own name: the proof would lift that mark and the environment would start with the entry aside still standing, so the start is refused ahead of the proof. The mark at its own name stands with its bytes, as the entry aside does, and no environment starts.
+#[test]
+fn a_mark_of_this_boot_at_a_name_aside_keeps_the_proof_from_the_mark_at_its_own_name() {
+    let _quiet = spawn_quiet();
+    let [
+        (began, calls, held, starts),
+        (refused, none, kept, unstarted),
+    ] = beside_a_mark_aside(true);
+    assert_eq!(
+        (held, starts),
+        (kept, unstarted),
+        "the two marks' bytes and the environments started"
+    );
+    assert_eq!(calls, none, "the controller's calls");
+    assert_eq!(began, refused);
+}
+
+/// ASIDE-REFUSES, with no mark at the mark's own name: the proof's last step removes the mark at its own name alone, so a proof under a mark aside would call the controller for a removal that finds nothing. The start is refused ahead of the proof's first call, by the line that names the entry aside.
+#[test]
+fn a_mark_of_this_boot_at_a_name_aside_alone_refuses_the_start_with_no_call_of_the_controller() {
+    let _quiet = spawn_quiet();
+    let [
+        (began, calls, held, starts),
+        (refused, none, kept, unstarted),
+    ] = beside_a_mark_aside(false);
+    assert_eq!(calls, none, "the controller's calls");
+    assert_eq!(
+        (held, starts),
+        (kept, unstarted),
+        "the two marks' bytes and the environments started"
+    );
+    assert_eq!(began, refused);
 }
 
 /// REFUSED-WITH-THE-MARK: a start whose proof is refused, at the command register, at the disable's wait or at the device file, ends as marked with the proof's line, the mark stands with its bytes, and no environment starts.

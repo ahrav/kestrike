@@ -1,6 +1,6 @@
-//! The read of the stop mark ahead of an environment, and the lift of a mark of this boot behind the proof that the volume's controller is quiet while it cannot write memory.
+//! The read of the stop mark ahead of an environment, the lift of a mark of this boot behind the proof that the volume's controller is quiet while it cannot write memory, and the judgment of an owner's admission over the stop marks of a state directory.
 //!
-//! The file stands in the head form alone: the proof and its route are the crate's `storage::device::spdk::quiet`, which the start commit's crate lacks, and the start form of the binding file holds the read as the standing refusal of a mark of this boot.
+//! The file stands in the head form alone: the proof and its route are the crate's `storage::device::spdk::quiet` and the admission's judgment is the crate's `bind::judged_marks`, which the start commit's crate lacks, and the start form of the binding file holds the read as the standing refusal of a mark of this boot and the judgment as one that turns no entry down.
 //!
 //! Invariants:
 //!
@@ -10,6 +10,9 @@
 //! - MARKED-RECORD: Under a mark from this boot, both [`proved`] and the owner's start require a recorded instance mark. Format 4 records lack that mark.
 //! - MARK-KEPT: every refusal ahead of the removal leaves the mark with its bytes, and its line ends with the words on the reboot.
 //! - STANDING-READS: with no mark of this boot the read is the standing one, and the controller is not called.
+//! - OWN-NAME-ALONE: [`proved`] makes the proof, and [`lifted`] removes the mark at its own name, only where the admission's judgment of the directory turns down the mark at its own name as one of the running boot. The admission judges that name behind every entry at a name aside, so it then turned none of those down. Beside an entry at a name aside that it turns down, a mark of the running boot among them and with or without a mark of the running boot at the mark's own name, the read is the standing one: it refuses by the line that names that entry, the controller is not called and no mark is removed.
+//! - ONE-JUDGMENT: [`unmarked_boot`] and [`proved`] hold no rule of their own for a name that a removal sets the stop mark aside to or for an entry at one: each asks the admission's one function, through [`judged`]. `unmarked_boot` words its answer, and `proved` reads from it whether the entry turned down is the mark at its own name.
+//! - LOCKED-DIRECTORY: under the owner lock the directory that [`judged`] judges is the locked one where the caller hands the path of the lock's own descriptor (`held_state`), as the probe of a command of no launch, the release and the tenure do; a caller that hands another spelling of its state directory, as a launch's probe hands its base's, judges the directory at that spelling.
 
 use std::io;
 use std::path::Path;
@@ -18,7 +21,9 @@ use std::time::Duration;
 use super::super::super::super::IdentityPart;
 use super::super::super::super::disk::{DeviceClaim, SpdkAttachError};
 use super::super::super::super::quiet::{Certificate, Controller, OnHost, admitted};
-use super::super::measure::{BOOT_BYTES, UNSTOPPED, hugepages_pooled, marked, marked_now};
+use super::super::measure::{
+    BOOT_BYTES, UNPROVEN, UNSTOPPED, hugepages_pooled, marked, marked_now,
+};
 use super::super::owner::Refused;
 use super::{Host, Recorded, SysfsKernel, bind};
 
@@ -26,6 +31,49 @@ use super::{Host, Recorded, SysfsKernel, bind};
 const REBOOT: &str = "reboot the host before the next bind";
 
 const UNMARKED: &str = "the mapped device entry carries no mark of the instance its bind bound";
+
+/// `judged` asks an owner's admission for its judgment of the stop marks of the directory at `state` in the boot `boot`, and changes no entry: [`bind::judged_marks`], the function behind `OwnerLock::unmarked_boot`, lists the directory for each name that a removal sets the mark aside to, judges each entry there and then the entry at the mark's own name by the admission's one rule, and holds each entry it judges to the directory's mount. It takes no lock. A caller under the owner lock hands the path of the lock's descriptor, so the judged directory is the locked one (LOCKED-DIRECTORY). A path that names no directory holds no mark.
+///
+/// # Errors
+///
+/// The outer error is that of a directory that does not open, other than an absent one. The inner one is the admission's refusal: inside `Aside` for an entry at a name aside, and bare for the entry at the mark's own name, which the admission judges last.
+fn judged(state: &Path, boot: &str) -> io::Result<Result<(), bind::BootMarkRefusal>> {
+    match bind::HeldDirectory::open(state) {
+        Ok(directory) => Ok(bind::judged_marks(&directory, Some(boot)).map(drop)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Ok(())),
+        Err(error) => Err(error),
+    }
+}
+
+/// `unmarked_boot` is the admission's judgment of the stop marks of the directory at `state` in the boot `boot` ([`judged`]), in the custody check's words.
+///
+/// # Errors
+///
+/// Whether the entry that the admission turned down holds the running boot's id, and the refusal's line. A stale mark is not turned down, at either kind of name. For an entry at a name aside the line names the entry's path, under the directory's resolved path where `state` resolves: [`UNPROVEN`] behind the path for a mark of the running boot, and the admission's own words for every other entry. For the entry at the mark's own name the line is [`UNPROVEN`] for a mark of the running boot and the admission's own words for every other entry. A directory that does not open, other than an absent one, or does not list is refused as no mark of the running boot.
+pub(crate) fn unmarked_boot(state: &Path, boot: &str) -> Result<(), (bool, String)> {
+    let refusal = match judged(state, boot) {
+        Ok(Ok(())) => return Ok(()),
+        Ok(Err(refusal)) => refusal,
+        Err(error) => return Err((false, format!("{UNSTOPPED}: the state directory: {error}"))),
+    };
+    Err(match refusal {
+        bind::BootMarkRefusal::Aside(name, refusal) => {
+            let held = std::fs::canonicalize(state).unwrap_or_else(|_| state.to_owned());
+            let entry = held.join(name);
+            match *refusal {
+                bind::BootMarkRefusal::Current => {
+                    (true, format!("{}: {UNPROVEN}", entry.display()))
+                }
+                refusal => {
+                    let aside = bind::BootMarkRefusal::Aside(entry.into(), Box::new(refusal));
+                    (false, aside.to_string())
+                }
+            }
+        }
+        bind::BootMarkRefusal::Current => (true, UNPROVEN.to_owned()),
+        refusal => (false, refusal.to_string()),
+    })
+}
 
 /// `quiet` is the read of the stop mark ahead of an environment, made under the owner lock of `state` by a start that has admitted `nvme`: [`proved`] over the recorded controller as the host's kernel shows it, with the proof's pauses slept.
 pub(crate) fn quiet(host: &Host, nvme: &Recorded, state: &Path, boot: &str) -> Result<(), String> {
@@ -66,11 +114,11 @@ fn unclaimed(error: &SpdkAttachError, recorded: (u16, u16)) -> String {
     }
 }
 
-/// The caller holds the owner lock of `state` and calls `proved` before starting an environment. For a current-boot mark, `proved` requires `nvme`'s instance mark, and the `DeviceClaim` holds the controller's address lock through the hugepage check and the quiet-controller proof. [`lifted`] removes the mark as the proof's final step. For every other mark state, `proved` returns [`marked`]'s result.
+/// The caller holds the owner lock of `state` and calls `proved` before starting an environment. Where a current-boot mark stands and the admission's judgment turns down the mark at its own name, so no entry at a name aside (OWN-NAME-ALONE), `proved` requires `nvme`'s instance mark, and the `DeviceClaim` holds the controller's address lock through the hugepage check and the quiet-controller proof. [`lifted`] removes the mark at its own name as the proof's final step. For every other mark state, a current-boot mark at a name aside among them, `proved` returns [`marked`]'s result and calls no controller.
 ///
 /// # Errors
 ///
-/// `proved` returns [`marked`]'s error for a malformed mark. For a current-boot mark, the error names the missing instance mark, failed claim, failed hugepage check, or failed proof step and ends with [`REBOOT`]. Failures before unlink leave the entry intact, including when its contents have changed. An error after unlink reports the mark-removal failure.
+/// `proved` returns [`marked`]'s error for a malformed mark and for an entry at a name aside that the admission turns down, which that error names by its path. For a current-boot mark at the mark's own name alone, the error names the missing instance mark, failed claim, failed hugepage check, or failed proof step and ends with [`REBOOT`]. Failures before unlink leave the entry intact, including when its contents have changed. An error after unlink reports the mark-removal failure.
 pub(crate) fn proved<C: Controller>(
     host: &Host,
     controller: &C,
@@ -79,7 +127,8 @@ pub(crate) fn proved<C: Controller>(
     state: &Path,
     boot: &str,
 ) -> Result<(), String> {
-    if !marked_now(state, boot) {
+    let own = || matches!(judged(state, boot), Ok(Err(bind::BootMarkRefusal::Current)));
+    if !(marked_now(state, boot) && own()) {
         return marked(state, boot);
     }
     let refused = |why: &dyn std::fmt::Display| {

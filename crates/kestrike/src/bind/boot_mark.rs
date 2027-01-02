@@ -17,9 +17,11 @@
 //!   device. Two other judgments of the same bytes stand, and a change of the rule reaches them too: the
 //!   cell's own check of a stale mark, which the file of its measure command holds, and the one of the
 //!   performance contract's check crate, which builds on the standard library alone. The cell's install
-//!   compares a mark with the boot's id byte for byte. None of them looks for an entry that an earlier
-//!   removal left at a process's name, and none holds the mark it reads to its directory's mount: an owner's
-//!   admission judges such an entry and holds each entry it judges to the mount, and they do not.
+//!   compares a mark with the boot's id byte for byte. Behind its own read of the mark's name the cell's
+//!   check asks [`judged_marks`] for the admission's judgment of the directory, so it turns down what an
+//!   admission turns down at either kind of name. The check crate's judgment and the cell's install look for
+//!   no entry that an earlier removal left at a process's name and hold the mark they read to no mount: an
+//!   owner's admission judges such an entry and holds each entry it judges to the mount, and they do not.
 //! - REFUSED-BY-BOOT: [`OwnerLock::admit_boot`] refuses a mark that holds the running boot's id, a mark that
 //!   holds no boot's id, and any mark where the running boot's id is no boot's id or was not read. A mark that
 //!   holds the well-formed id of another boot is stale, and the admission removes it: the rule takes the end
@@ -414,8 +416,10 @@ fn judged<'b>(
     }
 }
 
-/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry.
-pub(super) fn judged_marks<'b>(
+/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry. It takes no lock
+/// and asks for none: [`OwnerLock::unmarked_boot`] judges the directory its lock holds, and the measurement
+/// cell's check of the stop mark judges the directory at the path it is handed.
+pub(crate) fn judged_marks<'b>(
     directory: &HeldDirectory,
     boot: Option<&'b str>,
 ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {
