@@ -133,33 +133,68 @@ impl Scratch {
     }
 
     /// `walkable` makes the outer directory of a case that has the check read a directory in it with
-    /// the kernel's own mount ids. The directory stays in the canonical temporary directory where
-    /// this user, the id 0 or the one [`root_id`] returns owns each directory above it, where each of
-    /// those that group or others can write is sticky, and where [`mount_of`] reads one id for each
-    /// such sticky directory and for the directory below it. Elsewhere a directory that was made
-    /// there goes again, and [`Scratch::secluded`] makes the one returned or panics. The placement
-    /// reads the statuses and the ids itself and does not ask [`exposed`], which the cases test.
+    /// the kernel's own mount ids. It makes it in the temporary directory or else in the test
+    /// executable's own, the first of the two that passes on its resolved path:
+    ///
+    /// - The path is UTF-8 text with no `:`, so a case's subject alone holds a `:` or a byte that
+    ///   is no text.
+    /// - This user, the id 0 or the one [`root_id`] returns owns each directory of the path, and
+    ///   each that group or others can write is sticky.
+    /// - [`mount_of`] reads one id for each such sticky directory and for the directory below it.
+    ///
+    /// It makes nothing in a directory that fails one of these. Where the directory that passes is
+    /// itself such a sticky one, its id is read ahead of the making and the made directory's
+    /// behind it. A made directory with another id is given up: `walkable` tries once to remove it
+    /// by its name, as an empty directory, and ignores a failure. The placement reads the statuses
+    /// and the ids itself and does not ask [`exposed`], which the cases test.
+    ///
+    /// # Panics
+    ///
+    /// `walkable` panics by the sentence of [`one_user`], ahead of any `mkdir`, for a process whose
+    /// effective user id differs from its real one, and by a premise that states the conditions
+    /// where neither directory meets them.
     pub(crate) fn walkable(label: &str) -> Self {
-        let temporary = || {
-            let parent = std::env::temp_dir().canonicalize().ok()?;
-            let trusted = [real_uid(), root_id(), 0];
-            let mut shared = Vec::new();
+        let uid = one_user(real_uid(), rustix::process::geteuid().as_raw());
+        let trusted = [uid, root_id(), 0];
+        let placed = |candidate: PathBuf| {
+            let parent = candidate.canonicalize().ok()?;
+            if parent.to_str()?.contains(':') {
+                return None;
+            }
+            let (mut below, mut own) = (None, None);
             for above in parent.ancestors() {
                 let status = fs::symlink_metadata(above).ok()?;
-                let open = status.mode() & SHARED != 0;
-                if !trusted.contains(&status.uid()) || open && status.mode() & 0o1000 == 0 {
+                let shared = status.mode() & SHARED != 0;
+                if !trusted.contains(&status.uid()) || shared && status.mode() & 0o1000 == 0 {
                     return None;
                 }
-                shared.push(open);
+                if shared {
+                    let id = mount_of(above)?;
+                    match below {
+                        None => own = Some(id),
+                        Some(level) if mount_of(level) == Some(id) => {}
+                        Some(_) => return None,
+                    }
+                }
+                below = Some(above);
             }
             let scratch = Self::made(&parent, label).ok()?;
-            let edges = scratch.0.ancestors().zip(parent.ancestors());
-            let stays = edges.zip(shared).all(|((level, above), shared)| {
-                !shared || mount_of(above).is_some_and(|id| mount_of(level) == Some(id))
-            });
-            stays.then_some(scratch)
+            if own.is_some() && mount_of(&scratch.0) != own {
+                let _ = fs::remove_dir(scratch.released());
+                return None;
+            }
+            Some(scratch)
         };
-        temporary().unwrap_or_else(|| Self::secluded(label))
+        let exe = std::env::current_exe().expect("the test executable has a path");
+        let beside = exe.parent().expect("the test executable has a directory");
+        placed(std::env::temp_dir())
+            .or_else(|| placed(beside.to_path_buf()))
+            .expect(
+                "premise: the path of the temporary directory or of the test executable's directory \
+                 is UTF-8 text with no ':', this user or root owns each directory on its route, each \
+                 of those that group or others can write is sticky and reads one mount id with the \
+                 directory below it, and this user can make a directory in it",
+            )
     }
 
     /// `among` makes the directory in the first of `candidates` for which [`shared_directories`]

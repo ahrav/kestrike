@@ -677,30 +677,38 @@ mod tests {
 
     /// The IDs are planted by path and nothing is mounted. Each walk names
     /// the entry beneath the sticky directory, where the path ends at that
-    /// entry and where it goes on beneath it, through a component that is
-    /// absent too. A walk that judges owner and mode alone passes every
-    /// pair, one that compares only where both IDs are read passes the pairs
-    /// with `None`, and an `ancestors` that leaves `path` itself out passes
-    /// the path that ends at the entry. One that refuses only a greater ID
-    /// beneath, or asks for the write bit of others, passes the pair of
-    /// mode 1770.
+    /// entry, a directory or a file, and where it goes on beneath it, through
+    /// a component that is absent too. A walk that judges owner and mode
+    /// alone passes every pair, one that compares only where both IDs are
+    /// read passes the pairs with `None`, and an `ancestors` that leaves
+    /// `path` itself out passes each path that ends at the entry. One that
+    /// compares directories alone passes the file. One that refuses only a
+    /// greater ID beneath, or asks for the write bit of others, passes the
+    /// pair of mode 1770.
     #[test]
     fn an_entry_on_another_mount_beneath_a_sticky_directory_is_refused() {
         let case = Case::new();
         let (sticky, held) = sticky(&case);
+        let file = sticky.join("file");
+        fs::write(&file, "").expect("the file is made");
+        fs::set_permissions(&file, Permissions::from_mode(0o600)).expect("the mode is set");
         let refused = sentence(&sticky, &held);
         for (mode, above, below) in PAIRS {
             fs::set_permissions(&sticky, Permissions::from_mode(mode)).expect("the mode is set");
             let planted = |path: &Path| {
                 let id = match path {
                     path if path == sticky => above,
-                    path if path == held => below,
+                    path if path == held || path == file => below,
                     _ => Some(1),
                 };
                 id.map(Some)
                     .ok_or_else(|| io::ErrorKind::Unsupported.into())
             };
-            for path in [held.clone(), held.join("absent")] {
+            for (path, refused) in [
+                (held.clone(), refused.clone()),
+                (held.join("absent"), refused.clone()),
+                (file.clone(), sentence(&sticky, &file)),
+            ] {
                 let told = refusal("ancestors", ancestors_by(&path, planted));
                 assert_eq!(told, refused, "{above:?} {below:?}");
                 let told = refusal("given_ancestors", given_ancestors_by(&path, planted));
