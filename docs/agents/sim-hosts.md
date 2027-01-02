@@ -2448,11 +2448,11 @@ Prepare the host once, as root unless a step says otherwise:
    the host builds links it. The archive build checks eight of the
    thirteen patches by the symbols or the code of the install's archives,
    as the documentation of `crates/spdk-sys` lists, and reads one symbol
-   for each of four of the other five, `0008` to `0011`. Over an install that
-   lacks one of the four, a release build stops and a debug build goes on
+   for each of the other five, `0008` to `0011` and `0013`. Over an install that
+   lacks one of the five, a release build stops and a debug build goes on
    with one warning. The archive build is a debug build. So it links an
    install built from another text of a patch that passes those checks and
-   reports nothing, and one built from a set without one of the four with
+   reports nothing, and one built from a set without one of the five with
    that warning. A start that attaches an ENA port over a driver
    without a mark notes one line for each mark the driver lacks: the
    program `kestrike-client` writes it, and a linked `start` and the C

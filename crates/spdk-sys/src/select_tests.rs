@@ -1521,10 +1521,10 @@ fn the_library_s_install_patches_is_the_digest_the_build_handed_it_or_none() {
 }
 
 /// The test substitutes ENA and EAL archives in a copy of the host installation. A release
-/// build fails for each of the four marked patches whose symbol the archives leave undefined.
+/// build fails for each of the five marked patches whose symbol the archives leave undefined.
 /// The error names that patch file alone, and the build stops before writing the shim,
 /// published copies, or link plan. A debug build of the same install passes and reports the
-/// same line once as a warning. Both profiles pass when the archives define the four symbols,
+/// same line once as a warning. Both profiles pass when the archives define the five symbols,
 /// also with a further mark in the driver.
 #[cfg(not(spdk_sys_asan))]
 #[test]
@@ -1547,6 +1547,10 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
         "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
         "eal_memalloc_set_page_hold",
     );
+    const LOOKUPS: (&str, &str) = (
+        "0013-config-find-no-optional-library-of-the-build-host.patch",
+        "eal_config_finds_no_optional_library",
+    );
     let warm = Warm::new("lacking");
     let prefix = warm.lib.parent().unwrap().to_str().unwrap().to_string();
     let (driver, eal) = (
@@ -1566,6 +1570,9 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
             HOLD.1
         };
         archive_of(&warm.tree.0, &eal, held, "rcs");
+        if without != LOOKUPS.1 {
+            archive_of(&warm.tree.0, &eal, LOOKUPS.1, "rcs");
+        }
     };
     let release = || warm.cargo(&["build", "--release"], None::<&str>, None);
     let debug = || warm.cargo(&["build"], None::<&str>, None);
@@ -1580,7 +1587,7 @@ fn a_release_build_stops_on_an_install_without_a_marked_patch_and_a_debug_build_
         }
         written
     };
-    for (patch, symbol) in MARKS.into_iter().chain([HOLD]) {
+    for (patch, symbol) in MARKS.into_iter().chain([HOLD, LOOKUPS]) {
         install(symbol, "");
         let line = std::format!("the install under {prefix} lacks {patch} of ");
         let stopped = release();
@@ -6204,23 +6211,15 @@ fn one_patch_of_the_checkout_defines_each_mark_in_the_ena_driver_s_file() {
     }
 }
 
-/// Build checks cover the files in `CHECKED`. `CHECKED`, `MARKED_PATCHES` and `HEADER_HELD`
-/// together list each visible `.patch` file in `native/patches` exactly once. Each marked row's
-/// patch file adds a definition of the row's symbol. `HEADER_HELD` is a named exception: it pairs
-/// a patch file that has neither a check nor a mark with the SHA-256 of the file's bytes, and a
-/// listed file that is absent or digests otherwise fails the case. A name comes onto that list
-/// only with a decision under `docs/decisions/` that argues that patch, as
-/// `docs/decisions/2026-12-31-0046-one-patch-without-check-or-mark.md` argues this one.
+/// Build checks cover the files in `CHECKED`. `CHECKED` and `MARKED_PATCHES` together list each
+/// visible `.patch` file in `native/patches` exactly once. Each marked row's patch file adds a
+/// definition of the row's symbol.
 #[test]
 fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     use crate::metadata::{
         DOORBELL_PATCH, KEPT_CONTROLLER_PATCH, MARKED_PATCHES, METRICS_COPY_PATCH, REAP_PATCH,
         SIGBUS_CHAIN_PATCH,
     };
-    const HEADER_HELD: [(&str, &str); 1] = [(
-        "0013-config-find-no-optional-library-of-the-build-host.patch",
-        "d6cfef87d8fab441159b1c7699976177865ab32eedcadada9147bfbd59a9390b",
-    )];
     const CHECKED: [&str; 8] = [
         "0001-nvme-skip-pci-uevent-listener.patch",
         "0002-ena-skip-null-queue-release.patch",
@@ -6241,8 +6240,7 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     }
     patches.sort_unstable();
     let marked = MARKED_PATCHES.iter().map(|(patch, _, _)| *patch);
-    let held = HEADER_HELD.iter().map(|(patch, _)| *patch);
-    let mut known: Vec<&str> = CHECKED.iter().copied().chain(marked).chain(held).collect();
+    let mut known: Vec<&str> = CHECKED.iter().copied().chain(marked).collect();
     known.sort_unstable();
     assert_eq!(
         patches, known,
@@ -6258,13 +6256,6 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
         assert!(
             text.split(|byte| *byte == b'\n').any(defines),
             "{patch} adds no definition of {symbol}"
-        );
-    }
-    for (patch, digest) in HEADER_HELD {
-        assert_eq!(
-            checked_sha256(&directory.join(patch)),
-            digest,
-            "{patch} has neither a check nor a mark, and its bytes are not the ones the list holds"
         );
     }
 }

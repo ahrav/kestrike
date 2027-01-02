@@ -20,7 +20,7 @@ record names", and that a `-march=native` install's headers "name one
 CPU's features". It replaces none of that decision's choices. That
 decision's words on the five libraries "that no part of the install
 uses" read as libraries the install does not require:
-[the decision of 2026-12-31](2026-12-31-0046-one-patch-without-check-or-mark.md)
+[the decision of 2027-01-02](2027-01-02-0210-the-lookups-patch-has-a-mark.md)
 says what the patch changes in an archive on a host that holds one.
 
 The routes:

@@ -70,7 +70,7 @@
 //! The configuration targets the build host's CPU (`-march=native`); the
 //! shims compile with the install's own pkg-config flags.
 //!
-//! The build checks the install for twelve of the thirteen patches of
+//! The build checks the install for each of the thirteen patches of
 //! `native/patches`. Eight of the checks stop the build where they fail, in
 //! every profile. They use `nm --format=posix` for archive symbols and
 //! `objdump --disassemble --no-show-raw-insn` for archive code:
@@ -98,7 +98,7 @@
 //!   symbols of `libspdk_nvme.a`, with a definition of
 //!   `spdk_nvme_qpair_reap_completions`.
 //!
-//! The other four checks each read a linked archive's symbols for the mark
+//! The other five checks each read a linked archive's symbols for the mark
 //! that a patch defines, and Cargo's `PROFILE` decides what an absent mark
 //! does: where `PROFILE` is `debug` the build goes on and prints one warning
 //! that names each patch whose mark is absent, and for every other value it
@@ -110,11 +110,12 @@
 //! [`ENA_STATISTICS_MARKED`], [`ENA_PROBE_MARKED`] and [`ENA_START_MARKED`]
 //! state what it found. It reads the symbols of `librte_eal.a` for
 //! `eal_memalloc_set_page_hold`, the mark of
-//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`, which no
-//! constant of the crate states.
+//! `0011-eal-hold-each-page-ahead-of-its-frame-read.patch`, and for
+//! `eal_config_finds_no_optional_library`, the mark of
+//! `0013-config-find-no-optional-library-of-the-build-host.patch`; no
+//! constant of the crate states either.
 //!
-//! The build makes no check for the thirteenth patch.
-//! `0013-config-find-no-optional-library-of-the-build-host.patch` changes
+//! The thirteenth patch changes
 //! what DPDK's configuration is given. The configuration
 //! looks for libfdt, libarchive, libbsd, jansson and libpcap on the build
 //! host, and for each one it finds it writes a line into
@@ -122,7 +123,9 @@
 //! it finds none of the five on any host, so an install built from the
 //! patch set holds none of those lines. The install does not require the
 //! five, and the patch leaves the archives of a build host that holds none
-//! of them as they were. On a host that holds one of two it changes what
+//! of them as they were but for its mark, a constant that no code reads,
+//! in the member `eal_common_eal_common_config.c.o` of `librte_eal.a`.
+//! On a host that holds one of two it changes what
 //! is compiled: with libarchive the member `eal_unix_eal_firmware.c.o` of
 //! `librte_eal.a`, which defines `rte_firmware_read`, reads a compressed
 //! firmware file through that library, and under the patch it reads a
@@ -132,7 +135,7 @@
 //! own. The three members of `lib/telemetry` that call them undefine the
 //! flag and call the header's own in either build. The two definitions
 //! return alike below a source and a size of `INT_MAX` bytes and can
-//! differ above it; the decision of 2026-12-31 on the patch, under
+//! differ above it; the decision of 2027-01-02 on the patch's mark, under
 //! `docs/decisions`, says what was compared and what was not.
 //! The five DPDK drivers that call `rte_firmware_read` (`ml/cnxk`,
 //! `net/bnx2x`, `net/intel/ice`, `net/nfp`, `net/qede`) are none of the
@@ -142,7 +145,9 @@
 //! none of the five lines, as each shipped record is. It is no check of
 //! the patch itself: an install built without the patch on a host with
 //! none of the five digests alike, and a record regenerated from an
-//! install that holds such a line accepts that install. The configuration's
+//! install that holds such a line accepts that install. The patch's mark
+//! is that check: it shows that the patch was applied to the tree the
+//! archive was built from, and nothing of what the build host held. The configuration's
 //! other lookups stand: the hosts of the install records hold libnuma with
 //! `numaif.h`, `execinfo.h`, `linux/userfaultfd.h` and the pkg-config
 //! metadata of OpenSSL, the records' headers hold the lines those write, and
@@ -155,7 +160,7 @@
 //! archive: a manual install over a controlled build's prefix keeps that
 //! build's record beside the archives the manual install wrote, and the
 //! constant states that build's patch set there unless a clause of its own
-//! text withholds it. The twelve checks read the linked archives with or
+//! text withholds it. The thirteen checks read the linked archives with or
 //! without it. The build accepts a mismatch between `INSTALL_PATCHES` and
 //! `COMMIT_PATCHES`.
 //!
@@ -373,12 +378,12 @@
 //!    release includes. Port patches for defects that persist in the new
 //!    release. When porting a patch, verify that its archive still
 //!    satisfies the symbol or instruction check listed under "Prerequisite
-//!    install". The patch of the configuration's lookups has no such
-//!    check: read the new release's lookups against its hunks, and bring
-//!    its digest in `HEADER_HELD` of `src/select_tests.rs` along. Read
-//!    the new release's callers of `rte_firmware_read`, its
+//!    install". The mark of the patch of the configuration's lookups shows
+//!    that the patch was applied and nothing of the lookups themselves:
+//!    read the new release's lookups against its hunks, and the new
+//!    release's callers of `rte_firmware_read`, its
 //!    `rte_string_fns.h` and the files that undefine `RTE_USE_LIBBSD`
-//!    against the decision that lets that patch stand with no check.
+//!    against the decision of 2027-01-02 on that patch's mark.
 //! 5. The version pin: `SPDK_VERSION` of `native/metadata.rs` and the
 //!    versions that `PREREQUISITE` of `build.rs` names.
 //! 6. The header digest of the install's record under

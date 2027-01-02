@@ -433,9 +433,19 @@ pub const EAL_ARCHIVE: &str = "rte_eal";
 /// `eal_memalloc_set_page_hold` in `librte_eal.a`.
 pub const PAGE_HOLD: &str = "eal_memalloc_set_page_hold";
 
+/// The symbol that `0013-config-find-no-optional-library-of-the-build-host.patch` defines in
+/// `librte_eal.a`, in a member that every target of the controlled build compiles. The patch
+/// changes what DPDK's configuration is given, which the archives of a build host that holds
+/// none of the five libraries do not show, and no code reads the symbol: it is what tells an
+/// archive built from a tree the patch was applied to from an earlier one. It shows that the
+/// patch was applied, and no more: it is a convention of the patch set, as
+/// [`ENA_STATISTICS_MARK`] is, and a change of the patch's lookups renames it, in the patch
+/// and here.
+pub const LOOKUPS_MARK: &str = "eal_config_finds_no_optional_library";
+
 /// Each row of `MARKED_PATCHES` is a patch file of `native/patches`, an archive, and the symbol
 /// that the patch defines in a member of that archive.
-pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
+pub const MARKED_PATCHES: [(&str, &str, &str); 5] = [
     (
         "0008-ena-return-failed-statistics-command.patch",
         ENA_ARCHIVE,
@@ -455,6 +465,11 @@ pub const MARKED_PATCHES: [(&str, &str, &str); 4] = [
         "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
         EAL_ARCHIVE,
         PAGE_HOLD,
+    ),
+    (
+        "0013-config-find-no-optional-library-of-the-build-host.patch",
+        EAL_ARCHIVE,
+        LOOKUPS_MARK,
     ),
 ];
 

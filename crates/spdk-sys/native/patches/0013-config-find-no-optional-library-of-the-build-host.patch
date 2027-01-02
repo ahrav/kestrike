@@ -1,9 +1,10 @@
 config: find no optional library of the build host
 
 DPDK's configuration (config/meson.build of the pinned commit, lines 246 to
-293) looks for five libraries that no part of this install uses: libfdt,
-libarchive, libbsd, jansson and libpcap. For each one it finds on the build
-host it writes one line into rte_build_config.h: RTE_HAS_LIBFDT,
+293) looks for five libraries that this install does not require: libfdt,
+libarchive, libbsd, jansson and libpcap. Where it finds one, a part of the
+build can use it. For each one it finds on the build host it writes one line
+into rte_build_config.h: RTE_HAS_LIBFDT,
 RTE_HAS_LIBARCHIVE, RTE_USE_LIBBSD, RTE_HAS_JANSSON or RTE_HAS_LIBPCAP. For
 libfdt and libpcap it also adds the library to the link words of the libdpdk
 metadata, for libbsd a requirement of that metadata, and with libbsd or
@@ -21,6 +22,14 @@ pinned commit meson_options.txt holds no option for these lookups.
 The lookups of libnuma with numaif.h, of execinfo.h and of OpenSSL stay as
 they are: the hosts of the install records answer each with "found", and the
 records' headers hold the lines they write.
+
+The last hunk defines eal_config_finds_no_optional_library in
+lib/eal/common/eal_common_config.c, a file that every target compiles into
+librte_eal.a. No code reads the name. A build that links the install reads
+the symbol out of that archive as the sign that this patch was applied to
+the tree the archive was built from: the hunks above change what the
+configuration is given, which the archives of a build host that holds none
+of the five do not show. A change of those hunks renames it.
 
 diff --git a/dpdk/config/meson.build b/dpdk/config/meson.build
 --- a/dpdk/config/meson.build
@@ -70,3 +79,22 @@ diff --git a/dpdk/config/meson.build b/dpdk/config/meson.build
  if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
      dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
      dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)
+diff --git a/dpdk/lib/eal/common/eal_common_config.c b/dpdk/lib/eal/common/eal_common_config.c
+--- a/dpdk/lib/eal/common/eal_common_config.c
++++ b/dpdk/lib/eal/common/eal_common_config.c
+@@ -7,6 +7,15 @@
+ #include "eal_private.h"
+ #include "eal_memcfg.h"
+ 
++/*
++ * The mark of the patch that has DPDK's configuration find no optional
++ * library of the build host (config/meson.build). No code reads it: a build
++ * that links this library reads the symbol out of the library's archive, as
++ * the sign that the patch was applied to the tree the archive was built
++ * from. A change of those lookups renames it.
++ */
++const char eal_config_finds_no_optional_library[] = "1";
++
+ /* early configuration structure, when memory config is not mmapped */
+ static struct rte_mem_config early_mem_config = {
+ 	.mlock = RTE_RWLOCK_INITIALIZER,

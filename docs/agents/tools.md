@@ -7842,9 +7842,10 @@ holders and their cases.
 
 The build script compares the two digests with nothing. It holds an install to the patches by
 what the linked archives contain. A check refuses an install without one of the patches `0001` to
-`0007` or `0012` in every build. For each of `0008` to `0011` the script reads one symbol, a row of
-`MARKED_PATCHES` in `crates/spdk-sys/native/metadata.rs`: three marks in `librte_net_ena.a` and
-`eal_memalloc_set_page_hold` in `librte_eal.a`. Where an archive defines no such symbol, a build of
+`0007` or `0012` in every build. For each of `0008` to `0011` and for `0013` the script reads one
+symbol, a row of
+`MARKED_PATCHES` in `crates/spdk-sys/native/metadata.rs`: three marks in `librte_net_ena.a`, and
+`eal_memalloc_set_page_hold` and `eal_config_finds_no_optional_library` in `librte_eal.a`. Where an archive defines no such symbol, a build of
 the release profile, or of a profile that inherits it, stops and names each absent patch by its
 file, and a debug build goes on and prints the same line once as a `cargo::warning`. Cargo's
 `PROFILE` alone selects between the two: no other variable and no feature or flag lets a release
@@ -7857,12 +7858,13 @@ install's own build that name no destination, `--enable-asan` and
 refusals of the checks of the patches `0001` to `0007` and `0012` do. The refusals of the checks
 of `0001`, `0002` and `0003`, which are handed no prefix, name the refused install's prefix in
 words where the others give its path. A change that
-adds a patch adds its check or its row. One patch has neither, by the decision of
-`docs/decisions/2026-12-31-0046-one-patch-without-check-or-mark.md`, and
+adds a patch adds its check or its row:
 `each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows` of
-`crates/spdk-sys/src/select_tests.rs` holds its name and its file's digest; the case fails for any
-other patch file with neither. That patch holds DPDK's lookups of five libraries of the build host
-to one answer. The header digest refuses an install built without it on a host that holds one of
+`crates/spdk-sys/src/select_tests.rs` fails for a patch file with neither. The thirteenth patch
+holds DPDK's lookups of five libraries of the build host
+to one answer, and its row reads the mark that it defines in a file of the EAL that every target
+compiles: the mark shows that the patch was applied to the tree the archive was built from, as
+`docs/decisions/2027-01-02-0210-the-lookups-patch-has-a-mark.md` states. The header digest refuses an install built without it on a host that holds one of
 the five, against a record taken from an install with none of the five lines, as each shipped
 record is. It is no check of the patch itself: an install built without the patch on a host
 with none of the five digests alike, and a record regenerated from an install that holds such a

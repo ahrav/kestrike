@@ -47,7 +47,7 @@
 //! archive that `nm` cannot list fails the build.
 //!
 //! The build checks one archive symbol per patch in `metadata::MARKED_PATCHES`:
-//! the three marks in the ENA driver's archive and
+//! the three marks in the ENA driver's archive, `eal_config_finds_no_optional_library` and
 //! `eal_memalloc_set_page_hold` in the EAL's archive. An install lacks a
 //! patch when the linked archive does not define the patch's symbol. Cargo
 //! sets `PROFILE` to `debug` for `dev` and its derived profiles, and to

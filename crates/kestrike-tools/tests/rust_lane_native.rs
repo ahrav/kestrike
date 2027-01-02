@@ -3088,6 +3088,27 @@ endif
 /// The DPDK commit whose `config/meson.build` [`HOST_LOOKUPS`] was read from.
 const HOST_LOOKUPS_AT: &str = "cf36799c473a686fa14fde9af97f917a2125d3d5";
 
+/// Lines 1 to 12 of `lib/eal/common/eal_common_config.c` at the DPDK commit of
+/// [`HOST_LOOKUPS_AT`]: the lines around the place where the patch of the lookups defines its
+/// mark. The lines are a copy of the head of that file and open with its own notice; the copy
+/// stands under the terms of that license, which the comment on [`HOST_LOOKUPS`] states.
+const EAL_CONFIG_HEAD: &str = "/* SPDX-License-Identifier: BSD-3-Clause
+ * Copyright(c) 2020 Mellanox Technologies, Ltd
+ */
+
+#include <rte_string_fns.h>
+
+#include \"eal_private.h\"
+#include \"eal_memcfg.h\"
+
+/* early configuration structure, when memory config is not mmapped */
+static struct rte_mem_config early_mem_config = {
+\t.mlock = RTE_RWLOCK_INITIALIZER,
+";
+
+/// The definition of its mark that the patch of the lookups adds to the EAL's file.
+const LOOKUPS_MARK_DEFINITION: &str = "const char eal_config_finds_no_optional_library[] = \"1\";";
+
 /// The five libraries the install does not require: the variable that holds the configuration's
 /// lookup of each, and that lookup as the pinned text holds it.
 const UNUSED_LOOKUPS: [(&str, &str); 5] = [
@@ -3218,7 +3239,10 @@ fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
 /// dependency that is never found, and the compiler's second lookup of libpcap is gone. So no
 /// answer of a build host reaches the header, each line the configuration writes still stands
 /// inside the condition of its lookup, and the lookups the records' hosts answer with "found"
-/// stand as the pinned text holds them. A checkout with no such patch fails the case at the
+/// stand as the pinned text holds them. The same patch defines its mark in a file of the EAL,
+/// whose head stands in the tree as [`EAL_CONFIG_HEAD`]: the patched file is the pinned lines
+/// in their order with one further line of code among them, [`LOOKUPS_MARK_DEFINITION`], and
+/// with comment lines and blank lines beside it. A checkout with no such patch fails the case at the
 /// count of patches. A patch that leaves the compiler's second lookup of libpcap in place,
 /// moves a line of the header out of its condition or takes out a lookup of the records' hosts
 /// fails it at the text. The case reads the patched text and runs no configuration. The copy
@@ -3235,9 +3259,12 @@ fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_fo
     let git = executable_on("git", &own_path());
     let (root, tree) = (lane.path("root"), lane.path("tree"));
     let file = tree.join("dpdk/config/meson.build");
+    let marked = tree.join("dpdk/lib/eal/common/eal_common_config.c");
     made(&root.join("patches"));
     made(&tree.join("dpdk/config"));
+    made(&tree.join("dpdk/lib/eal/common"));
     written(&file, HOST_LOOKUPS);
+    written(&marked, EAL_CONFIG_HEAD);
     let init = host_git(&lane, &git, &tree, &["init", "--quiet"].map(OsStr::new));
     assert_eq!(init.code, Some(0), "{}", init.stderr);
     let patches = top().join(PATCHES);
@@ -3274,6 +3301,24 @@ fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_fo
     assert_eq!(expected.matches(PCAP_BY_THE_COMPILER).count(), 1);
     expected = expected.replacen(PCAP_BY_THE_COMPILER, "", 1);
     assert_eq!(read(&file), expected);
+    let patched = read(&marked);
+    let mut pinned = EAL_CONFIG_HEAD.lines().peekable();
+    let mut added = Vec::new();
+    for line in patched.lines() {
+        if pinned.peek() == Some(&line) {
+            pinned.next();
+        } else {
+            added.push(line);
+        }
+    }
+    assert_eq!(
+        pinned.next(),
+        None,
+        "a pinned line is gone or moved:\n{patched}"
+    );
+    let comment = |line: &&str| line.is_empty() || line.starts_with("/*") || line.starts_with(" *");
+    let code: Vec<&str> = added.into_iter().filter(|line| !comment(line)).collect();
+    assert_eq!(code, [LOOKUPS_MARK_DEFINITION], "{patched}");
 }
 
 #[test]

@@ -690,13 +690,14 @@ fn an_ena_archive_is_marked_only_where_a_record_defines_the_mark_asked_for() {
 }
 
 /// `lacking` returns `Ok(None)` under every profile when the driver listing defines the three
-/// marks and the EAL listing defines the setter, regardless of extra symbols. With one of the
-/// four symbols undefined, `lacking` names that patch file alone: in `Ok(Some(line))` under
+/// marks and the EAL listing defines the setter and the mark of the lookups' patch, regardless
+/// of extra symbols. With one of the
+/// five symbols undefined, `lacking` names that patch file alone: in `Ok(Some(line))` under
 /// `debug` and in `Err(line)` under every other profile value.
 #[test]
 fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_s_file() {
     const PREFIX: &str = "/opt/kestrike/spdk";
-    const ROWS: [(&str, &str, &str); 4] = [
+    const ROWS: [(&str, &str, &str); 5] = [
         (
             "0008-ena-return-failed-statistics-command.patch",
             "rte_net_ena",
@@ -716,6 +717,11 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
             "0011-eal-hold-each-page-ahead-of-its-frame-read.patch",
             "rte_eal",
             "eal_memalloc_set_page_hold",
+        ),
+        (
+            "0013-config-find-no-optional-library-of-the-build-host.patch",
+            "rte_eal",
+            "eal_config_finds_no_optional_library",
         ),
     ];
     // The remedy `rebuilt`. A remedy that names the bare build alone sends the builder of a
@@ -788,12 +794,12 @@ fn an_install_without_a_marked_patch_stops_every_profile_but_debug_by_the_patch_
     assert_eq!(crossed, every, "a symbol read in another archive's listing");
     assert_eq!(
         absent_patches(&[("rte_net_ena", &driver)]),
-        [ROWS[3].0],
+        [ROWS[3].0, ROWS[4].0],
         "an archive with no listing read as whole"
     );
     assert_eq!(absent_patches(&[]), every, "no listing");
     let Err(line) = lacking(&every, "release", PREFIX) else {
-        std::panic!("a release build passes without the four")
+        std::panic!("a release build passes without the five")
     };
     let named = std::format!(" lacks {} of ", every.join(", "));
     assert!(line.contains(&named), "{line}");
