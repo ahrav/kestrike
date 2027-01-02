@@ -2488,17 +2488,19 @@ What a verdict of `check` rests on, beside the rules above:
   the count of the pattern's acts that the start's session has in the ledger, refills left out, and a filled
   key missed whose fill stands above the number, `check` counts the miss, exits 1 and prints no `RESULT`, and
   the report holds a null `result`. The words name the number, the session's rows and each such key. The rule
-  does not ask which instant the start was given or whether its session holds the whole pattern: it covers a
-  start held at a write, one that streamed on behind its answer and one whose session was cut ahead of the
-  pattern's end. A miss whose fill stands inside the number fails the cycle with `check:missed-fill`, also
+  covers a start held at a payload write or at a named point, one that streamed on behind its answer and one
+  whose session was cut ahead of the pattern's end, whether or not its session holds the whole pattern.
+  One form is left out, the hold at `suffix-write-outstanding`. The act that is held there is the journal's
+  own block, so the number is low by the very thing that the hold does, and `check` has no second witness of
+  the journal. There a miss above the number passes and is counted, and one inside it fails. That lets by a
+  journal record that was finished beside an owner's number that was wrong. So no result of a start held at a
+  journal write supports a claim until a witness apart from the owner's own number is built. A miss whose fill stands inside the number fails the cycle with `check:missed-fill`, also
   beside one above it. A low number with no miss above it changes no verdict. The number can be right and still
   hide a loss: an owner that serves on behind its answer writes the journal record of a later fill, and a
   recovery that loses that key reads as one that never owed it. An honest cycle pays for the rule: where the
   act above the number was acknowledged and not yet owed at the kill, the cache was free to lose it. The check
-  cannot tell that from a loss, and the cycle has to be run again. The hold at `suffix-write-outstanding` keeps
-  the journal write of an acknowledged act outstanding on purpose, so a further run of that form meets the same
-  wherever the key of that act misses. A start that left no record states no number, and this rule says nothing
-  of it. Nor does it name the miss of a fill that left no row: where the kill cost the ledger the row of the
+  cannot tell that from a loss, and the cycle has to be run again. A start that left no record states no
+  number, and this rule says nothing of it. Nor does it name the miss of a fill that left no row: where the kill cost the ledger the row of the
   pattern's next act, a fill, a number that leaves that fill out charges its miss to nobody.
 - **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
   ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who

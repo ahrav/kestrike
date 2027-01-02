@@ -627,35 +627,16 @@ fn a_fill_at_each_held_instant_relays_the_hold_and_the_reuse_behind_the_kill_cov
             assert_eq!(*result_of(&report), Value::Null);
             continue;
         }
-        // The suffix hold keeps the journal write of the last acknowledged act outstanding, so that act can stand
-        // above the hold's count, and the recovery is free to lose its key. The check cannot tell such a miss
-        // from a loss and gives no verdict. The payload hold's recovery serves every key, and its check passes.
-        if instant == Instant::SuffixWrite && report["missed_noted"] != json!(0) {
-            assert_eq!(
-                (checked, out.as_str(), result_of(&report)),
-                (1, "", &Value::Null),
-                "{word}: a key missed above the hold's count: {report}"
-            );
-            let why = report["no_result"].as_str().unwrap();
-            let low = format!(
-                "the record of start 1 counts {} owed acts, and its session holds {} rows of the pattern",
-                record.owed, record.acked
-            );
-            let mut above = written.lines.iter().skip(record.owed as usize);
-            let named = above.any(|line| why.contains(&format!("missed, {{{}", line.key)));
-            assert!(why.contains(&low) && named, "{word}: {why}");
-        } else {
-            let result = tagged(&out, "RESULT").expect("a RESULT line");
-            assert_eq!(
-                (checked, result["ok"].as_bool()),
-                (0, Some(true)),
-                "{word}: {out}"
-            );
-            assert_eq!(
-                (result_of(&report), &report["no_result"]),
-                (&result, &Value::Null)
-            );
-        }
+        let result = tagged(&out, "RESULT").expect("a RESULT line");
+        assert_eq!(
+            (checked, result["ok"].as_bool()),
+            (0, Some(true)),
+            "{word}: {out}"
+        );
+        assert_eq!(
+            (result_of(&report), &report["no_result"]),
+            (&result, &Value::Null)
+        );
         if instant == Instant::PayloadWrite {
             assert_eq!(ranges, 1, "the fill in flight held one extent: {record:?}");
         }
@@ -13316,6 +13297,21 @@ fn a_low_count_with_no_miss_above_it_leaves_the_verdict_that_the_full_count_give
             "missed {missed:?} beside {standing}, owed {owed:?}"
         );
     }
+}
+
+/// The hold at a journal write is the one form that a low count leaves alone: a miss above the count passes and is
+/// counted, and one inside it fails with no word on the count. The case lets by a finished journal record beside
+/// an owner's count that was wrong: a hand that lowers the count of a start that owed each row gives the same
+/// records, and the key of the last row was then lost.
+#[test]
+fn a_low_count_of_a_start_held_at_the_journal_s_write_passes_the_miss_above_it() {
+    let suffix = ("suffix-write-outstanding", 6);
+    let above = judged_under(suffix, 2, (&[3], "opened warm"));
+    let passed = (Ok("opened warm".to_owned()), [0, 1], String::new());
+    assert_eq!(above, passed, "the miss of the last row's key");
+    let inside = judged_under(suffix, 2, (&[0], "opened warm"));
+    let failed = (Ok("check:missed-fill".to_owned()), [1, 0], String::new());
+    assert_eq!(inside, failed, "the miss of the first row's key");
 }
 
 /// Two interrupted starts that each count fewer owed acts than their session has rows of the pattern. Start 1

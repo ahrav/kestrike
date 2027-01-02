@@ -151,8 +151,8 @@
 //!   judged start names; where an interrupted session holds rows and left no record, or its rows
 //!   cannot be placed against its record's acknowledged acts; where the record of an interrupted start, a
 //!   hold's or an answer, counts fewer owed acts than its session has acts of the pattern in the ledger and a
-//!   filled key missed whose fill stands above that count, whatever the start was armed with and whether its
-//!   session holds the whole pattern ([`lowered`]); where the ledger has left its name; and where
+//!   filled key missed whose fill stands above that count, in every start but one held at a journal write
+//!   ([`lowered`]); where the ledger has left its name; and where
 //!   the two counts of missed fills differ.
 //!   The cycle also yields no result if a start that stopped cleanly before the latest interruption
 //!   shares its session with another accepted open of the cycle: every row of that session binds the recovery.
@@ -5005,9 +5005,9 @@ fn misplaced(
 /// the record counts strictly fewer owed acts than the start's session has acts of the pattern in `ledger`,
 /// and a key of `missed` was filled by one of those acts above the record's count. `check` counts such a miss,
 /// and the cycle is no result where no miss fails; a miss that fails stands, and these words stand beside it
-/// (PROVEN-MISS). One rule holds every interrupted start that left a record, a hold's or an answer: one that was
-/// held at a write, one that streamed on behind its answer, one whose session was cut ahead of the pattern's
-/// end, and one whose fill waited until each act was owed.
+/// (PROVEN-MISS). One rule holds every interrupted start but one form, below, that left a record, a hold's or an
+/// answer: one that was held at a payload write or at a named point, one that streamed on behind its answer, one
+/// whose session was cut ahead of the pattern's end, and one whose fill waited until each act was owed.
 ///
 /// A low count can be wrong, and where the owner served on behind its answer it can be right and still hide a
 /// loss: that owner writes the journal record of a later fill, and a recovery that loses the key reads as one
@@ -5026,12 +5026,20 @@ fn misplaced(
 /// where it is a fill whose row the kill cost the ledger. [`owing`] charges it only by a record that counts that
 /// fill as owed, and its key is no filled key of the ledger, so under a low count no rule charges the miss and
 /// none names it. A start that left no record states no count, and this rule says nothing of it.
+///
+/// One form is left out: a start that was given the hold at a journal write, `suffix-write-outstanding`. The act
+/// that is held there is the journal's own block, so the owner's count is low by the very thing that the hold
+/// does, and the check has no second witness of what the journal held. A miss above the count passes there, and
+/// one inside it fails. That lets by a journal record that was finished beside an owner's count that was wrong:
+/// the recovery owed its key, and the cycle passes without it.
 fn lowered(
     interrupted: &[Interrupted],
     (ledger, stream): (&Ledger, Stream),
     missed: &BTreeSet<u64>,
 ) -> Option<String> {
-    interrupted.iter().find_map(|start| {
+    let suffix = |start: &&Interrupted| start.instant() == Some(Instant::SuffixWrite);
+    let mut counted = interrupted.iter().filter(|start| !suffix(start));
+    counted.find_map(|start| {
         let record = start.record.as_ref()?;
         let sent = |(at, line): &(u64, &Line)| {
             *at < stream.written && Some(line.session) == start.session

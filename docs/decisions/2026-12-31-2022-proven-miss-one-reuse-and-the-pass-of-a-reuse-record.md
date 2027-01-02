@@ -165,13 +165,12 @@ such start, and the cycle passed by a miss that no rule had read.
 
 A record that counts fewer owed acts than its session has rows of the
 pattern lowers no debt, and one rule holds that for every interrupted
-start. Where the number of owed acts in the start's record, a hold's or
+start but one form. Where the number of owed acts in the start's record, a hold's or
 an answer, is strictly below the count of the pattern's acts that its
 session has in the ledger, refills left out, and a filled key missed
 whose fill stands above that number, the miss is counted and the cycle
-is no result, with exit 1 and a null `RESULT`. The rule asks neither
-which instant the start was given nor whether its session holds the
-whole pattern. A miss whose fill stands inside the number fails as
+is no result, with exit 1 and a null `RESULT`. The rule does not ask
+whether the session holds the whole pattern. A miss whose fill stands inside the number fails as
 `check:missed-fill`, also beside one above it, and a low number with no
 miss above it changes no verdict. This turns the clause of the entry of
 2026-12-15 on these cases in `docs/DECISIONS.md` by which a miss of a
@@ -183,6 +182,16 @@ lost that key passed. An honest cycle pays for it: where the act above
 the number was acknowledged and not yet owed at the kill, the cache was
 free to lose it. The check cannot tell the two, and the cycle has to be
 run again.
+
+The form that is left out is the start held at a journal write,
+`suffix-write-outstanding`, and that one alone. There a miss above the
+number passes and is counted, and a miss inside it fails. Reason: the
+act that is held there is the journal's own block, so the owner's number
+is low by the very thing that the hold does, and the check has no second
+witness of what the journal held. It lets by a journal record that was
+finished, beside an owner's number that was wrong. So no result of a
+start held at a journal write supports a claim until a witness apart
+from the owner's own number is built.
 
 **What a refusal's words say.** The words of a refusal state what the
 check read and no history that it only suggests. A record that lowers
