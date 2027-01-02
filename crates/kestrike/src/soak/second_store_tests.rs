@@ -1,7 +1,12 @@
+use std::path::Path;
+
+use super::SoakFailure;
+use super::bound::soak_status;
 use super::shared_store_tests::{formatted, refused, run, run_as, scratch};
 use super::store::tests::remove;
-use crate::storage::MetadataOutcome;
+use crate::failover::records::Reach;
 use crate::storage::gate_fixture::{Control, foreign, own};
+use crate::storage::{GateRefusal, GateStep, MetadataOutcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Second {
@@ -52,4 +57,73 @@ fn a_second_store_over_a_shared_volume_is_refused_at_every_run_with_no_device_wr
             remove(&second_state);
         }
     }
+}
+
+/// The sentences of `act` that order a run, or a step with a run behind it, with a part of the condition missing ahead
+/// of the order. The three parts are the words of the runbook's item "What the run leaves on the volume".
+fn unguarded(act: &str) -> Vec<&str> {
+    const ORDERS: [&str; 6] = [
+        "run the soak",
+        "run again",
+        "start one soak",
+        "restore whole",
+        "Restore the soak-store",
+        "zero it",
+    ];
+    const SHOWN: [&str; 3] = [
+        "the volume is still given to this soak",
+        "no other owner of it runs or may start",
+        "its registrants, read first, are none or this run's pair alone",
+    ];
+    (act.split(". "))
+        .filter(|sentence| {
+            let order = (ORDERS.iter().filter_map(|order| sentence.find(order))).min();
+            order.is_some_and(|at| !SHOWN.iter().all(|thing| sentence[..at].contains(thing)))
+        })
+        .collect()
+}
+
+#[test]
+fn the_act_behind_a_refused_store_orders_no_run_ahead_of_its_condition_and_none_of_the_other_directory()
+ {
+    let (device, table, first_state, mut first, _) = formatted("second-store-act-first", 1);
+    let (second_state, mut second) = scratch("second-store-act-second");
+    end_first_registration(&table);
+    let behind = run_as(&mut second, &device, &table, (foreign(), 11));
+    assert_eq!(behind.failure, refused(MetadataOutcome::OtherDevice));
+    let act = |failure| {
+        let ended = Ok(Some((failure, Reach::Shared, None)));
+        let (status, lines) = soak_status(ended, Path::new("/receipt"));
+        assert_eq!(status, 1);
+        let lines = lines.unwrap();
+        let (_, act) = lines.split_once("kestrike-soak: remedy: ").unwrap();
+        act.to_owned()
+    };
+    let told = act(behind.failure.unwrap());
+    assert_eq!(unguarded(&told), [""; 0]);
+    for part in [
+        "and start one soak from this same state directory",
+        "Where one of the three cannot be shown, start nothing and escalate",
+        "start no run under that directory, and escalate",
+    ] {
+        assert!(told.contains(part), "{part}: {told}");
+    }
+    for outcome in [
+        MetadataOutcome::StaleSession,
+        MetadataOutcome::FormatMismatch,
+    ] {
+        let told = act(SoakFailure::Metadata { outcome });
+        assert_eq!(unguarded(&told), [""; 0], "{outcome:?}");
+    }
+    // No condition makes the other directory's run safe: the refused run's pair holds the reservation, that run's
+    // Acquire is refused, and a second registration stays.
+    let rows = || Vec::from_iter((table.borrow().entries.iter()).map(|row| (row.pair, row.holder)));
+    assert_eq!(rows(), [(foreign(), true)], "what the refused run left");
+    let other = run(&mut first, &device, &table);
+    let conflict = MetadataOutcome::Unfenced(GateRefusal::CommandFailed(GateStep::Acquire));
+    assert_eq!(other.failure, refused(conflict));
+    assert_eq!(rows(), [(foreign(), true), (own(), false)]);
+    drop((first, second));
+    remove(&first_state);
+    remove(&second_state);
 }

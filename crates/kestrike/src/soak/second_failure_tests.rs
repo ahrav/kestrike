@@ -839,7 +839,7 @@ fn another_host_that_takes_the_reservation_behind_roots_of_a_later_session_ends_
     refused_roots_beside_another_holder(
         Roots::LaterSession,
         MetadataOutcome::StaleSession,
-        "Restore the soak-store of the state directory that last attached the volume",
+        "restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume",
     );
 }
 

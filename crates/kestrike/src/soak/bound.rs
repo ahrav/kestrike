@@ -1421,8 +1421,9 @@ pub(super) fn attach_refusal(
 }
 
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
-/// for an error. Beside a pair that the run left, an act that is a further run stands behind the runbook's steps on
-/// one line, so no first part of that line gives the act alone.
+/// for an error. On a shared reach an act that is a further run stands behind the runbook's steps on one line, so no
+/// first part of that line gives the act alone. That holds behind a clean release too: the volume is free by then, and
+/// another host can have begun to serve it.
 pub fn soak_status(
     outcome: Result<Option<(SoakFailure, Reach, Option<Pair>)>, String>,
     receipt: &Path,
@@ -1430,7 +1431,7 @@ pub fn soak_status(
     match outcome {
         Ok(None) => (0, None),
         Ok(Some((failure, reach, left))) => {
-            let steps = match left.is_some() && failure.reruns() {
+            let steps = match reach == Reach::Shared && failure.reruns() {
                 true => format!("{STEPS}. A further run starts only where they allow it: "),
                 false => String::new(),
             };

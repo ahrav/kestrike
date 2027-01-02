@@ -5482,7 +5482,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
     assert_eq!(soak_status(Ok(None), receipt), (0, None));
     assert_eq!(
         soak_status(
-            Ok(Some((SoakFailure::Inconclusive, Reach::Shared, None))),
+            Ok(Some((SoakFailure::Inconclusive, Reach::Instance, None))),
             receipt
         ),
         (
@@ -5501,7 +5501,7 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         withdrawn: None,
     };
     assert_eq!(
-        soak_status(Ok(Some((unwritten, Reach::Shared, None))), receipt),
+        soak_status(Ok(Some((unwritten, Reach::Instance, None))), receipt),
         (
             1,
             Some(
@@ -5583,8 +5583,8 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
             );
         }
     }
-    // Beside a pair that the run left, each rerun stands behind the runbook's steps on the line that orders it, and a
-    // receipt that failed beside a withdrawal names the pair and orders no run.
+    // Each rerun on a shared reach stands behind the runbook's steps on the line that orders it. A pair that the run
+    // left opens the lines, and a receipt that failed beside a withdrawal names the pair and orders no run.
     const LEFT: &str = "kestrike-soak: left on the volume: this run sent no unregister, so a registration for this pair may remain on the volume and may hold its reservation: host ID 01010101010101010101010101010101 under key 0x0000000100000001\n";
     const ACT: &str = "kestrike-soak: remedy: ";
     const STEPS: &str = "kestrike-soak: remedy: the steps of RB-bind-volume, \"What the run leaves on the volume\", come first, ahead of a further run and ahead of giving the volume away. A further run starts only where they allow it: ";
@@ -5599,13 +5599,12 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         (unwritten, STEPS),
         (withdrawn, ACT),
     ] {
-        let printed = |left| soak_status(Ok(Some((failure, Reach::Shared, left))), receipt).1;
-        let (plain, beside) = (
-            printed(None),
-            printed(Some(super::release_tests::ran_pair())),
-        );
-        let (plain, beside) = (plain.unwrap(), beside.unwrap());
-        assert_eq!(beside, LEFT.to_owned() + &plain.replacen(ACT, act, 1));
+        let printed = |reach, left| soak_status(Ok(Some((failure, reach, left))), receipt).1;
+        let plain = printed(Reach::Instance, None).unwrap();
+        let removed = printed(Reach::Shared, None).unwrap();
+        let beside = printed(Reach::Shared, Some(super::release_tests::ran_pair())).unwrap();
+        assert_eq!(removed, plain.replacen(ACT, act, 1));
+        assert_eq!(beside, LEFT.to_owned() + &removed);
         let orders = beside.contains("run again") || beside.contains("run the soak again");
         assert_eq!(orders, act == STEPS, "{beside}");
     }

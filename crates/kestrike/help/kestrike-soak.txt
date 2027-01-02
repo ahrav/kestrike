@@ -267,15 +267,24 @@ format ID than the volume's roots, or states that it formatted nothing,
 fails `Metadata { outcome: OtherDevice }` at every run with no byte
 written. That store can be another volume's, an older copy of the store
 that formatted this volume, or a store that ended `StaleSession` at an
-earlier run, which marks it as one that formatted nothing. For an older
+earlier run, which marks it as one that formatted nothing. Behind that
+refusal this state directory alone may run again, over a restored store,
+and only where three things are shown: the volume is still given to this
+soak; no other owner of it runs or may start; and its registrants, read
+first, are none or this run's pair alone. Then, for an older
 copy and for a marked store, restore whole, into an absent `soak-store`,
 the copy made behind the last run that opened the volume: a copy made
-behind a refused run holds the refusal's label. A store that an earlier
+behind a refused run holds the refusal's label. Where one of the three
+cannot be shown, or another state directory's store formatted the volume,
+start no run, also none under that directory, and escalate:
+RB-bind-volume says why. A store that an earlier
 build made holds no label record. Its
 first run under this build adopts the volume's roots where its earlier
 sessions cover them, writes the label ahead of any device write, and names
 the adopted format ID on standard error and in the receipt's lifecycle
-line. Where two state directories were ever used on one volume, run the
+line. Where two state directories were ever used on one volume, and only
+where the three things are shown with the right one's pair as the one
+registrant there may be, run the
 right one first under this build and move the other aside: the first to
 run keeps the volume.
 
@@ -450,9 +459,10 @@ still passes, and a count above 0 says that the device failed a write. The last
 line, written behind the teardown under the owner lock, reads
 `"concluded": "passed"`, `"concluded": "failed"` with the failure, or
 `"concluded": "error"` with the first 512 characters of the error. Where the
-lines on standard error name a registration that may remain on the volume,
-`unregister_sent` and `registration_may_remain` stand behind it, with the host
-ID and the key. A run
+lines on standard error name a registration that may remain on the volume and
+this line lands, `unregister_sent` and `registration_may_remain` stand behind
+it, with the host ID and the key. A receipt without the two says nothing of
+the registration. A run
 refused ahead of its run line writes nothing, and a run that parks writes no
 `concluded` line. Read a receipt by its last line and the exit status
 together: no file means no run opened a receipt at that path; an empty file
@@ -757,8 +767,9 @@ Exit status, each with what stands behind it:
      names the earlier one. On a shared reach a run that sent no unregister
      prints a line `kestrike-soak: left on the volume:` ahead of the three
      where its act is to run again or a line of its receipt failed. It names
-     the host ID and the key of a registration that may remain. An act that
-     is to run again then names, on its own line, the steps that come first.
+     the host ID and the key of a registration that may remain. On a shared
+     reach an act with a further run behind it names, on its own line, what
+     comes first, a receipt that failed behind a clean release included.
      The act is one of three: the run proves nothing and runs
      again, once this process has exited and with a receipt path of its
      own; a named step comes first; or the receipt, a partial receipt
