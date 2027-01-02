@@ -37,7 +37,7 @@ use super::behind_open::Opened;
 use super::binder::Walked;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
-use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
+use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_evidence};
 use super::host::{
     ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
     volume_id_of,
@@ -2874,23 +2874,16 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them; those of
-    /// [`reopened_regular`] for an entry that is no regular file; `Unsupported` where the kernel reports
-    /// no whole place for the held descriptor or for the one that is read, and `Other` where the two
-    /// places differ; the read's error, `InvalidData` for bytes
-    /// outside UTF-8; and `Other` for a file of more than `limit` bytes.
+    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them, and no other
+    /// `NotFound`: the file is open by then, and a look at it or a read of it that fails is the file
+    /// unread. Those of [`reopened_evidence`] for an entry that is no regular file, and `InvalidData`
+    /// where the descriptor it opens and the held one do not show one whole place; the read's error,
+    /// with `NotFound` as `Other`; `InvalidData` for bytes outside UTF-8; and `Other` for a file of more
+    /// than `limit` bytes.
     pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let pin = self.held(entry)?;
-        let file = reopened_regular(entry.as_os_str(), &pin, false)?;
-        // The reopen takes two descriptors for one file where the kernel reports no mount for them.
-        // The text counts as the held object's only where both show their whole place and the two are
-        // one.
-        if Place::of(&file)? != Place::of(&pin)? {
-            return Err(io::Error::other(
-                "the descriptor read stands at another place than the held one",
-            ));
-        }
-        let text = Self::fitting(file, limit)?;
+        let file = reopened_evidence(entry.as_os_str(), &pin)?;
+        let text = Opened::Named(entry.as_os_str()).read("read", || Self::fitting(file, limit))?;
         let text = text.ok_or_else(|| io::Error::other("the file exceeds its bound"))?;
         Ok(text.trim().to_owned())
     }
@@ -2900,9 +2893,13 @@ impl Host {
     ///
     /// # Errors
     ///
-    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them, and those of the listing.
+    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them, and those of the
+    /// listing, with `NotFound` as `Other`: the directory is open by then, and a listing of it that fails
+    /// is the directory unread.
     pub(super) fn shown_names(&self, entry: &Path) -> io::Result<Vec<OsString>> {
-        HeldDirectory::duplicate(self.held(entry)?.as_fd())?.names()
+        let held = self.held(entry)?;
+        let listed = || HeldDirectory::duplicate(held.as_fd())?.names();
+        Opened::Named(entry.as_os_str()).read("list", listed)
     }
 
     /// `shown_target` reads the symbolic link at `link` through a
@@ -2911,15 +2908,25 @@ impl Host {
     /// # Errors
     ///
     /// `shown_target` returns `InvalidInput` when the entry is not a
-    /// symbolic link.
+    /// symbolic link. `NotFound` is the answer of two lookups alone: that of [`held`](Self::held) for the
+    /// link's directory, and that of the link's name in that held directory. A look at the held directory
+    /// or at the pinned link that fails, and a read of the link's text that fails, give `NotFound` as
+    /// `Other`.
     pub(super) fn shown_target(&self, mounts: &Mounts<'_>, link: &Path) -> io::Result<PathBuf> {
         self.shown(mounts, link)?;
         let (above, name) = HeldDirectory::split(link)?;
-        let pin = HeldDirectory::duplicate(self.held(above)?.as_fd())?.placed(name)?;
-        if !pin.metadata()?.file_type().is_symlink() {
+        let held = self.held(above)?;
+        let opened = Opened::Named(link.as_os_str());
+        let above = opened.read("fstat", || HeldDirectory::duplicate(held.as_fd()))?;
+        let pin = above.placed(name)?;
+        if !opened
+            .read("fstat", || pin.metadata())?
+            .file_type()
+            .is_symlink()
+        {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        link_target(&pin)
+        opened.read("readlink", || link_target(&pin))
     }
 
     pub(super) fn kernel_target(&self, link: &Path) -> io::Result<PathBuf> {

@@ -1757,10 +1757,12 @@ impl<K: Kernel> Binder<K> {
     }
 
     fn function(&self, bdf: &str) -> io::Result<HeldDirectory> {
-        let held = self.host.held(&self.host.pci(bdf))?;
+        let function = self.host.pci(bdf);
+        let held = self.host.held(&function)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("functionHeld");
-        HeldDirectory::duplicate(held.as_fd())
+        // The function is open by then: a look at it that fails is the function unread, and no absent name.
+        Opened::Named(function.as_os_str()).read("fstat", || HeldDirectory::duplicate(held.as_fd()))
     }
 
     fn names(&self, bdf: &str, function: &HeldDirectory) -> bool {

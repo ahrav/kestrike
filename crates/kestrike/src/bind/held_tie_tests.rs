@@ -14,8 +14,10 @@ use std::time::Duration;
 use super::behind_open::{Opened, STAND_IN_READ};
 use super::binder::{OPENED, STAND_IN_TYPE, private_canonical};
 use super::binder_tests::private_base;
-use super::fixture::{BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, ring_info_listing};
-use super::held_directory::UNREPORTED;
+use super::fixture::{
+    BDF, BOOT, Fixture, INSTANCE, RELEASE, Slots, euid, hold_ring, ring_info_listing,
+};
+use super::held_directory::{PLACES_SPARED, UNPLACED, UNREPORTED};
 use super::host::{ATTRIBUTE_BYTES, Host};
 use super::identity::{JUDGED, Mounts, PLANTED_BASE, SPARED, STOOD, TABLE_AHEAD, TABLE_READ};
 use super::identity_tests::{RESPELLED_PROC, RESPELLED_ROOT, RESPELLED_SYS, respelled};
@@ -1145,5 +1147,146 @@ fn a_base_that_the_tie_saw_on_another_mount_than_the_whole_one_is_refused() {
         host.shown_instance(),
         None,
         "the tag where the tie's look at the base as spelled saw mount 99 and the walk stands on mount 21"
+    );
+}
+
+/// Runs `read` once for each look at the place of an open file that the held read of `entry` makes behind its
+/// hold, with that one look answering `ENOENT`, and returns what each run read. It ends at the first ordinal
+/// for which the read makes no such look.
+fn with_each_look_failing<T>(entry: &Path, read: impl Fn() -> T) -> Vec<T> {
+    let mut answers = Vec::new();
+    for spared in 0.. {
+        let (held, armed) = (entry.to_owned(), Cell::new(false));
+        JUDGED.set(Some(Box::new(move |judged: &Path| {
+            if judged == held && !armed.replace(true) {
+                PLACES_SPARED.set(spared);
+                UNPLACED.set(Some((false, libc::ENOENT)));
+            }
+        })));
+        let answer = read();
+        JUDGED.set(None);
+        PLACES_SPARED.set(0);
+        if UNPLACED.take().is_some() {
+            break;
+        }
+        answers.push(answer);
+    }
+    answers
+}
+
+/// A file that stands is held, and one look at its open descriptor behind the hold answers `ENOENT`: each look
+/// that the read makes, in its turn. The file is then unread, and never absent, for the two readers that take
+/// an absent file as an answer and that a fixture's host runs. The no-IOMMU parameter holds `Y`:
+/// `Binder::vfio_ready` reads an absent parameter as the unsafe mode off, so its read is an error of another
+/// kind than `NotFound`. The switch of soft offlining holds `1`: an absent switch beside no
+/// `memory_failure_recovery` is a kernel that offlines no page, so `soft_offline` gives an error.
+#[test]
+fn a_look_at_a_held_file_that_answers_not_there_is_unread_and_never_the_file_s_absence() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    let parameter = host
+        .sys
+        .join("module/vfio/parameters/enable_unsafe_noiommu_mode");
+    fixture.file(
+        "sys/module/vfio/parameters/enable_unsafe_noiommu_mode",
+        "Y\n",
+    );
+    fixture.file("proc/sys/vm/enable_soft_offline", "1\n");
+    let switch = host.proc.join("sys/vm/enable_soft_offline");
+    let read = || {
+        host.shown_text(&parameter, ATTRIBUTE_BYTES)
+            .map_err(|error| error.kind() == io::ErrorKind::NotFound)
+    };
+    let offline = || host.soft_offline().map_err(|_| ());
+    assert_eq!(
+        (read(), offline()),
+        (Ok("Y".to_owned()), Ok(Some(true))),
+        "premise: (the parameter's text, the answer on soft offlining) where each look answers"
+    );
+    let parameters = with_each_look_failing(&parameter, read);
+    let switches = with_each_look_failing(&switch, offline);
+    assert!(
+        parameters.len() >= 2 && switches.len() >= 2,
+        "premise: each read looks at the place of the file it reads and of the held one: {} and {} looks",
+        parameters.len(),
+        switches.len()
+    );
+    assert!(
+        parameters.iter().all(|read| *read == Err(false)),
+        "the parameter's read, as whether its error is an absent name's, for each look that fails: \
+         {parameters:?}"
+    );
+    assert!(
+        switches.iter().all(|answer| *answer == Err(())),
+        "the answer on soft offlining for each look that fails: {switches:?}"
+    );
+}
+
+/// Scripts the next call of `operation` through the guard of an open object, on the object whose name ends
+/// with `at`, to answer `ENOENT`, once. Returns whether the guard was asked for that call.
+fn failing_once(operation: &'static str, at: &'static str) -> Rc<Cell<bool>> {
+    let asked = Rc::new(Cell::new(false));
+    let once = Rc::clone(&asked);
+    STAND_IN_READ.set(Some(Box::new(move |called, opened| {
+        let named = matches!(opened, Opened::Named(name) if Path::new(name).ends_with(at));
+        (called == operation && named && !once.replace(true)).then_some(libc::ENOENT)
+    })));
+    asked
+}
+
+/// A listing of a held directory, a look at a pinned link, a read of the link's text and a read of a held
+/// file's bytes that answer `ENOENT` are the object unread, for the readers that take an absent name as an
+/// answer. The IOMMU class holds a unit: an absent class is a host with no guest IOMMU. A function's `driver`
+/// link stands: an absent link is a function with no driver. The soft-offlining switch holds `1`: an absent
+/// switch is a kernel that offlines no page. Each failure is scripted at the guard that the call goes
+/// through, so each arm holds that the guard was asked.
+#[test]
+fn a_listing_a_link_s_look_and_a_read_that_answer_not_there_behind_their_hold_are_unread() {
+    let fixture = Fixture::new(512);
+    let host = &fixture.host;
+    fs::create_dir(host.sys.join("class/iommu/dmar0")).unwrap();
+    fixture.file("proc/sys/vm/enable_soft_offline", "1\n");
+    let table = host.mount_table().unwrap();
+    let mounts = Mounts::of(&table, host).unwrap();
+    let driver = || host.driver_link_in(&mounts, BDF);
+    let offline = || host.soft_offline().map_err(|_| ());
+    assert_eq!(
+        (host.guest_iommu(), driver(), offline()),
+        (Some(true), Some(Some("nvme".to_owned())), Ok(Some(true))),
+        "premise: (the guest IOMMU's answer, the function's driver, the answer on soft offlining)"
+    );
+    let asked = failing_once("list", "class/iommu");
+    let unit = host.guest_iommu();
+    assert!(
+        asked.get(),
+        "premise: the class's listing went through the guard"
+    );
+    assert_eq!(
+        unit, None,
+        "the guest IOMMU's answer where the class's listing answers ENOENT"
+    );
+    for operation in ["fstat", "readlink"] {
+        let asked = failing_once(operation, "driver");
+        let bound = driver();
+        assert!(
+            asked.get(),
+            "premise: the link's {operation} went through the guard"
+        );
+        assert_eq!(
+            bound, None,
+            "the function's driver where the link's {operation} answers ENOENT"
+        );
+    }
+    let asked = failing_once("read", "vm/enable_soft_offline");
+    let switch = offline();
+    STAND_IN_READ.set(None);
+    assert!(
+        asked.get(),
+        "premise: the switch's read went through the guard"
+    );
+    assert_eq!(
+        switch,
+        Err(()),
+        "the answer on soft offlining where the read of the switch's bytes answers ENOENT"
     );
 }

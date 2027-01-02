@@ -145,6 +145,9 @@ thread_local! {
     /// [`HeldDirectory::mounts`] alone, or the entry's alone.
     pub(crate) static UNPLACED: std::cell::Cell<Option<(bool, i32)>> =
         const { std::cell::Cell::new(None) };
+    /// The number of place reads that [`UNPLACED`] would fail and lets pass first, on the calling thread: a
+    /// case that sets it fails a later look at a descriptor, behind the looks that came first.
+    pub(crate) static PLACES_SPARED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl Place {
@@ -161,8 +164,13 @@ impl Place {
         if let Some((directory, errno)) = UNPLACED.get()
             && held.metadata()?.is_dir() == directory
         {
-            UNPLACED.set(None);
-            return Err(io::Error::from_raw_os_error(errno));
+            match PLACES_SPARED.get() {
+                0 => {
+                    UNPLACED.set(None);
+                    return Err(io::Error::from_raw_os_error(errno));
+                }
+                spared => PLACES_SPARED.set(spared - 1),
+            }
         }
         let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
         // SAFETY: the path is an empty NUL-terminated string, which `AT_EMPTY_PATH` reads as the descriptor
@@ -811,6 +819,30 @@ pub(crate) fn past_pin(step: &'static str) -> impl Fn(io::Error) -> io::Error {
 ///
 /// `reopened_regular` propagates errors from [`Opened::read`] for `pinned.metadata()` and from [`reopened`].
 pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<File> {
+    regular(name, pinned, write)?;
+    reopened(Path::new(name).file_name().unwrap_or(name), pinned, write)
+}
+
+/// [`reopened_regular`] for reading, for a read that takes the file's text as evidence. The opened file is the
+/// pin's only where the kernel reports the whole [`Place`] of both descriptors and the two are one: where it
+/// reports no mount ID for one of them, [`reopened_regular`] takes the two for one file by device and inode
+/// alone, which is no proof for such a read. The comparison is the reopen's one comparison, and no second
+/// look follows it.
+///
+/// # Errors
+///
+/// The errors of [`reopened_regular`]. A place that cannot be read, `NotFound` among its errors, and a place
+/// whose mount ID the kernel does not report return `InvalidData` carrying [`Misplaced::Unread`], as an
+/// opened file at another place does.
+pub(crate) fn reopened_evidence(name: &OsStr, pinned: &File) -> io::Result<File> {
+    regular(name, pinned, false)?;
+    let name = Path::new(name).file_name().unwrap_or(name);
+    reopened_for(name, pinned, libc::O_RDONLY, whole_place)
+}
+
+/// Whether `pinned` pins a file that [`reopened_regular`] reopens: a regular file, or under `write` no
+/// directory, by the pin's own metadata.
+fn regular(name: &OsStr, pinned: &File, write: bool) -> io::Result<()> {
     #[cfg(test)]
     let failed = UNEXAMINED.take().map(io::Error::from_raw_os_error);
     #[cfg(not(test))]
@@ -826,7 +858,7 @@ pub(crate) fn reopened_regular(name: &OsStr, pinned: &File, write: bool) -> io::
     if !kind.is_file() {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    reopened(Path::new(name).file_name().unwrap_or(name), pinned, write)
+    Ok(())
 }
 
 /// `pinned` must be an `O_PATH` descriptor; its `/proc/thread-self/fd` path names the pinned file while `pinned`
@@ -844,7 +876,7 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
         true => libc::O_RDWR,
         false => libc::O_RDONLY,
     };
-    reopened_for(name, pinned, access)
+    reopened_for(name, pinned, access, same_place)
 }
 
 /// [`reopened`] for writing alone: the open asks the file for write permission alone, so it takes a file whose
@@ -854,13 +886,18 @@ pub(crate) fn reopened(name: &OsStr, pinned: &File, write: bool) -> io::Result<F
 ///
 /// The errors of [`reopened`].
 pub(crate) fn reopened_write_only(name: &OsStr, pinned: &File) -> io::Result<File> {
-    reopened_for(name, pinned, libc::O_WRONLY)
+    reopened_for(name, pinned, libc::O_WRONLY, same_place)
 }
 
 /// Opens the file `pinned` pins through its `/proc/thread-self/fd` path for `access`, one of `O_RDONLY`,
 /// `O_WRONLY` and `O_RDWR`, with `O_NONBLOCK | O_NOCTTY`. `name` names the entry in the error of an opened
-/// file whose [`Place`] is not the pin's.
-fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<File> {
+/// file whose [`Place`] is not the pin's, by `same`.
+fn reopened_for(
+    name: &OsStr,
+    pinned: &File,
+    access: libc::c_int,
+    same: fn(&File, &File) -> io::Result<bool>,
+) -> io::Result<File> {
     let named = CString::new(format!("/proc/thread-self/fd/{}", pinned.as_raw_fd()))
         .expect("a decimal descriptor path holds no NUL byte");
     let flags = access | libc::O_NONBLOCK | libc::O_NOCTTY;
@@ -870,7 +907,7 @@ fn reopened_for(name: &OsStr, pinned: &File, access: libc::c_int) -> io::Result<
     let failed = UNCOMPARED.take().map(io::Error::from_raw_os_error);
     #[cfg(not(test))]
     let failed = None;
-    let compared = failed.map_or_else(|| same_place(&file, pinned), Err);
+    let compared = failed.map_or_else(|| same(&file, pinned), Err);
     let same = compared.and_then(|same| match same {
         true => Ok(()),
         false => Err(io::Error::other(
@@ -911,6 +948,12 @@ pub(crate) fn alias(one: &File, other: &File) -> io::Result<Alias> {
 
 fn same_place(one: &File, other: &File) -> io::Result<bool> {
     Ok(alias(one, other)? == Alias::Same)
+}
+
+/// Whether the kernel reports one whole [`Place`] for `one` and `other`. A place it does not report whole is
+/// an error, and no answer.
+fn whole_place(one: &File, other: &File) -> io::Result<bool> {
+    Ok(Place::of(one)? == Place::of(other)?)
 }
 
 pub fn reaches_held(path: &Path, held: BorrowedFd<'_>) -> io::Result<()> {

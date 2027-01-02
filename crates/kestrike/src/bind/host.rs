@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use super::behind_open::Opened;
 use super::eni::{TABLE_LISTINGS, priority};
 use super::held_directory::HeldDirectory;
 #[cfg(test)]
@@ -1978,7 +1979,10 @@ impl Host {
         let text = self.mount_table()?;
         let mounts = Mounts::of(&text, self)?;
         let class = self.sys.join("class/net");
-        let held = HeldDirectory::duplicate(self.held(&class)?.as_fd())?;
+        let pin = self.held(&class)?;
+        // The class is open by then: a look at it that fails is the class unread, and no absent name.
+        let held = Opened::Named(class.as_os_str())
+            .read("fstat", || HeldDirectory::duplicate(pin.as_fd()))?;
         let mut entry = |name: OsString| {
             let address = class.join(&name).join("address");
             let address = match self.shown(&mounts, &address).and_then(fs::read_to_string) {
