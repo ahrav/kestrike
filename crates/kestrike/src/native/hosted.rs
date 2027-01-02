@@ -406,7 +406,7 @@
 //!   its default action, which `Command` puts back.
 //!   `complained` sends pre-guard start refusals, `check` reasons and the error lines of `stop`, of a request word and of `check requests` to a helper thread. The step waits at most `SAID` for the helper, once for all the lines of one end, and keeps its exit status whether or not a line went out. `stop` hands its lines over behind the return of its words, so the helper starts behind them.
 //!   The lines of one end go out as one buffer in one write, so a pipe with room for a part of them takes none ahead of the rest where the buffer is at most `PIPE_BUF` bytes.
-//!   Where no helper has the lines, because the error stream could not be duplicated or the helper thread could not start, the step writes them on the calling thread (`unhelped`): it blocks SIGXFSZ, SIGPIPE and SIGTTOU there and leaves them blocked, asks the stream once, for at most `SAID`, whether it takes a byte, and makes one write where it does, of the whole lines that fit `PIPE_BUF` bytes. A stream that is not ready in that time gets no line, and the step ends at its status.
+//!   Where no helper has the lines, because the error stream could not be duplicated or the helper thread could not start, the step writes them on the calling thread (`unhelped`): it blocks SIGXFSZ, SIGPIPE and SIGTTOU there and leaves them blocked, asks the stream once, for at most `SAID`, whether it takes a byte, and makes one write where it does, of at most `PIPE_BUF` bytes: whole lines go from the front of the lines until the rest fits, so the last line of an end, which says how it ended, stands, and of a last line that is longer alone the write takes the start, with a line feed as its last byte. A stream that is not ready in that time gets no line, and the step ends at its status.
 //!   In test builds, `complained` calls `complain` on the calling thread for each line, including usage.
 //!   Like usage output, the zero-limit diagnostic is best effort. A helper
 //!   thread writes the diagnostic through a duplicate of the error stream
@@ -2237,15 +2237,26 @@ fn complained(lines: Vec<String>) {
     }
 }
 
-/// Writes the lines of an end that no helper has on `stream` from the calling thread: of `text`, the whole lines that fit one write of at most `PIPE_BUF` bytes, so the cut falls behind the last whole line that fits and the lines behind it are dropped. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on the calling thread and leaves them blocked, as a helper does on itself: an unblock would deliver the signal that a refused write left pending. It then asks `stream` once, for at most [`SAID`], whether it takes a byte, and makes one write where the answer is yes.
-/// A stream that is not ready inside [`SAID`] gets nothing, and so do a thread that could not block the three and a `text` whose first line alone is longer than `PIPE_BUF` bytes. What one write does not take is not tried again.
+/// Writes the lines of an end that no helper has on `stream` from the calling thread, in one write of at most `PIPE_BUF` bytes. Where `text` is longer, whole lines go from its front until the rest fits: the last line of an end says how it ended, the reason of a refused start and the line on the words of a `stop`, and the `--state` line of a `stop` alone is the text of one whose words ended at 0. Where the last line alone is longer, the write takes its first `PIPE_BUF` less one bytes and a line feed as its last byte: a line that is short at its end, and not nothing. It blocks SIGXFSZ, SIGPIPE and SIGTTOU on the calling thread and leaves them blocked, as a helper does on itself: an unblock would deliver the signal that a refused write left pending. It then asks `stream` once, for at most [`SAID`], whether it takes a byte, and makes the write where the answer is yes.
+/// A stream that is not ready inside [`SAID`] gets nothing, and so does a thread that could not block the three. What one write does not take is not tried again.
 /// A ready stream is no promise for that write. A pipe that reads ready has a page free and takes a write of at most `PIPE_BUF` bytes whole, unless another writer fills that page between the poll and the write; then the write waits on the pipe's reader with no bound. A regular file always reads ready, and the write takes as long as its file system does.
 #[cfg(not(test))]
 fn unhelped(stream: std::os::fd::BorrowedFd<'_>, text: &[u8]) {
     use std::os::fd::AsRawFd;
-    let fits = &text[..text.len().min(libc::PIPE_BUF)];
-    let whole = fits.iter().rposition(|byte| *byte == b'\n');
-    let whole = whole.map_or(0, |end| end + 1);
+    let mut rest = text;
+    while rest.len() > libc::PIPE_BUF
+        && let Some(end) = rest.iter().position(|byte| *byte == b'\n')
+        && end + 1 < rest.len()
+    {
+        rest = &rest[end + 1..];
+    }
+    let short: Vec<u8>;
+    let part = if rest.len() > libc::PIPE_BUF {
+        short = [&rest[..libc::PIPE_BUF - 1], b"\n"].concat();
+        &short
+    } else {
+        rest
+    };
     let mut asked = libc::pollfd {
         fd: stream.as_raw_fd(),
         events: libc::POLLOUT,
@@ -2253,10 +2264,10 @@ fn unhelped(stream: std::os::fd::BorrowedFd<'_>, text: &[u8]) {
     };
     let wait = libc::c_int::try_from(SAID.as_millis()).unwrap_or(libc::c_int::MAX);
     // SIGNAL: the write runs with the three write signals blocked on this thread, or not at all.
-    // SAFETY: `asked` is one initialized `pollfd` on this stack that names the descriptor `stream` borrows, and `poll` reads and writes that one entry. The first `whole` bytes of `text` are initialized bytes that outlive the `write`, which reads them alone.
+    // SAFETY: `asked` is one initialized `pollfd` on this stack that names the descriptor `stream` borrows, and `poll` reads and writes that one entry. `part` is `part.len()` initialized bytes that outlive the `write`, which reads them alone.
     unsafe {
-        if whole > 0 && write_signals_blocked() && libc::poll(&raw mut asked, 1, wait) > 0 {
-            let _ = libc::write(asked.fd, text.as_ptr().cast(), whole);
+        if write_signals_blocked() && libc::poll(&raw mut asked, 1, wait) > 0 {
+            let _ = libc::write(asked.fd, part.as_ptr().cast(), part.len());
         }
     }
 }

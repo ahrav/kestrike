@@ -39,14 +39,20 @@ start, as at an account's limit of threads. The step then writes the
 buffer itself (`unhelped`): it blocks the three signals on the calling
 thread and leaves them blocked, asks the error stream once, for at
 most the same two seconds, whether it takes a byte, and makes one
-write where it does. That write takes at most `PIPE_BUF` bytes, cut
-behind the last whole line that fits, since a pipe that reads ready
-takes so much whole and a longer write would wait on its reader for
-the rest. A line behind the cut is dropped, and so is a first line
-that is longer than `PIPE_BUF` bytes by itself. A stream that is not
-ready in that time gets no line, and the step ends at its status.
-Without this arm such an end dropped its line on a stream that would
-have taken it, where the step wrote it before this decision.
+write where it does. That write takes at most `PIPE_BUF` bytes, since
+a pipe that reads ready takes so much whole and a longer write would
+wait on its reader for the rest. Where the buffer is longer, whole
+lines go from its front until the rest fits. The last line of an end
+says how it ended: the line on the words of a `stop`, whose `--state:`
+line alone is the text of a `stop` whose words ended at 0, and the
+reason of a start that is refused at its locks, behind the lines of
+its sweep. Where the last line alone is longer than `PIPE_BUF` bytes,
+the write takes its first `PIPE_BUF` less one bytes and a line feed as
+its last byte: a line that is short at its end says more than none. A
+stream that is not ready in that time gets no line, and the step ends
+at its status. Without this arm such an end dropped its line on a
+stream that would have taken it, where the step wrote it before this
+decision.
 
 The function `failed` is gone. `complain` is compiled for the crate's
 cases alone, where `complained` calls it on the calling thread, so a
@@ -145,19 +151,25 @@ which the one write and the arm without a helper bring:
   ahead of those words holds.
 - Two lines of one end whose buffer passes `PIPE_BUF` bytes, as under
   a state directory with a path of that length, go into a pipe in
-  parts, and the cut can fall inside the first line, which went in
-  whole or not at all while each line had a write of its own.
+  parts on the helper's road, where the kernel keeps the front. Over a
+  pipe with one page free, a `--state:` line near that length goes in
+  and the line on the words behind it does not, or the cut falls
+  inside the first line, which went in whole or not at all while each
+  line had a write of its own. The other order of the two lines would
+  change what an operator reads on `main`.
 - The arm without a helper asks the stream once and then writes, and a
   stream that read ready is no promise for that write. A pipe that
   reads ready has a page free and takes the arm's write, of at most
   `PIPE_BUF` bytes, whole, unless another writer of that pipe fills
   the page between the poll and the write; then the write waits on the
   pipe's reader with no bound. A regular file always reads ready, so
-  the write there takes as long as its file system does. Two lines
-  that pass `PIPE_BUF` bytes together lose the second one there, and
-  the first then stands alone. The arm leaves the three signals
-  blocked on the calling thread, so a caller that runs on writes under
-  that mask, and a program it starts later gets it.
+  the write there takes as long as its file system does. Lines that
+  pass `PIPE_BUF` bytes together lose their front there: a `stop` its
+  `--state:` line, a refused start lines of its sweep, and refused
+  words the line that names the word ahead of the usage. The arm
+  leaves the three signals blocked on the calling thread, so a caller
+  that runs on writes under that mask, and a program it starts later
+  gets it.
 
 The cases, of `crates/kestrike/tests/client_cli.rs`, run the built
 program: the three steps over a pipe that takes no byte, `check
@@ -166,8 +178,9 @@ the size limit; the two lines of a `stop` over a pipe with room for
 the first alone; a `stop` at its account's limit of processes, which
 has no helper, over a stream that is read, over a full pipe and, with
 two lines that pass `PIPE_BUF` bytes, over a pipe with one page free;
-and the three signals, read inside the words of a `stop` from two
-starts.
+a request word there whose one line passes `PIPE_BUF` bytes, over the
+same pipe; and the three signals, read inside the words of a `stop`
+from two starts.
 The elapsed times of these cases are their own readings around the
 child: a discriminator that hangs on the machine's schedule, and no
 proof of a bound. No case runs a step as a background job of a
@@ -191,3 +204,10 @@ Rejected:
 - A write on the calling thread of the whole buffer, whatever its
   length. Past `PIPE_BUF` bytes a pipe with one page free takes a part
   and the write waits for the rest.
+- A cut that keeps the front of the buffer. The `--state:` line of a
+  `stop` then stands alone, which reads as a `stop` whose words ended
+  at 0, and a refused start loses its reason.
+- The line on the words of a `stop` ahead of its `--state:` line. It
+  changes what an operator reads on `main`.
+- No write at all where the last line alone passes `PIPE_BUF` bytes.
+  A line that is short at its end says more than none.

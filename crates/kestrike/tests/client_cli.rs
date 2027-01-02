@@ -3941,19 +3941,25 @@ fn at_the_process_limit(command: &mut Command) -> &mut Command {
 /// no byte, it ends at 1 at least two but less than four seconds after its spawn, by the case's own reading
 /// around the child ([`held_to`]), and no byte of a line enters the pipe.
 ///
-/// The third row holds the one write to the lines that fit `PIPE_BUF` bytes. The state directory of its
-/// `stop` does not stand, under a path so long that its line and the line on the words pass `PIPE_BUF` bytes
-/// together and its own line does not; the control reads that line from a `stop` under no limit whose words
-/// end at 0. Over a pipe with one page free and no reader, the `stop` at the limit ends at 1 and the line of
-/// the directory stands behind the pipe's fill, whole and alone.
+/// The third and the fourth row hold the one write to `PIPE_BUF` bytes, over a pipe with one page free and no
+/// reader. The state directory of the third row's `stop` does not stand, under a path so long that its line
+/// and the line on the words pass `PIPE_BUF` bytes together and its own line does not; the control reads
+/// that line from a `stop` under no limit whose words end at 0. The `stop` at the limit ends at 1, and the
+/// line on the words stands behind the pipe's fill, whole and alone: the line of the directory, which
+/// stands ahead of it, goes from the front so that the rest fits. The fourth row runs the word `status`
+/// under a longer path, whose one line passes `PIPE_BUF` bytes by itself; the control reads it under no
+/// limit. The word at the limit ends at 1, and behind the fill stand the line's first `PIPE_BUF` less one
+/// bytes and a line feed.
 ///
 /// The case rejects a `stop` that drops the line where its helper cannot start, which leaves the read stream
 /// empty; one that writes it with no poll ahead, which this case's own kill ends with no status over the
-/// full pipe; and one that writes both lines of the third row in one write, which waits on the pipe for what
-/// the free page did not take until that kill, and on a host with larger pages leaves both lines in the
-/// pipe. The system's words for the refused start differ between C libraries, so the line on the words is
-/// held to its sentence and not to those words. Root's processes stand under no such limit: for root the
-/// body cannot run, and the case says so in the tree's form.
+/// full pipe; one that cuts its two lines behind the line of the directory, which alone reads as a `stop`
+/// whose words ended at 0; one that writes both lines of the third row in one write, which waits on the
+/// pipe for what the free page did not take until that kill, and on a host with larger pages leaves both
+/// lines in the pipe; and a word that writes nothing of a line that is too long. The system's words for
+/// the refused start differ between C libraries, so the line on the words is held to its sentence and not
+/// to those words. Root's processes stand under no such limit: for root the body cannot run, and the case
+/// says so in the tree's form.
 #[test]
 fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behind_one_poll() {
     use std::io::Read;
@@ -3967,13 +3973,13 @@ fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behin
     fs::create_dir(&state).unwrap();
     mode(&state, 0o700);
     let words = stop_words(state.as_os_str(), &["true".as_ref()]);
-    let stop = |words: &[&OsStr]| {
+    let step = |words: &[&OsStr]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-client"));
         command.env_clear().args(words).stdin(Stdio::null());
         command
     };
     let sentence = "kestrike-client: the stop's words did not run: ";
-    let heard = ran(at_the_process_limit(&mut stop(&words)));
+    let heard = ran(at_the_process_limit(&mut step(&words)));
     let said = String::from_utf8_lossy(&heard.stderr);
     assert_eq!(
         heard.status.code(),
@@ -3986,7 +3992,7 @@ fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behin
     );
     let (mut reader, writer) = full_pipe();
     let (ended, waited) = alone(|| {
-        let mut command = stop(&words);
+        let mut command = step(&words);
         command.stdout(Stdio::piped()).stderr(writer);
         let began = now();
         let child = Started::spawn(at_the_process_limit(&mut command));
@@ -4009,7 +4015,7 @@ fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behin
         far.push("x".repeat(left.saturating_sub(1).clamp(1, 200)));
     }
     let words = stop_words(far.as_os_str(), &["true".as_ref()]);
-    let control = ran(&mut stop(&words));
+    let control = ran(&mut step(&words));
     let unheld = String::from_utf8_lossy(&control.stderr);
     assert_eq!(control.status.code(), Some(1), "the control: {unheld}");
     assert_eq!(unheld, line(&far), "the control: the line of the directory");
@@ -4018,28 +4024,48 @@ fn a_stop_that_cannot_start_the_helper_of_its_lines_writes_its_line_itself_behin
         "the premise: the line of the directory fits one write, and the two lines do not: {} bytes",
         unheld.len()
     );
-    let (mut reader, writer) = pipe_with_a_page_free();
-    let ended = alone(|| {
-        let mut command = stop(&words);
-        command.stdout(Stdio::piped()).stderr(writer);
-        let child = Started::spawn(at_the_process_limit(&mut command));
-        // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
-        drop(command);
-        ended_or_killed(child).0
-    });
-    let code = ended.and_then(|ended| ended.code());
-    assert_eq!(
-        code,
-        Some(1),
-        "a pipe with one page free: the stop's status"
+    // The status of a step at the limit over a pipe with one page free and no reader, and what it left behind the pipe's fill.
+    let left = |words: &[&OsStr]| {
+        let (mut reader, writer) = pipe_with_a_page_free();
+        let ended = alone(|| {
+            let mut command = step(words);
+            command.stdout(Stdio::piped()).stderr(writer);
+            let child = Started::spawn(at_the_process_limit(&mut command));
+            // The command holds a copy of the pipe's write end. Dropping it leaves the child as the only writer, so the read below ends when the child exits.
+            drop(command);
+            ended_or_killed(child).0
+        });
+        let mut taken = Vec::new();
+        reader.read_to_end(&mut taken).unwrap();
+        let fill = taken.iter().take_while(|byte| **byte == b'.').count();
+        (ended.and_then(|ended| ended.code()), taken.split_off(fill))
+    };
+    let (code, said) = left(&words);
+    let said = String::from_utf8_lossy(&said);
+    assert_eq!(code, Some(1), "two lines that pass the bound: the status");
+    assert!(
+        said.starts_with(sentence) && said.ends_with('\n') && said.lines().count() == 1,
+        "two lines that pass the bound: the line on the words, alone behind the pipe's fill: {said:?}"
     );
-    let mut taken = Vec::new();
-    reader.read_to_end(&mut taken).unwrap();
-    let fill = taken.iter().take_while(|byte| **byte == b'.').count();
+    // A longer path: the one line of a request word under it passes `PIPE_BUF` bytes by itself.
+    far.push("y".repeat(24));
+    let words = asking_words(&["status"], far.as_os_str(), &[]);
+    let control = ran(&mut step(&words));
+    let long = control.stderr;
+    assert_eq!(control.status.code(), Some(1), "the control of the word");
+    assert!(
+        long.len() > libc::PIPE_BUF
+            && long.iter().position(|byte| *byte == b'\n') == Some(long.len() - 1),
+        "the premise: the word's one line passes the bound: {} bytes",
+        long.len()
+    );
+    let (code, said) = left(&words);
+    assert_eq!(code, Some(1), "one line that passes the bound: the status");
+    let short = [&long[..libc::PIPE_BUF - 1], b"\n"].concat();
     assert_eq!(
-        String::from_utf8_lossy(&taken[fill..]),
-        unheld,
-        "a pipe with one page free: the lines behind the pipe's fill"
+        String::from_utf8_lossy(&said),
+        String::from_utf8_lossy(&short),
+        "one line that passes the bound: its start, with a line feed as its last byte"
     );
     let _ = fs::remove_dir_all(&root);
 }
