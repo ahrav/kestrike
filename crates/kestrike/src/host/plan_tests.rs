@@ -5424,6 +5424,9 @@ mod pressed;
 #[path = "plan_offers_tests.rs"]
 mod offers;
 
+#[path = "plan_journal_forms_tests.rs"]
+mod journal_forms;
+
 fn turning_key(index: u32) -> [u8; 32] {
     let mut key = [0_u8; 32];
     key[..4].copy_from_slice(&index.to_le_bytes());
@@ -6142,6 +6145,9 @@ fn last_suffix(volume: &Volume) -> Option<u64> {
 const PUTS_AT_ONCE: usize = 4;
 
 /// Each tenure looks up drawn keys in the owner's storage. Lanes share at most one pending PUT per missing key.
+/// When no GET is pending and a lookup finds a key whose object an earlier counted tenure published, a client issues
+/// a GET for that key, which must return the bytes that the key's PUT supplied. The lookup's lease has ended by then, so an
+/// eviction may take the key first: a GET that ends `Missing` counts as no answer, and the next such key is asked for.
 fn churned(mix: &Mix) -> Churned {
     crate::storage::warm_sim::ONE_THREAD.set(true);
     let sized = |volume_bytes| Config {
@@ -6157,7 +6163,13 @@ fn churned(mix: &Mix) -> Churned {
     let config = sized((prefix + mix.payload) * IO_UNIT as u64);
     let plan = planned(&config).expect("the sizing plans");
     let mut volume = Volume::fresh(&plan, config.volume_bytes);
-    let object = vec![0x5A_u8; LARGEST];
+    let mut drawn = SplitMix64::new(mix.seed);
+    let words = (LARGEST + mix.keys as usize).div_ceil(8);
+    let bytes: Vec<u8> = (0..words)
+        .flat_map(|_| drawn.next_u64().to_le_bytes())
+        .collect();
+    let supplied = |index: u32| &bytes[index as usize..][..(mix.body)(index)];
+    let mut placed = vec![usize::MAX; mix.keys as usize];
     let (mut stream, mut left) = (SplitMix64::new(mix.seed), mix.requests);
     let mut counts = Churned::default();
     counts.used.2 = 1_000;
@@ -6167,6 +6179,7 @@ fn churned(mix: &Mix) -> Churned {
         let (mut rounds, mut open, mut refused) = (0_u64, false, 0_u32);
         let (mut cut, mut rest) = (None::<Volume>, 0_u32);
         let mut lanes: [(Upload, Option<u32>); PUTS_AT_ONCE] = [(None, None); PUTS_AT_ONCE];
+        let (mut asked, mut fetch, mut returned) = (None::<u32>, None, 0_u32);
         let (mut first, mut late, mut filled) = (None::<u64>, Vec::new(), 0_u32);
         let script = &mut |round: &mut Round<'_, '_>| {
             rounds += 1;
@@ -6187,8 +6200,22 @@ fn churned(mix: &Mix) -> Churned {
                     counts.kept.push(domain.kept_run);
                 }
             }
+            if let Some(index) = asked {
+                let (client, key) = (&mut round.clients[0], turning_key(index));
+                if let Some((outcome, read)) = get(client, &mut fetch, key, round.now) {
+                    asked = None;
+                    if (outcome, read.is_empty()) != (Fetched::Missing, true) {
+                        assert_eq!(
+                            (outcome, read == supplied(index)),
+                            (Fetched::Complete, true),
+                            "the GET of key {index} in tenure {turn} returns the bytes that its PUT supplied"
+                        );
+                        returned += 1;
+                    }
+                }
+            }
             if refused >= 2 || left == 0 || filled >= 1_027 {
-                if left == 0 || journal_at_rest(round) {
+                if asked.is_none() && (left == 0 || journal_at_rest(round)) {
                     round.control.cut(7);
                     cut = Some(volume.copied());
                     round.stop.store(true, Ordering::Relaxed);
@@ -6210,6 +6237,10 @@ fn churned(mix: &Mix) -> Churned {
                         Err(crate::storage::LookupError::Missing) => false,
                         Err(other) => panic!("a lookup of tenure {turn} ended {other:?}"),
                     };
+                    let restored = (mix.settle..turn).contains(&placed[index as usize]);
+                    if hit && restored && asked.is_none() {
+                        asked = Some(index);
+                    }
                     let sent = lanes.iter().any(|(_, putting)| *putting == Some(index));
                     lanes[lane].1 = (!hit && !sent).then_some(index);
                     if counted {
@@ -6221,10 +6252,10 @@ fn churned(mix: &Mix) -> Churned {
                 let Some(index) = *putting else {
                     continue;
                 };
-                let body = (mix.body)(index);
+                let object = supplied(index);
                 let key = (turning_key(index), 0);
                 let client = &mut round.clients[lane / 2];
-                let Some(outcome) = put(client, upload, key, &object[..body], round.now).0 else {
+                let Some(outcome) = put(client, upload, key, object, round.now).0 else {
                     continue;
                 };
                 match outcome {
@@ -6234,6 +6265,7 @@ fn churned(mix: &Mix) -> Churned {
                     }
                     UploadOutcome::Published => {
                         filled += 1;
+                        placed[index as usize] = turn;
                         let free = round.storage.domain_report().expect("a live storage");
                         let used = (mix.payload - free.free_units) * 1_000 / mix.payload;
                         if counted {
@@ -6248,7 +6280,7 @@ fn churned(mix: &Mix) -> Churned {
                     UploadOutcome::Failed(Status::StoragePressure) => {}
                     other => panic!("a PUT of tenure {turn} ended {other:?}"),
                 }
-                if body == LARGEST {
+                if object.len() == LARGEST {
                     late.push((rounds, outcome != UploadOutcome::Published));
                 }
                 (refused, *putting) = (0, None);
@@ -6266,6 +6298,10 @@ fn churned(mix: &Mix) -> Churned {
             script,
         );
         volume = cut.expect("the tenure ended at its journal's bound or at the stream's end");
+        assert!(
+            turn <= mix.settle || left == 0 || returned >= 16,
+            "premise: {returned} GETs of tenure {turn} read objects that an earlier counted tenure published"
+        );
         if counted {
             let tenth = first.map_or(0, |first| first + (rounds - first) / 10);
             let behind = late.iter().filter(|(at, _)| *at >= tenth);
@@ -13069,7 +13105,7 @@ fn a_claim_passes_behind_the_removals_of_two_unwritten_journal_blocks_and_refuse
     set_clock(&storage, &[Some(1)]);
     let body = config.object_bytes as usize;
     let work = || WorkBudget::new(1 << 16);
-    let removals = 2 * super::removes_a_block() + 1_638 / LARGEST_UNITS;
+    let removals = 2 * super::removals_written_a_block(false) + 1_638 / LARGEST_UNITS;
     assert_eq!(removals, 110 + 26);
     for n in 0..=removals {
         let reserved = storage.reserve(Some(4), Some(body), &mut work());
@@ -13144,7 +13180,7 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
     };
     let lab = planned(&configured()).expect("the lab configuration plans");
     let by_puts = 2 * u64::from(lab.owner.put.puts) * LARGEST_UNITS + 1;
-    let by_blocks = 2 * super::removes_a_block() * LARGEST_UNITS + 1;
+    let by_blocks = 2 * super::removals_written_a_block(false) * LARGEST_UNITS + 1;
     assert_eq!((by_puts, by_blocks), (505, 6_931));
     let (retired, low, payload) = allowance(1 << 25);
     assert_eq!(
@@ -13186,6 +13222,24 @@ fn the_retired_allowance_takes_the_put_cap_s_value_one_unit_in_128_and_two_block
         "from 887,168 payload units on the removals of two blocks stand"
     );
     assert_eq!(allowance(1 << 40).0, by_blocks + 1_638, "1 TiB");
+    let kinds = [
+        (DeviceKind::Ebs, 55, 976_563),
+        (DeviceKind::Hdd, 256 * 55, 131_836),
+        (DeviceKind::Nvme, 159, 1_464_844),
+    ];
+    for (kind, removals, rate) in kinds {
+        let config = Config {
+            volume_bytes: 1 << 40,
+            ..configured()
+        };
+        let plan = planned_on(&config, kind).expect("the configuration plans");
+        let marks = plan.storage.volume().maintenance.expect("watermarks");
+        assert_eq!(
+            marks.retired_units,
+            2 * removals * LARGEST_UNITS + 1 + rate * 172 / 1_000,
+            "{kind}: the removals of two journal commands in the form that the kind writes, and those of 172 ms"
+        );
+    }
 }
 
 #[test]
