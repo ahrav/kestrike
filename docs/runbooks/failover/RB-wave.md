@@ -595,12 +595,12 @@ A wave that waits on those rolls reads `Verifying` with `busy` where the candida
 
 ### The evidence of an agent's move
 
-Step 1 orders the move of one host's agent and its stop. These hold beside it:
+Step 1 checks the plan and evidence of a separately authorized agent move. It orders neither the forward restart nor a return.
 
-- **The end of the move.** Record the move end on the timeline used for the age proof. A wall-stamp mismatch is diagnostic only; without proof that both seals follow that end and belong to that launch, move no agent and send no `Start`.
+- **The end of the move.** Record the move end on the timeline used for the age proof. A wall-stamp mismatch is diagnostic only; without proof that both seals follow that end and belong to that launch, make no further forward move and send no `Start`; a return is a separate act as below.
 - **An unverified move.** Leave this host on its present build under the stop. Record the escalation owner's disposition: remain held, or make a separately ordered return. Neither disposition by itself verifies the move.
-- **Missing reports.** Do not infer a bad build from missing deliveries. If independent evidence shows the agent seals no report, open [The kinds of a bad build](RB-route-deploy.md#the-kinds-of-a-bad-build), "Reports nothing", under that row's proofs; otherwise keep the move unverified and escalate the delivery failure.
-- **A return.** If ordered, return only this host's agent to the build it left by the same procedure as the forward move. Start the return evidence with the first report received; retain intervening reports through the required spaced pair. Give `{escalation_owner}` the host, reason, both move-end times, every report read on either leg, and the return verdict or missing evidence.
+- **Missing reports.** Do not infer a bad build from missing deliveries. If independent evidence shows the agent seals no report, open [The kinds of a bad build](RB-route-deploy.md#the-kinds-of-a-bad-build), "Reports nothing", under that row's proofs; otherwise keep the move unverified and escalate the missing receipts, what was checked at the source and at delivery, and what remains unknown.
+- **A return.** If ordered, return only this host's agent to the build it left by the same procedure as the forward move. Use the first return receipt as the first member; if it fails, record the failure, do not substitute a later pair. Retain intervening receipts to the spaced second read. Give `{escalation_owner}` the host, reason, both move-end times, every report read on either leg, and the return verdict or missing evidence.
 
 ### The code at step 2
 
@@ -1627,13 +1627,13 @@ Beside this step: [what the code does](#the-code-at-step-4).
   latch through the next incarnation's `Starting` status (HELD-RESTART-LATCH in `host/agent.rs`) and can seal
   that incarnation's `starting` entry once the latch ends, and that
   incarnation can recover and serve while a held report still carries either entry.
-  Read 1 closes only where the report the loop holds of the host that the shard record names owner, with a
-  `sealed_at_us` later than the time recorded for the read of that record, gives a listing of the volume that
+  Read 1 closes only where the report the loop holds of the host that the shard record names owner, whose
+  seal the reader's [measured age](README.md#the-serving-check) puts behind the read of that record, gives a listing of the volume that
   counts, and no held report lists the volume with `entries.serving` `pre-boundary` or `recovering`, or with
   `entries.role` `owner` and `entries.serving` `serving`; where one lists it `serving` under the role `owner`,
   the volume holds a serving owner
-  role, the end of its attachment is outside this step, and the escalation names that entry. A shard record
-  that is absent or cannot be read names no owner and leaves read 1 open. Read 1 does not close while the gate holds the volume's name and no held report lists the volume.
+  role, the end of its attachment is outside this step, and the escalation names that entry. An absent or
+  unreadable shard record names no owner; it and an unmeasured age leave read 1 open. Read 1 does not close while the gate holds the volume's name and no held report lists the volume.
   Where read 1 stays open the escalation names each listing of the volume that the held reports give, records
   read 1 as open, and the detach route stays closed for that
   volume. Read 2, the control
