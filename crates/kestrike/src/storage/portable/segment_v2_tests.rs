@@ -2130,6 +2130,258 @@ fn a_thread_that_stood_behind_its_attempt_keeps_the_snapshot_the_attempt_read_ah
     }
 }
 
+/// A reader whose floor stands at its construction, on a host with no recorded writer or on one that admits its writer, and the clock it reads. Its first reading reads a body dated before construction, the reading at which a host that admits its writer sets its floor. The clock then stands at `CONSTRUCTED` while one reading for each snapshot of `found`, each dated ahead of that instant, reads the snapshot whole, so each of those readings finds its snapshot ahead of the clock and reads `Malformed`.
+fn found_ahead(recorded: Option<ClockWriter>, found: &[Fields]) -> (Reader<Fake>, Rc<Cell<u64>>) {
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded,
+        ..ticking(before_construction(SYNCED), &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "writer {recorded:?}, premise: a body dated before construction"
+    );
+    for (turn, fields) in found.iter().enumerate() {
+        assert_eq!(
+            read_at(&mut reader, &now, *fields, CONSTRUCTED),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}, premise: snapshot {turn} of those found ahead, dated ahead of the reading's monotonic sample"
+        );
+    }
+    (reader, now)
+}
+
+/// The cause of the reading that `reader` takes over a segment that holds `fields`, with the clock at `at`.
+fn read_at(
+    reader: &mut Reader<Fake>,
+    now: &Cell<u64>,
+    fields: Fields,
+    at: u64,
+) -> Option<Untrusted> {
+    reader.host_mut().current = Some(image(fields));
+    now.set(at);
+    cause(reader.read())
+}
+
+/// A snapshot that a reading found ahead of the clock is trusted by no later reading, also behind a later snapshot found ahead, on a host with no recorded writer and on one that admits its writer. Two snapshots are each read ahead of the clock, and the first one's bytes then stand in the segment again, as behind a daemon that restarted or a file that was put back, at a reading 2 s behind its `as_of` and 8 s ahead of its `void_after`: its `as_of` dates no write, so the reading reads as no writer update, and as suspended behind a detected suspend. The daemon's next publication differs from both and is dated by the running clock, and is trusted. The memory also outlives a wiped file, a call of `inputs` and a marker that changes and comes back, and a snapshot that an attempt with an unordered writer read ahead of the clock is remembered as one that an ordered attempt read. A reader that remembers the last snapshot found ahead alone trusts the first one's bytes.
+#[test]
+fn a_snapshot_found_ahead_of_the_clock_is_trusted_by_no_reading_behind_a_later_one_found_ahead() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let first = update(4, CONSTRUCTED + SECOND);
+    let second = update(6, CONSTRUCTED + 2 * SECOND);
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = found_ahead(recorded, &[first, second]);
+        assert_eq!(
+            read_at(&mut reader, &now, first, CONSTRUCTED + 3 * SECOND),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the first snapshot's bytes again, 2 s behind its `as_of` and 8 s ahead of its `void_after`, behind a later snapshot found ahead"
+        );
+        assert_eq!(
+            read_at(&mut reader, &now, second, CONSTRUCTED + 3 * SECOND),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the later snapshot's bytes again, 1 s behind its `as_of`"
+        );
+        let next = update(8, CONSTRUCTED + 3 * SECOND + 500 * MS);
+        assert_eq!(
+            read_at(&mut reader, &now, next, CONSTRUCTED + 4 * SECOND),
+            None,
+            "writer {recorded:?}: the daemon's next publication, which differs from both and is dated by the running clock"
+        );
+
+        let (mut reader, now) = found_ahead(recorded, &[first]);
+        reader.host_mut().slept = 3_600 * SECOND;
+        assert_eq!(
+            read_at(&mut reader, &now, second, CONSTRUCTED),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}, premise: the later snapshot, still ahead, at the reading that detects an hour's suspend"
+        );
+        assert_eq!(
+            read_at(&mut reader, &now, first, CONSTRUCTED + 3 * SECOND),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: the first snapshot's bytes again, behind a detected suspend and a later snapshot found ahead"
+        );
+
+        let (mut reader, now) = found_ahead(recorded, &[first]);
+        let wiped = Fields {
+            generation: 0,
+            ..first
+        };
+        assert_eq!(
+            read_at(&mut reader, &now, wiped, CONSTRUCTED),
+            Some(Untrusted::NoSnapshot),
+            "writer {recorded:?}, premise: a wiped file behind the first snapshot found ahead"
+        );
+        reader.host_mut().unordered = true;
+        assert_eq!(
+            read_at(&mut reader, &now, second, CONSTRUCTED),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}, premise: the later snapshot, read ahead of the clock by an attempt whose writer is unordered"
+        );
+        reader.host_mut().unordered = false;
+        let third = update(8, CONSTRUCTED + 2 * SECOND + 500 * MS);
+        assert_eq!(
+            read_at(&mut reader, &now, third, CONSTRUCTED),
+            Some(Untrusted::Malformed),
+            "writer {recorded:?}, premise: a third snapshot found ahead, by the ordered attempt that sets the floor behind the wipe"
+        );
+        let _ = reader.inputs();
+        reader.host_mut().marker = Some(MARKER + 1);
+        assert_eq!(
+            read_at(&mut reader, &now, first, CONSTRUCTED + 3 * SECOND),
+            Some(Untrusted::MarkerMismatch),
+            "writer {recorded:?}, premise: the first snapshot's bytes again, beside a marker that changed"
+        );
+        reader.host_mut().marker = Some(MARKER);
+        for (fields, which) in [(first, "first"), (second, "second")] {
+            assert_eq!(
+                read_at(&mut reader, &now, fields, CONSTRUCTED + 3 * SECOND),
+                Some(Untrusted::NoWriterUpdate),
+                "writer {recorded:?}: the {which} snapshot's bytes again, behind a wiped file, an unordered attempt, a call of `inputs` and a marker that changed and came back"
+            );
+        }
+    }
+}
+
+/// The reader holds four snapshots found ahead of the clock whole, so each of four is refused when it returns, on a host with no recorded writer and on one that admits its writer. Four snapshots are each read ahead of the clock, and each one's bytes then stand in the segment again in its turn, half a second behind its own `as_of`. A reader that remembers the last snapshot found ahead alone trusts the first three.
+#[test]
+fn each_of_four_snapshots_found_ahead_of_the_clock_is_refused_when_it_returns() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let found = [(4, 1), (6, 2), (8, 3), (10, 4)]
+        .map(|(generation, seconds)| update(generation, CONSTRUCTED + seconds * SECOND));
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = found_ahead(recorded, &found);
+        let returned =
+            found.map(|fields| read_at(&mut reader, &now, fields, fields.as_of + 500 * MS));
+        assert_eq!(
+            returned,
+            [Some(Untrusted::NoWriterUpdate); 4],
+            "writer {recorded:?}: each of four snapshots found ahead, returned in its turn half a second behind its `as_of`"
+        );
+    }
+}
+
+/// Behind a fifth snapshot found ahead of the clock the reader no longer holds the first whole, and it trusts no snapshot dated from the lowest to the highest `as_of` of those that left, since it cannot tell such a snapshot from one of them; a snapshot dated beside that span is judged by its own `as_of`. Both hosts. The first of five returns and is refused: a reader that forgets the oldest with no span trusts it. Behind a sixth the first two have left, dated 3 s and 2 s behind construction in that order, so the span runs from the second one's date to the first one's. A publication of another generation dated 1 ns below the span and one dated 1 ns above it are trusted: a reader that keeps the highest date alone refuses the lower one. One dated at either end and one dated between are refused.
+#[test]
+fn a_snapshot_dated_in_the_span_of_those_that_left_the_four_is_refused_and_one_beside_it_trusted() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let found = [
+        (4, 3_000),
+        (6, 2_000),
+        (8, 5_000),
+        (10, 6_000),
+        (12, 7_000),
+        (14, 8_000),
+    ]
+    .map(|(generation, ms)| update(generation, CONSTRUCTED + ms * MS));
+    let (lowest, highest) = (CONSTRUCTED + 2 * SECOND, CONSTRUCTED + 3 * SECOND);
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = found_ahead(recorded, &found[..5]);
+        assert_eq!(
+            read_at(&mut reader, &now, found[0], highest + 500 * MS),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}: the first of five snapshots found ahead, half a second behind its `as_of`"
+        );
+
+        let (mut reader, now) = found_ahead(recorded, &found);
+        for (turn, (generation, as_of, read, dated)) in [
+            (30, lowest - 1, None, "1 ns below the lowest"),
+            (32, highest + 1, None, "1 ns above the highest"),
+            (34, lowest, Some(Untrusted::NoWriterUpdate), "at the lowest"),
+            (
+                36,
+                highest,
+                Some(Untrusted::NoWriterUpdate),
+                "at the highest",
+            ),
+            (
+                38,
+                lowest + 500 * MS,
+                Some(Untrusted::NoWriterUpdate),
+                "between the two",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = CONSTRUCTED + 4 * SECOND + turn as u64 * 200 * MS;
+            assert_eq!(
+                read_at(&mut reader, &now, update(generation, as_of), at),
+                read,
+                "writer {recorded:?}: a publication of generation {generation} dated {dated} `as_of` of the two snapshots that left the four"
+            );
+        }
+    }
+}
+
+/// While the reader holds each snapshot found ahead of the clock whole, a publication that differs from each of them is judged by its own `as_of` against the floor, also one dated below a remembered `as_of` or between two of them, on both hosts: a daemon that restarts dates its update by the running clock, which can lie below a date that was found ahead. Three snapshots found ahead leave a place free and four fill the places with none left. A reader that sets a floor at a remembered `as_of`, or refuses the dates between the pairs it holds, refuses these publications.
+#[test]
+fn a_publication_dated_below_a_remembered_as_of_is_trusted_while_each_pair_is_held_whole() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let found = [(4, 2), (6, 4), (8, 6), (10, 8)]
+        .map(|(generation, seconds)| update(generation, CONSTRUCTED + seconds * SECOND));
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        for held in [3, 4] {
+            let (mut reader, now) = found_ahead(recorded, &found[..held]);
+            let below = update(20, CONSTRUCTED + SECOND);
+            assert_eq!(
+                read_at(&mut reader, &now, below, below.as_of + 500 * MS),
+                None,
+                "writer {recorded:?}, {held} snapshots found ahead: a publication dated 1 s below the lowest remembered `as_of`"
+            );
+            let between = update(22, CONSTRUCTED + 3 * SECOND);
+            assert_eq!(
+                read_at(&mut reader, &now, between, between.as_of + 500 * MS),
+                None,
+                "writer {recorded:?}, {held} snapshots found ahead: a publication dated between the first two remembered `as_of`"
+            );
+        }
+    }
+}
+
+/// A snapshot found ahead of the clock again takes no second place among the four the reader holds whole, on both hosts. Two readings find the first snapshot ahead, and so do the three attempts of a third reading, whose four brackets are each wider than the limit. Three more snapshots are then found ahead. Each of the four is refused when it returns, and a publication of another generation dated at the first one's `as_of` is trusted, since no pair has left. A reader that gives each finding a place has pushed the first snapshot out, and refuses that publication by its date.
+#[test]
+fn a_snapshot_found_ahead_of_the_clock_again_takes_no_second_place_among_the_four() {
+    const SECOND: u64 = NANOS_PER_SECOND;
+    let found = [(4, 1), (6, 2), (8, 3), (10, 4)]
+        .map(|(generation, seconds)| update(generation, CONSTRUCTED + seconds * SECOND));
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, now) = found_ahead(recorded, &[found[0], found[0]]);
+        reader.host_mut().jitter.extend([LIMIT + 1; 4]);
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::UnboundedBracket),
+            "writer {recorded:?}, premise: three attempts read the first snapshot whole, and the reading's four brackets are each wider than the limit"
+        );
+        for fields in &found[1..] {
+            assert_eq!(
+                read_at(&mut reader, &now, *fields, CONSTRUCTED + MS),
+                Some(Untrusted::Malformed),
+                "writer {recorded:?}, premise: generation {} is found ahead",
+                fields.generation
+            );
+        }
+        let returned =
+            found.map(|fields| read_at(&mut reader, &now, fields, fields.as_of + 500 * MS));
+        assert_eq!(
+            returned,
+            [Some(Untrusted::NoWriterUpdate); 4],
+            "writer {recorded:?}: each of the four snapshots found ahead, returned in its turn half a second behind its `as_of`"
+        );
+        assert_eq!(
+            read_at(
+                &mut reader,
+                &now,
+                update(20, found[0].as_of),
+                CONSTRUCTED + 5 * SECOND
+            ),
+            None,
+            "writer {recorded:?}: a publication of another generation dated at the `as_of` of the snapshot found ahead five times"
+        );
+    }
+}
+
 #[test]
 fn a_sample_longer_than_one_second_fails_its_attempt_on_a_recorded_host() {
     let newer = Fields {

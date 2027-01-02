@@ -5,8 +5,8 @@
 //!
 //! Each attempt reads the header, the body and the header again, three `pread` calls into stack buffers, and accepts the body only when both generations are equal, even and nonzero; it then reads `CLOCK_REALTIME` and the suspend bracket `CLOCK_MONOTONIC` (m1), `CLOCK_BOOTTIME` (b), `CLOCK_MONOTONIC` (m2), which places the boot offset in `[b - m2, b - m1]`, with the lower bound raised to zero because boot time never runs behind monotonic time; a short read, a torn or rewritten body or a bracket wider than the validated limit fails the attempt. After at most `read_attempts` failed attempts the reader re-evaluates its cached snapshot with one more clock read. The snapshot is the last consistent header and body any attempt read, so a restarted daemon's sequence that returns to a cached generation still replaces the body.
 //! Every bracket since construction, the one construction takes included, is compared with the one before it: a lower bound above the previous upper bound shows a suspend between them, and from then on only a snapshot whose `as_of` lies at or after that bracket's m2 is trusted; before any suspend shows, only a snapshot whose `as_of` lies at or after the first bracket's m2, one the daemon wrote after the reader was constructed. Jitter between the three clock reads only widens a bracket and never marks a reading untrusted.
-//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend separates `as_of` from now, the snapshot is not the last one that a reading found ahead of the clock, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
-//! The reader keeps the generation and body of the last snapshot that a reading found ahead of the clock, and no later reading trusts that generation and body. A reading finds a snapshot ahead where an attempt yields the body and the monotonic sample the attempt takes behind its three reads lies before the body's `as_of`. The attempt keeps the pair whatever the reading then returns: a reading whose every bracket fails returns `UnboundedBracket`, a reading that reaches the `as_of` check with m1 before `as_of` returns `Malformed`, and a reading whose thread stood still until m1 had passed `as_of` returns the cause that the remembered pair reports. Every m1 is sampled behind the attempt that yielded the snapshot it judges, so a snapshot that reads `Malformed` at the `as_of` check is the pair the reader keeps. The daemon stamps `as_of` on the coarse clock, which never leads the fine one, so an `as_of` after a sample taken behind the body's reads does not date the body's write and shows no writer update since construction. At a reading whose m1 has passed that `as_of`, the remembered generation and body report `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes. A snapshot that differs in its generation or in one field of its body is judged by its own `as_of`, also one below the remembered `as_of`. A restarted daemon that publishes the remembered generation with every field of the remembered body is not told from the refused bytes: every reading of that publication reports `NoWriterUpdate` or `Suspended`, until a publication that differs in the generation or in one field. The memory stands outside the bracket chain, and a detected suspend keeps it. The reader keeps one pair, and nothing but a later snapshot found ahead replaces it. Two limits. A snapshot found ahead and then displaced by a later one found ahead is judged by its `as_of` alone if it returns. A snapshot whose `as_of` lay ahead of the clock when the reader set its floor, at construction, at a detected suspend or at the admission of a writer, and that no reading read while it was ahead, is judged by its `as_of` alone; an attempt that yields no body, one longer than one second among them, reads no snapshot.
+//! A reading is trusted only when the snapshot's status is synchronized or free-running, its `as_of` lies at or before m1 and its void-after instant at or after it, disruption support is on, the hypervisor's marker equals the snapshot's, neither construction nor a detected suspend separates `as_of` from now, the snapshot is none that a reading of this reader found ahead of the clock and none that the reader cannot tell from one, and `Host::writer_stores_ordered` returned `true` at both ends of the attempt that read the snapshot; the bound then grows from `as_of` to m1 by the drift rate with integer ceiling arithmetic in `u128`. The fine m1, read after the realtime sample, lies at or after the coarse clock the daemon's instants use, so the growth covers the realtime sample.
+//! The reader keeps the generation and body of up to four distinct snapshots that a reading found ahead of the clock, and no later reading trusts a generation and body it keeps. A reading finds a snapshot ahead where an attempt yields the body and the monotonic sample the attempt takes behind its three reads lies before the body's `as_of`. The attempt keeps the pair whatever the reading then returns: a reading whose every bracket fails returns `UnboundedBracket`, a reading that reaches the `as_of` check with m1 before `as_of` returns `Malformed`, and a reading whose thread stood still until m1 had passed `as_of` returns the cause that a remembered pair reports. Every m1 is sampled behind the attempt that yielded the snapshot it judges, so a snapshot that reads `Malformed` at the `as_of` check is a pair the reader keeps. The daemon stamps `as_of` on the coarse clock, which never leads the fine one, so an `as_of` after a sample taken behind the body's reads does not date the body's write and shows no writer update since construction. At a reading whose m1 has passed that `as_of`, a remembered generation and body report `Suspended` where a bracket has shown a suspend and `NoWriterUpdate` otherwise, where every earlier check passes. A pair that the reader keeps takes no second place when a reading finds it ahead again. Where the reader keeps four pairs and a further distinct pair is found ahead, the pair kept longest leaves, and the reader keeps the lowest and the highest `as_of` of every pair that left: it cannot tell a snapshot dated from the first of those instants to the second, both included, from a pair that left, so no later reading trusts such a snapshot, and it reports the same two causes. While no pair has left, a snapshot that differs from each remembered pair in its generation or in one field of its body is judged by its own `as_of`, also one below a remembered `as_of`; once a pair has left, so is each such snapshot dated below the first of the two instants or above the second. A restarted daemon that publishes a remembered generation with every field of its remembered body is not told from the refused bytes: every reading of that publication reports `NoWriterUpdate` or `Suspended`, until a publication that differs in the generation or in one field and, once a pair has left, is dated below the first of the two instants or above the second. The memory stands outside the bracket chain, and a detected suspend keeps it. `Reader::attempt` alone sets it, no reading takes a further read of the segment, of a clock or of the marker device for it, and nothing narrows the two instants. One limit. A snapshot whose `as_of` lay ahead of the clock when the reader set its floor, at construction, at a detected suspend or at the admission of a writer, and that no reading read while it was ahead, is judged by its `as_of` alone; an attempt that yields no body, one longer than one second among them, reads no snapshot.
 //! A reading names only the first check that fails. `Reader::inputs` answers for the two inputs apart from that verdict: whether a snapshot stands, and whether the marker device gives the snapshot's marker. It reads the marker device once and changes neither the snapshot nor the bracket chain, so every reading is the one the reader takes without it.
 //!
 //! On 64-bit Linux, x86-64 and AArch64 construct a reader, and every other architecture refuses. The consistency check rests on one fact per target: the executing CPU observes the kernel's loads inside the three `pread` calls in system-call order. x86-64 orders loads with loads. On AArch64 `Reader::attempt` calls `order_loads`, a `dmb ishld`, after the first header read and after the body read, and `dmb ishld` orders the executing CPU's loads inside one `pread` before its loads inside the next. The system-call entry and the exception return are context-synchronization events; the barrier alone supplies the memory order between the calls.
@@ -45,6 +45,8 @@ const START_PAUSE: Duration = Duration::from_millis(10);
 pub(crate) const START_IDLE_NS: u64 = NANOS_PER_SECOND;
 const SAMPLE_SPACING_NS: u64 = 100_000_000;
 const SAMPLE_LIMIT_NS: u64 = NANOS_PER_SECOND;
+/// The snapshots found ahead of the clock whose generation and body a reader holds whole.
+const AHEAD_PAIRS: usize = 4;
 
 /// The magic number as the daemon writes it: two native-endian `u32` values, `0x414D_5A4E` and `0x4342_0200`, laid out little-endian on x86-64 and little-endian AArch64 hosts.
 const MAGIC: [u8; 8] = [0x4E, 0x5A, 0x4D, 0x41, 0x00, 0x02, 0x42, 0x43];
@@ -239,8 +241,10 @@ pub(crate) struct Reader<H> {
     sampled_at: Option<u64>,
     /// The monotonic sample that precedes the opening `writer_stores_ordered` call of the latest attempt.
     began: Option<u64>,
-    /// The generation and body of the last snapshot that a reading found ahead of the clock: an attempt yielded it, and the monotonic sample the attempt took behind its three reads lay before its `as_of`. `attempt` alone sets the pair. That is enough: the snapshot a verdict judges is the one the last yielding attempt gave, and the verdict's sample is taken behind that attempt's closing sample, so a verdict that finds its snapshot ahead judges the pair this field holds. No later reading trusts that generation and body, and nothing but a later snapshot found ahead replaces the pair.
-    ahead: Option<(u16, Body)>,
+    /// The generation and body of up to `AHEAD_PAIRS` distinct snapshots that a reading found ahead of the clock, from the pair kept last to the pair kept longest: an attempt yielded the snapshot, and the monotonic sample the attempt took behind its three reads lay before its `as_of`. `attempt` alone sets a pair. That is enough: the snapshot a verdict judges is the one the last yielding attempt gave, and the verdict's sample is taken behind that attempt's closing sample, so a verdict that finds its snapshot ahead judges a pair this field holds. No later reading trusts a generation and body the field holds. A pair the field holds takes no second place. A pair leaves only where each place holds one and a further distinct pair is found ahead: the pair kept longest leaves, and `left` keeps its `as_of`.
+    ahead: [Option<(u16, Body)>; AHEAD_PAIRS],
+    /// The lowest and the highest `as_of` of every pair that left `ahead`, `None` while none has left. The reader cannot tell a snapshot dated from the first instant to the second, both included, from a pair that left, so no later reading trusts one. `attempt` alone sets the two instants, and nothing narrows them.
+    left: Option<(u64, u64)>,
 }
 
 impl<H: Host> Reader<H> {
@@ -263,7 +267,8 @@ impl<H: Host> Reader<H> {
             admitting,
             sampled_at: None,
             began: None,
-            ahead: None,
+            ahead: [None; AHEAD_PAIRS],
+            left: None,
         };
         let _ = reader.clocks();
         Ok(reader)
@@ -422,8 +427,14 @@ impl<H: Host> Reader<H> {
             Ok(_) if !inside => Attempt::Retry { short: false },
             Ok(body) => {
                 // `ended` was sampled behind the three reads, and the coarse clock that stamps `as_of` never leads it, so an `as_of` after it dates no write.
-                if ended.is_some_and(|ended| ended < body.as_of) {
-                    self.ahead = Some((opened, body));
+                if ended.is_some_and(|ended| ended < body.as_of)
+                    && !self.ahead.contains(&Some((opened, body)))
+                {
+                    self.ahead.rotate_right(1);
+                    if let Some((_, gone)) = self.ahead[0].replace((opened, body)) {
+                        let (low, high) = self.left.unwrap_or((gone.as_of, gone.as_of));
+                        self.left = Some((low.min(gone.as_of), high.max(gone.as_of)));
+                    }
                 }
                 match ordered {
                     true => Attempt::Fresh(opened, body),
@@ -465,7 +476,7 @@ impl<H: Host> Reader<H> {
         Some(clocks)
     }
 
-    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` holds.
+    /// The first cause that leaves `snapshot` untrusted at `clocks`, in the order the module states. The writer-update check passes no snapshot whose generation and body `ahead` holds, and none whose `as_of` lies from the first instant of `left` to the second.
     fn verdict(&mut self, snapshot: (u16, Body, bool), clocks: &Clocks) -> Option<Untrusted> {
         let body = &snapshot.1;
         match body.status {
@@ -494,7 +505,10 @@ impl<H: Host> Reader<H> {
         if u64::from_le_bytes(field(&marker, 16)) != body.marker {
             return Some(Untrusted::MarkerMismatch);
         }
-        let refused = self.ahead == Some((snapshot.0, *body));
+        let refused = self.ahead.contains(&Some((snapshot.0, *body)))
+            || self
+                .left
+                .is_some_and(|(low, high)| (low..=high).contains(&body.as_of));
         match self.chain {
             Some(chain) if body.as_of >= chain.clean_since && !refused => {}
             Some(chain) if chain.suspended => return Some(Untrusted::Suspended),
