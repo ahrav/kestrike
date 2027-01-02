@@ -2963,8 +2963,9 @@ The verdict on four more lines is not what a run does:
 - An `exec` of an absolute path directly behind a back quote in a script's text of a Rust source, as
   in ``v=`exec /usr/bin/python3 tool` ``. The rule takes it for a starting line, which a row of the
   port list passes, and not for a line of the item that no row passes. Where the line holds `"#` as well,
-  as the line on which a script's text opens does, no row can be written for it. A run starts the
-  interpreter at that path.
+  as the line on which a script's text opens does, no row can be written for it. Where a quote mark opens
+  the path, as in ``v=`exec "/usr/bin/python3" tool` ``, the rule finds nothing in it, and the start
+  passes. A run starts the interpreter at that path in each of these.
 - A `#` that opens a line of a shell file inside a quote which an earlier line opened, as in the two
   lines `printf '%s\n' 'Usage:` and `# options'; python3 tool`. The rule takes the whole second line
   for a comment, also behind the quote that closes, so the start passes. A run ends the text at that
