@@ -1685,3 +1685,72 @@ fn a_credited_role_s_end_event_names_its_last_exit_event_and_the_judge_holds_it_
         "the log as the run left it"
     );
 }
+
+/// The name of a run as a starter hands it to its roles.
+const RUN_NAME: &str = "0123456789abcdef0123456789abcdef";
+
+/// The `run` of each event in the observer's log of the episode `e7` under `observer`.
+fn logged_names(observer: &str) -> Vec<Value> {
+    let log = PathBuf::from(observer).join("e7.jsonl");
+    let log = fs::read_to_string(log).expect("the observer's log reads");
+    log.lines()
+        .map(|event| member(&parsed(event), "run"))
+        .collect()
+}
+
+/// A role that finds its run's name as `KESTRIKE_HARDWARE_RUN` writes that name into every event
+/// of its case and into its `end` event, and as the first line of each of the case's two
+/// transcripts, and the judge credits the receipt beside those files. A role that finds no name
+/// is its own starter: it draws 32 lowercase hexadecimal digits, writes them into each of its
+/// events, and a second run of the role draws other digits. A lane that writes no name leaves
+/// the judge nothing that tells the events and the transcripts of two runs apart.
+#[test]
+fn each_event_and_transcript_of_a_role_holds_the_name_its_starter_gave() {
+    let (mut state, profile) = runnable();
+    let named = ("KESTRIKE_HARDWARE_RUN".to_owned(), RUN_NAME.to_owned());
+    state.environment.push(named);
+    let observer = state.observer();
+    let ran = state.lane(profile, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let names = logged_names(&observer);
+    assert_eq!(
+        names,
+        vec![text(RUN_NAME); 7],
+        "the seven events of the role"
+    );
+    let receipt = ran.receipt_path();
+    let run = receipt.parent().expect("the receipt stands in a directory");
+    let [reset, _] = packages();
+    let opening = format!("run: {RUN_NAME}");
+    for stream in ["stdout", "stderr"] {
+        let transcript = run.join(format!("{}.{stream}", reset.case.replace("::", "-")));
+        let transcript = fs::read_to_string(transcript).expect("the transcript reads");
+        assert_eq!(
+            transcript.lines().next(),
+            Some(opening.as_str()),
+            "{stream}"
+        );
+    }
+    let line = format!("{profile}: credited on platform row {ROW}\n");
+    assert_eq!(state.judge(profile, &[&receipt]), (0, line));
+    let mut drawn = Vec::new();
+    for _ in 0..2 {
+        let (mut state, profile) = runnable();
+        let observer = state.observer();
+        let ran = state.lane(profile, &["--observer", &observer]);
+        assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        let names = logged_names(&observer);
+        let Some(Value::String(name)) = names.first() else {
+            panic!("the role's first event names its run: {names:?}")
+        };
+        let name = name.to_string();
+        let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+        assert!(name.len() == 32 && name.bytes().all(digit), "{name:?}");
+        assert_eq!(names, vec![text(&name); 7], "the seven events of the role");
+        drawn.push(name);
+    }
+    assert_ne!(
+        drawn[0], drawn[1],
+        "each run of the role draws its own name"
+    );
+}

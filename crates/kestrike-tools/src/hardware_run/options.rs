@@ -69,7 +69,14 @@ pub(super) struct Options {
     pub environment: Option<PathBuf>,
     pub controller_seconds: f64,
     pub run_id: Option<Text>,
+    /// The name of the run this role is a part of, as its starter handed it over in the
+    /// variable [`RUN`], and none where the variable is unset or empty.
+    pub run: Option<Text>,
 }
+
+/// The variable in which a starter hands a role the name of the run it starts the role for: the
+/// sweep sets it for each role it starts.
+pub(super) const RUN: &str = "KESTRIKE_HARDWARE_RUN";
 
 pub(super) fn local_episode(now: SystemTime, pid: u32) -> OsString {
     let ns = now.duration_since(UNIX_EPOCH).map_or_else(
@@ -116,6 +123,10 @@ pub(super) fn read(
                         seconds(&t).expect("validated seconds")
                     }),
                 run_id: text("--run-id"),
+                run: std::env::var_os(RUN)
+                    .filter(|name| !name.is_empty())
+                    .as_deref()
+                    .map(Text::from_os),
             }
         })
 }

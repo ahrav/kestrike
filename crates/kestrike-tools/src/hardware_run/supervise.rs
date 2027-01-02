@@ -320,7 +320,12 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `start_case` makes the case's two transcripts, standard output's first, and starts the
-    /// case over them. Beside the child it returns a duplicate of each of the two descriptors,
+    /// case over them. Where the lane's observer holds the name of its run, `start_case` writes
+    /// the line `run: <name>` into each transcript ahead of the start, so the case's output
+    /// follows that first line and the judge holds the transcript to the run of the case's
+    /// events. No reader of a transcript takes the line for a result: it is no summary line, no
+    /// observation, no readiness line and no custody notice, and a run's name holds no space.
+    /// Beside the child it returns a duplicate of each of the two descriptors,
     /// taken ahead of the spawn: while the lane holds them, the files it made keep their device
     /// and inode numbers, whatever the case puts at their names.
     fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<(Child, [File; 2]), Error> {
@@ -338,6 +343,13 @@ impl<C: Clocks> Lane<'_, C> {
         }
         let out = truncated(start.stdout).map_err(Error::Start)?;
         let err = truncated(start.stderr).map_err(Error::Start)?;
+        if let Some(run) = self.observer.run() {
+            let opening = format!("run: {run}\n");
+            for mut transcript in [&out, &err] {
+                io::Write::write_all(&mut transcript, opening.as_bytes())
+                    .map_err(Error::Unstarted)?;
+            }
+        }
         let made = out.try_clone().and_then(|out| Ok([out, err.try_clone()?]));
         let made = made.map_err(Error::Unstarted)?;
         match start_leader_on(start.argv, out, err, start.cwd, start.environ) {

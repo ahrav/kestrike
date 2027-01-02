@@ -4,6 +4,19 @@
 //! custody line go out through [`answer`], so each is one line whatever its names, its failure's
 //! text and its custody text hold.
 //!
+//! A run of a role that reaches its first case holds the name of the run it is a part of. The
+//! role's starter made that name once and handed it over as `KESTRIKE_HARDWARE_RUN`, as a sweep
+//! does for each role it starts, and a role that was handed none is its own starter and draws
+//! one. The execution gives the name to the role's observer and to the lane's where it makes
+//! the role's lane, ahead of the first case, so each event the run appends from then on holds
+//! it as `run`, and the lane writes it as the first line of each transcript it makes.
+//! A role that ends ahead of the making of its lane draws no name, and the `end` event of a
+//! role that ends ahead of its first case holds none, so the tree such a role writes is the one
+//! that two recorded rows of the lane's commands hold whole
+//! (`tests/hardware_lane_command_recorded.json`). The judge's reads of a run's files
+//! (`hardware_lane/judge/run_files.rs`) credit the receipts of one judgment together only
+//! where their events hold one `run`.
+//!
 //! The role's first failure stands in the execution until the lane of its cases exists, and in the
 //! lane from then on. A case starts only while no failure stands.
 
@@ -22,6 +35,7 @@ use crate::hardware_host::{System, host_facts};
 use crate::hardware_lane as hl;
 use crate::host_stop::{Delivered, Disk, Files, Links, Record, within};
 use crate::json::{self, Integer, Object, Value};
+use crate::kani::run::{Clock as _, HostClock};
 use crate::process::Interrupt;
 use crate::python::{repr, say};
 use crate::test_run::{self, Stop, build};
@@ -378,6 +392,11 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    /// `new_lane` makes the lane of the role's cases, ahead of the first of them, and gives the
+    /// role's observer and the lane's the name of the role's run, by [`Execution::run_name`],
+    /// so every event of the run from its first case on holds it. A lane that cannot be made, a
+    /// name that cannot be drawn and a handed name that is no name of a run each halt the role
+    /// with the code 2 and no case run.
     fn new_lane(&mut self) -> Result<Lane<'a, System>, Halt> {
         let role = Role::new(
             &self.args.episode,
@@ -393,7 +412,38 @@ impl<'a> Execution<'a> {
             };
             Lane::new(&host, role, self.interrupt, System)
         });
-        role.map_err(|error| self.faulted(Text::from(error.to_string())))
+        let mut lane = role.map_err(|error| self.faulted(Text::from(error.to_string())))?;
+        let run = self.run_name().map_err(|reason| self.faulted(reason))?;
+        self.prepared.observer = self.prepared.observer.clone().of_run(run.clone());
+        lane.observer = lane.observer.clone().of_run(run);
+        Ok(lane)
+    }
+
+    /// The name of the run this role is a part of: the name the role's options hold, which its
+    /// starter handed over, and where they hold none the 32 hexadecimal digits of the crate's
+    /// draw of a run's id, from the kernel's random source, since a role that was handed no
+    /// name is its own starter.
+    ///
+    /// # Errors
+    ///
+    /// `run_name` returns the sentence of a draw that failed, and of a handed name that is no
+    /// episode name by [`hl::is_episode_name`], the form that keeps the name whole on the first
+    /// line of a transcript.
+    fn run_name(&self) -> Result<Text, Text> {
+        match &self.args.run {
+            Some(run) if hl::is_episode_name(run) => Ok(run.clone()),
+            Some(run) => Err(text!(
+                "KESTRIKE_HARDWARE_RUN holds ",
+                run.repr(),
+                ", which is no name of a run"
+            )),
+            None => HostClock.invocation().map(Text::from).map_err(|error| {
+                text!(
+                    "the name of the role's run cannot be drawn: ",
+                    error.to_string()
+                )
+            }),
+        }
     }
 
     /// The run directory as a save names it, and none where the run has no directory:

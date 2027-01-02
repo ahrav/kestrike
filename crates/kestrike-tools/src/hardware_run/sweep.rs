@@ -7,6 +7,14 @@
 //! only in that state, by its process id. When `sweep` returns, it has waited for every role it
 //! started.
 //!
+//! The sweep is its run's starter. It names the run once: by `--run NAME`, which the caller that
+//! starts the sweeps of two hosts for one run gives both, and otherwise by 32 hexadecimal digits
+//! it draws from the kernel's random source. It sets that name as `KESTRIKE_HARDWARE_RUN` for
+//! each role it starts, in the place of whatever the variable held, and reads the variable
+//! nowhere: a variable that stays exported would name the runs of two days as one. The role's
+//! lane writes the name into each event and at the head of each transcript, and the lane's
+//! judge credits receipts together only under one name.
+//!
 //! A role that exits 4 holds the host, and so does a role that a signal ended: the sweep writes the
 //! marker `supervisor-<pid>.json` for that role, stops starting roles and returns 4. A sweep whose
 //! kill role sent its kill returns 4 as well. A recorded SIGTERM or SIGINT reaches each role the
@@ -43,7 +51,7 @@ use std::time::SystemTime;
 use super::entry::{RoleHost, cases, object, readiness_wait, written};
 use super::environment::assignments;
 use super::lane::seconds_of;
-use super::options::{local_episode, option, seconds as seconds_given};
+use super::options::{RUN, local_episode, option, seconds as seconds_given};
 use super::role::{CREDITED, REJECTED, answer};
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::environ::{self, Environ};
@@ -56,6 +64,7 @@ use crate::hardware_host::{
 use crate::hardware_lane as hl;
 use crate::host_stop_controller::os_error_class;
 use crate::json::{self, Object, Value};
+use crate::kani::run::{Clock as _, HostClock};
 use crate::paths::pure_bytes;
 use crate::process::{Environment, Interrupt, blocked, drain, exit_code, joined, mask};
 use crate::python::{iterated, repr, repr_float};
@@ -67,7 +76,7 @@ const USAGE: &str = "usage: hardware-lane sweep [options]";
 const HELP: &str = "usage: hardware-lane sweep [options]\n\n\
 Run the roles this host is provisioned for, profile by profile.\n\n\
 Options: -h, --help; --manifest PATH; --artifacts DIR; --custody DIR;\n\
-         --budget-seconds SECONDS; --cargo PROGRAM; --platform ROW\n";
+         --budget-seconds SECONDS; --cargo PROGRAM; --platform ROW; --run NAME\n";
 
 /// The sweep's first line once its own checks passed.
 const OPERATORS_BIND: &str = "- the bind each mappings file records, and the read ahead of it \
@@ -96,10 +105,25 @@ const OPTIONS: &[Opt] = &[
     }),
     option(&["--cargo"], false, any),
     option(&["--platform"], false, any),
+    option(&["--run"], false, run_name),
 ];
 
-/// `budget` holds `--budget-seconds` as parsed seconds when supplied. Each other word a role
-/// receives stays in the bytes its option or its default gave.
+/// The check of `--run`: the name of a run has the form of an episode name, letters, digits,
+/// `.`, `_` and `-` behind a letter or a digit, so it stands whole on the first line of a
+/// transcript and in a role's environment.
+fn run_name(name: &Text) -> Result<(), String> {
+    match hl::is_episode_name(name) {
+        true => Ok(()),
+        false => Err(format!(
+            "{} is no name of a run of letters, digits, '.', '_' and '-' starting with a letter \
+             or digit",
+            name.repr()
+        )),
+    }
+}
+
+/// `budget` holds `--budget-seconds` as parsed seconds when supplied, and `run` the name of
+/// `--run`. Each other word a role receives stays in the bytes its option or its default gave.
 struct Options {
     manifest: OsString,
     artifacts: OsString,
@@ -107,6 +131,7 @@ struct Options {
     budget: Option<f64>,
     cargo: OsString,
     platform: Option<Text>,
+    run: Option<Text>,
 }
 
 /// `top` supplies the default manifest, and `KESTRIKE_HARDWARE_PLATFORM` of `environ` the default
@@ -133,6 +158,7 @@ fn read(top: &Path, arguments: &[OsString], environ: &Environ) -> Parsed<Options
                     .get("--platform")
                     .or(ambient.map(OsString::as_os_str))
                     .map(Text::from_os),
+                run: given.get("--run").map(Text::from_os),
             }
         })
 }
@@ -164,6 +190,7 @@ struct Profile {
 }
 
 /// What the checks ahead of the first role settle. The reservation lasts as long as this value.
+/// `run` is the name of the sweep's run, which each role it starts is handed.
 struct Admitted {
     profiles: Vec<Profile>,
     platform: Text,
@@ -171,6 +198,7 @@ struct Admitted {
     episode: Text,
     observer: OsString,
     controller: Option<OsString>,
+    run: OsString,
 }
 
 fn pure(path: &Path) -> PathBuf {
@@ -450,6 +478,22 @@ impl Sweep<'_> {
                 ) => {}
             Err(error) => return Err(rejected(fault(&error, &[&log]))),
         }
+        // The sweep is its run's starter: it takes the run's name from `--run`, where the
+        // caller that starts the sweeps of two hosts for one run gives it, and draws one
+        // otherwise. It reads no variable for it, since a variable that stays exported would
+        // name the runs of two days as one.
+        let run = match &args.run {
+            Some(run) => run.clone(),
+            None => {
+                let drawn = HostClock.invocation().map(Text::from);
+                drawn.map_err(|error| {
+                    rejected(text!(
+                        "the name of the sweep's run cannot be drawn: ",
+                        error.to_string()
+                    ))
+                })?
+            }
+        };
         Ok(Admitted {
             profiles: planned,
             platform: platform.clone(),
@@ -457,6 +501,7 @@ impl Sweep<'_> {
             episode,
             observer,
             controller: named("KESTRIKE_HARDWARE_CONTROLLER").cloned(),
+            run: run.to_os().expect("a checked run name is ASCII"),
         })
     }
 
@@ -661,6 +706,7 @@ impl Sweep<'_> {
         let mut command = Command::new(program);
         command
             .args(arguments)
+            .env(RUN, &plan.run)
             .stdout(writer.try_clone()?)
             .stderr(writer);
         let output = drain(Some(reader))?;
@@ -1011,7 +1057,9 @@ pub(super) fn record_signals(interrupt: &'static Interrupt) -> io::Result<()> {
 /// supplies the default manifest. `run` is the program and the leading words that start one
 /// role; `sweep` appends the role's options to them. The process's environment names the
 /// provisioned roles, the episode, the observer directory and the controller, and each role
-/// inherits it. A refused check writes its line to `out` and returns 2, or 4 for a host that is
+/// inherits it, with the name of the sweep's run as `KESTRIKE_HARDWARE_RUN` in the place of
+/// whatever that variable held: the name `--run` gives, or 32 hexadecimal digits that the sweep
+/// draws once from the kernel's random source. A refused check writes its line to `out` and returns 2, or 4 for a host that is
 /// reserved or holds custody. Past the checks SIGTERM and SIGINT record into a signal record of
 /// the sweep's own for the life of the process. A group error returns the result of that group's
 /// custody step. After all groups complete, `sweep` returns 4 when custody is held or unknown or

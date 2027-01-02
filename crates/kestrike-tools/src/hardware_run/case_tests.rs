@@ -101,6 +101,7 @@ impl Bench {
             environment: None,
             controller_seconds: 30.0,
             run_id: Some(Text::from("ci-7")),
+            run: None,
         };
         let ambient = vec![
             ("PATH".into(), "/usr/bin:/bin".into()),

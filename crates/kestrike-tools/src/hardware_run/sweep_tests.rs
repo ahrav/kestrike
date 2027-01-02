@@ -161,7 +161,8 @@ fn awaited(path: &Path) {
     }
 }
 
-/// The stand-in follows `<stand>/<profile>.<role>.plan` and writes its arguments to `.argv` and,
+/// The stand-in follows `<stand>/<profile>.<role>.plan` and writes its arguments to `.argv`, the
+/// value of `KESTRIKE_HARDWARE_RUN` in its environment, empty where it holds none, to `.run` and,
 /// to `.lock`, the count of its descriptors that name `fis.lock` of its custody directory. With
 /// `term` it records SIGTERM and SIGINT, writes `.ready`, and later writes the line `signal <n>`
 /// for the first recorded signal, or `signal none` if the wait ends without a recorded signal. It
@@ -177,6 +178,8 @@ fn stand_in(stand: &Path, role: &[OsString]) -> ! {
     let plan = object(&plan);
     let argv = role.iter().map(|word| Value::String(Text::from_os(word)));
     fs::write(at(".argv"), json::text(&Value::Array(argv.collect()))).unwrap();
+    let run = std::env::var_os("KESTRIKE_HARDWARE_RUN").unwrap_or_default();
+    fs::write(at(".run"), run.as_encoded_bytes()).unwrap();
     let custody = role.iter().position(|word| word == "--custody").unwrap();
     let lock = Path::new(&role[custody + 1]).join("fis.lock");
     let open = fs::read_dir("/proc/self/fd").unwrap();
@@ -1223,5 +1226,86 @@ fn a_receipt_the_sweep_cannot_read_holds_the_host_and_its_open_waits_for_no_writ
     for (behind, held) in [("", false), ("/", true), ("/.", true)] {
         let named = format!("receipt: {}{behind}\n", receipt.display());
         assert_eq!(sent_kill(&decoded(named.as_bytes())), held, "{behind:?}");
+    }
+}
+
+/// The names the roles of one sweep of `row` were started under: what each stand-in found as
+/// `KESTRIKE_HARDWARE_RUN` in its environment, by the role's dotted label.
+fn run_names(row: &Value) -> Vec<(String, String)> {
+    let place = Place::new();
+    place.lay(row);
+    let (code, text) = place.swept(row, &place.run(), place.heard(None));
+    assert!(code.is_ok(), "{text}");
+    let mut names = Vec::new();
+    for entry in fs::read_dir(place.at("stand")).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(label) = name.strip_suffix(".run") {
+            let run = fs::read_to_string(place.at("stand").join(&name)).unwrap();
+            names.push((label.to_owned(), run));
+        }
+    }
+    names.sort();
+    names
+}
+
+/// A sweep draws one name for its run and starts each of its roles under it: the four roles of
+/// the row `groups-joined`, of three profiles, each find the same 32 lowercase hexadecimal
+/// digits as `KESTRIKE_HARDWARE_RUN`, and a second sweep of the same row gives its roles
+/// another name. A sweep that is given `--run`, as the caller that starts the sweeps of two
+/// hosts for one run gives it, hands that name to its roles. A sweep whose own environment
+/// holds the variable does not read it: its roles find the name it drew. A sweep that sets no
+/// such variable leaves each role to draw a name of its own, and two roles of one run are then
+/// of two names; one that reads the variable names the runs of two days as one.
+#[test]
+fn a_sweep_gives_each_role_it_starts_the_one_name_of_its_run() {
+    let row = &rows(&["groups-joined"])[0];
+    let named = run_names(row);
+    let labels: Vec<&str> = named.iter().map(|(label, _)| label.as_str()).collect();
+    let roles = [
+        "clockbound-host.host",
+        "ena-pair.client",
+        "ena-pair.owner",
+        "spdk-volume.owner",
+    ];
+    assert_eq!(labels, roles);
+    let name = &named[0].1;
+    let digit = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
+    assert!(name.len() == 32 && name.bytes().all(digit), "{name:?}");
+    for (label, run) in &named {
+        assert_eq!(run, name, "{label}");
+    }
+    let again = run_names(row);
+    assert_ne!(&again[0].1, name, "a second sweep draws a name of its own");
+    let with = |key: &str, change: &dyn Fn(&mut Value)| {
+        let mut changed = row.clone();
+        let Value::Object(members) = &mut changed else {
+            panic!("a row is an object")
+        };
+        change(members.get_mut(key).expect("the row's member"));
+        changed
+    };
+    let given = with("args", &|args| {
+        let Value::Array(args) = args else {
+            panic!("a row's arguments are an array")
+        };
+        args.extend(["--run", "handed-on"].map(|word| Value::String(Text::from(word))));
+    });
+    for (label, run) in run_names(&given) {
+        assert_eq!(run, "handed-on", "{label}");
+    }
+    let exported = with("env", &|env| {
+        let Value::Object(env) = env else {
+            panic!("a row's environment is an object")
+        };
+        env.insert(
+            "KESTRIKE_HARDWARE_RUN",
+            Value::String(Text::from("exported")),
+        );
+    });
+    for (label, run) in run_names(&exported) {
+        assert!(
+            run.len() == 32 && run.bytes().all(digit),
+            "{label}: {run:?}"
+        );
     }
 }

@@ -1,7 +1,10 @@
 //! The observer log of one episode. Under an exclusive lock, [`Observer::append`] counts the log's
 //! nonblank lines, numbers its event one past that count unless a caller's `ordinal` field replaces
 //! the number, and writes the event and a line feed behind the log's last byte; a log that holds
-//! text and does not end at a line boundary refuses the append, which then writes nothing. Every
+//! text and does not end at a line boundary refuses the append, which then writes nothing. An
+//! observer that was given the name of the run its role is a part of, by [`Observer::of_run`],
+//! writes that name into each event it appends from then on, as the member `run`; a field of
+//! that key in an append takes the name's place. Every
 //! open of the log waits on no FIFO and takes a regular file alone, and every read of it stops at
 //! the host module's budget of a log: a longer log is refused whole.
 
@@ -38,6 +41,9 @@ pub struct Observer {
     episode: Text,
     profile: Text,
     role: Text,
+    /// The name of the run that the role's starter made for each role it started, and none for
+    /// an observer that was given none, as the fault controller's.
+    run: Option<Text>,
     limit: Duration,
     /// The unlock of the log's descriptor, [`File::unlock`] from [`Observer::new`]; the field exists so
     /// that a case can make an unlock fail or be interrupted inside [`Observer::events`] and
@@ -244,9 +250,28 @@ impl Observer {
             episode: Text::from_os(episode),
             profile,
             role,
+            run: None,
             limit,
             unlock: File::unlock,
         }
+    }
+
+    /// This observer with `run` as the name of the run its role is a part of: each event it
+    /// appends from then on holds the name as its member `run`, but for an append whose
+    /// `fields` hold a member of that key, which takes the name's place as a field takes the
+    /// place of any member of its key. A starter makes the name once and hands it to each
+    /// role it starts, so the events of the roles of one run hold one name, and the lane's
+    /// judge credits receipts together only where their events do.
+    #[must_use]
+    pub fn of_run(mut self, run: Text) -> Self {
+        self.run = Some(run);
+        self
+    }
+
+    /// The name of the run this observer was given by [`Observer::of_run`], and none where it
+    /// was given none.
+    pub fn run(&self) -> Option<&Text> {
+        self.run.as_ref()
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -319,7 +344,8 @@ impl Observer {
     /// `ordinal` is one past the count of nonblank lines after `\r\n` and a lone `\r` are normalized to
     /// `\n`;
     /// `monotonic_ns`, `wall_diagnostic` and `host` are read under the lock. The event holds `episode`,
-    /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then each member of `fields`,
+    /// `ordinal`, `profile`, `role`, `kind`, the readings and `host`, then `run` where the
+    /// observer holds the name of a run, then each member of `fields`,
     /// which takes the place of a member of the same key, `ordinal` included. The line is the event as
     /// `json.dumps(event, sort_keys=True)` writes it, and a newline, written after the log's last byte,
     /// which ends a line or is absent. Behind the write this function unlocks through the log's descriptor,
@@ -506,6 +532,11 @@ impl Observer {
         event.insert("monotonic_ns", Value::Integer(Integer::from(monotonic)));
         event.insert("wall_diagnostic", Value::Float(wall));
         event.insert("host", Value::String(host));
+        if let Some(run) = &self.run {
+            event.insert("run", Value::String(run.clone()));
+        }
+        // A field takes the place of a member of its key, the run's name among them. No caller
+        // of the hardware lane or of the fault controller gives a field `run`.
         for (key, value) in fields.iter() {
             event.insert(key.clone(), value.clone());
         }
