@@ -2012,6 +2012,17 @@ pub(super) fn refuse_argument(call: libc::c_long, (index, value): (u32, u32), er
     filter(call, Some((index, value)), errno_action(errno));
 }
 
+/// Runs `body` on a thread of its own and hands each invocation of `call` on that thread to `judge`, as
+/// [`answered`] states, for a case outside the binder's modules.
+pub(crate) fn answered_call<T: Send>(
+    call: libc::c_long,
+    body: impl FnOnce() -> T + Send,
+    judge: impl FnMut(&libc::seccomp_data) -> Option<Result<i64, libc::c_int>>,
+) -> T {
+    let reported = statements(call, None, libc::SECCOMP_RET_USER_NOTIF);
+    answered(&reported, body, judge)
+}
+
 /// `forbid` makes the next invocation of `call` on this thread end the
 /// process with `SIGSYS`, before the kernel runs the call.
 pub(crate) fn forbid(call: libc::c_long) {

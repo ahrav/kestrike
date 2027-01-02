@@ -19,10 +19,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::{ExactChild, Outcome, READERS, credited, entered, is_child, report, run};
 use super::*;
 use crate::descriptor::{
-    FDINFO_LIMIT, ROOT_FLAGS, STATUS_LIMIT, adopted, bounded, check_proc, child_of, failed,
+    FDINFO_LIMIT, Failed, ROOT_FLAGS, STATUS_LIMIT, adopted, bounded, check_proc, child_of, failed,
     identifies, in_own_namespace, in_proc, kind, names_pid, names_process, of_child, of_process,
     open_descriptor, opened, parented, proc_numbers_caller, proc_root, record, regular, returned,
-    seen,
+    seen, wrapped,
 };
 use crate::detaches::detaches;
 use crate::forget_payload;
@@ -136,6 +136,79 @@ fn a_failed_call_carries_an_os_code_only_beside_its_own_error_number() {
         read(libc::EBADF, "statx", -1),
         (numbered.kind(), Some(libc::EBADF), numbered.to_string())
     );
+}
+
+/// A raw call's failure reads as a value that names what the call returned, with the text left to the caller
+/// that asks for it. Each row is the `errno` the call leaves, its result and the value: 0 is the success, a
+/// result above it and a result below -1 each carry the result, a -1 beside no error number of the kernel's
+/// carries the -1, and a -1 beside `EPERM` carries that number. Told for `ppoll`, each failure is the error
+/// the wrapped call returns: the kernel's number as an OS error, and each other one as `InvalidData` with no
+/// OS code and its sentence. A reading that took a result above 0 for a success, or a malformed result for
+/// the error number that `errno` held, gives another value in its row.
+#[test]
+fn a_raw_call_s_failure_reads_as_a_value_and_is_told_as_the_wrapped_call_s_error() {
+    let leaves = |errno: libc::c_int, result: libc::c_long| {
+        move || {
+            // SAFETY: `__errno_location` returns the address of the calling
+            // thread's `errno`, which lives as long as the thread.
+            unsafe { *libc::__errno_location() = errno };
+            result
+        }
+    };
+    let invalid = |told: &str| (io::ErrorKind::InvalidData, None, told.to_owned());
+    let refused = io::Error::from_raw_os_error(libc::EPERM);
+    let rows = [
+        (libc::ESRCH, 0, Ok(())),
+        (
+            libc::ESRCH,
+            5,
+            Err((
+                Failed::Unexpected(5),
+                invalid("`ppoll` returned 5, and its one success result is 0"),
+            )),
+        ),
+        (
+            libc::ESRCH,
+            -5000,
+            Err((
+                Failed::Undecoded(-5000),
+                invalid("`ppoll` returned -5000 beside no error number of the kernel's"),
+            )),
+        ),
+        (
+            0,
+            -1,
+            Err((
+                Failed::Undecoded(-1),
+                invalid("`ppoll` returned -1 beside no error number of the kernel's"),
+            )),
+        ),
+        (
+            libc::EPERM,
+            -1,
+            Err((
+                Failed::Errno(libc::EPERM),
+                (refused.kind(), Some(libc::EPERM), refused.to_string()),
+            )),
+        ),
+    ];
+    for (errno, result, wanted) in rows {
+        let read = crate::descriptor::answered(leaves(errno, result)).map_err(|failed| {
+            let told = failed.told("ppoll");
+            (failed, (told.kind(), told.raw_os_error(), told.to_string()))
+        });
+        assert_eq!(
+            read, wanted,
+            "a result of {result} beside an `errno` of {errno}"
+        );
+        let wrapped = wrapped("ppoll", leaves(errno, result))
+            .map_err(|told| (told.kind(), told.raw_os_error(), told.to_string()));
+        assert_eq!(
+            wrapped,
+            wanted.map_err(|(_, told)| told),
+            "the wrapped call's error for a result of {result} beside an `errno` of {errno}"
+        );
+    }
 }
 
 #[test]

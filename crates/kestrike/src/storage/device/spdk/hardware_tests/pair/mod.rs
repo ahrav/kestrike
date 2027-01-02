@@ -60,3 +60,29 @@ mod non_holder_tests;
 pub(in crate::storage::device::spdk) mod seam;
 mod seam_tests;
 mod station;
+
+/// The bytes [`Unquiesced`] forms its reason in. The longest reason is 105 bytes: the registration's sentence
+/// over a progress that is unproven, with every digit of its count and of its code. A case of the connect
+/// module holds each kind of progress at its widest to this bound, under both sentences.
+const UNQUIESCED: usize = 128;
+
+/// The reason of a park behind a table that stayed unquiesced past its patience: whose table it is, the sentence
+/// and the progress that the last quiesce returned. It is written as one part
+/// ([`OnePart`](crate::bind::OnePart)), so each attempt of the park hands it to the stream whole, in one write
+/// and with no request for memory.
+pub(in crate::storage::device::spdk) struct Unquiesced(
+    pub(in crate::storage::device::spdk) &'static str,
+    pub(in crate::storage::device::spdk) crate::storage::QuiesceProgress,
+);
+
+impl std::fmt::Display for Unquiesced {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self(whose, progress) = self;
+        std::fmt::Display::fmt(
+            &crate::bind::OnePart::<UNQUIESCED, _>(format_args!(
+                "{whose} table stayed unquiesced: {progress:?}"
+            )),
+            f,
+        )
+    }
+}

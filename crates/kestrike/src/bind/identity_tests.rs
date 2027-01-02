@@ -23,7 +23,10 @@ use super::fixture::{
     ring_info, temp_base, tmpfs_or_temp_dir,
 };
 use super::host::Host;
-use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ, Try, walk_label};
+use super::identity::{
+    Controller, ControllerIdentity, IdentityError, OnePart, PciPair, TABLE_READ, Try, format_pci,
+    parse_pci, walk_label,
+};
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
@@ -12160,4 +12163,63 @@ fn a_table_case_s_body_outside_a_one_case_child_panics_ahead_of_its_threads() {
         let refused = text.is_some_and(|text| text.contains("belongs in a one-case child"));
         assert!(refused, "{named}");
     }
+}
+
+/// Keeps each slice a formatter hands on, apart.
+struct Slices(Vec<String>);
+
+impl std::fmt::Write for Slices {
+    fn write_str(&mut self, slice: &str) -> std::fmt::Result {
+        self.0.push(slice.to_owned());
+        Ok(())
+    }
+}
+
+/// A PCI pair reaches its writer as one slice of nine bytes, each half as four lowercase hexadecimal digits and
+/// a colon between them. The pair of short halves, `000a:00bc`, holds the width of both: a half written as the
+/// number's own digits reads `a:bc`. The pair with every digit set holds the case of the letters. A pair that
+/// hands on its halves and its colon as its digits come stands in several slices, so a stream with no buffer
+/// takes it in several writes and a reader can find half of one. The text [`format_pci`] keeps is the same, and
+/// [`parse_pci`] reads it back.
+#[test]
+fn a_pci_pair_is_written_as_one_slice_of_both_halves_at_their_width() {
+    use std::fmt::Write;
+
+    for (pair, text) in [
+        ((0x000a, 0x00bc), "000a:00bc"),
+        ((0xfedc, 0xba98), "fedc:ba98"),
+    ] {
+        let mut slices = Slices(Vec::new());
+        write!(slices, "{}", PciPair(pair)).expect("the pair writes");
+        assert_eq!(slices.0, [text], "the slices of {pair:x?}");
+        assert_eq!(format_pci(pair), text);
+        assert_eq!(parse_pci(text), Some(pair));
+    }
+}
+
+/// A text that fits the bytes of an [`OnePart`] reaches the writer as one slice, whatever pieces wrote it, and a
+/// text one byte past them reaches it in no part: the write answers an error and hands on neither a cut text
+/// nor the pieces. Nine bytes in four pieces fit nine and not eight. A form that hands on what fits gives
+/// `000a:00b` there, and one that falls back to the pieces gives four slices.
+#[test]
+fn a_text_in_one_part_fits_its_bound_or_is_handed_on_in_no_part() {
+    use std::fmt::Write;
+
+    let pieces = ("000a", ':', "00", "bc");
+    let mut slices = Slices(Vec::new());
+    let (first, colon, third, fourth) = pieces;
+    write!(
+        slices,
+        "{}",
+        OnePart::<9, _>(format_args!("{first}{colon}{third}{fourth}"))
+    )
+    .expect("nine bytes fit nine");
+    assert_eq!(slices.0, ["000a:00bc"]);
+    let mut slices = Slices(Vec::new());
+    let past = write!(
+        slices,
+        "{}",
+        OnePart::<8, _>(format_args!("{first}{colon}{third}{fourth}"))
+    );
+    assert_eq!((past, slices.0), (Err(std::fmt::Error), Vec::new()));
 }

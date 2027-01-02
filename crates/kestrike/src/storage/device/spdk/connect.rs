@@ -816,6 +816,35 @@ pub(crate) fn file_size_signal_blocked() -> bool {
 #[cfg(test)]
 type Held = Box<dyn FnOnce(&str)>;
 
+/// A hook of the cases on the calling thread: a slot that holds the hook, and a flag that says whether the
+/// thread holds one. The slot has a destructor, which the standard library registers through the C library at
+/// the thread's first use of the slot, in a block of the C library's allocator, where a refusal ends the
+/// process. The flag is const-initialized and has no destructor, so its use asks for nothing. A park looks at
+/// the flag and uses the slot only behind it, so a thread that set no hook reaches its notice and its wait with
+/// the slot unused.
+#[cfg(test)]
+pub(crate) struct Hook<T: 'static> {
+    set: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<T>>>,
+}
+
+#[cfg(test)]
+impl<T> Hook<T> {
+    /// Gives the calling thread `hook` in the place of the one it held, or with `None` leaves it with none. A
+    /// thread that holds no hook and is given none leaves the slot unused.
+    pub(crate) fn set(&self, hook: Option<T>) {
+        if self.set.replace(hook.is_some()) || hook.is_some() {
+            self.slot.set(hook);
+        }
+    }
+
+    /// Takes the calling thread's hook, which leaves the thread with none. A thread that holds no hook leaves
+    /// the slot unused.
+    pub(crate) fn take(&self) -> Option<T> {
+        self.set.replace(false).then(|| self.slot.take()).flatten()
+    }
+}
+
 static AHEAD_OF_A_PARK: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
@@ -827,10 +856,19 @@ pub(crate) fn ahead_of_a_park(lines: Option<String>) -> Option<String> {
 
 #[cfg(test)]
 thread_local! {
-    pub(crate) static HELD: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
+    static HELD_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HELD_SLOT: std::cell::RefCell<Option<Held>> = const { std::cell::RefCell::new(None) };
     /// Whether this thread's next look at a stop that is still pending finds its patience at an end.
     pub(crate) static STOP_EXPIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+
+/// The hook a case sets for its thread's park: the park takes it ahead of its next wait and hands it the
+/// notice's text.
+#[cfg(test)]
+pub(crate) static HELD: Hook<Held> = Hook {
+    set: &HELD_SET,
+    slot: &HELD_SLOT,
+};
 
 const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
 
@@ -847,8 +885,16 @@ pub(super) type ScriptedPark = (
 
 #[cfg(test)]
 thread_local! {
-    pub(super) static SCRIPTED_PARK: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
+    static SCRIPTED_PARK_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SCRIPTED_PARK_SLOT: std::cell::RefCell<Option<ScriptedPark>> = const { std::cell::RefCell::new(None) };
 }
+
+/// The stand-ins a case sets for the next park of its thread, which takes them at its call.
+#[cfg(test)]
+pub(super) static SCRIPTED_PARK: Hook<ScriptedPark> = Hook {
+    set: &SCRIPTED_PARK_SET,
+    slot: &SCRIPTED_PARK_SLOT,
+};
 
 /// How long a park of the storage side waits between two attempts at its notice: a working value.
 const NOTICE_PERIOD: Duration = Duration::from_secs(60);
@@ -910,8 +956,10 @@ fn waited() {
 /// standard error
 /// refuses is dropped: an unwind out of here would end the process with the custody the park exists to keep.
 ///
-/// Under a period the thread waits in [`crate::bind::idle`], on no path through the standard library's sleep,
-/// which panics on an error answer of its system call, as a host's system call policy can give one. Where that
+/// Under a period the thread waits in [`crate::bind::timed_wait`], on no path through the standard library's
+/// sleep, which panics on an error answer of its system call, as a host's system call policy can give one. That
+/// wait reads a failed call, a malformed result among them, as a value and builds no text of it, so it asks the
+/// allocator for nothing where a refused allocation would end the process. Where that
 /// wait answers an error the thread waits in [`waited`], as a park with no period does, so a refused
 /// wait is followed by no attempt until that wait returns. [`waited`] waits on the condition of [`WAIT`] under
 /// its lock until the word of [`WAIT`] is set, which no code outside the cases does. A wait on the condition
@@ -947,7 +995,7 @@ fn parked(why: &(impl Display + ?Sized), period: Option<Duration>) -> ! {
             if let Some(held) = HELD.take() {
                 told(held, &why);
             }
-            if period.is_none_or(|period| crate::bind::idle(period).is_err()) {
+            if period.is_none_or(|period| crate::bind::timed_wait(period).is_err()) {
                 waited();
             }
         },

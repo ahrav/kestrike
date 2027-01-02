@@ -3848,6 +3848,11 @@ of `storage::device::spdk::connect_tests`, which compares two readings of
 harness keeps the output of a passing case, so the step's `run.txt` shows
 the case as `ok` with no line of its skip.
 
+A second case of that module compares two readings of `mallinfo2`:
+`a_park_on_a_cold_thread_that_set_no_hook_takes_no_block_of_the_c_library_up_to_its_first_wait`.
+Under `cfg(kestrike_tsan)` it carries an ignore attribute with the same
+reason, so the step's `run.txt` shows it as `ignored`.
+
 A clean run judges only the schedules that ran. The sanitizer derives no edge
 from a fence and sees no access made by inline assembly, by the uninstrumented
 native library, by a device, or by the kernel outside an intercepted call. It

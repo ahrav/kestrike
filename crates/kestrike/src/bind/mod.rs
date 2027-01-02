@@ -645,6 +645,8 @@ pub use host::{
 };
 #[cfg(test)]
 pub(crate) use identity::IDENTITIES;
+#[cfg(any(test, feature = "measure"))]
+pub(crate) use identity::OnePart;
 pub use identity::{Controller, IdentityError, identities};
 pub(crate) use identity::{
     ControllerIdentity, PciPair, SerialRule, format_pci, identity_reach, identity_row,
@@ -690,7 +692,7 @@ pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
 pub use tool::children_stay_waitable;
-pub(crate) use tool::{Word, idle, raw};
+pub(crate) use tool::{Word, raw, timed_wait};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,
     WcModule,

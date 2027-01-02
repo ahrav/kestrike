@@ -38,6 +38,29 @@ const PARKED_FOR: Duration = Duration::from_secs(1);
 /// Each child has at most this long to finish.
 const DEADLINE: Duration = Duration::from_secs(120);
 
+/// Whether the thread whose `stat` this is sleeps: the state, the field behind the closing parenthesis of its
+/// name, reads `S`. The read goes into an array on the stack and asks the allocator for nothing.
+fn sleeps(stat: &std::fs::File) -> bool {
+    use std::os::unix::fs::FileExt;
+
+    let mut text = [0_u8; 512];
+    let read = stat.read_at(&mut text, 0).expect("the stat reads");
+    let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
+    name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
+}
+
+/// Returns once the process's leader, the harness's own thread in a child of one case, reads as asleep. The
+/// harness allocates where it begins its wait for the case and not behind it, so a case that refuses memory to
+/// every thread begins behind this. The reading is a sample of the leader's state and no handshake: a leader
+/// that slept ahead of its wait, as at a lock, reads the same, and where it allocates behind the sample the
+/// refusal ends the child, which fails the case and passes none.
+fn leader_sleeps() {
+    let leader = std::fs::File::open("/proc/self/stat").expect("the process's stat");
+    while !sleeps(&leader) {
+        std::thread::yield_now();
+    }
+}
+
 /// The supervising test owns this directory and removes it on drop. It holds the child's fixtures, which a parked
 /// thread or a child killed at its deadline leaves on disk. This `Scratch` stays apart from the tools crate's
 /// checked helper: that helper is test-build code of the tools crate, and this crate has no dependency edge to it.
@@ -1372,6 +1395,113 @@ fn the_lines_left_for_a_park_get_one_attempt_and_a_stream_that_refuses_it_holds_
     assert_eq!(kept_at, [1, 2, 3].map(|notices| notices * NOTICE.len()));
 }
 
+/// Runs `park`, a call that parks the calling thread, over a scripted stream and returns each slice that the
+/// park's first attempt handed the stream, in the order of the writes. The park's first wait ends it by an
+/// unwind, which stops here.
+fn first_attempt(park: impl FnOnce() + std::panic::UnwindSafe) -> Vec<String> {
+    use std::cell::RefCell;
+    use std::io::Write;
+    use std::rc::Rc;
+
+    struct Slices(Rc<RefCell<Vec<String>>>);
+
+    impl Write for Slices {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            let slice = std::str::from_utf8(bytes).expect("a slice of the notice is text");
+            self.0.borrow_mut().push(slice.to_owned());
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let slices = Rc::new(RefCell::new(Vec::new()));
+    let given = Rc::clone(&slices);
+    SCRIPTED_PARK.set(Some((
+        None,
+        Box::new(move || Some(Box::new(Slices(Rc::clone(&given))) as Box<dyn Write>)),
+        Box::new(|_| std::panic::resume_unwind(Box::new(()))),
+    )));
+    let ended = std::panic::catch_unwind(park);
+    assert!(
+        ended.is_err_and(|end| end.is::<()>()),
+        "the park ended otherwise than at its first wait"
+    );
+    slices.take()
+}
+
+/// The short bodies of a notice each reach the stream as one slice: the reason of a table that stayed unquiesced
+/// and the PCI pair of a refusal. The park's stream holds no buffer, so each slice is one write, and a body that
+/// is written in pieces can be read, or cut by a kill, with half of it out. Over a stream that keeps each write
+/// apart, a park behind each of the two reasons hands it five slices, the reason whole among them, for the
+/// progress of each kind with every number at its widest, which also holds the bound the reason is formed in;
+/// and a park behind a refusal that read a PCI pair of short halves hands the pair as one slice of nine bytes.
+/// Each reason is its sentence and the progress as `Debug` writes it. A reason or a pair that its `Debug` or its digits
+/// write piece by piece stands in several slices here. The case holds one body to one slice and no notice to
+/// one: a notice goes out in its parts, as the park states.
+#[test]
+fn the_short_bodies_of_a_notice_each_reach_the_stream_as_one_slice() {
+    use super::hardware_tests::pair::Unquiesced;
+    use crate::storage::{QuiesceProgress, Quiesced};
+
+    const HELD_UNTIL: &str = "; custody stays held until the host is contained\n";
+    const ENDS: &str = "kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained";
+    let widest = [
+        QuiesceProgress::Draining {
+            outstanding: u32::MAX,
+        },
+        QuiesceProgress::Delivering {
+            remaining: u32::MAX,
+        },
+        QuiesceProgress::Quiesced(Quiesced::DeviceStopped),
+        QuiesceProgress::Unproven {
+            outstanding: u32::MAX,
+            code: Some(i32::MIN),
+        },
+        QuiesceProgress::Unproven {
+            outstanding: 0,
+            code: None,
+        },
+    ];
+    // A kind of progress that is added stands in `widest` too: this match names every kind there is.
+    match widest[0] {
+        QuiesceProgress::Draining { .. }
+        | QuiesceProgress::Delivering { .. }
+        | QuiesceProgress::Quiesced(Quiesced::AllReturned | Quiesced::DeviceStopped)
+        | QuiesceProgress::Unproven { .. } => {}
+    }
+    for whose in ["the holder's", "the registration's"] {
+        for progress in widest {
+            let reason = format!("{whose} table stayed unquiesced: {progress:?}");
+            let slices = first_attempt(move || hold(&Unquiesced(whose, progress)));
+            assert_eq!(
+                slices,
+                ["kestrike: ", reason.as_str(), HELD_UNTIL, ENDS, "\n"],
+                "the slices of the notice of {reason}"
+            );
+        }
+    }
+    let refusal = SpdkAttachError::Identity(super::IdentityPart::Pci {
+        read: Some((0x000a, 0x00bc)),
+    });
+    let slices = first_attempt(move || hold(&format_args!("attach: {refusal}")));
+    assert_eq!(
+        slices.concat(),
+        format!(
+            "kestrike: attach: SpdkAttachError::Identity part=pci read=000a:00bc{HELD_UNTIL}{ENDS}\n"
+        ),
+        "the notice of a refusal that read a PCI pair"
+    );
+    let of_the_pair = |slice: &&String| slice.contains("000a") || slice.contains("00bc");
+    assert_eq!(
+        slices.iter().filter(of_the_pair).collect::<Vec<_>>(),
+        ["000a:00bc"],
+        "the slices that hold a half of the pair"
+    );
+}
+
 /// The notice of an attach that unwound, as each attempt of its park writes it.
 const UNWOUND_NOTICE: &str = "kestrike: attach: planted in the attach\nkestrike: the attach unwound with its controller's stop unproven; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n";
 
@@ -1390,12 +1520,14 @@ fn a_park_behind_an_unwind_writes_the_same_words_at_each_attempt() {
 /// Runs `attach` under [`attach_or_hold`](super::connect::attach_or_hold) in a process that gives its threads no memory, and holds the park behind
 /// it to `notice`. `attach` sets the refusal of every allocation of every thread as its last act, and the case
 /// lifts it once standard error, led into a pipe, holds as many bytes as `notice` has, or once the attaching
-/// thread has ended. The thread then stands in its park, and the pipe holds `notice` and no byte more.
+/// thread has ended. The thread then stands in its park. The case gives descriptor 2 back, closes its own end
+/// of the pipe for writing and reads the pipe to its end: the pipe holds `notice` and no byte more. A read that
+/// a signal interrupts is made again.
 ///
 /// The case's own thread allocates nothing under the refusal: it reads the pipe into an array. The harness's own
-/// thread allocates where it begins its wait for the case and not behind it, so the case begins once that
-/// thread's state reads `S`. The panic hook is silent across the attach, so an attach that unwinds writes no line
-/// of the hook's into the pipe.
+/// thread allocates where it begins its wait for the case and not behind it, so the case begins once
+/// [`leader_sleeps`] has read it asleep. The panic hook is silent across the attach, so an attach that unwinds
+/// writes no line of the hook's into the pipe.
 #[cfg(debug_assertions)]
 fn parks_where_no_memory_is_given(
     attach: fn(&mut ArenaRegistration<'_>) -> Result<(), SpdkAttachError>,
@@ -1403,18 +1535,8 @@ fn parks_where_no_memory_is_given(
 ) {
     use std::io::Read;
     use std::os::fd::AsFd;
-    use std::os::unix::fs::FileExt;
 
-    let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
-    let waits = || {
-        let mut text = [0_u8; 512];
-        let read = harness.read_at(&mut text, 0).expect("the stat reads");
-        let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
-        name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
-    };
-    while !waits() {
-        std::thread::yield_now();
-    }
+    leader_sleeps();
     let mut written = [0_u8; 1024];
     assert!(notice.len() < written.len(), "the array holds the notice");
     let (mut reader, writer) = std::io::pipe().expect("a pipe for standard error");
@@ -1433,6 +1555,7 @@ fn parks_where_no_memory_is_given(
         while kept < notice.len() && !attaching.is_finished() {
             match reader.read(&mut written[kept..]) {
                 Ok(read) if read > 0 => kept += read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 _ => break,
             }
         }
@@ -1443,8 +1566,20 @@ fn parks_where_no_memory_is_given(
         (kept, parked)
     });
     std::panic::set_hook(hook);
-    let (kept, parked) = read.expect("the read of the pipe");
+    // Descriptor 2 is the child's own again, and the pipe's last end for writing closes here: the pipe ends
+    // behind what the park wrote.
+    drop(writer);
+    let (mut kept, parked) = read.expect("the read of the pipe");
+    let ended = loop {
+        match reader.read(&mut written[kept..]) {
+            Ok(0) => break kept < written.len(),
+            Ok(read) => kept += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
     assert!(parked, "the attaching thread stands in its park");
+    assert!(ended, "the pipe read to its end inside the array");
     let written = std::str::from_utf8(&written[..kept]);
     assert_eq!(written, Ok(notice), "the notice, under the refusal");
 }
@@ -1525,39 +1660,58 @@ const KEPT_UNPROVEN: &str = "\nkestrike: the refused attach kept the controller 
 /// [`attach_or_hold`](super::connect::attach_or_hold), in a process that refuses memory, and holds the park behind
 /// it to two attempts at its notice, each `kestrike: attach: ` with `text` and [`KEPT_UNPROVEN`] behind it. The
 /// park's wait is the case's own, so its second attempt follows its first with no period between them, and each
-/// attempt writes to descriptor 2, which is led into a pipe. Where `behind` is unset, the attach sets the refusal
-/// of every allocation of every thread as its last act, so both attempts are written under it. Where it is set,
-/// the first attempt is written with memory given and the park's first wait sets the refusal, so the second
-/// attempt, as a park makes one behind each period, is written under it. At its second wait the attaching
-/// thread reads how many of its requests for memory were refused, lifts the refusal and stays parked. That count
-/// is zero, and the pipe holds the notice twice and no byte more.
+/// attempt writes to descriptor 2, which is led into a pipe, through a stream that counts the bytes it wrote.
+/// Where `behind` is unset, the attach sets the refusal of every allocation of every thread as its last act, so
+/// both attempts are written under it. Where it is set, the first attempt is written with memory given and the
+/// park's first wait sets the refusal, so the second attempt, as a park makes one behind each period, is written
+/// under it.
 ///
-/// The case's own thread allocates nothing under the refusal: it reads the pipe into an array. The harness's own
-/// thread allocates where it begins its wait for the case and not behind it, so the case begins once that
-/// thread's state reads `S`. A refusal whose text asks for memory as it is written meets the refusal in an
-/// allocation that cannot fail, which ends the child.
+/// Each of the park's first two waits keeps what it was given and the bytes written by then: a period of 60
+/// seconds behind one notice, and a period of 60 seconds behind two. So each attempt wrote one whole notice,
+/// and a park that writes both at its first attempt, or none at its second, reads otherwise. At its second wait
+/// the attaching thread reads how many of its requests for memory were refused, lifts the refusal and stays
+/// parked. The case awaits that wait under one bound, [`WITHIN`], and then gives descriptor 2 back, closes its
+/// own end of the pipe for writing and reads the pipe to its end: the pipe holds the notice twice and no byte
+/// behind it, so a park that writes on behind its second notice reads otherwise. A read that a signal
+/// interrupts is made again. Neither the attaching thread nor the case's own was refused a request.
+///
+/// The case's own thread allocates nothing under the refusal: it waits on three atomics and a clock. The
+/// harness's own thread allocates where it begins its wait for the case and not behind it, so the case begins
+/// once [`leader_sleeps`] has read it asleep. A refusal whose text asks for memory as it is written meets the
+/// refusal in an allocation that cannot fail, which ends the child.
 #[cfg(debug_assertions)]
 fn parks_twice_where_memory_is_refused(refusal: fn() -> SpdkAttachError, text: &str, behind: bool) {
     use std::io::{Read, Write};
     use std::os::fd::AsFd;
-    use std::os::unix::fs::FileExt;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+    /// How long the case awaits the park's second wait.
+    const WITHIN: Duration = Duration::from_secs(60);
     /// The park's waits so far.
     static WAITS: AtomicUsize = AtomicUsize::new(0);
     /// Whether the refusal is set at the park's first wait, and not by the attach.
     static BEHIND: AtomicBool = AtomicBool::new(false);
+    /// The bytes the park's stream wrote so far.
+    static WROTE: AtomicUsize = AtomicUsize::new(0);
+    /// What each of the park's first two waits was given, in nanoseconds, and `u64::MAX` for a wait with no
+    /// period, beside the bytes its stream had written by then.
+    static PAIRS: [(AtomicU64, AtomicUsize); 2] = [
+        (AtomicU64::new(0), AtomicUsize::new(0)),
+        (AtomicU64::new(0), AtomicUsize::new(0)),
+    ];
     /// The attaching thread's refused requests as its second wait read them.
     static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-    /// Descriptor 2 as a stream with no state, so its box asks for no memory.
+    /// Descriptor 2 as a stream with no state of its own, so its box asks for no memory.
     struct Error;
 
     impl Write for Error {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             // SAFETY: `bytes` gives `bytes.len()` readable bytes, and descriptor 2 is the case's pipe.
             let wrote = unsafe { libc::write(2, bytes.as_ptr().cast(), bytes.len()) };
-            usize::try_from(wrote).map_err(|_| std::io::Error::last_os_error())
+            let wrote = usize::try_from(wrote).map_err(|_| std::io::Error::last_os_error())?;
+            WROTE.fetch_add(wrote, Ordering::SeqCst);
+            Ok(wrote)
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
@@ -1565,25 +1719,17 @@ fn parks_twice_where_memory_is_refused(refusal: fn() -> SpdkAttachError, text: &
         }
     }
 
-    let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
-    let waits = || {
-        let mut text = [0_u8; 512];
-        let read = harness.read_at(&mut text, 0).expect("the stat reads");
-        let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
-        name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
-    };
-    while !waits() {
-        std::thread::yield_now();
-    }
-    let notice = format!("kestrike: attach: {text}{KEPT_UNPROVEN}").repeat(2);
+    leader_sleeps();
+    let notice = format!("kestrike: attach: {text}{KEPT_UNPROVEN}");
+    let twice = notice.repeat(2);
     let mut written = [0_u8; 8192];
     assert!(
-        notice.len() < written.len(),
-        "the array holds the notice twice"
+        twice.len() < written.len(),
+        "the array holds the notice twice and a byte behind it"
     );
     BEHIND.store(behind, Ordering::SeqCst);
     let (mut reader, writer) = std::io::pipe().expect("a pipe for standard error");
-    let read = exact_child::on_standard_error(writer.as_fd(), || {
+    let parked = exact_child::on_standard_error(writer.as_fd(), || {
         let attaching = std::thread::spawn(move || {
             let (env, arena) = (
                 Environment::detached(),
@@ -1593,8 +1739,16 @@ fn parks_twice_where_memory_is_refused(refusal: fn() -> SpdkAttachError, text: &
             SCRIPTED_PARK.set(Some((
                 None,
                 Box::new(|| Some(Box::new(Error) as Box<dyn Write>)),
-                Box::new(|_| {
-                    if WAITS.fetch_add(1, Ordering::SeqCst) == 0 {
+                Box::new(|period| {
+                    let wait = WAITS.fetch_add(1, Ordering::SeqCst);
+                    if let Some((given, wrote)) = PAIRS.get(wait) {
+                        let nanoseconds = period.map_or(u64::MAX, |period| {
+                            u64::try_from(period.as_nanos()).unwrap_or(u64::MAX - 1)
+                        });
+                        given.store(nanoseconds, Ordering::SeqCst);
+                        wrote.store(WROTE.load(Ordering::SeqCst), Ordering::SeqCst);
+                    }
+                    if wait == 0 {
                         if BEHIND.load(Ordering::SeqCst) {
                             crate::instrument::refuse_every(true);
                         }
@@ -1617,44 +1771,73 @@ fn parks_twice_where_memory_is_refused(refusal: fn() -> SpdkAttachError, text: &
                 Err::<(), _>(error)
             });
         });
-        let mut kept = 0;
-        while kept < notice.len() && !attaching.is_finished() {
-            match reader.read(&mut written[kept..]) {
-                Ok(read) if read > 0 => kept += read,
-                _ => break,
-            }
-        }
-        while REFUSED.load(Ordering::SeqCst) == usize::MAX && !attaching.is_finished() {
+        let until = Instant::now() + WITHIN;
+        while REFUSED.load(Ordering::SeqCst) == usize::MAX
+            && !attaching.is_finished()
+            && Instant::now() < until
+        {
             std::thread::yield_now();
         }
         let parked = !attaching.is_finished();
         crate::instrument::refuse_every(false);
         // The attaching thread is parked for the life of this process.
         std::mem::forget(attaching);
-        (kept, parked)
+        parked
     });
-    let (kept, parked) = read.expect("the read of the pipe");
-    assert!(parked, "the attaching thread stands in its park");
+    // Descriptor 2 is the child's own again, and the pipe's last end for writing closes here: the pipe ends
+    // behind what the park wrote.
+    drop(writer);
+    let own = crate::instrument::refusals();
+    let mut kept = 0;
+    let ended = loop {
+        match reader.read(&mut written[kept..]) {
+            Ok(0) => break kept < written.len(),
+            Ok(read) => kept += read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break false,
+        }
+    };
     assert_eq!(
-        REFUSED.load(Ordering::SeqCst),
-        0,
-        "the attaching thread's refused requests for memory at its second wait"
+        parked.ok(),
+        Some(true),
+        "the attaching thread stands in its park"
+    );
+    assert!(ended, "the pipe read to its end inside the array");
+    let waits = PAIRS
+        .each_ref()
+        .map(|(given, wrote)| (given.load(Ordering::SeqCst), wrote.load(Ordering::SeqCst)));
+    let period =
+        u64::try_from(Duration::from_secs(60).as_nanos()).expect("a minute in nanoseconds");
+    assert_eq!(
+        waits,
+        [(period, notice.len()), (period, twice.len())],
+        "what each of the park's first two waits was given, in nanoseconds, and the bytes written by then"
+    );
+    assert_eq!(
+        (REFUSED.load(Ordering::SeqCst), own),
+        (0, 0),
+        "the refused requests for memory of the attaching thread at its second wait, and of the case's own"
     );
     let written = std::str::from_utf8(&written[..kept]);
-    assert_eq!(written, Ok(notice.as_str()), "the notice, twice");
+    assert_eq!(
+        written,
+        Ok(twice.as_str()),
+        "the notice, twice, to the pipe's end"
+    );
 }
 
 /// A refusal of a controller's identity that names the PCI pair it read.
 #[cfg(debug_assertions)]
 fn pci_refusal() -> SpdkAttachError {
     SpdkAttachError::Identity(super::IdentityPart::Pci {
-        read: Some((0x1d0f, 0x8061)),
+        read: Some((0x000a, 0x00bc)),
     })
 }
 
-/// The text of [`pci_refusal`]: the pair as four lowercase hexadecimal digits each, a colon between them.
+/// The text of [`pci_refusal`]: the pair as four lowercase hexadecimal digits each, a colon between them. The
+/// pair's halves are short, so the text holds the width of both.
 #[cfg(debug_assertions)]
-const PCI_REFUSAL: &str = "SpdkAttachError::Identity part=pci read=1d0f:8061";
+const PCI_REFUSAL: &str = "SpdkAttachError::Identity part=pci read=000a:00bc";
 
 /// A refusal of a device whose record leaves a supply unsupplied, with that record.
 #[cfg(debug_assertions)]
@@ -1843,6 +2026,102 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
     );
 }
 
+/// Parks a thread of the storage side whose timed wait returns `result`, a value the kernel's `ppoll` gives for no
+/// descriptors in no case, with every allocation of every thread refused from ahead of the park's call until the
+/// park's loop has begun its second wait, and holds the park to its road through [`WAIT`].
+///
+/// A listener answers the thread's one `ppoll` with `result` in the kernel's place. The park's hook answers on
+/// the parked thread ahead of each wait: ahead of the first it sets the word of [`WAIT`], which returns a wait
+/// on that word once, and ahead of the second it reads how many of the thread's requests for memory were
+/// refused, lifts the refusal and ends the case by an unwind of its own. So the refusal stands across the first
+/// notice, the timed wait with its malformed result, the entry of the wait on [`WAIT`] and the second notice.
+/// The park ends by that unwind and no other, one `ppoll` was made, the word reads unset again, which only
+/// the wait on [`WAIT`] does to it, and neither the parked thread nor the listener's was refused a request.
+///
+/// A wait that builds the text of its diagnostic for the malformed result meets the refusal in an allocation
+/// that cannot fail, which ends the child. The harness's own thread is the process's leader and allocates where
+/// it begins its wait for the case, so the case begins once [`leader_sleeps`] has read it asleep.
+#[cfg(debug_assertions)]
+fn parks_behind_a_malformed_timed_wait(result: i64) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct SecondWait;
+    /// The parked thread's refused requests as its hook read them ahead of its second wait.
+    static REFUSED: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+    leader_sleeps();
+    let mut polls = 0_u32;
+    let ended = crate::bind::tool_tests::answered_call(
+        libc::SYS_ppoll,
+        || {
+            HELD.set(Some(Box::new(|_: &str| {
+                *WAIT.0.lock().unwrap() = true;
+                HELD.set(Some(Box::new(|_: &str| {
+                    REFUSED.store(crate::instrument::refusals(), Ordering::SeqCst);
+                    crate::instrument::refuse_every(false);
+                    std::panic::resume_unwind(Box::new(SecondWait));
+                })));
+            })));
+            crate::instrument::refuse_every(true);
+            let ended = std::panic::catch_unwind(|| {
+                hold("a case parked its thread behind a malformed timed wait");
+            });
+            crate::instrument::refuse_every(false);
+            ended
+        },
+        |_| {
+            polls += 1;
+            Some(Ok(result))
+        },
+    );
+    let listener = crate::instrument::refusals();
+    let end = ended.expect_err("a park does not return");
+    let told = (end.downcast_ref::<String>().map(String::as_str))
+        .or_else(|| end.downcast_ref::<&str>().copied());
+    assert!(
+        end.is::<SecondWait>(),
+        "the park unwound ahead of its second wait: {told:?}"
+    );
+    assert_eq!(polls, 1, "the `ppoll` calls of the park's one timed wait");
+    assert!(
+        !*WAIT.0.lock().unwrap(),
+        "the word of the wait that the park took behind its timed wait"
+    );
+    assert_eq!(
+        (REFUSED.load(Ordering::SeqCst), listener),
+        (0, 0),
+        "the refused requests for memory of the parked thread and of the listener's"
+    );
+}
+
+/// A park of the storage side whose timed wait returns a count above its descriptors reaches its wait on
+/// [`WAIT`] and its second notice with no memory given: the `ppoll` of a wait with no descriptor returns 5.
+/// [`parks_behind_a_malformed_timed_wait`] states the case and what it rejects.
+#[cfg(debug_assertions)]
+#[test]
+fn a_park_whose_timed_wait_returns_a_count_above_its_descriptors_waits_on_with_no_memory_given() {
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_whose_timed_wait_returns_a_count_above_its_descriptors_waits_on_with_no_memory_given",
+        DEADLINE,
+        || parks_behind_a_malformed_timed_wait(5),
+    );
+}
+
+/// A park of the storage side whose timed wait returns a value below every error number reaches its wait on
+/// [`WAIT`] and its second notice with no memory given: the `ppoll` returns -5000, which is neither a count nor
+/// -1 beside an error number of the kernel's. [`parks_behind_a_malformed_timed_wait`] states the case and what
+/// it rejects.
+#[cfg(debug_assertions)]
+#[test]
+fn a_park_whose_timed_wait_returns_a_value_below_every_error_number_waits_on_with_no_memory_given()
+{
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_whose_timed_wait_returns_a_value_below_every_error_number_waits_on_with_no_memory_given",
+        DEADLINE,
+        || parks_behind_a_malformed_timed_wait(-5000),
+    );
+}
+
 /// A park leaves the bytes that the system allocator holds in use as they were, from its call to its wait, on a
 /// thread that the standard library did not spawn: so it makes no thread handle there, which would stay in use
 /// for the thread's life. `std::thread::park` asks for the calling thread's handle, which such a thread lacks
@@ -1851,9 +2130,9 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
 ///
 /// In a child of the case's own, each arm starts a thread by the C library's `pthread_create`. The thread stores
 /// its ID, sets the park's hook, waits for the case's word, reads the bytes the C library's allocator holds in
-/// use, `uordblks` of `mallinfo2`, and parks. Ahead of that count the thread sets `HELD` and takes
-/// `SCRIPTED_PARK` once: the library registers a thread-local's destructor at the thread's first use of it, in
-/// a block of the C library's, and the park uses both, which a build without `cfg(test)` does not hold. The
+/// use, `uordblks` of `mallinfo2`, and parks. The thread sets `HELD` ahead of that count: the library registers
+/// a thread-local's destructor at the thread's first use of it, in a block of the C library's, and the park
+/// takes the hook from that slot; a build without `cfg(test)` holds no such slot. The
 /// hook captures nothing, so its box holds no block; it sets a second hook, which captures nothing either, and
 /// sets a flag as its last act. Behind the flag the case reads the thread's state, from the `stat` it opened
 /// ahead of its word and into an array on its stack, until the state is `S`: nothing between the hook and the
@@ -1861,7 +2140,7 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
 /// loop begins another wait, and that flag is unset behind the `S`: the thread sleeps in the wait behind the
 /// hook, and not in the write of a later notice to a stream that takes no more. The case then reads the count
 /// again, and the two counts are equal. The case allocates nothing between them, and the harness's own thread
-/// waits by then.
+/// waits by then ([`leader_sleeps`]).
 ///
 /// The arms are the park of the hosted client, the park of the storage side in its timed wait, and the park of
 /// the storage side behind a timed wait that the host refuses, with `ppoll` answered `EPERM` on that thread.
@@ -1881,7 +2160,6 @@ fn a_park_whose_every_wait_the_host_refuses_begins_no_second_wait() {
 #[cfg(all(target_env = "gnu", not(kestrike_asan)))]
 #[test]
 fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle() {
-    use std::os::unix::fs::FileExt;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 
     /// The roads to a park, by the number a thread is started with.
@@ -1939,7 +2217,6 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
                 HOOKED.store(true, Ordering::SeqCst);
             })
         }));
-        drop(SCRIPTED_PARK.take());
         while !WORD.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
@@ -1958,19 +2235,7 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
         "storage::device::spdk::connect_tests::a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle",
         DEADLINE,
         || {
-            // The state of the thread whose `stat` this is: the field behind the closing parenthesis of its name.
-            let sleeps = |stat: &std::fs::File| {
-                let mut text = [0_u8; 512];
-                let read = stat.read_at(&mut text, 0).expect("the stat reads");
-                let name_ends = text[..read].iter().rposition(|byte| *byte == b')');
-                name_ends.and_then(|at| text.get(at + 2)) == Some(&b'S')
-            };
-            // The harness's own thread allocates where it begins its wait for this case and not behind it: its
-            // state reads `S` once it waits.
-            let harness = std::fs::File::open("/proc/self/stat").expect("the process's stat");
-            while !sleeps(&harness) {
-                std::thread::yield_now();
-            }
+            leader_sleeps();
             for (road, name) in ROADS.iter().enumerate() {
                 for control in [true, false] {
                     TASK.store(0, Ordering::SeqCst);
@@ -2019,6 +2284,185 @@ fn a_park_on_a_thread_the_standard_library_did_not_spawn_makes_no_thread_handle(
                         );
                     }
                 }
+            }
+        },
+    );
+}
+
+/// A park on a cold thread leaves the bytes that the C library's allocator holds in use as they were, from its
+/// call to its first wait: a thread that the standard library did not spawn, that set no hook of the cases and
+/// asked the C library for no memory before. The park looks at its two hooks of a test build, `SCRIPTED_PARK` and
+/// `HELD`, which are thread-locals with a destructor: the standard library registers such a destructor at the
+/// thread's first use of the slot, through the C library, in a block of the C library's allocator and past the
+/// global one, and a cold thread's first block brings the thread's share of that allocator with it. A refusal
+/// there ends the process with the custody the park keeps, and no case that refuses the global allocator sees
+/// it.
+///
+/// In a child of the case's own, with descriptor 2 led into a pipe, each arm starts a thread by the C library's
+/// `pthread_create`. The thread stores its ID, waits for the case's word, reads the bytes the C library's
+/// allocator holds in use, `uordblks` of `mallinfo2`, and parks; it touches no thread-local with a destructor
+/// and sets no hook. The case reads the pipe until it ends with the arm's whole notice, and then reads the
+/// thread's state, from the `stat` it opened ahead of its word, until the state is `S`: nothing between the
+/// notice's last write and the park's wait sleeps, so that state is the wait. The state is a sample and no
+/// handshake, since a cold thread has no hook to answer with. The case then reads the count again, and the two
+/// counts are equal. The case allocates nothing between them, and the harness's own thread waits by then
+/// ([`leader_sleeps`]).
+///
+/// The arms are the park of the hosted client and the park of the storage side in its timed wait. Each rejects
+/// a park that looks at a hook's slot on a thread that set none: the slot's first use registers its destructor
+/// between the two counts.
+///
+/// A control runs ahead of the arms: a thread of the same making reads the count, uses a thread-local with a
+/// destructor of the case's own for the first time and reads the count again, and the second count is above the
+/// first. The control fails where the count does not show the block of a registration, so no arm passes on a
+/// count that could not have risen.
+///
+/// The case is built for glibc, whose `mallinfo2` it reads, and without the address sanitizer. Under the thread
+/// sanitizer it is listed as ignored with its reason. Each sanitizer's allocator stands in the C library's
+/// place, so `mallinfo2` counts none of the blocks the case compares.
+#[cfg(all(target_env = "gnu", not(kestrike_asan)))]
+#[cfg_attr(
+    kestrike_tsan,
+    ignore = "ThreadSanitizer's allocator stands in the C library's place, so mallinfo2 counts none of the blocks the case compares"
+)]
+#[test]
+fn a_park_on_a_cold_thread_that_set_no_hook_takes_no_block_of_the_c_library_up_to_its_first_wait() {
+    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+
+    /// The roads to a park, by the number a thread is started with, and what each parks behind.
+    const ROADS: [(&str, &str); 2] = [
+        (
+            "the park of the hosted client",
+            "a case parked a cold thread as the hosted client parks",
+        ),
+        (
+            "the park of the storage side in its timed wait",
+            "a case parked a cold thread as the storage side parks",
+        ),
+    ];
+    /// The control's number.
+    const CONTROL: usize = ROADS.len();
+    /// The started thread's ID, and zero until the thread has stored it.
+    static TASK: AtomicI32 = AtomicI32::new(0);
+    /// The case's word to the started thread: go on.
+    static WORD: AtomicBool = AtomicBool::new(false);
+    /// The count the thread read ahead of the park's call, and in the control the count behind its first use of
+    /// `PLANTED`.
+    static COUNTS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::new(0)];
+
+    thread_local! {
+        /// The control's slot: a thread-local with a destructor, as the park's two hooks are.
+        static PLANTED: std::cell::RefCell<Option<Box<u8>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    fn in_use() -> usize {
+        // SAFETY: `mallinfo2` takes no argument and reads the allocator's own counters.
+        unsafe { libc::mallinfo2() }.uordblks
+    }
+
+    /// The start routine of a thread that the C library makes. `road` holds no address: it is the road's index
+    /// in `ROADS`, or `CONTROL`. The control returns; a road's thread parks for the life of the process.
+    extern "C" fn parks(road: *mut libc::c_void) -> *mut libc::c_void {
+        // SAFETY: `gettid` takes no argument and touches no memory of the caller.
+        TASK.store(unsafe { libc::gettid() }, Ordering::SeqCst);
+        while !WORD.load(Ordering::SeqCst) {
+            std::thread::yield_now();
+        }
+        COUNTS[0].store(in_use(), Ordering::SeqCst);
+        match road.addr() {
+            CONTROL => {
+                drop(PLANTED.take());
+                COUNTS[1].store(in_use(), Ordering::SeqCst);
+                std::ptr::null_mut()
+            }
+            0 => hold_once(ROADS[0].1),
+            road => hold(ROADS[road].1),
+        }
+    }
+
+    /// Starts a thread of the C library's making on `road` and returns its handle once it has stored its ID.
+    fn started(road: usize) -> libc::pthread_t {
+        TASK.store(0, Ordering::SeqCst);
+        WORD.store(false, Ordering::SeqCst);
+        let mut thread = std::mem::MaybeUninit::uninit();
+        let number = std::ptr::without_provenance_mut(road);
+        // SAFETY: `thread` is writable storage for one thread handle, the attributes are the defaults, and
+        // `parks` reads its argument as a number.
+        let made =
+            unsafe { libc::pthread_create(thread.as_mut_ptr(), std::ptr::null(), parks, number) };
+        assert_eq!(made, 0, "premise: the thread starts");
+        while TASK.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+        // SAFETY: `pthread_create` returned 0, so it wrote the handle.
+        unsafe { thread.assume_init() }
+    }
+
+    exact_child::run(
+        "storage::device::spdk::connect_tests::a_park_on_a_cold_thread_that_set_no_hook_takes_no_block_of_the_c_library_up_to_its_first_wait",
+        DEADLINE,
+        || {
+            leader_sleeps();
+            let control = started(CONTROL);
+            WORD.store(true, Ordering::SeqCst);
+            // SAFETY: `control` is the handle of a joinable thread that nothing else joins, and a null second
+            // argument asks for no return value.
+            let joined = unsafe { libc::pthread_join(control, std::ptr::null_mut()) };
+            assert_eq!(joined, 0, "premise: the control's thread ends");
+            let (ahead, behind) = (
+                COUNTS[0].load(Ordering::SeqCst),
+                COUNTS[1].load(Ordering::SeqCst),
+            );
+            assert!(
+                behind > ahead,
+                "the control: the count shows no block of a thread-local's registration: {ahead} ahead of the slot's first use and {behind} behind it"
+            );
+            let notices = ROADS.map(|(_, why)| {
+                format!(
+                    "kestrike: {why}; custody stays held until the host is contained\nkestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained\n"
+                )
+            });
+            let (mut reader, writer) = std::io::pipe().expect("a pipe for standard error");
+            let read = exact_child::on_standard_error(writer.as_fd(), || {
+                let mut counts = [(0, 0, false); ROADS.len()];
+                for (road, notice) in notices.iter().enumerate() {
+                    let thread = started(road);
+                    // SAFETY: `thread` is the handle of a joinable thread that nothing else joins or detaches.
+                    let detached = unsafe { libc::pthread_detach(thread) };
+                    assert_eq!(detached, 0, "premise: the thread is detached");
+                    let task = TASK.load(Ordering::SeqCst);
+                    let stat = std::fs::File::open(format!("/proc/self/task/{task}/stat"));
+                    let stat = stat.expect("the started thread's stat");
+                    let mut written = [0_u8; 4096];
+                    let mut kept = 0;
+                    WORD.store(true, Ordering::SeqCst);
+                    while !written[..kept].ends_with(notice.as_bytes()) && kept < written.len() {
+                        match reader.read(&mut written[kept..]) {
+                            Ok(read) if read > 0 => kept += read,
+                            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                            _ => break,
+                        }
+                    }
+                    let noticed = written[..kept].ends_with(notice.as_bytes());
+                    while noticed && !sleeps(&stat) {
+                        std::thread::yield_now();
+                    }
+                    counts[road] = (COUNTS[0].load(Ordering::SeqCst), in_use(), noticed);
+                }
+                counts
+            });
+            let counts = read.expect("the arms ran");
+            for ((name, _), (ahead, at_wait, noticed)) in ROADS.iter().zip(counts) {
+                assert!(
+                    noticed,
+                    "{name}: descriptor 2 holds the park's whole notice"
+                );
+                assert_eq!(
+                    at_wait, ahead,
+                    "{name}: the bytes in use at the park's first wait and ahead of its call"
+                );
             }
         },
     );

@@ -241,30 +241,76 @@ pub(crate) fn decoded(result: libc::c_long) -> Result<libc::c_long, libc::c_int>
     }
 }
 
+/// How a raw call failed, as [`decoded`] reads its result: a value and no text, so a caller that must ask the
+/// allocator for nothing reads a failure whole. [`Failed::told`] is the error with its text, for a caller that
+/// asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failed {
+    /// -1 beside this error number of the kernel's, in `1..=MAX_ERRNO`.
+    Errno(libc::c_int),
+    /// This result, below -1 or -1 beside no error number of the kernel's.
+    Undecoded(libc::c_long),
+    /// This result, zero or above, where the call's one success result is another.
+    Unexpected(libc::c_long),
+}
+
+impl Failed {
+    /// Reads `result`, which is not its call's success, as [`decoded`] does, and so under that function's rule
+    /// on the calling thread's `errno`.
+    pub(crate) fn of(result: libc::c_long) -> Self {
+        match decoded(result) {
+            Err(UNDECODED) => Self::Undecoded(result),
+            Err(errno) => Self::Errno(errno),
+            Ok(other) => Self::Unexpected(other),
+        }
+    }
+
+    /// The error of a `call` that failed so: the kernel's error number as an OS error, and each other result as
+    /// `InvalidData` with its text and no OS code. The text asks the allocator for memory, and an error
+    /// number asks for none.
+    #[must_use]
+    pub fn told(self, call: &str) -> io::Error {
+        let told = match self {
+            Self::Undecoded(result) => {
+                format!("`{call}` returned {result} beside no error number of the kernel's")
+            }
+            Self::Errno(errno) => return io::Error::from_raw_os_error(errno),
+            Self::Unexpected(other) => {
+                format!("`{call}` returned {other}, and its one success result is 0")
+            }
+        };
+        io::Error::new(io::ErrorKind::InvalidData, told)
+    }
+}
+
 /// For `result == -1`, `failed` uses the calling thread's `errno` if it lies in `1..=MAX_ERRNO`.
 /// Callers must preserve `errno` between the failed call and `failed`.
 pub(crate) fn failed(call: &str, result: libc::c_long) -> io::Error {
-    let told = match decoded(result) {
-        Err(UNDECODED) => {
-            format!("`{call}` returned {result} beside no error number of the kernel's")
-        }
-        Err(errno) => return io::Error::from_raw_os_error(errno),
-        Ok(other) => format!("`{call}` returned {other}, and its one success result is 0"),
-    };
-    io::Error::new(io::ErrorKind::InvalidData, told)
+    Failed::of(result).told(call)
 }
 
-/// `wrapped` sets the calling thread's `errno` to 0 immediately before
+/// `answered` sets the calling thread's `errno` to 0 immediately before
 /// calling `made`, so a -1 that `made` returns with `errno` unwritten
-/// leaves `errno` at 0.
-pub fn wrapped(call: &str, made: impl FnOnce() -> libc::c_long) -> io::Result<()> {
+/// leaves `errno` at 0. A result of `made` other than 0 is returned as a
+/// value, with no text built and no request to the allocator.
+///
+/// # Errors
+///
+/// How the call failed, as [`Failed`] states.
+pub fn answered(made: impl FnOnce() -> libc::c_long) -> Result<(), Failed> {
     // SAFETY: `__errno_location` returns the address of the calling
     // thread's `errno`, which lives as long as the thread.
     unsafe { *libc::__errno_location() = 0 };
     match made() {
         0 => Ok(()),
-        result => Err(failed(call, result)),
+        result => Err(Failed::of(result)),
     }
+}
+
+/// `wrapped` is [`answered`] with its failure told as the error of `call`
+/// ([`Failed::told`]).
+pub fn wrapped(call: &str, made: impl FnOnce() -> libc::c_long) -> io::Result<()> {
+    answered(made).map_err(|failed| failed.told(call))
 }
 
 /// A seccomp filter's `SECCOMP_RET_ERRNO` answer can return 0 for a call

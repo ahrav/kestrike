@@ -972,11 +972,57 @@ fn rest(brief: Duration) {
     }
 }
 
+/// Why a [`timed_wait`] ended ahead of its interval: a value and no text. The error [`idle`] returns for it is
+/// built from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Untimed {
+    /// The interval ends past what the clock holds.
+    Past,
+    /// The wait's `poll` gave no reading so.
+    Unpolled(descriptor::Unpolled),
+}
+
+impl From<Untimed> for io::Error {
+    fn from(untimed: Untimed) -> Self {
+        match untimed {
+            Untimed::Past => io::ErrorKind::InvalidInput.into(),
+            Untimed::Unpolled(unpolled) => unpolled.told(0),
+        }
+    }
+}
+
 /// Waits out `interval` on the monotonic clock in `poll(2)` with no
 /// descriptor, repeated until the interval has passed: a signal ends one
 /// `poll` early, and the next follows it. The wait takes no path through
 /// the standard library's sleep, which panics on an error answer of its
-/// system call, as a host's system call policy can give one.
+/// system call, as a host's system call policy can give one. The wait
+/// and the reading of each `poll`'s result ask the allocator for nothing,
+/// on a failure as on a success, so a thread that must not end on a
+/// refused allocation waits here.
+///
+/// # Errors
+///
+/// How the wait ended ahead of its interval, with no text built: the
+/// `poll` gave no reading, and a `poll` that fails is not repeated; or
+/// the interval ends past what the clock holds.
+pub(crate) fn timed_wait(interval: Duration) -> Result<(), Untimed> {
+    let until = Instant::now().checked_add(interval).ok_or(Untimed::Past)?;
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(());
+        }
+        #[cfg(test)]
+        if let Some(errno) = refused_poll() {
+            let refused = kept_threads::descriptor::Failed::Errno(errno);
+            return Err(Untimed::Unpolled(descriptor::Unpolled::Failed(refused)));
+        }
+        descriptor::readiness::<0>([], left).map_err(Untimed::Unpolled)?;
+    }
+}
+
+/// [`timed_wait`] with its failure told as an error, for a caller that
+/// reads or reports it.
 ///
 /// # Errors
 ///
@@ -984,16 +1030,7 @@ fn rest(brief: Duration) {
 /// `poll` that fails is not repeated. `InvalidInput` for an interval that
 /// ends past what the clock holds.
 pub(crate) fn idle(interval: Duration) -> io::Result<()> {
-    let until = Instant::now()
-        .checked_add(interval)
-        .ok_or(io::ErrorKind::InvalidInput)?;
-    loop {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(());
-        }
-        poll::<0>([], left)?;
-    }
+    timed_wait(interval).map_err(io::Error::from)
 }
 
 /// Why a capture ended before the tool's pipes closed.

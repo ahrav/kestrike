@@ -348,17 +348,52 @@ pub enum IdentityError {
     OpenFile(String),
 }
 
+/// Writes the text of `T` into the formatter it is given as one part. The text is first written into `N` bytes
+/// on the stack, and that whole slice is handed on by one `write_str`: a stream that holds no buffer takes it
+/// in one write, so a reader, or a process that is killed between two writes, finds the text whole or not at
+/// all. The write asks the allocator for nothing. A text of more than `N` bytes is handed on in no part,
+/// neither cut nor as its pieces came: the write answers the formatter's error. So a caller holds `N` to the
+/// longest text `T` writes.
+pub(crate) struct OnePart<const N: usize, T>(pub(crate) T);
+
+impl<const N: usize, T: fmt::Display> fmt::Display for OnePart<N, T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        /// The bytes written so far and their count. Whole texts wrote them, so they are a text.
+        struct Stacked<const N: usize>([u8; N], usize);
+
+        impl<const N: usize> fmt::Write for Stacked<N> {
+            fn write_str(&mut self, part: &str) -> fmt::Result {
+                let end = self.1.checked_add(part.len()).ok_or(fmt::Error)?;
+                let room = self.0.get_mut(self.1..end).ok_or(fmt::Error)?;
+                room.copy_from_slice(part.as_bytes());
+                self.1 = end;
+                Ok(())
+            }
+        }
+
+        let mut text = Stacked([0; N], 0);
+        fmt::write(&mut text, format_args!("{}", self.0))?;
+        let Stacked(bytes, written) = &text;
+        let whole = bytes.get(..*written).ok_or(fmt::Error)?;
+        f.write_str(std::str::from_utf8(whole).map_err(|_| fmt::Error)?)
+    }
+}
+
 /// A PCI vendor and device pair as the records and the refusals spell it: each as four lowercase hexadecimal
-/// digits, a colon between them. Its `Display` writes the digits into the formatter it is given and builds no
-/// text, so a refusal that names a pair writes itself with no request for memory, also at each later attempt
-/// of a park that holds its controller.
+/// digits, a colon between them. A write through its `Display` builds no temporary text: the nine bytes are
+/// formed on the stack and handed to the formatter as one part ([`OnePart`]), so the pair asks the allocator
+/// for nothing and reaches a stream whole. That holds for the pair alone: what else a caller formats beside it
+/// may ask for memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PciPair(pub(crate) (u16, u16));
 
 impl std::fmt::Display for PciPair {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let (vendor, device) = self.0;
-        write!(f, "{vendor:04x}:{device:04x}")
+        fmt::Display::fmt(
+            &OnePart::<9, _>(format_args!("{vendor:04x}:{device:04x}")),
+            f,
+        )
     }
 }
 

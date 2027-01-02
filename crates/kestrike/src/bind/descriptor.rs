@@ -6,6 +6,9 @@
 //!
 //! Each call reads its result through `kept_threads::descriptor::wrapped`: a result that is neither the
 //! call's success nor -1 beside an error number of the kernel's is refused as `InvalidData` with no OS code.
+//! The poll reads it through `kept_threads::descriptor::answered`, the same reading with the failure as a
+//! value ([`Unpolled`]): [`readiness`] returns that value and builds no text, and [`poll`] tells it as the
+//! error.
 //!
 //! Invariants owned by this module:
 //!
@@ -177,18 +180,40 @@ fn exit_status(code: libc::c_int, status: libc::c_int) -> Option<ExitStatus> {
     Some(ExitStatus::from_raw(raw))
 }
 
-/// `SLICE` is the longest `ppoll` timeout of [`poll`], in milliseconds.
+/// `SLICE` is the longest `ppoll` timeout of [`readiness`], in milliseconds.
 /// A `ppoll` that a stop of the process interrupts resumes with the
 /// timeout it had left at the stop, at most `SLICE`.
 const SLICE: libc::c_int = 1000;
 
-/// Waits for any of `fds` to be ready for its event, and returns which are ready. The timeout asked of
-/// `ppoll` is `left` in whole milliseconds, at least one and at most [`SLICE`]: a `left` below a
-/// millisecond, zero among them, asks for one millisecond. A closed or failed descriptor counts as ready, so
-/// its next read or write does not wait, and a reader may take buffered bytes ahead of the end; an absent
-/// descriptor never is ready. A process descriptor reads ready for `POLLIN` once its process has ended. The
-/// caller holds each descriptor open across the call, and the kernel reads each number in the calling
-/// thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS).
+/// Why a [`readiness`] gave no reading: a value and no text, so a caller that must ask the allocator for nothing
+/// reads the failure whole. [`Unpolled::told`] is the error [`poll`] returns for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unpolled {
+    /// The number of descriptors is above what one word of the call holds.
+    Width(std::num::TryFromIntError),
+    /// The `ppoll` failed so, with any error number but `EINTR` or with a malformed result.
+    Failed(kept_threads::descriptor::Failed),
+    /// The `ppoll` returned this count of ready entries, above the number of descriptors.
+    Count(Word),
+}
+
+impl Unpolled {
+    /// The error of a `ppoll` over `descriptors` entries that gave no reading so: the `ppoll` error, and for a
+    /// count above the descriptors and a malformed result `InvalidData` with its text and no OS code. Each
+    /// text asks the allocator for memory, and an error number asks for none.
+    pub(super) fn told(self, descriptors: usize) -> io::Error {
+        match self {
+            Self::Width(error) => io::Error::other(error),
+            Self::Failed(failed) => failed.told("ppoll"),
+            Self::Count(count) => io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("`ppoll` returned {count} for {descriptors} descriptors"),
+            ),
+        }
+    }
+}
+
+/// [`readiness`] with its failure told as an error ([`Unpolled::told`]).
 ///
 /// # Errors
 ///
@@ -199,6 +224,26 @@ pub(super) fn poll<const N: usize>(
     fds: [(Option<RawFd>, libc::c_short); N],
     left: Duration,
 ) -> io::Result<[bool; N]> {
+    readiness(fds, left).map_err(|unpolled| unpolled.told(N))
+}
+
+/// Waits for any of `fds` to be ready for its event, and returns which are ready. The timeout asked of
+/// `ppoll` is `left` in whole milliseconds, at least one and at most [`SLICE`]: a `left` below a
+/// millisecond, zero among them, asks for one millisecond. A closed or failed descriptor counts as ready, so
+/// its next read or write does not wait, and a reader may take buffered bytes ahead of the end; an absent
+/// descriptor never is ready. A process descriptor reads ready for `POLLIN` once its process has ended. The
+/// caller holds each descriptor open across the call, and the kernel reads each number in the calling
+/// thread's descriptor table (DESCRIPTOR-NAMES-THE-PROCESS). The call and the reading of its result ask the
+/// allocator for nothing, on a failure as on a success.
+///
+/// # Errors
+///
+/// How the `ppoll` gave no reading, as [`Unpolled`] states, with no text built: `EINTR` is no error and
+/// returns no descriptor ready.
+pub(super) fn readiness<const N: usize>(
+    fds: [(Option<RawFd>, libc::c_short); N],
+    left: Duration,
+) -> Result<[bool; N], Unpolled> {
     let mut polled = fds.map(|(fd, events)| libc::pollfd {
         fd: fd.unwrap_or(-1),
         events,
@@ -210,7 +255,7 @@ pub(super) fn poll<const N: usize>(
         tv_sec: libc::time_t::from(millis / 1000),
         tv_nsec: libc::c_long::from(millis % 1000) * 1_000_000,
     };
-    let descriptors = Word::try_from(N).map_err(io::Error::other)?;
+    let descriptors = Word::try_from(N).map_err(Unpolled::Width)?;
     let mut count = 0;
     // SAFETY: `polled` is an initialized array of `N` `pollfd` records that
     // outlives the call, and `ppoll` writes only their `revents`. Each
@@ -221,9 +266,9 @@ pub(super) fn poll<const N: usize>(
     // mask, which `ppoll` reads as absent.
     // The kernel reads each number in the calling thread's descriptor table,
     // which the caller holds to be the table the descriptors were opened in.
-    // `ppoll` returns a count of ready entries, and `wrapped` takes 0 as
+    // `ppoll` returns a count of ready entries, and `answered` takes 0 as
     // success: `min(0)` maps each count to 0 and keeps a negative result.
-    let decoded = kept_threads::descriptor::wrapped("ppoll", || unsafe {
+    let decoded = kept_threads::descriptor::answered(|| unsafe {
         count = raw(
             libc::SYS_ppoll,
             [
@@ -238,12 +283,9 @@ pub(super) fn poll<const N: usize>(
         count.min(0)
     });
     match decoded {
-        Ok(()) if count > descriptors => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("`ppoll` returned {count} for {N} descriptors"),
-        )),
+        Ok(()) if count > descriptors => Err(Unpolled::Count(count)),
         Ok(()) => Ok(polled.map(|fd| fd.fd >= 0 && fd.revents != 0)),
-        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok([false; N]),
-        Err(error) => Err(error),
+        Err(kept_threads::descriptor::Failed::Errno(libc::EINTR)) => Ok([false; N]),
+        Err(failed) => Err(Unpolled::Failed(failed)),
     }
 }
