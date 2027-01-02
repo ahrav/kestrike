@@ -1222,7 +1222,9 @@ fn candidates(
 ///
 /// `rooting` returns the manifest's read faults and the fault of the status lookup of
 /// `tests/<target>.rs`, `tests/<target>` or `tests/<target>/main.rs` and of a place that
-/// [`unfound`] reads; the fault of [`root_in_checkout`], with the path, for a manifest that
+/// [`unfound`] reads; the fault of a listing of `tests` or `src/bin` that fails otherwise
+/// than for a directory that does not stand, with the directory; the fault of
+/// [`root_in_checkout`], with the path, for a manifest that
 /// resolves outside the checkout at `top` and for a regular file that discovery infers in
 /// `tests` or `src/bin` and that resolves outside it, as each file of a directory that is
 /// a link out of the checkout does; a `ValueError` fault that names the
@@ -1231,10 +1233,13 @@ fn candidates(
 /// a `ValueError` fault that names the
 /// manifest where it is no TOML document, holds no `[package]` table, holds a `[package]`
 /// table with no `name` or with an empty one, or holds a
-/// `package.name`, `package.edition`, `package.autotests`, `package.autolib`, `lib`, `test` or `bin` member, a
+/// `package.name`, `package.edition`, `package.autotests`, `package.autobins`,
+/// `package.autolib`, `lib`, `lib.name`, `test` or `bin` member, a
 /// target's `name`, the `harness` of `[lib]` or of a `[[bin]]` table or the `test` of `[lib]`
 /// with the wrong TOML
-/// type, or a `package.edition` that names no edition of the reader's list; a `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
+/// type, or a `package.edition` that names no edition of the reader's list; a
+/// `RuntimeError` fault where the thread that parses the manifest does not start; a
+/// `Refusal` fault, `unreadable input <manifest>: <sentence>`, the words of the test
 /// tables' reader, where the `harness` of a `[[test]]` table is no boolean; and a
 /// `ValueError` fault if `krate` or `target`
 /// is empty, equals `.` or `..`, or contains `/` or NUL.
