@@ -807,11 +807,16 @@ typedef struct kestrike_stop_report {
 
 /*
  * One snapshot of a runtime's counters. The first two are read at the
- * call: the entries that hold something (a loan, a request, its unread
- * completion, a kept completion, or what a request left to return) and
- * the calls refused for a full table. An entry outside the first count is
- * not thereby free: one whose tickets are spent, and one a stop that gave
- * its outcome discharged with its buffer gone, take no further request.
+ * call: the entries that are not free and the calls refused for a full
+ * table. NOT KEPT for two kinds of entry, each free of any request and
+ * neither able to take one: an entry whose tickets are spent, and one a
+ * stop that gave its outcome discharged with its buffer gone. Both stand
+ * outside the first count, which holds the entries that hold something
+ * (a loan, a request, its unread completion, a kept completion, or what
+ * a request left to return). The request table's cases
+ * `an_entry_at_the_last_generation_takes_no_further_request` and
+ * `a_discharge_behind_the_stop_counts_an_entry_only_while_something_of_its_request_stands`
+ * show it.
  * `late_results` counts the results that came too late for their
  * ticket, behind a terminal or a cancel, where a reply of the owner decided
  * them: the table's at the call and the driver's as the last finished
