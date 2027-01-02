@@ -1548,6 +1548,9 @@ impl Walk<'_, '_> {
         // A retired slot's position is `NO_RECORD` or the suffix position its
         // retirement waits for, so its extents return once no right remains
         // and that position is durable; a parked slot waits on no block.
+        // Not kept so while admission is open: EXCLUSION-BEFORE-REUSE gives
+        // a second bound, the certified end that the store acknowledged, and
+        // `under` is the lower of the two.
         let position = if pass == Pass::Retired {
             self.tables.journal().position(slot)
         } else {

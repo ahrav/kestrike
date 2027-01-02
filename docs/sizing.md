@@ -2010,7 +2010,11 @@ through the store's calls. An owner asks for the step at 40 ms of removals,
 and three calls can pass before it ends, so 172 ms carry a store that answers
 a call in up to 44 ms at the kind's rate. An owner on `nvme` keeps 8,068 slots
 and 134,766 units more for it than for the 80 ms it is told, 526 MiB of a
-drive. Beside a slower store a full owner runs out of free slots or units: its
+drive. That return is not kept today in one state: a tenure that takes no journal
+block a second time, as behind a failed write of its metadata area, and whose
+checkpoint cuts at the last block it may write, gets no further certified end, so
+what its last removals free returns once that tenure ends. Its journal takes no
+change by then, so no upload misses that room. Beside a slower store a full owner runs out of free slots or units: its
 PUTs stand together, each up to 60 ms, and then end failed with none of their
 bytes sent but those ahead of READY. At nine tenths of the kind's rate that wait carries a store of up
 to 69 ms a call, and beside a slower one a full owner refuses fills. So does

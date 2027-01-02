@@ -1770,6 +1770,9 @@ fn cause_token(cause: HeldCause) -> &'static str {
 pub struct FillsWait {
     pub held: Option<FillHold>,
     pub held_since: Option<u64>,
+    /// The uploads that wait for room, and the earliest beginning of a wait that the PUT core noted since none waited or
+    /// since room last came back: the upload it belongs to may have left, and a wait that the core held back is not
+    /// noted. `u64::MAX` where none is noted.
     pub waiting: Option<(u32, u64)>,
     pub awaits_certified: bool,
 }
@@ -1793,14 +1796,13 @@ impl std::fmt::Display for FillsWait {
         }
         if let Some((waiting, began_us)) = self.waiting {
             let separator = if self.held.is_some() { ";" } else { "" };
-            let behind = match self.awaits_certified {
-                true => " behind a removal that waits for the certified end",
-                false => "",
-            };
-            write!(
-                f,
-                "{separator} {waiting} uploads wait for room{behind}, the first since {began_us} us"
-            )?;
+            write!(f, "{separator} {waiting} uploads wait for room")?;
+            if began_us != u64::MAX {
+                write!(f, "; the earliest wait noted began at {began_us} us")?;
+            }
+            if self.awaits_certified {
+                f.write_str("; the storage reports a retired slot that is not free yet")?;
+            }
         }
         Ok(())
     }

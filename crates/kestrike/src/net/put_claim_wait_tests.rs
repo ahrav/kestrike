@@ -10,7 +10,7 @@ use super::owner_tests::{FOUR_SLOTS, OWNER, PRINCIPALS, client_config, key};
 use super::parked_tests::drive;
 use super::put::{PutConfig, PutReport, take_progress_visits};
 use super::put_tests::{
-    Scene, error, escrow, fragmentable_storage, one_extent, pin_holes, prepare, request,
+    Scene, cancel, error, escrow, fragmentable_storage, one_extent, pin_holes, prepare, request,
     run_wait_scene, scene_over, three_extents,
 };
 use super::put_waiter_bound_tests::settle;
@@ -1406,8 +1406,8 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
         assert_eq!(
             wait.to_string(),
             format!(
-                "fills: 1 uploads wait for room behind a removal that waits for the certified end, the first \
-                 since {since} us"
+                "fills: 1 uploads wait for room; the earliest wait noted began at {since} us; the storage reports \
+                 a retired slot that is not free yet"
             )
         );
         take_progress_visits();
@@ -1452,6 +1452,68 @@ fn a_put_that_waits_for_a_slot_no_store_returns_ends_at_its_span_while_a_get_is_
             ),
             (None, None),
             "no upload waits behind the PUT's end"
+        );
+        drop(pins);
+    });
+}
+
+/// Two uploads wait for room and the older one is cancelled. The time in the owner's line is then still the beginning
+/// of the older one's wait, ahead of the younger one's, so a line that gave it to an upload that waits now would be
+/// false. The case reads the count and the time behind each poll from the older one's PREPARE on.
+#[test]
+fn the_line_on_waiting_uploads_names_the_earliest_wait_noted_once_the_older_of_two_is_cancelled() {
+    full_table(four_puts(OWNER.put.run_wait_us), true, |mut scene, pins| {
+        let at = request(1, 1);
+        let (older, younger) = (scene.begin(1, at, 11), scene.begin(0, at, 12));
+        let mut noted = Vec::new();
+        let mut polled = |scene: &mut Scene<'_, '_>, polls: u32| {
+            for _ in 0..polls {
+                scene.polls(1);
+                noted.push(scene.owner.fills_waiting());
+            }
+        };
+        let asked = [(1, 11, older), (0, 12, younger)].map(|(peer, name, serial)| {
+            let asked = scene.turn * 100;
+            let header = scene.frame(peer, Kind::PutPrepare, at, name, prepare(serial, 0, 60_000));
+            scene.inject(peer, &header);
+            polled(&mut scene, 2);
+            asked
+        });
+        let header = scene.frame(1, Kind::PutCancel, at, 11, cancel(older));
+        scene.inject(1, &header);
+        polled(&mut scene, 3);
+        assert_eq!(
+            (answers(&mut scene, 1), answers(&mut scene, 0)),
+            (vec![(Kind::PutError, Some(Status::Cancelled))], vec![]),
+            "premise: the older upload ended and the younger one waits on"
+        );
+        let (_, since) = noted[0].expect("the older upload waits");
+        assert!(
+            (asked[0]..asked[1]).contains(&since),
+            "{since} us lies behind the older upload's PREPARE and ahead of the younger one's: {asked:?}"
+        );
+        let times: Vec<_> = (noted.iter())
+            .map(|noted| noted.map(|(_, at)| at))
+            .collect();
+        assert_eq!(times, [Some(since); 7], "the time behind each poll");
+        let mut counts: Vec<_> = noted
+            .iter()
+            .flatten()
+            .map(|(waiting, _)| *waiting)
+            .collect();
+        counts.dedup();
+        assert_eq!(
+            counts,
+            [1, 2, 1],
+            "the younger upload comes and the older one leaves"
+        );
+        let wait = crate::host::serve::fills_wait(&scene.owner).expect("what the fills wait for");
+        assert_eq!(
+            wait.to_string(),
+            format!(
+                "fills: 1 uploads wait for room; the earliest wait noted began at {since} us; the storage reports \
+                 a retired slot that is not free yet"
+            )
         );
         drop(pins);
     });

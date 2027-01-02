@@ -1212,12 +1212,17 @@ fn what_the_fills_wait_for_reads_as_one_line_for_each_cause() {
             true
         ),
         "fills: 4096 units held until the first Publish, as units the load left out, since the load ended at \
-         tick 9; 3 uploads wait for room behind a removal that waits for the certified end, the first since \
-         1250000 us"
+         tick 9; 3 uploads wait for room; the earliest wait noted began at 1250000 us; the storage reports a \
+         retired slot that is not free yet"
     );
     assert_eq!(
         line(None, None, Some((1, 40)), false),
-        "fills: 1 uploads wait for room, the first since 40 us"
+        "fills: 1 uploads wait for room; the earliest wait noted began at 40 us"
+    );
+    assert_eq!(
+        line(None, None, Some((3, u64::MAX)), false),
+        "fills: 3 uploads wait for room",
+        "a count with no wait noted states no time"
     );
 }
 

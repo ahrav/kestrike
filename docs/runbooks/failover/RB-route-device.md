@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 92 |
+| Revision | 93 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -30,7 +30,18 @@ shard, and every shard of the host moves once its heartbeats stop.
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
 its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
 tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
-acknowledged write of the shard record.
+acknowledged write of the shard record. Not kept today, for either of the two; a change that keeps it or gives a second
+bound is open. For the log: a write that the store acknowledged can leave it closed, as
+`an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_and_opens` of
+`crates/kestrike/src/host/duties_tests.rs` shows, and the line `fills-open` below shows the end of the hold. For the
+upload: that write can free the room it waits for and does not have to. One slot that comes back leaves the other
+uploads waiting, as
+`puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visits_none_that_cannot_move` of
+`crates/kestrike/src/net/put_claim_wait_tests.rs` shows, and it goes to no upload where an INVALIDATE revoked the PUT
+that it wakes, as `the_turn_behind_the_end_of_the_last_upload_tells_the_storage_that_no_fill_waits_for_room` there
+shows. The wait ends where the PUT takes room or ends, or with the tenure. What its client reads shows which: the
+upload goes on, or it ends with a status, the client's own where the owner answers no more, and then a PUT that the
+client sends anew is the one to follow.
 
 An owner that starts to serve under a hold writes one line to the same standard error,
 `fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:
