@@ -728,6 +728,20 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "measure::judge::a_receipt_directory_replaced_behind_its_open_gains_no_entry_and_the_held_one_keeps_no_stage",
     "measure::judge::a_receipt_directory_moved_away_behind_its_open_refuses_the_run_and_keeps_no_stage",
     "measure::judge::fio_run_leaves_no_receipt_where_fio_fails_or_a_step_is_refused",
+    "bound::a_start_bound_to_another_table_id_ends_at_exit_2_behind_the_open_and_reads_no_record",
+    "bound::a_start_over_a_table_of_another_account_ends_at_exit_2_and_prints_no_account_number",
+    "bound::a_start_over_a_table_of_another_region_ends_at_exit_2_and_names_both_regions",
+    "bound::a_start_whose_table_reply_named_no_account_and_no_region_ends_at_exit_2",
+    "bound::a_directory_that_falls_below_the_stated_version_behind_the_load_ends_the_run_ahead_of_a_read",
+    "bound::a_directory_of_the_stated_version_with_another_digest_behind_the_load_ends_the_run_ahead_of_a_read",
+    "bound::a_start_whose_member_fits_says_so_and_reads_its_table_and_a_higher_directory_version_passes",
+    "bound::run_and_init_over_a_directory_below_the_stated_version_exit_2_and_make_no_state_directory",
+    "config::tests::a_bound_that_lacks_a_part_or_holds_a_further_one_is_refused_by_the_part_s_name",
+    "config::tests::a_bound_part_of_another_form_is_refused_by_the_part_s_name",
+    "config::tests::the_load_holds_the_directory_file_to_the_bound_s_version_and_digest",
+    "dynamo::tests::open_reads_the_region_and_the_account_of_the_reply_s_table_arn",
+    "dynamo::tests::open_admits_a_reply_with_no_table_arn_of_the_form_and_names_no_home",
+    "runs::a_fixed_run_writes_nothing_and_exits_0_after_the_tick_a_stop_signal_interrupts",
 ];
 
 /// The tests of [`LISTED_BY_ANOTHER_CRATE`] that a holder of another job behind the `workspace`
