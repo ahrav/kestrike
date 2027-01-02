@@ -3,15 +3,16 @@
 //!
 //! Invariants:
 //!
-//! - WORD-ADMITTED: an instant is one of the nine words of [`Instant`]; an empty word is no instant, and another
+//! - WORD-ADMITTED: an instant is one of the eleven words of [`Instant`]; an empty word is no instant, and another
 //!   word is refused ahead of any launch.
 //! - UNARMED-FREE: the serving turn calls [`turned`] once, which reads [`WATCH`]. The thread-local holds nothing
 //!   unless [`watching`] installed a watch on the owner's thread, and the call then builds no view and reads no
 //!   counter. An installed watch is handed a [`Turn`] every turn, armed or not: the wire's counts, a copy of the
 //!   volume's report, the command table's count, the owner's count of held INVALIDATEs and the capture mutex's lost
 //!   tries from the owner's report. On the turn of an acknowledgment it takes one try of the capture mutex for the
-//!   journal's end, and at an instant of the pass one a turn from an INVALIDATE's start until the owner took it, and
-//!   one read of the ask beside a hold's record. At most once in [`ASK_PERIOD_US`] it reads the state directory for an
+//!   journal's end, and at an instant of the pass or of a page write one a turn from an INVALIDATE's start until the
+//!   owner took it, and one read of the ask beside a hold's record of the pass. At most once in [`ASK_PERIOD_US`] it
+//!   reads the state directory for an
 //!   ask, and for an ask it answers it takes one try of the capture mutex, copies the slot facts where its tenure
 //!   stands behind an earlier start, and writes and syncs the record on the owner's thread, inside the turn.
 //! - RECORD-BEFORE-PARK: a hold parks the owner's thread behind its attempt to publish the record of its turn,
@@ -22,7 +23,8 @@
 //!   so its asker ends at its limit. A hold parks no owner whose stop the hold's own read has seen: it reads the
 //!   tenure's stop and the host loop's exit predicate as its last step ahead of its record. A stop behind that
 //!   read meets a parked owner. This is the hold of a write instant. A hold at an instant of the pass
-//!   ([`super::pass`]) parks no thread of the owner and counts no device operation, and its record is published on
+//!   ([`super::pass`]) or of a page write ([`super::unseen`]) parks no thread of the owner and counts no device
+//!   operation, and its record is published on
 //!   the first turn from that instant on whose try of the capture mutex succeeds, while the owner serves on.
 //! - HOLD-OBSERVES: a watch reads the volume's report, the journal's words and the lenses, for a record the
 //!   counts of failed tries in the pool's telemetry record and in the shards' reports, each with no lock, and a
@@ -58,6 +60,7 @@ use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
 use super::pass::{Order, Pass, Passing, Stage};
 use super::takeover::{Form, TAKEOVER};
+use super::unseen::{PageWrite, Side, Unseen};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
 use crate::storage::owner_fixture::TestPlatform;
@@ -90,9 +93,10 @@ pub(crate) const ASK_PERIOD_US: u64 = 10_000;
 pub(crate) const ASKED: &str = "asked";
 
 /// The instant of a cycle's kill. The two held instants of a write park the owner, and a point parks it at the hold
-/// of the writes record; the five of a pass hold the pass or its Publish and leave the owner serving; `Streaming`
+/// of the writes record; the five of a pass hold the pass or its Publish and the two of a page write hold the store
+/// lane, and each of the seven leaves the owner serving; `Streaming`
 /// and `Late` hold nothing and leave it serving. A record holds an instant as its word. Where a text of this module
-/// says *held instant* and names no pass, it means one of a write.
+/// says *held instant* and names neither a pass nor a page write, it means one of a write of the device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub(crate) enum Instant {
@@ -106,6 +110,8 @@ pub(crate) enum Instant {
     Streaming,
     /// The tenure's one ordered pass stands at this stage, which is one of [`Stage::HELD`].
     Pass(Stage),
+    /// The store lane holds at this side of the page write that carries the tenure's first invalidation.
+    Unseen(Side),
     Point(State),
     /// The cycle's kill stands behind a delay on the volume: the owner counts the commands whose terminal came
     /// later than its I/O timeout, and the tenure holds one round of `reuse` behind the pattern.
@@ -113,7 +119,7 @@ pub(crate) enum Instant {
 }
 
 impl Instant {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::PayloadWrite,
         Self::SuffixWrite,
         Self::Streaming,
@@ -122,6 +128,8 @@ impl Instant {
         Self::Pass(Stage::UnitsVerified),
         Self::Pass(Stage::PublishSubmitted),
         Self::Pass(Stage::PublishCommitted),
+        Self::Unseen(Side::Ahead),
+        Self::Unseen(Side::Behind),
         Self::Late,
     ];
 
@@ -135,13 +143,15 @@ impl Instant {
             Self::SuffixWrite => "suffix-write-outstanding",
             Self::Streaming => "streaming",
             Self::Pass(stage) => stage.word(),
+            Self::Unseen(side) => side.word(),
             Self::Point(state) => state.name(),
             Self::Late => "late",
         }
     }
 
     /// Whether this is the instant of a hold: each but `streaming`. The hold of a write parks the owner, and the
-    /// owner's record states it at this instant's word. The hold of the pass parks no thread of the owner, and the
+    /// owner's record states it at this instant's word. The hold of the pass or of a page write parks no thread of
+    /// the owner, and the
     /// same record states it. A point's hold is stated by the trip record of the writes and not by the owner's.
     pub(crate) fn held(self) -> bool {
         !matches!(self, Self::Streaming | Self::Late)
@@ -154,6 +164,20 @@ impl Instant {
             Self::PayloadWrite
             | Self::SuffixWrite
             | Self::Streaming
+            | Self::Unseen(_)
+            | Self::Point(_)
+            | Self::Late => None,
+        }
+    }
+
+    /// The side of a page write at which an instant holds the store lane; `None` for every other instant.
+    pub(crate) fn unseen(self) -> Option<Side> {
+        match self {
+            Self::Unseen(side) => Some(side),
+            Self::PayloadWrite
+            | Self::SuffixWrite
+            | Self::Streaming
+            | Self::Pass(_)
             | Self::Point(_)
             | Self::Late => None,
         }
@@ -166,6 +190,7 @@ impl Instant {
             | Self::SuffixWrite
             | Self::Streaming
             | Self::Pass(_)
+            | Self::Unseen(_)
             | Self::Late => None,
         }
     }
@@ -1044,12 +1069,16 @@ impl Outstanding {
     }
 
     /// The operations outstanding of the kind `instant` holds at; `None` for `streaming` and `late`, which hold
-    /// at none, and for an instant of the pass, which counts none.
+    /// at none, and for an instant of the pass or of a page write, which counts none.
     pub(crate) fn of_kind(&self, instant: Instant) -> Option<u64> {
         match instant {
             Instant::PayloadWrite => Some(self.payload_writes),
             Instant::SuffixWrite => Some(self.metadata_commands),
-            Instant::Streaming | Instant::Pass(_) | Instant::Point(_) | Instant::Late => None,
+            Instant::Streaming
+            | Instant::Pass(_)
+            | Instant::Unseen(_)
+            | Instant::Point(_)
+            | Instant::Late => None,
         }
     }
 
@@ -1183,6 +1212,9 @@ pub(crate) struct Record {
     /// holds no such member.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pass: Option<Passing>,
+    /// What the store lane held, in the record of a hold at an instant of a page write and in no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) page_write: Option<PageWrite>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) late: Option<Late>,
 }
@@ -1195,7 +1227,8 @@ impl Record {
     /// `read` returns [`recorded`]'s error, and an error for a record whose word and ask do not pair: an answer
     /// states [`ASKED`] with its ask's number, which is above 0, and a hold states a held instant's word with no
     /// number. It returns an error for a hold's record that states what no hold writes, as [`Record::held`]
-    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), and for a
+    /// reads it, for a record whose member of the pass no armed owner states ([`Record::passing`]), for one that
+    /// states a page write and is no hold's at an instant of one, and for a
     /// record, an answer and a hold's alike, that counts more owed acts than acknowledged
     /// ones: the owner counts its owed acts among its acknowledged ones.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
@@ -1217,12 +1250,25 @@ impl Record {
                 "{} states a pass that no armed owner states",
                 record_name("instant", ordinal)
             )),
+            Some(record) if record.page_write.is_some() && record.unseen().is_none() => {
+                Err(format!(
+                    "{} states a page write, and it is no record of a hold at one",
+                    record_name("instant", ordinal)
+                ))
+            }
             Some(record) if record.owed > record.acked => Err(format!(
                 "{} counts more owed acts than acknowledged ones",
                 record_name("instant", ordinal)
             )),
             record => Ok(record),
         }
+    }
+
+    /// The side at which the record's hold stands, for a hold's record at an instant of a page write.
+    fn unseen(&self) -> Option<Side> {
+        Instant::parse(&self.instant)
+            .filter(|_| self.ask.is_none())?
+            .unseen()
     }
 
     /// Whether the member `pass`, where the record holds one, is one that an armed owner of the record's session
@@ -1236,14 +1282,20 @@ impl Record {
     /// Whether the record states what a hold at its word writes: no reuse, since a tenure behind an earlier start
     /// arms no hold; an operation of the instant's kind outstanding; beside `suffix-write-outstanding` a persisted
     /// prefix below the head; and no range without a fill in flight. At an instant of the pass it is the pass at
-    /// that instant, as [`Passing::stands_at`] reads it; at an instant of a write the record states nothing of a
-    /// pass.
+    /// that instant, as [`Passing::stands_at`] reads it, and at one of a page write that write alone, as
+    /// [`PageWrite::stands_at`] reads it beside the act in flight; at an instant of a write the record states nothing
+    /// of a pass.
     fn held(&self) -> bool {
         let Some(instant) = Instant::parse(&self.instant).filter(|instant| instant.held()) else {
             return false;
         };
         if let Some(stage) = instant.pass() {
             return self.pass.is_some_and(|pass| pass.stands_at(stage));
+        }
+        if let Some(side) = instant.unseen() {
+            let flight = self.in_flight.as_ref();
+            let alone = self.pass.is_none() && self.reuse.is_none() && self.ranges.is_empty();
+            return alone && (self.page_write).is_some_and(|write| write.stands_at(side, flight));
         }
         let filling = (self.in_flight.as_ref()).is_some_and(|flight| flight.op == Op::Fill.word());
         let written = instant != Instant::SuffixWrite || self.journal.persisted < self.journal.head;
@@ -1314,7 +1366,7 @@ impl Drop for Watching {
 }
 
 /// `watching` installs `watch` on the calling thread, the owner's, and arms the two seams of the pass there where
-/// the watch holds at one of the pass's instants.
+/// the watch holds at one of the pass's instants, or the lane's seam alone where it holds at one of a page write.
 ///
 /// # Panics
 ///
@@ -1324,6 +1376,9 @@ pub(crate) fn watching(watch: Watch) -> Watching {
     assert!(!held, "the thread already holds a watch");
     if let Some(pass) = &watch.pass {
         pass.plant();
+    }
+    if let Some(unseen) = &watch.unseen {
+        unseen.plant();
     }
     let late = watch.instant == Some(Instant::Late);
     WATCH.set(Some(watch));
@@ -1338,6 +1393,9 @@ pub(super) fn lane_ends() {
     WATCH.with_borrow(|watch| {
         if let Some(pass) = watch.as_ref().and_then(|watch| watch.pass.as_ref()) {
             pass.end();
+        }
+        if let Some(unseen) = watch.as_ref().and_then(|watch| watch.unseen.as_ref()) {
+            unseen.end();
         }
     });
 }
@@ -1387,9 +1445,11 @@ pub(crate) struct Watch {
     base: Base,
     ordinal: u64,
     keys: u64,
-    /// The armed instant of a write or `streaming`. An instant of the pass is held in `pass`.
+    /// The armed instant of a write or `streaming`. An instant of the pass is held in `pass`, and one of a page write
+    /// in `unseen`.
     instant: Option<Instant>,
     pass: Option<Pass>,
+    unseen: Option<Unseen>,
     earlier: Option<Earlier>,
     park: Box<dyn FnMut()>,
     taken: u64,
@@ -1420,7 +1480,7 @@ impl Watch {
     /// ended, so the watch takes no range from one. `park` runs once, behind the hold's attempt to publish its
     /// record, whether or not a record stands, and does not
     /// return while the tenure serves: the unit's hook returns only with the process's end, and a case's raises
-    /// the tenure's stop before it returns. A hold at an instant of the pass runs no `park`.
+    /// the tenure's stop before it returns. A hold at an instant of the pass or of a page write runs no `park`.
     ///
     /// # Errors
     ///
@@ -1456,13 +1516,17 @@ impl Watch {
             }
         };
         let stage = instant.and_then(Instant::pass);
-        let elsewhere = |instant: &Instant| instant.point().is_some() || instant.pass().is_some();
+        let side = instant.and_then(Instant::unseen);
+        let elsewhere = |instant: &Instant| {
+            instant.point().is_some() || instant.pass().is_some() || instant.unseen().is_some()
+        };
         Ok(Self {
             base: base.clone(),
             ordinal,
             keys,
             instant: instant.filter(|instant| !elsewhere(instant)),
             pass: stage.filter(|_| earlier.is_none()).map(Pass::new),
+            unseen: side.filter(|_| earlier.is_none()).map(Unseen::new),
             earlier,
             park,
             taken: 0,
@@ -1508,13 +1572,42 @@ impl Watch {
         if let Some(pass) = &mut self.pass {
             pass.note_removal(turn);
         }
+        if let Some(unseen) = &mut self.unseen {
+            unseen.note(turn);
+        }
         if let Some(late) = &mut self.late {
             late.sampled((turn.refused)());
         }
         // An answer on the turn of a hold's record would replace that record.
-        if !self.hold(turn) && !self.pass_held(turn) {
+        if !self.hold(turn) && !self.pass_held(turn) && !self.page_held(turn) {
             self.asked(turn);
         }
+    }
+
+    /// `page_held` publishes the record of a hold at a page write on the first turn on which the lane holds, the owner
+    /// was seen to take the invalidation and the journal's words are read, and parks nothing. It publishes none on a
+    /// turn that saw the tenure ending, and tries that one publication. From then on it keeps the watch from every
+    /// ask, whose answer would take the record's name.
+    fn page_held(&mut self, turn: &Turn<'_>) -> bool {
+        let unrecorded = match &self.unseen {
+            None => return false,
+            Some(unseen) if unseen.recorded() => return true,
+            Some(unseen) => unseen.unrecorded(),
+        };
+        let Some(side) = unrecorded else {
+            return false;
+        };
+        let Some((journal, _)) = self.sampled(turn) else {
+            return false;
+        };
+        if turn.ending || (turn.stopped)() {
+            return false;
+        }
+        self.published(turn, Cause::Held(Instant::Unseen(side)), journal);
+        if let Some(unseen) = &mut self.unseen {
+            unseen.record();
+        }
+        true
     }
 
     /// `pass_held` publishes the hold's record on the first turn on which the pass holds at its armed instant and
@@ -1560,7 +1653,7 @@ impl Watch {
     /// Each acknowledgment takes the journal end of its turn: the head, and one block past it where the open
     /// block holds a record. The act's journal record lies below that end, whether its block is sealed or open.
     /// It reads that end through [`Watch::sampled`]. The watch's one other reader of the journal is
-    /// [`Pass::note_removal`], beside an invalidation alone. Where the
+    /// [`super::pass::Removals::note`], beside an invalidation alone. Where the
     /// turn's try of the capture mutex fails, the acknowledgment takes the end of the first later try
     /// that succeeds, which is no earlier an end: the try of a later turn, or the try of a publisher of the
     /// owner's record on this turn.
@@ -1706,6 +1799,9 @@ impl Watch {
             unlisted_rise,
             reuse,
             pass: (self.pass.as_ref()).map(|pass| pass.stated(journal.persisted)),
+            page_write: (self.unseen.as_ref())
+                .filter(|_| ask.is_none())
+                .and_then(|unseen| unseen.stated(journal.persisted)),
             late: self.late.as_ref().map(Keeping::stated),
         };
         let name = record_name("instant", self.ordinal);

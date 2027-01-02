@@ -2528,6 +2528,8 @@ fn a_made_mark_stands_beside_no_held_instant_at_the_second_host() {
         "units-verified",
         "publish-submitted",
         "publish-committed",
+        "invalidation-unwritten",
+        "invalidation-committed-unanswered",
     ];
     let crashes = crashes.map(|word| ("INSTANT", word));
     let (event, control) = (("ARM", "event"), ("ARM", "control"));

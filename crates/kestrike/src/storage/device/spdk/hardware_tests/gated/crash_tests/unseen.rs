@@ -1,17 +1,71 @@
-//! The cases of an invalidation whose reply the owner has not seen: the store lane tells its hook each side of the page
-//! write that carries it.
+//! The cases of an invalidation whose reply the owner has not seen: the store lane holds at the page write that
+//! carries it, the owner is killed there, and the next start and its `check` are judged. Each tenure that holds runs a
+//! threaded store lane, since an inline lane runs its jobs on the owner's thread and holds nothing.
 
+use super::super::super::cell::ops::key_bytes;
+use super::super::super::cell::pattern::Act;
 use super::super::commands::ended_clean;
+use super::super::commands_tests::{Clocked, asked, remote};
 use super::super::owner_tests::shard_read;
+use super::super::pass::Removal;
+use super::super::unseen::{PageWrite, Side};
 use super::*;
 use crate::failover::records::CoveragePage;
 use crate::failover::retire::Target;
 use crate::host::HostGate;
 use crate::host::lane::{Done, Job, LANE_HOOK, Lane, LaneHook, PAGE_ASK, Point};
+use crate::soak::{FAULT, Fault, STORE_DIR};
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits};
-use crate::storage::page_coverage::PageRequest;
+use crate::storage::page_coverage::{Interval, PageRequest, decode_entries, encode_entries};
 use crate::storage::store::{Key, Read, StoreError};
-use crate::storage::{CpuSet, warm_sim};
+use crate::storage::{CacheVersion, CpuSet, warm_sim};
+
+/// The deadline of a case that holds a lane's thread, in a child of its own: a lane that nothing wakes blocks its
+/// owner's join.
+const CHILD: Duration = Duration::from_secs(240);
+
+const SIDES: [Side; 2] = [Side::Ahead, Side::Behind];
+
+const THREADED: Hosting<'static> = Hosting {
+    threaded: true,
+    ..Hosting::OWN
+};
+
+fn given(side: Side) -> Given {
+    Given {
+        instant: Some(Instant::Unseen(side)),
+        ..Given::default()
+    }
+}
+
+/// The pattern's first invalidation, which stands behind one fill of each key.
+fn gone(acts: &Acts) -> Act {
+    let act = acts.steps().nth(KEYS as usize).unwrap();
+    assert_eq!(act.op, Op::Invalidate);
+    act
+}
+
+fn sent(remote: &mut Clocked, acts: &Acts, act: Act) -> Replied {
+    remote.call(asked(acts, act)).unwrap().replied
+}
+
+fn got(remote: &mut Clocked, acts: &Acts, key: u64) -> Replied {
+    let (op, version) = (Op::Get, 0);
+    sent(remote, acts, Act { op, key, version })
+}
+
+/// Requires of each key a hit with the bytes of its one fill, and of `removed` a miss.
+fn serves(remote: &mut Clocked, acts: &Acts, removed: Option<u64>) {
+    for act in acts.steps().take(KEYS as usize) {
+        let (key, version) = (act.key, act.version);
+        let whole = match got(remote, acts, key) {
+            Replied::Miss => removed == Some(key),
+            Replied::Hit { bytes, .. } => removed != Some(key) && acts.intact(key, version, &bytes),
+            _ => false,
+        };
+        assert!(whole, "key {key} behind {removed:?}");
+    }
+}
 
 /// The page of the cycle's shard as a client of the case's own reads it.
 fn page(cycle: &Cycle) -> Read<CoveragePage> {
@@ -19,6 +73,18 @@ fn page(cycle: &Cycle) -> Read<CoveragePage> {
     client.read(Key::Page(shard, 0)).unwrap()
 }
 
+/// The intervals of `key` in the stored entries of `page`, by the page's codec alone.
+fn entries(page: &Read<CoveragePage>, key: u64) -> Vec<[u64; 2]> {
+    let key = key_bytes(key);
+    (decode_entries(&page.value().entries).unwrap().into_iter())
+        .filter(|(other, _)| *other == key)
+        .map(|(_, interval)| [interval.low().0, interval.high().0])
+        .collect()
+}
+
+/// A write that only returned is no proof: each request of a page, in either job that carries one, meets its two
+/// points once, whatever it was answered, and no other job meets one. The read that the hook asks for is made for it
+/// alone.
 /// A write that only returned is no proof: each request of a page, in either job that carries one, meets its two
 /// points once, whatever it was answered, and no other job meets one. The read that the hook asks for is made for it
 /// alone.
@@ -98,4 +164,241 @@ fn each_page_request_of_either_job_meets_both_points_once_and_no_other_job_meets
         (Point::PageReturned(0), Some(page(&cycle).value().fence)),
     ];
     assert_eq!(*told.lock().unwrap(), [once, once].concat());
+}
+
+/// The page alone proves an instant. A page that excludes the version under an earlier tenure's fence is an earlier
+/// tenure's page, and a page with the fence and no exclusion is the one that the bring-up wrote.
+#[test]
+fn a_page_proves_the_hold_by_its_exclusion_and_behind_the_write_by_this_tenure_s_fence_too() {
+    let acts = super::super::commands_tests::acts();
+    let act = acts.steps().find(|act| act.op == Op::Invalidate).unwrap();
+    let (key, named) = (key_bytes(act.key), (act.key, act.version));
+    let of = |fence: u64, high: Option<u64>| {
+        let interval = |high| Interval::new(CacheVersion(1), CacheVersion(high)).unwrap();
+        let entries: Vec<_> = high.map(|high| (key, interval(high))).into_iter().collect();
+        CoveragePage {
+            fence,
+            entries: encode_entries(&entries),
+            ..CoveragePage::default()
+        }
+    };
+    let rows = [
+        (of(SESSION, None), [true, false]),
+        (of(SESSION, Some(act.version)), [false, true]),
+        (of(SESSION - 1, Some(act.version)), [false, false]),
+        (of(SESSION - 1, None), [true, false]),
+    ];
+    for (page, expected) in rows {
+        let proved = SIDES.map(|side| side.proved(&page, SESSION, named));
+        assert_eq!(proved, expected, "{page:?}");
+    }
+}
+
+#[test]
+fn a_lane_holds_at_each_side_of_the_first_invalidation_s_page_write_while_the_owner_serves_reads() {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::a_lane_holds_at_each_side_of_the_first_invalidation_s_page_write_while_the_owner_serves_reads";
+    crate::exact_child::run(id, CHILD, || {
+        for side in SIDES {
+            let (cycle, given) = (Cycle::new(), given(side));
+            let (acts, gone, dir) = (&cycle.acts, gone(&cycle.acts), cycle.dir());
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let of = (&mut rig, &mut Doubled::new());
+            let (first, answered, parks) =
+                tenure_as(&cycle, of, (1, &given), untouched(), &THREADED, |kill| {
+                    let mut remote = remote(dir).unwrap();
+                    for act in acts.steps().take(KEYS as usize) {
+                        assert_eq!(sent(&mut remote, acts, act), Replied::Acked);
+                    }
+                    serves(&mut remote, acts, None);
+                    let answered = sent(&mut remote, acts, gone);
+                    for _ in 0..3 {
+                        serves(&mut remote, acts, Some(gone.key));
+                    }
+                    kill.store(true, Ordering::Release);
+                    answered
+                });
+            assert_eq!((first.open, parks), (Opened::Cold, 0), "{first:?}");
+            assert_eq!(
+                answered,
+                Replied::Error,
+                "the lane holds: no acknowledgment"
+            );
+            let record = cycle.record(1).expect("the record of the hold");
+            let write = record.page_write.expect("the member of the page write");
+            let expected = PageWrite {
+                point: side,
+                page: 0,
+                committed: side == Side::Behind,
+                removal: Removal {
+                    key: gone.key,
+                    version: gone.version,
+                    persisted: write.removal.persisted,
+                },
+            };
+            assert_eq!(write, expected);
+            let stated = (record.instant.as_str(), record.ask, record.acked);
+            assert_eq!(stated, (side.word(), None, KEYS));
+            let page = page(&cycle);
+            assert_eq!(page.value().fence, record.session, "this tenure's page");
+            let held = entries(&page, gone.key);
+            let holds = |[low, high]: &[u64; 2]| (*low..=*high).contains(&gone.version);
+            assert_eq!(
+                held.iter().any(holds),
+                side == Side::Behind,
+                "{side:?}: {held:?}"
+            );
+        }
+    });
+}
+
+/// Three jobs whose return proves nothing: a read of the page that fails on either side, and a page write that the
+/// store refused. The hook of the case takes the page's file from the lane's one read at the armed side and gives it
+/// back ahead of what follows, or arms the store's refusal of the next write.
+#[test]
+fn a_page_job_that_proves_no_hold_is_released_with_no_record_and_the_owner_acknowledges_and_serves_on()
+ {
+    let id = "storage::device::spdk::hardware_tests::gated::crash_tests::unseen::a_page_job_that_proves_no_hold_is_released_with_no_record_and_the_owner_acknowledges_and_serves_on";
+    crate::exact_child::run(id, CHILD, || {
+        use std::os::unix::fs::PermissionsExt;
+        for (side, refused) in [
+            (Side::Ahead, false),
+            (Side::Behind, false),
+            (Side::Behind, true),
+        ] {
+            let (cycle, given) = (Cycle::new(), given(side));
+            let (acts, gone, dir) = (&cycle.acts, gone(&cycle.acts), cycle.dir());
+            let file = dir.join(STORE_DIR).join("page-1-0");
+            let moded = |file: &Path, mode: u32| {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            let told: &'static Mutex<Vec<Point>> = Box::leak(Box::default());
+            let reads: &'static Mutex<Vec<bool>> = Box::leak(Box::default());
+            let wrapped = Cell::new(false);
+            let wraps = || {
+                if wrapped.get() {
+                    return;
+                }
+                let Some(hook) = LANE_HOOK.take() else {
+                    return;
+                };
+                wrapped.set(true);
+                let file = file.clone();
+                let spoiling = move |point: Point| {
+                    let of_page = matches!(point, Point::PageSubmitted(_) | Point::PageReturned(_));
+                    if of_page {
+                        let mut told = told.lock().unwrap();
+                        if refused && told.is_empty() {
+                            FAULT.set(Some(Fault::WriteRefused));
+                        }
+                        told.push(point);
+                    }
+                    hook(point);
+                    let Some((key, ask)) = PAGE_ASK.take() else {
+                        return;
+                    };
+                    if !refused {
+                        moded(&file, 0o640);
+                    }
+                    let file = file.clone();
+                    let spoiled = move |read: Result<Read<CoveragePage>, StoreError>| {
+                        moded(&file, 0o600);
+                        reads.lock().unwrap().push(read.is_ok());
+                        ask(read);
+                    };
+                    PAGE_ASK.set(Some((key, Box::new(spoiled))));
+                };
+                LANE_HOOK.set(Some(Box::leak(Box::new(spoiling))));
+            };
+            let hosting = Hosting {
+                turn: &wraps,
+                ..THREADED
+            };
+            let arena = shape().arena(TestPlatform::heap(4096));
+            let (mut rig, _) = rig(&arena);
+            let of = (&mut rig, &mut Doubled::new());
+            let (tenured, (), _) =
+                tenure_as(&cycle, of, (1, &given), untouched(), &hosting, |_| {
+                    let mut remote = remote(dir).unwrap();
+                    for act in acts.steps().take(KEYS as usize) {
+                        assert_eq!(sent(&mut remote, acts, act), Replied::Acked);
+                    }
+                    let answered = sent(&mut remote, acts, gone);
+                    assert_eq!(answered, Replied::Acked, "{side:?} {refused}");
+                    serves(&mut remote, acts, Some(gone.key));
+                });
+            assert!(ended_clean(&tenured), "{side:?} {refused}: {tenured:?}");
+            assert_eq!(cycle.record(1), None, "{side:?} {refused}: no hold stood");
+            assert_eq!(
+                *reads.lock().unwrap(),
+                [refused],
+                "{side:?}: one read of the page"
+            );
+            let told = told.lock().unwrap();
+            let both = [Point::PageSubmitted(0), Point::PageReturned(0)];
+            assert!(
+                told.len() >= 2 && told.chunks(2).all(|pair| pair == both),
+                "{told:?}"
+            );
+        }
+    });
+}
+
+fn publish(dir: &Path, name: &str, text: &str) {
+    state::publish(dir, name, text.as_bytes()).unwrap();
+}
+
+/// The record of a hold reads only with its own page write beside the word, and no other record states one.
+#[test]
+fn a_hold_at_a_page_write_reads_only_with_its_own_write_and_beside_its_own_flight() {
+    let cycle = Cycle::new();
+    let read = |record: &Record| {
+        publish(cycle.dir(), &record_name("instant", 1), &line(record));
+        Record::read(cycle.dir(), cycle.base(), 1)
+    };
+    for side in SIDES {
+        let removal = Removal {
+            key: 3,
+            version: 1,
+            persisted: false,
+        };
+        let write = PageWrite {
+            point: side,
+            page: 0,
+            committed: side == Side::Behind,
+            removal,
+        };
+        let hold = |change: &dyn Fn(&mut Record)| {
+            let mut record = held_record(side.word(), (0, 0), &[]);
+            record.page_write = Some(write);
+            change(&mut record);
+            record
+        };
+        let flying = |key: u64| {
+            let removal = Removal { key, ..removal };
+            Some(PageWrite { removal, ..write }.flight())
+        };
+        for whole in [hold(&|_| {}), hold(&|record| record.in_flight = flying(3))] {
+            assert_eq!(read(&whole), Ok(Some(whole.clone())));
+        }
+        let other = SIDES.into_iter().find(|other| *other != side).unwrap();
+        let of = |change: &dyn Fn(&mut PageWrite)| {
+            hold(&|record| change(record.page_write.as_mut().unwrap()))
+        };
+        let torn = [
+            hold(&|record| record.page_write = None),
+            hold(&|record| record.in_flight = flying(4)),
+            hold(&|record| record.ranges = vec![[4096, 8192]]),
+            of(&|write| write.point = other),
+            of(&|write| write.committed = !write.committed),
+            of(&|write| write.page = 1),
+            hold(&|record| record.instant = Instant::Streaming.word().to_owned()),
+            hold(&|record| {
+                (record.instant, record.ask) = (super::super::instants::ASKED.to_owned(), Some(1));
+            }),
+        ];
+        for record in torn {
+            read(&record).expect_err(&format!("{record:?}"));
+        }
+    }
 }

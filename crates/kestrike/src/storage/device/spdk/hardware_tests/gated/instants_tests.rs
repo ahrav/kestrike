@@ -23,6 +23,7 @@ use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use super::pass::{Order, Pass, Removal, Stage as PassStage};
+use super::unseen::Side;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::NamedCheckpoint;
 use crate::host::lane::{LANE_HOOK, PASS_HOOK, Point};
@@ -40,7 +41,7 @@ fn given(vars: &[(&str, &str)]) -> Result<Given, String> {
 }
 
 #[test]
-fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_refused() {
+fn an_instant_is_one_of_eleven_words_an_empty_word_is_none_and_another_word_is_refused() {
     let pass = Instant::Pass;
     let words = [
         ("payload-write-outstanding", Instant::PayloadWrite),
@@ -51,6 +52,11 @@ fn an_instant_is_one_of_nine_words_an_empty_word_is_none_and_another_word_is_ref
         ("units-verified", pass(PassStage::UnitsVerified)),
         ("publish-submitted", pass(PassStage::PublishSubmitted)),
         ("publish-committed", pass(PassStage::PublishCommitted)),
+        ("invalidation-unwritten", Instant::Unseen(Side::Ahead)),
+        (
+            "invalidation-committed-unanswered",
+            Instant::Unseen(Side::Behind),
+        ),
         ("late", Instant::Late),
     ];
     let text = |stage: PassStage| serde_json::to_string(&stage).unwrap();

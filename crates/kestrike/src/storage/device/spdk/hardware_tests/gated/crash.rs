@@ -1186,7 +1186,9 @@ pub(super) fn filling_with<C: Call>(
 /// ([`Interrupted::read`]), and `settle` refuses it of the start it runs behind, which was armed with `late`,
 /// so the two commands agree on it.
 pub(super) fn ranged_unheld(record: &Record, instant: Option<Instant>) -> bool {
-    let held = instant.is_some_and(|instant| instant.held() && instant.pass().is_none());
+    let held = instant.is_some_and(|instant| {
+        instant.held() && instant.pass().is_none() && instant.unseen().is_none()
+    });
     !record.ranges.is_empty() && !held
 }
 

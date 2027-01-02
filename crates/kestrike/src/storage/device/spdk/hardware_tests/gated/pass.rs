@@ -285,13 +285,19 @@ struct Taken {
     end: Option<u64>,
 }
 
+/// What the owner's turns showed of the tenure's last invalidation, for the record's evidence of its removal.
+#[derive(Default)]
+pub(super) struct Removals {
+    sent: Option<Sent>,
+    taken: Option<Taken>,
+    acked: u64,
+}
+
 /// The pass of a tenure that was armed at `armed`, as the tenure's watch holds it on the owner's thread. Its drop
 /// ends a hold of the lane's thread, as [`Pass::end`] does.
 pub(super) struct Pass {
     gate: Arc<Gate>,
-    sent: Option<Sent>,
-    taken: Option<Taken>,
-    acked: u64,
+    removals: Removals,
     /// Whether the hold's one record was published, once that was tried.
     recorded: Option<bool>,
     /// The number of the ask that stood as the hold's record was written. An order up to it was given ahead of the
@@ -299,6 +305,69 @@ pub(super) struct Pass {
     overtaken: u64,
     /// The order that the owner took and whose answer is not published yet.
     order: Option<Order>,
+}
+
+impl Removals {
+    /// Notes on each turn the invalidation that the owner took. An INVALIDATE leaves the client no earlier than the
+    /// turn behind its start, so the count at the flight's first turn holds none of it.
+    pub(super) fn note(&mut self, turn: &Turn<'_>) {
+        let act = (turn.acts.flight)
+            .filter(|request| request.op == Op::Invalidate)
+            .map(|request| (request.key, request.version));
+        // One act flies at a time, so a count that rose as a flight ended counts that flight's act.
+        let acked = turn.acts.acked > std::mem::replace(&mut self.acked, turn.acts.acked);
+        if let Some(sent) = (self.sent.as_mut()).filter(|sent| sent.live && act != Some(sent.act)) {
+            sent.live = false;
+            if acked {
+                let ended = self.sent.take().map(|sent| sent.act);
+                self.taken = (self.taken.take()).filter(|taken| Some(taken.act) != ended);
+            }
+        }
+        if let Some(act) = act {
+            match &mut self.sent {
+                Some(sent) if sent.act == act => sent.live = true,
+                sent => {
+                    *sent = Some(Sent {
+                        act,
+                        live: true,
+                        held: turn.held_invalidations,
+                        seq: None,
+                    });
+                }
+            }
+        }
+        let Some(sent) = &mut self.sent else {
+            return;
+        };
+        let fresh = (self.taken.as_ref()).is_none_or(|taken| taken.act != sent.act);
+        if !fresh {
+            return;
+        }
+        let read = (turn.storage.with_suffix(|log| (log.next_seq(), end(log)))).ok();
+        let ahead = std::mem::replace(&mut sent.seq, read.map(|(seq, _)| seq));
+        if turn.held_invalidations > sent.held {
+            let rose = |(seq, end)| ahead.is_some_and(|ahead| seq > ahead).then_some(end);
+            self.taken = Some(Taken {
+                act: sent.act,
+                end: read.and_then(rose),
+            });
+        }
+    }
+
+    /// The key and the version of the last invalidation that left the client, until an acknowledgment ends a flight
+    /// of it.
+    pub(super) fn sent(&self) -> Option<(u64, u64)> {
+        self.sent.as_ref().map(|sent| sent.act)
+    }
+
+    /// The last invalidation that the owner took, for a turn whose journal is persisted below `persisted`.
+    pub(super) fn stated(&self, persisted: u64) -> Option<Removal> {
+        self.taken.as_ref().map(|taken| Removal {
+            key: taken.act.0,
+            version: taken.act.1,
+            persisted: taken.end.is_some_and(|end| end <= persisted),
+        })
+    }
 }
 
 impl Drop for Pass {
@@ -317,9 +386,7 @@ impl Pass {
         };
         Self {
             gate: Arc::new(gate),
-            sent: None,
-            taken: None,
-            acked: 0,
+            removals: Removals::default(),
             recorded: None,
             overtaken: 0,
             order: None,
@@ -392,50 +459,9 @@ impl Pass {
         }
     }
 
-    /// Notes on each turn the invalidation that the owner took. An INVALIDATE leaves the client no earlier than the
-    /// turn behind its start, so the count at the flight's first turn holds none of it.
+    /// Notes what the turn shows of the tenure's last invalidation, as [`Removals::note`] does.
     pub(super) fn note_removal(&mut self, turn: &Turn<'_>) {
-        let act = (turn.acts.flight)
-            .filter(|request| request.op == Op::Invalidate)
-            .map(|request| (request.key, request.version));
-        // One act flies at a time, so a count that rose as a flight ended counts that flight's act.
-        let acked = turn.acts.acked > std::mem::replace(&mut self.acked, turn.acts.acked);
-        if let Some(sent) = (self.sent.as_mut()).filter(|sent| sent.live && act != Some(sent.act)) {
-            sent.live = false;
-            if acked {
-                let ended = self.sent.take().map(|sent| sent.act);
-                self.taken = (self.taken.take()).filter(|taken| Some(taken.act) != ended);
-            }
-        }
-        if let Some(act) = act {
-            match &mut self.sent {
-                Some(sent) if sent.act == act => sent.live = true,
-                sent => {
-                    *sent = Some(Sent {
-                        act,
-                        live: true,
-                        held: turn.held_invalidations,
-                        seq: None,
-                    });
-                }
-            }
-        }
-        let Some(sent) = &mut self.sent else {
-            return;
-        };
-        let fresh = (self.taken.as_ref()).is_none_or(|taken| taken.act != sent.act);
-        if !fresh {
-            return;
-        }
-        let read = (turn.storage.with_suffix(|log| (log.next_seq(), end(log)))).ok();
-        let ahead = std::mem::replace(&mut sent.seq, read.map(|(seq, _)| seq));
-        if turn.held_invalidations > sent.held {
-            let rose = |(seq, end)| ahead.is_some_and(|ahead| seq > ahead).then_some(end);
-            self.taken = Some(Taken {
-                act: sent.act,
-                end: read.and_then(rose),
-            });
-        }
+        self.removals.note(turn);
     }
 
     /// The record's member for a turn whose journal is persisted below `persisted`. At an instant of the lane it
@@ -445,11 +471,7 @@ impl Pass {
         let standing = self.gate.standing();
         let ahead = standing.ahead.or(standing.named);
         let moved = standing.named.filter(|named| Some(*named) != ahead);
-        let removal = self.taken.as_ref().map(|taken| Removal {
-            key: taken.act.0,
-            version: taken.act.1,
-            persisted: taken.end.is_some_and(|end| end <= persisted),
-        });
+        let removal = self.removals.stated(persisted);
         let on_lane = standing.step == Step::Held && self.gate.armed.on_lane() && moved.is_none();
         let releases = self.order == Some(Order::Release);
         let point = standing.point.filter(|_| !releases);
