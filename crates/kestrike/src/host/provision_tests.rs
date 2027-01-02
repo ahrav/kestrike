@@ -3031,12 +3031,11 @@ impl Rig {
     }
 
     /// Waits until the lock of the root's directory `below` reads as free, for [`once_free`]'s ten seconds at the
-    /// most. An owner lock ends by an unlock at its last drop, which frees the lock in every copy of its open file.
-    /// Where that unlock fails, the lock ends at the last close, and a child that another case of this process
-    /// forked holds a copy of the open file until its exec: the wait covers that end. It asks for the lock on an
-    /// open file of its own and ends its take by an unlock, where a close would leave the lock to a child forked
-    /// during the take. A directory with no lock file had no lock, and an entry under the name that is no regular
-    /// file is refused with no open for data.
+    /// most. An owner lock's lock of its file ends when the last descriptor of its open file closes, and a child
+    /// that another case of this process forked holds a copy of the open file until its exec: the wait covers
+    /// that end. It asks for the lock on an open file of its own and ends its take by an unlock, where a close
+    /// would leave the lock to a child forked during the take. A directory with no lock file had no lock, and an
+    /// entry under the name that is no regular file is refused with no open for data.
     fn unheld(&self, below: &str) {
         let entry = self.state.path(below).join("bind.lock");
         let lock = match HeldDirectory::regular_at(&entry, false) {
