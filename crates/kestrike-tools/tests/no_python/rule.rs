@@ -283,76 +283,101 @@ echo "$PYTHON-python3" {a-python3} ${PYTHON#a-python3}
     );
 }
 
-/// YAML reads the two bytes `\n` as a line feed inside a double-quoted scalar and nowhere
-/// else, so there alone the name behind them opens a command of its own. The first file holds
-/// such a scalar behind a key below another key's plain value, behind a tag, in a list and a
-/// mapping in brackets, and over two and three lines, where the line that holds the name is the
-/// finding. Each line of the second holds the same bytes outside such a scalar: in a
-/// single-quoted one, one of them over two lines, in a block scalar, in a plain one and its
-/// later line, behind a backslash that YAML takes for the text's own, and in a comment. Its
-/// last line stands behind them all and is a finding, so the reading goes on behind each. A
-/// rule that ends a word at the two bytes wherever they stand refuses the lines of the second
-/// file, one that looks for a quote mark on the name's own line alone passes the scalar over
-/// two lines, and one that takes each quote mark for the start of a scalar refuses the plain
-/// and the block one. The third file holds such a scalar outside `.github/`, where the line is
-/// read as a shell's, to which the two bytes are text.
+/// YAML reads the two bytes `\n` of a double-quoted scalar as a line feed, so the name behind
+/// them opens a command of its own. The rule tells no such scalar from the text around it: the
+/// two bytes end a word in every line of a workflow, and each line marked `true` is a finding,
+/// its verdict written by hand. The first list holds scalars that a run starts the interpreter
+/// from: with the quote mark on an earlier line, behind a tag, in brackets, below a document
+/// marker, behind an anchor, behind an escaped quote, and on two lines whose first byte is `#`,
+/// which is no comment inside the scalar, the second with a `#` behind the two bytes as well,
+/// inside a quote of the shell; its last row is a start with no escape. The second
+/// list holds the same bytes where they start nothing: in a single-quoted, a block and a plain
+/// scalar, behind a second backslash, in a comment, in a display name, ahead of a name that goes
+/// on on the next line, and ahead of a comment behind the quote that closes. A rule that reads
+/// the pieces alone and drops the whole line passes the last row of the first list, one that
+/// lets an escaped quote end its reading passes the row that holds one ahead of the name, and one
+/// that asks for a quote mark ahead of the two bytes on their own line passes a row of either
+/// list. The last file stands outside `.github/` and is read as a shell's, to which the two
+/// bytes are text.
 #[test]
-fn the_escape_of_a_line_feed_in_a_workflow_s_double_quoted_scalar_ends_a_word() {
-    let ci = ".github/workflows/ci.yml";
-    let starts = r##"on: push
-jobs:
-  a:
-    steps:
-      - name: Build it
-        run: "set -e\npython3 --version"
-      - name: "say \"a\" # b"
-        "run": !!str "set -e\n\npython3 b" # c
-      - {name: [x, 'y'], run: "set -e\npython3 c"}
-      - run: "set -e;
-          echo a\npython3 d"
-      - run:
-          "echo a\
-          b
-          \npython3 e"
-"##;
-    let passes = r##"jobs:
-  a:
-    steps:
-      - run: 'set -e\npython3 --version'
-      - run: 'it''s "
-          \npython3 a'
-      - run: |
-          printf "set -e\npython3 --version"
-
-          x: "set -e\npython3 --version"
-      - run: >-
-         "set -e\npython3 --version"
-        name: printf "set -e\npython3 --version"
-      - run: printf
-          "set -e\npython3 --version"
-      - run: "echo a\\npython3"
-      # run: "set -e\npython3 --version"
-      - run: cargo check # as: "set -e\npython3 --version"
-      - |
-       "set -e\npython3 --version"
-      - run: "set -e\npython3 --last"
-"##;
-    let text = "run: \"set -e\\npython3\"\n";
-    let action = ".github/actions/a/action.yaml";
-    assert_eq!(
-        tree(&[(ci, starts), (action, passes), ("scripts/a.yml", text)]),
-        [
-            starting(ci, r##"        run: "set -e\npython3 --version""##),
-            starting(ci, r##"        "run": !!str "set -e\n\npython3 b" # c"##),
-            starting(
-                ci,
-                r##"      - {name: [x, 'y'], run: "set -e\npython3 c"}"##
-            ),
-            starting(ci, r##"          echo a\npython3 d""##),
-            starting(ci, r##"          \npython3 e""##),
-            starting(action, r##"      - run: "set -e\npython3 --last""##)
-        ]
-    );
+fn the_escape_of_a_line_feed_in_a_workflow_ends_a_word_whatever_holds_it() {
+    let starts = [
+        ("---", false),
+        ("  jobs:", false),
+        ("      - name: Build it", false),
+        (r##"        run: "set -e\npython3 --version""##, true),
+        (r##"      - name: "say \"a\" # b""##, false),
+        (r##"        "run": !!str "set -e\n\npython3 b" # c"##, true),
+        (
+            r##"      - {name: [x, 'y'], run: "set -e\npython3 c"}"##,
+            true,
+        ),
+        (r##"      - run: "set -e;"##, false),
+        (r##"          echo a\npython3 d""##, true),
+        ("      - run:", false),
+        (r##"          "echo a\"##, false),
+        ("          b", false),
+        (r##"          \npython3 e""##, true),
+        (r##"      - {name: The character"##, false),
+        (r##"          ", run: "set -e\npython3 --version"}"##, true),
+        ("      - data: [&empty]", false),
+        (r##"        run: "echo \"x\"\npython3 --version""##, true),
+        (r##"      - run: "echo ok"##, false),
+        (r##"          # note\npython3 --version""##, true),
+        (r##"      - run: "printf '%s' 'a"##, false),
+        (r##"          # x\n# b'; python3 tool""##, true),
+        (
+            r##"      - run: "set -e\ncargo check\npython_path=1""##,
+            false,
+        ),
+        ("      - run: python3 --version", true),
+    ];
+    let text = [
+        (r##"      - run: 'set -e\npython3 --version'"##, true),
+        (r##"      - run: 'it''s ""##, false),
+        (r##"          \npython3 a'"##, true),
+        ("      - run: |", false),
+        (r##"          printf "set -e\npython3 --version""##, true),
+        ("", false),
+        (r##"          x: "set -e\npython3 --version""##, true),
+        ("      - run: >-", false),
+        (r##"         "set -e\npython3 --version""##, true),
+        (
+            r##"        name: printf "set -e\npython3 --version""##,
+            true,
+        ),
+        ("      - run: printf", false),
+        (r##"          "set -e\npython3 --version""##, true),
+        (r##"      - run: "echo a\\npython3""##, true),
+        (r##"      # run: "set -e\npython3 --version""##, true),
+        (
+            r##"      - run: cargo check # as: "set -e\npython3 --version""##,
+            true,
+        ),
+        ("      - |", false),
+        (r##"       "set -e\npython3 --version""##, true),
+        ("      - {run: echo", false),
+        (r##"          "s\npython3"}"##, true),
+        ("      - !!str run: |", false),
+        (r##"          "printf" '%s' "a\npython3""##, true),
+        (r##"      - name: "Check\npython3 is absent""##, true),
+        (r##"        run: "set -e\npython3\"##, true),
+        (r##"          _count=0""##, false),
+        (r##"      - run: "echo ok"##, false),
+        (r##"          # note\n:" # python3 retired"##, true),
+        (r##"      - run: "set -e\npython3 --last""##, true),
+    ];
+    for (path, lines) in [
+        (".github/workflows/ci.yml", &starts[..]),
+        (".github/actions/a/action.yaml", &text[..]),
+    ] {
+        let held: String = lines.iter().map(|(line, _)| format!("{line}\n")).collect();
+        let marked = lines.iter().filter(|(_, found)| *found);
+        let expected: Vec<Finding> = marked.map(|(line, _)| starting(path, line)).collect();
+        assert_eq!(tree(&[(path, &held)]), expected, "{path}");
+    }
+    let outside = "run: \"set -e\\npython3\"\n";
+    assert_eq!(tree(&[("scripts/a.yml", outside)]), []);
 }
 
 #[test]

@@ -5,7 +5,7 @@
 //! file's, one for each first line that names a Python interpreter, one for each line of a Rust
 //! source that names one as a program to start, and one for each difference
 //! between the lines that start one and the port list. A line starts one by [`starts`], and in a
-//! workflow by [`Scalars::fed`] as well, in a file [`scanned`] takes that is no Rust source, and by
+//! workflow by [`escaped`] as well, in a file [`scanned`] takes that is no Rust source, and by
 //! [`invokes`] in a Rust source outside the rule's own two directories. A tree passes where
 //! [`faults`] returns an empty list, and has no
 //! verdict where it returns a cause. The rule reads the tree alone: no commit before it, no file
@@ -26,7 +26,7 @@ pub enum Finding {
     /// The entry is a regular file whose first line is a script's and holds `python` in any
     /// ASCII case.
     Interpreter(Vec<u8>),
-    /// A line that [`starts`] or, in a workflow, [`Scalars::fed`] takes, in a regular file that
+    /// A line that [`starts`] or, in a workflow, [`escaped`] takes, in a regular file that
     /// [`scanned`] takes and that [`source`] does not take or [`shell`] takes by its first line, a
     /// shell text, which both readings
     /// of a Rust source read as well, where a comment line of the shell that holds a form of
@@ -125,21 +125,27 @@ pub fn scanned(path: &[u8], first: &[u8]) -> bool {
 /// the default of a shell's variable and continues no word, so `${PYTHON-python3}` holds one too,
 /// and so does `${my-python}` in a makefile, where it is a variable's whole name.
 pub fn starts(line: &[u8]) -> bool {
-    let name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+    if line.iter().find(|byte| !blank(byte)) == Some(&b'#') {
+        return false;
+    }
+    whole_word(line)
+}
+
+/// `whole_word` tells whether `text` holds `python` as a whole word, as [`starts`] says, whatever
+/// byte `text` opens with.
+fn whole_word(text: &[u8]) -> bool {
+    let name = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
     let variable = |ahead: &[u8]| {
         let length = ahead.iter().rev().take_while(|byte| name(byte)).count();
         ahead[..ahead.len() - length].ends_with(b"${")
     };
-    if line.iter().find(|byte| !blank(byte)) == Some(&b'#') {
-        return false;
-    }
-    (0..line.len()).any(|at| {
-        let Some(rest) = line[at..].strip_prefix(b"python") else {
+    (0..text.len()).any(|at| {
+        let Some(rest) = text[at..].strip_prefix(b"python") else {
             return false;
         };
         let end = version(rest);
-        let joined = match &line[..at] {
+        let joined = match &text[..at] {
             [ahead @ .., b'-'] => ahead.last().is_some_and(name) && !variable(ahead),
             [.., before] => name(before) || *before == b'.',
             [] => false,
@@ -160,101 +166,24 @@ fn version(rest: &[u8]) -> usize {
     digits + usize::from(threaded)
 }
 
-/// What stands open at the end of a workflow's line, for the walk of [`Scalars::fed`] over the
-/// file's lines.
-#[derive(Default)]
-struct Scalars {
-    /// The quote mark of the quoted scalar that no mark has closed.
-    quote: Option<u8>,
-    /// The count of the `[` and `{` that no bracket has closed.
-    depth: usize,
-    /// The column of the last key, or of the `-` behind it that opens an item of a list.
-    column: usize,
-    /// Whether a block scalar or a plain one stands open. Each line of it is indented deeper than
-    /// `column`, and the first line that is not closes it.
-    text: bool,
-}
-
-impl Scalars {
-    /// `fed` tells whether `line`, the next line of a workflow, starts an interpreter behind an
-    /// escape `\n` of a double-quoted scalar, which YAML reads as a line feed: whether [`starts`]
-    /// takes the bytes between one such escape and the next, or the line's end. It is handed each
-    /// line of the file in order, since a scalar can run over several.
-    ///
-    /// A scalar opens where a node can stand: at a line's first byte that is no space, behind a
-    /// key's `:`, a list's `-`, a tag or an anchor, and inside brackets. A quote mark anywhere else
-    /// is a byte of a plain or a block scalar, in which the two bytes `\n` are text, as they are in
-    /// a single-quoted scalar. In a double-quoted one a backslash takes the byte behind it, so
-    /// `\\n` is a backslash and a letter. No other escape is read: a name behind `\t` or `\x0a`
-    /// passes.
-    fn fed(&mut self, line: &[u8]) -> bool {
-        let indent = line.iter().take_while(|&&byte| byte == b' ').count();
-        if line.trim_ascii().is_empty() || self.text && indent > self.column {
-            return false;
+/// `escaped` tells whether `line`, a line of a workflow, names an interpreter behind the two
+/// bytes `\n`: whether the bytes between them and the next two such bytes, or the line's end,
+/// hold the name by [`whole_word`]. YAML reads the two as a line feed in a double-quoted scalar
+/// alone. The rule holds no reader of YAML, so `escaped` asks for no quote mark and takes the
+/// line whatever holds the two bytes, also where they are text and the line starts nothing. A
+/// `#` behind them opens a comment or stands inside a quote of the shell, which `escaped` cannot
+/// tell either, so it makes no comment of them. No other escape is read: a name behind `\t` or
+/// `\x0a` passes.
+fn escaped(line: &[u8]) -> bool {
+    let feed = |rest: &[u8]| rest.windows(2).position(|pair| pair == br"\n");
+    let mut rest = line;
+    while let Some(at) = feed(rest) {
+        rest = &rest[at + 2..];
+        if whole_word(&rest[..feed(rest).unwrap_or(rest.len())]) {
+            return true;
         }
-        self.text = false;
-        let gap = |at: usize| line.get(at).is_none_or(u8::is_ascii_whitespace);
-        // The column of the last node that opened on this line, a key where a `:` follows it, and
-        // the offset behind the last escape.
-        let (mut node, mut from) = (indent, None);
-        let (mut at, mut found) = (indent, false);
-        while let Some(&byte) = line.get(at) {
-            at += match (self.quote, byte) {
-                (Some(b'"'), b'\\') => {
-                    if line.get(at + 1) == Some(&b'n') {
-                        found |= from.is_some_and(|from| starts(&line[from..at]));
-                        from = Some(at + 2);
-                    }
-                    2
-                }
-                (Some(b'\''), b'\'') if line.get(at + 1) == Some(&b'\'') => 2,
-                (Some(quote), _) => {
-                    if byte == quote {
-                        self.quote = None;
-                    }
-                    1
-                }
-                (None, b'#') => break,
-                (None, b'"' | b'\'') => {
-                    (self.quote, node) = (Some(byte), at);
-                    1
-                }
-                (None, b'[' | b'{') => {
-                    self.depth += 1;
-                    1
-                }
-                (None, b',' | b']' | b'}') if self.depth > 0 => {
-                    self.depth -= usize::from(byte != b',');
-                    1
-                }
-                (None, b':') => {
-                    self.column = node;
-                    1
-                }
-                (None, b'-' | b'?') if gap(at + 1) => {
-                    self.column = at;
-                    1
-                }
-                (None, b'&' | b'!') => (at..).take_while(|&at| !gap(at)).count(),
-                (None, _) if gap(at) => 1,
-                // A plain scalar, or the mark that opens a block one.
-                (None, _) => {
-                    let flow = self.depth > 0;
-                    let ends = |&at: &usize| match line[at] {
-                        b':' => gap(at + 1),
-                        b'#' => gap(at - 1),
-                        b',' | b'[' | b']' | b'{' | b'}' => flow,
-                        _ => false,
-                    };
-                    node = at;
-                    let end = (at + 1..line.len()).find(ends).unwrap_or(line.len());
-                    self.text = !flow && line.get(end) != Some(&b':');
-                    end - at
-                }
-            };
-        }
-        found || from.is_some_and(|from| starts(&line[from..]))
     }
+    false
 }
 
 /// `source` tells whether the rule reads the file at `path` as Rust source: its name ends in
@@ -2405,11 +2334,9 @@ pub fn bounded(path: &[u8], held: Option<&[u8]>, room: &mut u64) -> Result<Vec<F
             }
         }
     } else if scanned(path, first) {
-        let mut scalars = workflow(path).then(Scalars::default);
+        let workflow = workflow(path);
         for line in std::iter::once(first).chain(lines) {
-            // The walk over a workflow's scalars takes each line, whatever `starts` says of it.
-            let fed = scalars.as_mut().is_some_and(|scalars| scalars.fed(line));
-            if fed || starts(line) {
+            if starts(line) || workflow && escaped(line) {
                 lined(&mut found, line, Finding::Starts)?;
             }
         }
