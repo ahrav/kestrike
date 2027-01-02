@@ -1,11 +1,15 @@
 # Stop: who decides, the hook's paths and one lane's limit, and the fifteen runs of record go stale
 
+**Closed on 2027-01-02. The answer below fell, and no run was made under this note.** What
+happened stands at the end, under "What came late" and "How it was made right". The sections
+between are kept as they were written.
+
 Receipts of record, read at `40bb4f1a6b5d` on 2026-12-31.
 Request: approve one exact diff over seven frozen files, and name the run and receipt pairs
 a session may retire, fifteen pairs with 34 receipts, for one make of those runs under new
-run ids. This note stands ahead of the commit that holds the change, as step 1 of "When the
-receipts of record are made again" of `docs/agents/chaos.md` asks, at a tip that holds no
-line of the change.
+run ids. "When the receipts of record are made again" of `docs/agents/chaos.md` asks, as its
+step 1, that such a note is pushed ahead of the commit that makes a receipt stale. This note
+was not.
 
 ## The change
 
@@ -107,7 +111,7 @@ ledger, `verification/recovery-and-handoff/ledger.json`, and a push that changes
 project file beside it, starts the admission too. All three change the build digest that the
 receipts bind, so the same fifteen runs serve all four diffs.
 
-## Answer, added on 2027-01-01
+## Answer, added on 2027-01-01, fallen the same day
 
 Answered on 2027-01-01, by the head lead of the campaign whose ticket this question serves. He wrote no line of the
 diff and no line of this note.
@@ -138,25 +142,42 @@ byte-for-byte match of the check's output with the known one identifies a known 
 
 This answer ends if a line of one of the diffs changes, or if this change has not landed by 2027-01-03, 12:00 UTC.
 
-## What came late, added on 2027-01-01 behind the answer
+## What came late
 
-The guide asks for this note on a branch of the repository ahead of the commit that makes a
-receipt stale. That did not happen here. Until the landing named below, the note and its
-answer stood in the campaign's own clones alone.
+The guide asks for this note on a branch of the repository, and for its answer, ahead of the
+commit that makes a receipt stale. None of that held.
 
 | UTC | What |
 | --- | --- |
 | 2026-12-31, 16:38:10 | `4fa7dbd9110` is written, the first of the two commits that make the receipts stale |
-| 2027-01-01, 00:15:14 | This note is written |
+| 2027-01-01, 00:15:14 | This note is written, in the campaign's own clones alone |
 | 2027-01-01, 14:19:10 | `aa960f38fff` is written, the second of the two |
 | 2027-01-01, 14:53:03 | The note says what has moved since, and the head lead answers it |
-| 2027-01-01, 22:05:37 | Both commits come to `main` with the landing `4eb62e68ecd2`, and from then on the 34 receipts read `stale-receipt` there |
+| 2027-01-01, 22:05:37 | Both commits come to `main` with `4eb62e68ecd2`. From here on the 34 receipts read `stale-receipt` there |
+| 2027-01-01, 22:38:27 | The note and its answer are pushed to a branch of the repository for the first time |
+| 2027-01-02, 02:02:31 | `3ee4e2d80440` comes to `main`. The 34 receipts read fresh again |
 
-So the note is late in two ways: one of the two commits is older than the note, and no push of
-the note stood ahead of the landing. The guide accepts a note written after its commit for
-three notes of November and for no later one, so this one departs from the guide. What the rule
-guards held all the same: the answer stood seven hours ahead of the landing, no pair has left
-the tree, and no run of this contract has been started since. `chaos/READINESS.md` was
-rendered ahead of the landing, and nobody may lean on it until this change is on `main`. The
-note and its answer go to a branch of the repository ahead of the first run that replaces a
-receipt, over `e307226434cf`, the last commit of `main` on which the receipts read fresh.
+The note was late in three ways. The first commit is older than the note. The second commit
+is older than the answer. And no push of the note stood ahead of the landing: for 33 minutes
+`main` held stale receipts, and the repository showed nothing of why. The note's author had
+read the word "pushes" in the guide when he wrote the note, and left the push out. The judges
+who allowed the two commits to land first had not been told of it.
+
+The guide accepts a note written after its commit for three notes of November and for no later
+one. Three judges ruled on 1 January that this note is no fourth, and that its answer falls.
+In the hours between no pair left the tree, and no run that replaces a receipt began.
+
+## How it was made right
+
+The three files of row 4 went back to their bytes of `e307226434cf` with `3ee4e2d80440`. The check
+on figures, which had needed them, now reads the ref lines of a push by itself, in a file that
+no build digest of a judge covers. So row 4 is not needed any more, and no run is owed for it.
+Three judges approved that landing by its exact diff.
+
+- **Row 5** stands on `main`.
+- **Rows 1 and 2** make no receipt stale. They come behind this text, behind a sitting of
+  their own over their exact bytes.
+- **Row 3 and the three further diffs** change files that the build digests cover. They wait
+  for the next change of the chaos tools. That change gets a stop note of its own. The note is
+  pushed and answered ahead of the first commit that holds a line of it, and it names the pairs
+  again. The fifteen pairs in the table above stay in the tree until then, with their receipts.
