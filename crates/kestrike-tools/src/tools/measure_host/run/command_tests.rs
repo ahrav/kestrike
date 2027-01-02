@@ -194,8 +194,9 @@ fn alone(name: &str) -> bool {
 /// The admission starts the measure with `--help` alone and lets the run go on where the measure ends within
 /// ten seconds, at the status of the program's line, with a line on standard error that has the program's
 /// opening and names `measure` and `kinds-measure`. Each other answer is refused ahead of the first condition,
-/// so no condition says a line: the cell's own line at status 0, another program's line, the cell's line
-/// that comes late, and the opening with `measure` alone and with `kinds-measure` alone.
+/// so no condition says a line: the cell's own line and the program's at status 0, another program's line,
+/// each of the two lines where it comes late, and the opening with `measure` alone and with `kinds-measure`
+/// alone.
 #[test]
 fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_condition() {
     const NAME: &str =
@@ -207,8 +208,10 @@ fn a_measure_that_does_not_list_its_subcommands_is_refused_ahead_of_the_first_co
     let late = "head -c 70000 /dev/zero >&2\nsleep 15\n";
     for (image, why) in [
         (answers("", cell, "0"), "exit status: 0"),
+        (answers("", LINE, "0"), "exit status: 0"),
         (answers("", "another program", LISTED), "another program"),
         (answers(late, cell, LISTED), "--help ran past 10 s"),
+        (answers(late, LINE, LISTED), "--help ran past 10 s"),
         (
             answers("", &format!("{OPENING}measure"), LISTED),
             "subcommand of measure\\n\"",
