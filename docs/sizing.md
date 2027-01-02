@@ -1875,8 +1875,8 @@ drive reads no record. A get that joined a fill and waits in a list behind the
 fill's end reads only the version it joined: where the owner finds no live
 object for the key when room comes the get ends `Missing`, and where it finds
 another object than that version, a later put's or another key's under the
-same 64-bit fingerprint, the get reads nothing: it ends in pressure with
-status 7 where the owner's read reaches its comparison of the version, and
+same 64-bit fingerprint, the get reads nothing: it ends `Missing` where the
+owner's read reaches its comparison of the version, and
 otherwise as the owner's limit or failure that ended the read first ends any
 get.
 A get gives its bytes back when the drive has delivered

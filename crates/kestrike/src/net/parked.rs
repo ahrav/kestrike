@@ -263,8 +263,10 @@
 //!   eviction, an invalidation or the object's expiry, the GET ends with
 //!   the lookup's status, `Missing` or `Expired`. Where it finds another
 //!   object than that version, the read is declined at its comparison of
-//!   the allocation and the GET ends `RequestPressure`, the status of a
-//!   declined read; the lookup's limits and the read's own checks of the
+//!   the allocation and the GET ends `Missing`: a lookup of the key finds
+//!   the version it joined no longer, and `Missing` tells its client that
+//!   the owner returned no object. That end moves none of the owner's
+//!   refusal counts. The lookup's limits and the read's own checks of the
 //!   object found (the holder's rights, the response buffer, the operation
 //!   record) stand ahead of that comparison, and one that refuses ends the
 //!   GET with its own status, whichever object was found. Under a pressure

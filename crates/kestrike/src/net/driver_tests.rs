@@ -3561,7 +3561,7 @@ fn an_empty_objects_completion_carries_no_allocation_beside_one_that_does() {
     });
 }
 
-/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on DATA and no owner gives an object, ends `Failed` under the integrity status with its endpoint, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The zero is planted where the driver reads the manifest of a fragment's lease.
+/// A complete get carries its manifest's allocation exactly as the owner's DATA frames gave it. A get whose manifest names allocation zero, which the wire admits on DATA and no owner gives an object, ends `Failed` under the integrity status, with no object and no byte, and its buffer comes back whole with the copied fragment cleared. The driver's own judgement ends that get and no error of the owner does, so its terminal names no endpoint: a driver that kept the engine's word that the owner decided the get would name endpoint 0, the peer whose frames the engine had completed it under. The zero is planted where the driver reads the manifest of a fragment's lease.
 #[test]
 fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_carried_exactly() {
     let stored = payload(100, 5);
@@ -3595,8 +3595,8 @@ fn a_get_whose_manifest_allocates_zero_ends_failed_and_a_positive_allocation_is_
             let failed = scene.end(id, 100);
             assert_eq!(
                 (failed.outcome, failed.status, failed.endpoint),
-                (Outcome::Failed, Some(Status::IntegrityError), Some(0)),
-                "a manifest that allocates zero fails its get"
+                (Outcome::Failed, Some(Status::IntegrityError), None),
+                "a manifest that allocates zero fails its get, by the driver's status and under no endpoint"
             );
             assert_eq!((failed.object, failed.bytes()), (None, &[][..]));
             let buffer = failed.into_buffer();
@@ -4793,6 +4793,109 @@ fn a_get_submitted_behind_its_keys_ready_reads_the_exact_bytes_with_one_join_and
     );
 }
 
+/// A get through the request driver that joined its key's put and whose read of the published version finds the owner's one read seat taken, on an owner that counts its gets by bytes under a limit of one byte: it waits for the seat, a second put of the key replaces the version it joined, and when the seat comes its completion reads `Missing`, with no status, the owner's endpoint, no object and no byte. A get of the key submitted behind it reads the replacement whole, so the `Missing` proved no absence. An owner that ended the waiting get with the status of a declined read would complete it `Pressure` with status 7, and one that read it by its key when the seat came would complete it with the replacement's bytes.
+#[test]
+fn a_joined_get_whose_version_a_put_replaces_while_it_waits_for_a_read_seat_completes_missing_under_its_owner_s_endpoint()
+ {
+    let stood = payload(100, 5);
+    scene_with(
+        0x5EA7,
+        slot_zero,
+        &[(key(2), 0, stood.as_slice())],
+        |mut scene| {
+            scene.open(1);
+            let owner = |scene: &Scene<'_, '_>| {
+                let owner = scene.owner.as_ref().expect("an owner stands");
+                let waits: usize = owner.get_waits().iter().sum();
+                (owner.parked_count(), owner.report().parked.woke, waits)
+            };
+            (scene.owner.as_mut().expect("an owner stands")).bound_gets(Some(1));
+            let standing = scene.submit(key(2), Request::Get, &[], 30_000_000);
+            let mut seat = None;
+            for _ in 0..200 {
+                scene.round();
+                seat = (pending(&scene, crate::storage::Operation::Read).into_iter())
+                    .find(|token| scene.control.try_hold(*token).is_ok());
+                if seat.is_some() {
+                    break;
+                }
+            }
+            let seat =
+                seat.expect("premise: the standing get's read command is held at the device");
+            let put = |version: u64, bytes: &[u8]| Request::Put {
+                version: CacheVersion(version),
+                metadata_len: 0,
+                body_len: bytes.len() as u32,
+                ttl_ms: 60_000,
+            };
+            let joined = payload(2 * FRAGMENT_LEN as usize, 9);
+            let producer = scene.submit(key(1), put(1, &joined), &joined, 30_000_000);
+            let mut seen = Vec::new();
+            for _ in 0..200 {
+                if seen
+                    .iter()
+                    .any(|frame: &super::frame::Header| frame.kind == Kind::PutReady)
+                {
+                    break;
+                }
+                scene.round();
+                hold_writes(&scene);
+                sent_by_the_owner(&scene, &mut seen);
+            }
+            let reader = scene.submit(key(1), Request::Get, &[], 30_000_000);
+            for _ in 0..40 {
+                scene.round();
+                hold_writes(&scene);
+            }
+            assert_eq!(
+                owner(&scene),
+                (1, 0, 0),
+                "premise: the get is parked behind the put's open fill, and no get waits for a seat"
+            );
+            release_writes(&scene);
+            assert_eq!(scene.end(producer, 2_000).outcome, Outcome::Published);
+            for _ in 0..400 {
+                if owner(&scene) == (0, 1, 1) {
+                    break;
+                }
+                scene.round();
+            }
+            let replacement = payload(2 * FRAGMENT_LEN as usize, 62);
+            let second = scene.submit(key(1), put(2, &replacement), &replacement, 30_000_000);
+            assert_eq!(scene.end(second, 2_000).outcome, Outcome::Published);
+            assert!(
+                owner(&scene) == (0, 1, 1) && matches!(scene.take(reader), Taken::Pending),
+                "premise: the woken get found the seat taken and waits for it undecided, and a second put replaced the version it joined"
+            );
+            scene.control.release(seat);
+            let ended = scene.end(reader, 2_000);
+            assert_eq!(
+                (
+                    ended.outcome,
+                    ended.status,
+                    ended.endpoint,
+                    ended.object,
+                    ended.bytes()
+                ),
+                (Outcome::Missing, None, Some(0), None, &[][..]),
+                "the get that joined the first put's fill completes Missing by its owner's reply, with no byte"
+            );
+            let read = scene.end(standing, 2_000);
+            assert!(
+                read.outcome == Outcome::Complete && read.bytes() == stood.as_slice(),
+                "the standing get read its own object"
+            );
+            let fresh = scene.submit(key(1), Request::Get, &[], 30_000_000);
+            let fresh = scene.end(fresh, 2_000);
+            assert!(
+                fresh.outcome == Outcome::Complete && fresh.bytes() == replacement.as_slice(),
+                "a fresh get of the key reads the replacement"
+            );
+            scene.drain();
+        },
+    );
+}
+
 /// The sizes of the scene whose owner runs under [`WIDE_OWNER`]: its one principal runs the owner's whole PUT cap of 32, the table holds each of those PUTs, one get and one entry more, and an object's body is two fragments at the most, so the storage's 512 units hold 32 objects in flight beside its headroom.
 const WIDE: Sizes = Sizes {
     entries: WIDE_OWNER.put.puts + 2,
@@ -4805,14 +4908,20 @@ const WIDE: Sizes = Sizes {
     ..SIZES
 };
 
-/// The writes the owner's device holds pending, read from the device's own commands: a write stays in reach however many events the device's bounded log has dropped since its submission. A completion that is posted and waits for its pick is no longer pending and is left out.
-fn pending_writes(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+/// The commands of `operation` the owner's device holds pending, read from the device's own commands: a command stays in reach however many events the device's bounded log has dropped since its submission. A completion that is posted and waits for its pick is no longer pending and is left out.
+fn pending(
+    scene: &Scene<'_, '_>,
+    operation: crate::storage::Operation,
+) -> Vec<crate::storage::CommandToken> {
     (scene.control.held().into_iter())
-        .filter(|command| {
-            !command.posted && matches!(command.operation, crate::storage::Operation::Write)
-        })
+        .filter(|command| !command.posted && command.operation == operation)
         .map(|command| command.token)
         .collect()
+}
+
+/// The writes the owner's device holds pending.
+fn pending_writes(scene: &Scene<'_, '_>) -> Vec<crate::storage::CommandToken> {
+    pending(scene, crate::storage::Operation::Write)
 }
 
 /// Holds every write the owner's device has pending, so no fill of the scene lands its bytes and no PUT publishes until [`release_writes`]. A write the device already delivered is no longer pending and takes no hold.

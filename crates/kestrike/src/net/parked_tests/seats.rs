@@ -4,6 +4,7 @@
 //! where it is not. A GET that joined no fill waits with no version and reads the object its key holds when its
 //! seat comes.
 
+use crate::host::serve::refusal_line;
 use crate::net::adapters::{FRAGMENT, upload};
 use crate::net::fetch::Outcome;
 use crate::net::frame::Status;
@@ -191,10 +192,13 @@ fn object(scene: &Scene<'_, '_>) -> Option<AllocationId> {
 }
 
 /// A second PUT replaces the key while the GET waits for the seat. The GET joined the first upload's version,
-/// which is the key's object no longer, so it ends `RequestPressure`, the status of a declined read, with no
-/// byte handed out: its client's GET ends in pressure, and the caller may submit a fresh GET. An owner that
-/// queued the woken GET by its request alone and read by key once the seat came free would answer it
-/// `Complete` with the replacement's bytes.
+/// which is the key's object no longer, so it ends `Missing` with no byte handed out: the owner returned no
+/// object for it, which proves no absence, and its caller may fill the key or submit a fresh GET. Every other
+/// request of the tenure ended well, the standing GET and both uploads, so the owner sent one ERROR of
+/// `Missing` and none of `RequestPressure`, and the line of a tenure's refused GETs, which the host writes at the
+/// tenure's end, is not written. An owner that queued the woken GET by its request alone and read by key once
+/// the seat came free would answer it `Complete` with the replacement's bytes, and one that ended it with the
+/// status of a declined read would refuse a GET with status 7 under none of the line's counts.
 #[test]
 fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_request_pressure_with_no_bytes()
  {
@@ -202,18 +206,34 @@ fn a_joined_get_whose_version_is_replaced_while_it_waits_for_a_read_seat_ends_re
         let waiting = waiting(&mut scene);
         let replacement = replaced(&mut scene);
         assert_ne!(replacement, waiting.joined);
+        let sent = |scene: &Scene<'_, '_>| {
+            let report = scene.owner.serve_report();
+            [Status::Missing, Status::RequestPressure].map(|status| report.errors_of(status))
+        };
+        let before = sent(&scene);
         let (outcome, bytes) = seated(&mut scene, &waiting);
         assert_eq!(
             (outcome, version(&bytes, &waiting.joined, &replacement)),
-            (Some(Outcome::Pressure(Status::RequestPressure)), "no bytes"),
+            (Some(Outcome::Missing), "no bytes"),
             "the GET that joined the first upload's fill reads no byte of the upload that replaced it"
+        );
+        let after = sent(&scene);
+        assert_eq!(
+            (
+                [after[0] - before[0], after[1] - before[1]],
+                after[1],
+                refusal_line(&scene.owner),
+            ),
+            ([1, 0], 0, None),
+            "the owner ended the GET with its status Missing, refused no GET of the tenure with status 7, and \
+             has no line of refused GETs to write"
         );
     });
 }
 
 /// Nothing replaces or removes the key's object while the GET waits for the seat, so the GET reads the version
-/// it joined once the seat comes, with no pressure status. An owner that ended every joined GET that found no
-/// seat, or that held a waiting GET's version against the wrong identity, would end it `RequestPressure`.
+/// it joined once the seat comes, with `Complete`. An owner that ended every joined GET that found no seat, or
+/// that held a waiting GET's version against the wrong identity, would end it with no bytes.
 #[test]
 fn a_joined_get_that_waits_for_a_read_seat_reads_the_version_it_joined() {
     scene(&PRINCIPALS, |mut scene| {
@@ -269,9 +289,9 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
 
 /// An INVALIDATE removes the joined version while the GET waits, and client 0's next upload of the key takes the
 /// slot the version left, the lowest free one of the key's window, at a later incarnation. The lookup then finds
-/// an object in the joined version's slot that is not that version, and the GET ends `RequestPressure` with no
-/// byte of it. An owner that compared the waiting GET's identity by its slot alone would answer it `Complete`
-/// with the later object's bytes.
+/// an object in the joined version's slot that is not that version, and the GET ends `Missing` with no byte of
+/// it. An owner that compared the waiting GET's identity by its slot alone would answer it `Complete` with the
+/// later object's bytes.
 #[test]
 fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
     scene(&PRINCIPALS, |mut scene| {
@@ -298,7 +318,7 @@ fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
         let (outcome, bytes) = seated(&mut scene, &waiting);
         assert_eq!(
             (outcome, version(&bytes, &waiting.joined, &replacement)),
-            (Some(Outcome::Pressure(Status::RequestPressure)), "no bytes"),
+            (Some(Outcome::Missing), "no bytes"),
             "the GET reads no byte of the object that took its version's slot"
         );
     });
@@ -307,7 +327,7 @@ fn a_joined_get_reads_no_byte_of_a_later_object_in_the_slot_its_version_left() {
 /// A GET that joined no fill finds the key's object and no seat, and waits with no version. A second PUT
 /// replaces the key meanwhile, and the GET reads the newer object when its seat comes, as a GET that arrived
 /// then would. An owner whose seat list gave every waiter the identity of the object its first lookup found
-/// would end this GET `RequestPressure`.
+/// would end this GET `Missing`.
 #[test]
 fn a_get_that_joined_no_fill_and_waits_for_a_read_seat_reads_the_object_its_key_holds_when_the_seat_comes()
  {
@@ -494,7 +514,7 @@ fn next_read_held(scene: &mut Scene<'_, '_>, seen: &[CommandToken]) -> CommandTo
 /// joined, so it was the one that started, and the GET behind it reads the replacement, as a GET with no
 /// version does. An owner whose retry asked for the seat as a GET that never waited (`Seats::asks` with `waited`
 /// false) would find the list not empty, put the joined GET behind the second and start the second GET's read:
-/// that GET would read the first upload's version, and the joined GET would end `RequestPressure`.
+/// that GET would read the first upload's version, and the joined GET would end `Missing`.
 #[test]
 fn a_joined_get_at_the_head_of_its_list_starts_its_read_ahead_of_the_get_that_waits_behind_it() {
     scene(&PRINCIPALS, |mut scene| {

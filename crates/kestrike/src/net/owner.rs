@@ -6083,7 +6083,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. The request therefore reads the version it joined or ends with a status, and no byte of another object is read for it. An owner that no longer admits reads ends the request with the admission's status ahead of the lookup. The lookup goes by the key's fingerprint and compares no full key, so the object it finds is `version`, a later upload's object of the key, or another key's object under the same fingerprint. A lookup that ends with no right ends the request with the lookup's status ([`lookup_status`]): `Missing` or `Expired` where it finds no live object, and its own refusal's status otherwise. The read's checks of the object found stand ahead of the comparison (the volume's admission, the holder's rights, the layout, the response buffer and the operation record), and one that refuses ends the request with its refusal's status ([`refusal_status`]), whichever object was found. The comparison opens the read's last check: where the object found is not `version` the read is declined and the request ends `RequestPressure`, the status of a declined read. A read of `version` asks for its seat as a request that waited, so it stands behind no request of its list; one that again finds no seat goes back to its list with its version, and one whose bytes the shaped egress cannot send 1.6 ms ahead of its deadline ends `RequestPressure`, as any read does. Under a pressure status a client's GET ends with no byte, and its caller may submit a fresh GET, which the owner looks up by its key as it does any GET.
+    /// Starts the read of `version`, the version request `id` of `peer` joined at its fill's end and then waited for a seat on with no right held: a lookup of `key` that joins no fill, whose read begins only where the object it finds is `version`. The request therefore reads the version it joined or ends with a status, and no byte of another object is read for it. An owner that no longer admits reads ends the request with the admission's status ahead of the lookup. The lookup goes by the key's fingerprint and compares no full key, so the object it finds is `version`, a later upload's object of the key, or another key's object under the same fingerprint. A lookup that ends with no right ends the request with the lookup's status ([`lookup_status`]): `Missing` or `Expired` where it finds no live object, and its own refusal's status otherwise. The read's checks of the object found stand ahead of the comparison (the volume's admission, the holder's rights, the layout, the response buffer and the operation record), and one that refuses ends the request with its refusal's status ([`refusal_status`]), whichever object was found. The comparison opens the read's last check: where the object found is not `version` the read is declined there and the request ends `Missing`, with no byte handed out and none of the owner's refusal counts moved. A lookup of the key finds the version it joined no longer, and `Missing` tells a client that the owner returned no object, which proves no absence. A read of `version` asks for its seat as a request that waited, so it stands behind no request of its list; one that again finds no seat goes back to its list with its version, and one whose bytes the shaped egress cannot send 1.6 ms ahead of its deadline ends `RequestPressure`, as any read does, and counts in `refused_deadline`. The volume reports both declines alike, so the closure of the last check notes the comparison's. Under a pressure status a client's GET ends with no byte, and its caller may submit a fresh GET, which the owner looks up by its key as it does any GET.
     fn read_version(
         &mut self,
         (id, peer): (RequestId, PeerId),
@@ -6100,7 +6100,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let prepared = self.preparation.scalar(key);
         let mut work = WorkBudget::new(self.config.lookup_work);
         let (serve, requests) = (&mut self.serve, &mut self.requests);
-        let (seats, mut asked) = (&self.seats, None);
+        let (seats, mut asked, mut gone) = (&self.seats, None, false);
         let started = self.volume.read_key_prepared(
             &mut self.registration,
             &prepared,
@@ -6110,6 +6110,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             deadline_us,
             |bound| {
                 if bound.id() != version {
+                    gone = true;
                     return false;
                 }
                 let (cost, fits) = seats.asks(bound.bytes(false), true);
@@ -6122,6 +6123,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 let cost = asked.map_or(self.seats.cost(0), |(cost, _)| cost);
                 return self.bind(id, op, cost);
             }
+            // The comparison declined the read: a lookup of the key finds the version the request joined no longer.
+            Err(KeyReadError::Read(ReadRefusal::Declined)) if gone => Status::Missing,
             Err(KeyReadError::Read(ReadRefusal::Declined))
                 if asked.is_some_and(|(cost, fits)| {
                     !fits && self.seats.wait(id, cost.bytes, Some(version))
