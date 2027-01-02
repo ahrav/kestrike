@@ -514,15 +514,6 @@
 //!   cause than want of a free entry, and at the step's limit, which asks
 //!   a limit that ends within the rest behind the second read or ahead of
 //!   the first later attempt that publishes so.
-//!   An older promise of this place, still owed: It ends at the first
-//!   `Published` or at that limit, with the
-//!   last attempt's ending as its answer, and its reply states the count
-//!   of its attempts as `attempts` and, for a put that did not publish,
-//!   the owner's status of its latest attempt that ended `Failed` as
-//!   `refused`, whatever the last attempt's ending: an attempt the limit
-//!   cut says nothing of the owner. The decision
-//!   `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
-//!   holds it.
 //! - `get` reads the fill set and each object a `put` of this start
 //!   published, writes nothing, and passes where each get ended `Complete`
 //!   with the object's exact bytes. It starts no read at or behind the
@@ -631,18 +622,6 @@
 //! from `--threads` threads read `Complete` with their objects' digests.
 //! It takes `--threads` and `--gets` as `concurrent-gets` does and exits 2
 //! for a count that word refuses.
-//! An older promise of this place, still owed: `ok` is true only where the
-//! fill set's
-//! four puts read `Published`, the start's put fact holds one put or more
-//! and each of its puts is of the generation that seed and cycle give,
-//! their sum, and reads
-//! `Published`, the gets of all of them read `Complete` with the digest of
-//! the bytes the seed gives, the miss names the seed's absent key and reads
-//! `Missing`, and `--gets` gets
-//! from `--threads` threads read `Complete` with their objects' digests.
-//! The decision
-//! `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
-//! holds it.
 //!
 //! `--arm` names the owner change the checked run went through, `control`,
 //! `restart` or `takeover`; a check that names no arm is a control's, and

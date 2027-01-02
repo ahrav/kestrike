@@ -116,21 +116,6 @@
  * that ended stopped or contained or had no completion, or where the clock
  * gave no leave for a further attempt.
  *
- * An older promise of this place, still owed: The step `put` is a caller
- * that puts again, as the hosted program's is:
- * behind an attempt that ended otherwise than published, stopped or contained
- * it rests REST_US and submits the same key, version and bytes as a new
- * write, by this program's decision and never by the library's, while that
- * leaves time ahead of the step's deadline, until one attempt ends
- * published.
- * An older promise of this place, still owed: The put's fact names the last
- * attempt's ending and `refused` the status of that attempt or of an earlier
- * one, so a failed reply of more than one attempt does not say that the
- * object is unpublished: an attempt that ended unknown may have published.
- * The decision
- * `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md`
- * holds both.
- *
  * The answer of `status` holds the facts of the steps the start answered and,
  * beside them, by the facts' keys in their byte order, what the hosted
  * program's `check requests` reads of an owner change: `session`, the owners

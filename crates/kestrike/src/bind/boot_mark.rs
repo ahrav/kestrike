@@ -650,11 +650,6 @@ impl OwnerLock {
     /// every lay, so the state takes reads that fail behind the acquisition. Behind a return of the cleanup
     /// that failed the entry at
     /// the process's name can be another writer's mark, which the mark's name no longer links.
-    /// An older promise of this place, still owed: Behind the directory's sync the lay looks at the name once more and answers with the mark only
-    /// where the name links the file it laid: [`BootMarkRefusal::Displaced`] where it links another file,
-    /// which stays, and `Step` where it links nothing or the look fails, behind which the lay removes its own
-    /// mark where that still stands. The decision
-    /// `docs/decisions/2027-01-02-0523-older-promises-stand-with-their-notices.md` holds it.
     pub fn lay_boot_mark(&self, boot: &str) -> Result<BootMark, BootMarkRefusal> {
         if !formed_boot_id(boot) {
             return Err(BootMarkRefusal::Unformed);

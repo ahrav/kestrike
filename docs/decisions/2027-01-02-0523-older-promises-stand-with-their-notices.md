@@ -8,35 +8,169 @@ Nine changes that landed between 21 December 2026 and 1 January 2027 each
 replaced a sentence that promised more by one that promises less. A record's
 `invariant`, a guide's sentence and a head text are what a caller and a later
 change are held to, and no run showed that the older words cannot be kept.
-So each older promise is still owed, and it is written where it was given.
+So each older promise is still owed, and it is written down: beside the
+sentence that replaced it where a guide or a document gave it, in an open
+row where a record gave it, and whole in this entry where a source file
+gave it.
 No line of the product changes with this entry.
 
 ## The rule
 
 1. Each sentence that the nine changes wrote stands as it is, in its place.
-   It says what the build does today.
-2. Each older promise stands beside it as a sentence of its own, in its
-   first wording, from its first word to its full stop, opened by the words
+   It says what the build does today, and it binds as it did: each
+   requirement that `main` states, and each case that holds one, stands
+   with the force that it had ahead of this entry, and nothing in this
+   entry makes one of them optional. No older promise gives leave for an
+   act that a sentence or a case of `main` forbids, or for leaving out one
+   that it asks.
+2. Each older promise that a guide or a document gave stands beside that
+   sentence as a sentence of its own, in its first wording, from its first
+   word to its full stop, opened by the words
    "An older promise of this place, still owed:". It binds, and this entry
-   takes none back. The catalog `verification/obligations.json` is the one
+   takes none back. The catalog `verification/obligations.json` is one
    exception: a record credits by the names of its cases and reads no
    sentence, so a case that shows a promise broken could earn credit for
    that promise there. An older promise that a record gave stands word for
    word in an open row of kind `disagreement` under `verification/intake/`.
+   A source file is the other: a comment describes the code it stands at
+   and carries neither history nor status (`docs/agents/comments.md`). An
+   older promise that a head text, a doc comment or a case's comment gave
+   stands whole under "The nine" below, from its first word to its full
+   stop, with the file and the place that gave it.
 3. Behind an older promise stands one notice at the most: `NOT KEPT`, one
    case of this tree by its full name, and what that case observes, in one
    sentence. The notices stand in this entry and in the open rows. Where no
    case of the tree shows a promise broken, no notice stands.
-4. A copy in a guide, a head text or a doc comment carries the promise and
-   the name of this file, and retells nothing.
+4. A copy stands in a guide and in a document, where it carries the promise
+   and the name of this file and retells nothing. A source file holds no
+   copy.
 5. An account of a check says what the check asserts, read from its lines.
+
+## Where the two sentences pull apart
+
+Both sentences of a pair bind, so the nine sort by whether one program can
+keep both.
+
+- ASKS FOR MORE: the older sentence can be kept together with everything
+  that `main` asks. Promises 6 (no other member of a snapshot), 8 (no call
+  of the driver allocates) and 9 (the last generation).
+- ASKS FOR THE OTHER: to keep the older sentence as it is worded, the
+  program would have to leave out something that `main` asks. Promises 1
+  (the word `put` of the hosted program), 2 (each get complete under every
+  arm), 3 (the removal behind a failed look at the mark), 4 (the field
+  `slots`), 5 (the slot's other endpoints at a leaving) and 7 (the step
+  `put` of the C program).
+
+Each promise of the second kind is an open conflict. It stands here in
+three sentences: the two requirements, each in its own words; what the
+program and its cases follow; and how the conflict ends.
+
+- 1: The older promise asks that the word submits again "until one attempt
+  ends `Published` or the step's limit leaves no time for a further one"
+  and answers "by the last of its attempts", and `main` asks: "Behind an
+  attempt that ended `Published` and whose two reads differ, the word
+  (`put_again` in `crates/kestrike/src/native/hosted/words.rs`) rests 5 ms
+  and puts the same key, version and bytes again, inside the step's one
+  deadline, until one attempt holds the same session at both reads", and
+  that the word returns "the ending of its last attempt that ended
+  `Published`, where one did" (`docs/DECISIONS.md`, 2026-12-30).
+  The program and its cases follow `main`'s, which
+  `native::hosted::words::tests::a_put_whose_session_was_activated_between_the_read_of_its_row_and_its_submit_is_put_again_and_the_restart_arm_holds_the_status`,
+  `native::hosted::words::tests::a_put_whose_owner_was_replaced_ahead_of_the_second_read_of_its_row_is_put_again_and_states_the_successor_that_published_it`
+  and
+  `native::hosted::words::tests::a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
+  hold.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
+- 2: The older promise asks that `ok` is true only where "the gets of all
+  of them read `Complete` with the digest of the bytes the seed gives",
+  with no arm named, and `main` asks of `restart` and `takeover`: "Of the
+  gets they ask what a cold owner gives: the last put's object `Complete`
+  with its digest at each place it stands in the get fact, and each other
+  object so or `Missing`." (the head text of
+  `crates/kestrike/src/bin/kestrike-client.rs`).
+  The program and its cases follow `main`'s, which
+  `words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
+  of the test target `client_cli` holds: its first row asks `ok` true of a
+  status under `restart` whose gets of the fill set and of the first put
+  read `Missing`.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
+- 3: The older promise asks "`Step` where it links nothing or the look
+  fails, behind which the lay removes its own mark where that still
+  stands", and `main` asks: "Behind a look that found the entry on another
+  mount the lay makes no removal, and the name stays as it stands, with the
+  mounted file and the entry under it." (the doc of
+  `OwnerLock::lay_boot_mark`).
+  The program and its cases follow `main`'s, which
+  `bind::boot_mark_tests::a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync`
+  holds.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
+- 4: The older promise asks that "the refusals of the request driver's own
+  rule of a slot list over the clients, and of a declared number that is no
+  shard number, name the slots", and `main` asks: "Where the rule refuses
+  the list over the clients, the load asks it over the peers and names the
+  list at fault: `ConfigError::Clients`, whose field reads `clients`, where
+  the slot list stands over the peers, and `ConfigError::Slots`, whose
+  field reads `slots`, where it stands over neither." (`docs/DECISIONS.md`,
+  2026-12-27).
+  The program and its cases follow `main`'s, which
+  `native::hosted::config_tests::every_bound_of_the_configuration_is_refused_by_its_field_s_name`
+  holds for a slot of an owner and its standby with no client for the
+  standby.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
+- 5: The older promise asks that "when the record of an endpoint that holds
+  no fault leaves up, each other endpoint of its slot, and no endpoint of
+  another slot, has its record hastened" and that "one under its slot's
+  fault is left to the offers that pass it over", and `main` asks: "A
+  leaving begins nothing where another endpoint of the slot reads up and
+  holds the route, or where the generation that left was not seen holding
+  it and does not hold it at the leaving", where "the slot's other
+  endpoints keep their records and their backoff", and of a leaving that
+  begins a recovery: "Each other endpoint that reads up is first shown what
+  an unrouted refusal shows, which takes its record down for one opening
+  time, one under the slot's fault and one with no active session among
+  them." (the head text of `crates/kestrike/src/net/driver/router.rs`).
+  The program and its cases follow `main`'s:
+  `net::driver_tests::owners::a_standby_under_its_slots_fault_is_opened_within_one_opening_time_of_the_serving_owners_leaving`,
+  which runs the history `the_faulted_standby_behind_the_leaving`, and its
+  control
+  `net::driver_tests::owners::negative_control_a_showing_that_skips_a_faulted_standby_leaves_it_up_at_the_leaving`
+  hold the showing of the faulted standby, and
+  `net::driver_tests::owners::a_deposed_endpoints_leavings_leave_a_dark_mate_its_backoff_while_another_endpoint_serves`
+  holds the backoff that is kept.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
+- 7: The older promise asks that the step submits again "while that leaves
+  time ahead of the step's deadline, until one attempt ends published" and
+  that "The put's fact names the last attempt's ending", and `main` asks:
+  "Behind an attempt that ended otherwise than published, stopped or
+  contained, and behind an attempt that ended published under a session it
+  did not read, the step `put` of `crates/kestrike-c/native/c_client.c`
+  (`put_again`) rests 5 ms and submits the same key, version and bytes as a
+  new write, until one attempt ends published with one session at both of
+  its reads.", and that "The reply's put fact and its `us` are of the last
+  attempt that ended published and, where none did, of the last attempt"
+  (`docs/decisions/2027-01-01-0214-c-program-put-again-behind-an-unread-session.md`).
+  The program and its cases follow `main`'s, which
+  `program::a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands`
+  of the test target `c_client` holds.
+  The conflict is open, nobody who works on the code settles it, and it
+  ends only by a decision that names both sentences.
 
 ## Later decisions beside an older promise
 
 Where a later decision states what the build does and an older sentence
 promises otherwise, the two stand so: the later entry says what the build
-does today, and its cases hold that; the older promise is still owed; the
-later entry does not take it back. Four such pairs stand. Each line names
+does today, and it binds as it did, each requirement that it states and
+each case that holds one with the force that it had, and nothing in this
+entry makes one of them optional; the older promise is still owed; the
+later entry does not take it back, and the older promise takes nothing of
+the later entry back. Four such pairs stand. Each later entry is a rule of
+the program and of its judge, and each pair is of the second kind, as
+"Where the two sentences pull apart" sorts it. Each line names
 the later entry by its title and the one requirement of the older sentence
 that is outstanding.
 
@@ -67,7 +201,9 @@ that is outstanding.
 ## The nine
 
 Each place is named with the commit whose first parent holds the older
-words. A record's older words stand in the open row named beside it.
+words. A record's older words stand in the open row named beside it. The
+older words of a source file stand here whole, since the file holds no
+copy.
 
 1. The word `put` of the hosted program ends at its first `Published` or at
    its limit and answers by the last of its attempts, and its reply states
@@ -83,10 +219,19 @@ words. A record's older words stand in the open row named beside it.
      attempt's ending" (`29390261b35a`).
    - The head text of `crates/kestrike/src/bin/kestrike-client.rs`, the
      entry of `put`: "It ends at the first `Published` or at that limit,
-     with the last attempt's ending as its answer" (`200f90300c63`).
-   - The head text of `crates/kestrike/src/native/hosted/words.rs`: "until
-     one attempt ends `Published` or the step's limit leaves no time for a
-     further one" (`200f90300c63`).
+     with the last attempt's ending as its answer, and its reply states the
+     count of its attempts as `attempts` and, for a put that did not
+     publish, the owner's status of its latest attempt that ended `Failed`
+     as `refused`, whatever the last attempt's ending: an attempt the limit
+     cut says nothing of the owner." (`200f90300c63`).
+   - The head text of `crates/kestrike/src/native/hosted/words.rs`, the
+     bullet THE WORDS HOLD NO REQUEST LOGIC: "The word `put` is beside that
+     a caller that puts again by its own decision, as a service does behind
+     an owner change: behind an attempt that ended otherwise than
+     `Published`, `Stopped` or `Contained` it rests [`REST`] and submits
+     the same key, version and bytes as a new write, until one attempt ends
+     `Published` or the step's limit leaves no time for a further one
+     ([`again`])." (`200f90300c63`).
 
    NOT KEPT:
    `native::hosted::words::tests::a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_published_attempt`
@@ -107,9 +252,15 @@ words. A record's older words stand in the open row named beside it.
    - Record `b-program-words`: "each get complete with the expected digest",
      with no arm named (`56b6ef5fa27d`), row
      `disagreement-b-program-words-each-get-complete-under-every-arm`.
-   - The head text of `crates/kestrike/src/bin/kestrike-client.rs`: "the
-     gets of all of them read `Complete` with the digest of the bytes the
-     seed gives" (`56b6ef5fa27d`).
+   - The head text of `crates/kestrike/src/bin/kestrike-client.rs`, the
+     paragraph on `check requests`: "`ok` is true only where the fill set's
+     four puts read `Published`, the start's put fact holds one put or more
+     and each of its puts is of the generation that seed and cycle give,
+     their sum, and reads `Published`, the gets of all of them read
+     `Complete` with the digest of the bytes the seed gives, the miss names
+     the seed's absent key and reads `Missing`, and `--gets` gets from
+     `--threads` threads read `Complete` with their objects' digests."
+     (`56b6ef5fa27d`).
 
    NOT KEPT:
    `words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
@@ -122,9 +273,12 @@ words. A record's older words stand in the open row named beside it.
      removal failed too, the mark can stand, and it then refuses the next
      start over that directory." (`3cd9b10c85b4`).
    - The doc of `OwnerLock::lay_boot_mark` of
-     `crates/kestrike/src/bind/boot_mark.rs`: "`Step` where it links nothing
-     or the look fails, behind which the lay removes its own mark where that
-     still stands" (`22f2af9ec285`).
+     `crates/kestrike/src/bind/boot_mark.rs`: "Behind the directory's sync
+     the lay looks at the name once more and answers with the mark only
+     where the name links the file it laid: [`BootMarkRefusal::Displaced`]
+     where it links another file, which stays, and `Step` where it links
+     nothing or the look fails, behind which the lay removes its own mark
+     where that still stands." (`22f2af9ec285`).
 
    NOT KEPT:
    `bind::boot_mark_tests::a_lay_answers_only_where_its_file_stands_at_the_name_behind_the_directory_s_sync`
@@ -165,15 +319,39 @@ words. A record's older words stand in the open row named beside it.
      failed opening", and "the standby serves within twice the opening time
      of the former owner's leaving" (`deaa11fc509c`), row
      `disagreement-b-sessions-with-every-owner-standby-behind-a-leaving`.
-   - The head text of `crates/kestrike/src/net/driver/mod.rs`: "the records
-     of its slot's other endpoints start their backoff anew", and "a standby
-     is opened within one opening time of the owner's leaving"
-     (`deaa11fc509c`).
-   - The head text of `crates/kestrike/src/net/driver/router.rs`: the
-     bullet's part RESET BY THE SLOT, to the bullet's end (`deaa11fc509c`).
+   - The head text of `crates/kestrike/src/net/driver/mod.rs`, the bullet
+     on a takeover inside a slot: "When the policy record of an endpoint
+     that holds no fault leaves up, the records of its slot's other
+     endpoints start their backoff anew, and one of them that reads up,
+     holds no fault and does not hold the slot's route is first shown an
+     unrouted refusal, which takes it down for one opening time. So a
+     standby is opened within one opening time of the owner's leaving,
+     whether its openings had failed or its record read up over a session
+     the route has left." (`deaa11fc509c`).
+   - The head text of `crates/kestrike/src/net/driver/router.rs`, the
+     part RESET BY THE SLOT of the bullet ONE RECORD A PEER, to the
+     bullet's end: "RESET BY THE SLOT: when the record
+     of an endpoint that holds no fault leaves up, each other endpoint of
+     its slot, and no endpoint of another slot, has its record hastened, as
+     [`Record::hastened`] states, so a standby whose openings failed while
+     the owner served is opened within one opening time of the owner's
+     leaving. One of them that reads up, holds no fault and does not hold
+     its slot's route is first shown what an unrouted refusal shows, which
+     takes its record down for one opening time. The walk stops at an
+     endpoint that admits, so a standby listed behind the serving owner is
+     offered nothing: its record reads up over a session the route has
+     left, or one the engine ended, and holds no opening time, and the
+     owner's leaving is the one event that shows its slot needs it. An
+     endpoint that holds the route keeps its record as it stands, and one
+     under its slot's fault is left to the offers that pass it over. A
+     faulted endpoint served nothing, so its record's leaving up at a
+     passed-over offer hastens no one and the slot's other endpoints keep
+     their backoff." (`deaa11fc509c`).
    - BOUNDED of the head text of `crates/kestrike/src/net/driver/policy.rs`:
-     "no later than one opening time behind the turn in which another peer
-     of its slot left up" (`deaa11fc509c`).
+     "An activating READY resets `k`, and so does [`Record::hastened`],
+     which also brings a down record's next opening to no later than one
+     opening time behind the turn in which another peer of its slot left
+     up." (`deaa11fc509c`).
 
    NOT KEPT, a failed opening that stays:
    `net::driver_tests::owners::a_deposed_endpoints_leavings_leave_a_dark_mate_its_backoff_while_another_endpoint_serves`
@@ -205,10 +383,17 @@ words. A record's older words stand in the open row named beside it.
    place on every run, for both sides.
 7. The step `put` of the C program ends at its first published attempt or
    at its limit, and its fact names the last attempt's ending.
-   - The head text of `crates/kestrike-c/native/c_client.c`: "while that
-     leaves time ahead of the step's deadline, until one attempt ends
-     published", and "The put's fact names the last attempt's ending"
-     (`98b352529ddd`).
+   - The head text of `crates/kestrike-c/native/c_client.c`, the paragraph
+     on the step `put`: "The step `put` is a caller that puts again, as the
+     hosted program's is: behind an attempt that ended otherwise than
+     published, stopped or contained it rests REST_US and submits the same
+     key, version and bytes as a new write, by this program's decision and
+     never by the library's, while that leaves time ahead of the step's
+     deadline, until one attempt ends published.", and "The put's fact
+     names the last attempt's ending and `refused` the status of that
+     attempt or of an earlier one, so a failed reply of more than one
+     attempt does not say that the object is unpublished: an attempt that
+     ended unknown may have published." (`98b352529ddd`).
    - `docs/agents/c-interface.md`, the paragraph on that program: "until
      one attempt ends published or the step's limit leaves no time"
      (`98b352529ddd`).
@@ -251,30 +436,85 @@ words. A record's older words stand in the open row named beside it.
    first request cancelled while it is queued in the other, behind which
    the control returns with no assertion where a call is refused.
 
-## READ IN THE SOURCE AND SHOWN BY NO CASE
+## READ IN THE SOURCE, BEHIND NO NOTICE
 
 Each line is a road on which the source does otherwise than an older
-promise says and which no case of the tree takes. The number is the
-promise's.
+promise says and behind which no notice stands. The number is the
+promise's. Each line says whether a case of the tree takes the road and
+what that case tells apart on it: a case that takes a road and asserts
+nothing of its outcome shows nothing of the promise there.
 
 - 1: `put_again` of `crates/kestrike/src/native/hosted/words.rs` returns at
-  a submit that the table refuses for another cause than `Busy`.
+  a submit that the table refuses for another cause than `Busy`, which is
+  `Invalid`, `Stopped` or `Contained`. One case takes the road, at
+  `Contained`:
+  `native::hosted::words::tests::every_step_of_a_contained_runtime_replies_the_one_contained_error`
+  runs a `put` over a contained shell and asserts the outer reply alone,
+  `failed code=check:contained`, which the service writes in the place of
+  the step's own reply. It reads neither the put's ending nor the count of
+  its attempts, so it does not tell a word that returned at the refusal
+  from one that submitted again. No case of
+  `crates/kestrike/src/native/hosted/words_tests.rs` runs the word at a
+  table that refuses `Stopped` or `Invalid`.
 - 2: `check` of `crates/kestrike/src/native/hosted/words.rs`, through
   `spared`, passes under `restart` and `takeover` a get of an earlier
-  put's object that read `Missing` beside a fill set read exact.
+  put's object that read `Missing` beside a fill set read exact. No case
+  hands `check` such a status. Each row of
+  `words::check_requests_under_an_arm_holds_the_owners_of_the_last_two_puts_and_their_tenures`
+  of the test target `client_cli` that passes under an event arm reads
+  every object whole, or the fill set and the earlier put `Missing`
+  together. The cases of `crates/kestrike/src/native/hosted/words_tests.rs`
+  that run `check` under `restart` take the status of a start behind a
+  relaunched owner and assert of its get fact the last reading alone.
+  `native::hosted::words::tests::an_object_put_again_behind_an_owner_change_may_miss_at_no_place_of_the_walk`
+  asserts which puts `spared` names and runs no check.
 - 5: `Router::qualifies` of `crates/kestrike/src/net/driver/router.rs`
   gives no recovery to the leaving of a generation that was not seen
   holding the slot's route and does not hold it, so `Router::recover`
-  writes no other endpoint's record there.
+  writes no other endpoint's record there. Two cases take the road with no
+  endpoint of the slot up and holding the route, and each tells the two
+  outcomes apart.
+  `net::driver_tests::owners::a_holder_whose_session_is_spent_is_opened_in_the_turn_of_its_refusal_beside_a_deposed_mate`
+  asserts that the other endpoint's record reads an opening begun in the
+  turn of its own refusal, where a record shown the refusal at the leaving
+  reads down for one opening time; its control
+  `net::driver_tests::owners::negative_control_a_latch_of_the_endpoints_lifetime_qualifies_a_deposed_generations_leaving`
+  plants that recovery.
+  `net::driver_tests::owners::a_slot_that_never_had_a_serving_endpoint_begins_no_recovery_and_opens_nothing_while_idle`
+  asserts that no session is opened behind the READYs that follow the two
+  refusals; its control
+  `net::driver_tests::owners::negative_control_a_leaving_that_qualifies_without_the_route_begins_a_recovery`
+  plants a recovery there. In that case both records go down by their own
+  refusals of one put in one turn, each behind an answered opening, so it
+  does not tell a hastened record from one left as it stood.
 - 5: `Router::rekeyed` of that file starts every endpoint's record anew
-  behind a rekey's commit, those of each other slot among them.
+  behind a rekey's commit, those of each other slot among them. Two cases
+  take a commit:
+  `net::driver_tests::owners::rekeys::behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key`,
+  over three slots of one endpoint each, and
+  `net::driver_tests::owners::rekeys::behind_a_commit_a_slot_of_an_owner_and_its_standby_recovers_its_standby_with_no_request`,
+  over one slot. In both, each endpoint's record reads up ahead of the
+  commit and its own session ends there. Neither holds, at a commit, an endpoint of
+  another slot whose record reads down or counts a failed opening, so
+  neither tells a record started anew from one left as it stood.
 - 5: `Router::counted` of that file, inside a recovery, takes the record of
   an endpoint that reads up and whose READY names another shard than its
-  slot declares down as an unrouted refusal does.
+  slot declares down as an unrouted refusal does. No case of
+  `crates/kestrike/src/net/driver_tests/owners.rs` brings a READY of
+  another shard to an endpoint whose slot recovers. The cases that hold a
+  faulted endpoint at a recovery's beginning show it the refusal in
+  `Router::recover`, which the conflict of promise 5 names; the history
+  `the_faulted_standby_behind_the_leaving` then ends the fault at that
+  endpoint's next READY.
 - 6: `quiet_link` of
   `crates/kestrike/src/native/hosted/runtime_tests/further_counts.rs` reads
   `poll_turns` behind turns that ran free ahead of the nine stepped ones,
-  so two runs' totals can differ.
+  so two runs' totals can differ. The case
+  `native::hosted::runtime_tests::further_counts::a_link_that_fails_the_client_s_calls_reads_otherwise_than_an_owner_that_stays_silent`
+  takes the road at both of its runs: `quiet_link` puts each total's rise
+  over the nine stepped turns in the total's place ahead of the comparison.
+  So the case compares no two totals, and it does not tell two totals that
+  are equal from two that differ.
 
 ## Three lines of the proof's file
 
@@ -309,7 +549,10 @@ the nine is a proof that can be played again, and nothing else: a case or a
 proof of this tree, started by a command that a reader can run, that fails
 on the older words for a cause the product cannot remove. A comparison of
 two texts, a reviewer's answer and the behaviour of newer code are no such
-proof. Until one stands, the older promise stands.
+proof. Until one stands, the older promise stands. A repair that would keep
+an older promise of the second kind, as "Where the two sentences pull
+apart" sorts it, goes ahead of no decision that names both sentences, and
+it takes out no case of `main`.
 
 ## Limits
 
