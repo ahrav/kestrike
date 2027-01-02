@@ -1,6 +1,7 @@
 //! Receipt writer stages preserve the first offered failure in Ended.
 
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt as _;
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -579,7 +580,7 @@ fn a_receipt_whose_emptying_fails_for_good_keeps_the_earlier_run_s_bytes_and_the
                  kestrike-soak: the receipt \"{}\" is not confirmed as this run's whole receipt. The lines this run \
                  wrote stand in the file of its name with .partial behind it where that file stands. A receipt \
                  that took its lines in place, or whose rename had begun, holds them itself",
-                super::inputs::shown(slow.receipt.as_os_str())
+                slow.receipt.as_os_str().as_bytes().escape_ascii()
             ))
         )
     );

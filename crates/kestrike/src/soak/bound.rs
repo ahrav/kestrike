@@ -5,11 +5,11 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use super::acceptance::behind;
-use super::failure::unordered;
+use super::failure::{UNMARKED, unordered};
 use super::inputs::{shown, whole};
 use super::marked::{POOL, held_files, library_held, under_mark, unmarked};
 use super::output::said;
-use super::release::{STEPS, left_line};
+use super::release::{Left, STEPS, left_line};
 use super::run_lines::{RecordedHost, concluded_line, run_line};
 use super::store::{Hold, Locked, Opened, Prepared, SoakClient, VolumeLabel};
 use super::{Closed, Ended, Receipt, ReceiptError, SMOKE, Soak, SoakConfig, SoakFailure};
@@ -19,7 +19,6 @@ use crate::bind::{
     held_authority_directory, mappings_path, shell_word,
 };
 use crate::failover::bounds::{Bounds, BoundsError, Parameter};
-use crate::failover::evidence::Pair;
 use crate::failover::records::Reach;
 use crate::host::renewal::Renewal;
 use crate::index::{IndexConfig, Ratio, ShardLimits};
@@ -850,7 +849,7 @@ pub fn soak_bound(
     config: SoakConfig,
     bound: BoundConfig,
     receipt: impl FnOnce(&Locked<'_>) -> Result<Receipt, String>,
-) -> Result<Option<(SoakFailure, Reach, Option<Pair>)>, String> {
+) -> Result<Option<(SoakFailure, Reach, Option<Left>)>, String> {
     if !file_size_signal_blocked() {
         return Err(
             "SIGXFSZ: the soak run could not block the signal on its owner thread".to_owned(),
@@ -885,14 +884,14 @@ pub fn soak_bound(
     .map(|failed| failed.map(|(failure, left)| (failure, reach, left)))
 }
 
-/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns. Beside a failure stands the
-/// pair that `run` left. An error orders no further run on a shared `reach`, in the receipt as on standard error.
+/// `guarded` keeps any SIGTERM guard installed by `run` active until `concluded` returns. Beside a failure stands what
+/// `run` left. An error orders no further run on a shared `reach`, in the receipt as on standard error.
 pub(super) fn guarded<W: Concluding>(
     mut receipt: Begun<W>,
     reach: Reach,
     patience: Duration,
     run: impl FnOnce(&mut Option<Serving>, &mut Begun<W>) -> Outcome,
-) -> Result<Option<(SoakFailure, Option<Pair>)>, String> {
+) -> Result<Option<(SoakFailure, Option<Left>)>, String> {
     let mut serving = None;
     let outcome = run(&mut serving, &mut receipt).map_err(|line| unordered(Some(reach), line));
     let left = receipt.left;
@@ -1029,17 +1028,17 @@ pub(super) fn frames_held(observed: DmaObserved, allow_no_iommu: bool) -> Result
 pub(super) struct Begun<W> {
     pub(super) receipt: W,
     pub(super) begun: bool,
-    pub(super) left: Option<Pair>,
+    pub(super) left: Option<Left>,
 }
 
-/// The receipt of a run, which takes the pair that the lines of the run's own failure name.
+/// The receipt of a run, which takes what the run left for the lines of its own failure.
 pub(super) trait Leaving: Write {
-    fn left(&mut self, _own: Pair) {}
+    fn left(&mut self, _left: Left) {}
 }
 
 impl<W: Write> Leaving for &mut Begun<W> {
-    fn left(&mut self, own: Pair) {
-        self.left = Some(own);
+    fn left(&mut self, left: Left) {
+        self.left = Some(left);
     }
 }
 
@@ -1062,7 +1061,7 @@ pub(super) fn concluded<W: Concluding>(
     if !receipt.begun {
         return outcome;
     }
-    let line = concluded_line(&outcome, receipt.left);
+    let line = concluded_line(&outcome, receipt.left.and_then(Left::pair));
     match (receipt.receipt.conclude(&line, patience), outcome) {
         (Err(error), Ok(None)) => {
             complain(CLEAN_AHEAD);
@@ -1426,9 +1425,10 @@ pub(super) fn attach_refusal(
 /// Maps a [`soak_bound`] outcome to an exit status and optional diagnostic: 0 for a pass, 1 for a failure, and 2
 /// for an error. On a shared reach an act that is a further run stands behind the runbook's steps on one line, so no
 /// first part of that line gives the act alone. That holds behind a clean release too: the volume is free by then, and
-/// another host can have begun to serve it.
+/// another host can have begun to serve it. A refused store that is not known to hold the refusal's mark has one act,
+/// whatever its failure's own act is.
 pub fn soak_status(
-    outcome: Result<Option<(SoakFailure, Reach, Option<Pair>)>, String>,
+    outcome: Result<Option<(SoakFailure, Reach, Option<Left>)>, String>,
     receipt: &Path,
 ) -> (u8, Option<String>) {
     match outcome {
@@ -1438,8 +1438,13 @@ pub fn soak_status(
                 true => format!("{STEPS}. A further run starts only where they allow it: "),
                 false => String::new(),
             };
-            let lines = left.map_or_else(String::new, |own| left_line(own) + "\n")
-                + &failure_lines(&failure, &(steps + failure.remedy(reach)));
+            let act = match left {
+                Some(Left::Unmarked) => UNMARKED.to_owned(),
+                _ => steps + failure.remedy(reach),
+            };
+            let pair = left.and_then(Left::pair);
+            let lines = pair.map_or_else(String::new, |own| left_line(own) + "\n")
+                + &failure_lines(&failure, &act);
             let receipt = whole(receipt.as_os_str());
             let diagnostic = match failure {
                 SoakFailure::Receipt { error, .. } if error.exists() => format!(
@@ -2213,6 +2218,9 @@ fn run<'l, N: Native, P: Platform, W: Leaving>(
     };
     let (depth, patience) = (shape.table_depth, config.patience);
     let mut receipt = ended.receipt;
+    if ended.unmarked {
+        receipt.left(Left::Unmarked);
+    }
     super::release::released(
         &mut receipt,
         ended.failure,

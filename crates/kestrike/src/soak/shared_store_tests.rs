@@ -37,6 +37,7 @@ pub(super) struct Run {
     pub(super) attempts: u32,
     pub(super) session: u64,
     pub(super) label: String,
+    pub(super) unmarked: bool,
 }
 
 impl Run {
@@ -146,6 +147,7 @@ pub(super) fn run_as(
         attempts,
         session: tenured,
         label: std::fs::read_to_string(label_path(lock.state_dir())).unwrap_or_default(),
+        unmarked: ended.unmarked,
     }
 }
 
@@ -644,6 +646,23 @@ fn a_marker_whose_write_fails_is_told_as_a_store_that_a_further_run_can_take_the
     let act = "A store that stays unmarked can take the volume at a further run: start no run under this state directory while its soak-store/label reads otherwise than `none`";
     let told = lines.iter().filter(|line| line.contains(act));
     assert!(told.count() > 0, "{lines:?}");
+    // The run's own act is the closed one behind a mark that failed, and the restore behind a mark that stands.
+    assert_eq!((whole.unmarked, cut.unmarked), (false, true));
+    let act = |left| {
+        let ended = Ok(Some((cut.failure.unwrap(), Reach::Shared, left)));
+        let lines = super::bound::soak_status(ended, Path::new("/receipt")).1;
+        let lines = lines.unwrap();
+        lines
+            .split_once("kestrike-soak: remedy: ")
+            .unwrap()
+            .1
+            .to_owned()
+    };
+    assert!(act(None).contains("restore whole"));
+    assert_eq!(
+        act(Some(super::Left::Unmarked)),
+        "the label record of this soak-store is not confirmed as marked behind this refusal, so this store can take the volume at a further run: start no run, restore nothing, release, bind and zero nothing for this volume, keep this state directory as it stands, and escalate with this failure's lines and the receipt"
+    );
     let taken = run(&mut lock, &device, &table);
     assert_eq!(taken.failure, None, "{taken:?}");
     assert!(

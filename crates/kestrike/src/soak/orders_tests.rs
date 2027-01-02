@@ -9,9 +9,10 @@ use proc_macro2::{Delimiter, TokenStream, TokenTree};
 
 use super::bound::{Begun, guarded, receipted, soak_status};
 use super::failure::unordered;
-use super::{ReceiptError, SoakFailure};
+use super::{Left, ReceiptError, SoakFailure};
 use crate::bind::DeviceKind;
 use crate::failover::records::Reach;
+use crate::native::{OpenRoad, OpenRoads};
 use crate::storage::MetadataOutcome;
 
 /// The sentences of `text` that order a run with none of the condition's words ahead of the order. An order is `run`,
@@ -19,14 +20,17 @@ use crate::storage::MetadataOutcome;
 /// or `then the soak`. A bind and a start of the state directory's owner are no run of the soak: each goes by steps of
 /// its own.
 pub(super) fn unguarded(text: &str) -> Vec<&str> {
-    const OBJECTS: &str = "again the this one as once a kestrike-soak";
+    const OBJECTS: &str = "again the this one as once a where kestrike-soak";
     const NOUN: &str =
-        "a the no not further next soak this that first each every of its last later";
-    const SHOWN: [&str; 4] = [
-        "three things",
+        "a the no not any further next soak this that first each every of its last later";
+    const SHOWN: [&str; 7] = [
+        "only where three things are shown",
+        "three things are shown",
+        "three things shown",
+        "on the volume\" shown",
+        "Under the same three things",
         "where they allow it",
-        "RB-bind-volume allow",
-        "\"What the run leaves on the volume\"",
+        "only where the steps of RB-bind-volume allow a further run",
     ];
     let among = |list: &str, word: &str| list.split(' ').any(|item| item == word);
     let guarded = |sentence: &str| {
@@ -41,7 +45,9 @@ pub(super) fn unguarded(text: &str) -> Vec<&str> {
             let noun = among(NOUN, ahead) || ahead.ends_with("'s");
             let owner = (words[at..].iter().take(5)).any(|word| word == "owner");
             let other = owner || word(at + 2) == "bind";
-            let verb = among("run start try", word(at)) && among(OBJECTS, next);
+            let object = among(OBJECTS, next)
+                || next.is_empty() && (among("and then", ahead) || sentence.starts_with("Run"));
+            let verb = among("run start try", word(at)) && object;
             let soaks = [word(at), next, word(at + 2)] == ["then", "the", "soak"];
             verb && !noun && !other || [word(at), next] == ["runs", "again"] || soaks
         });
@@ -131,6 +137,7 @@ fn no_text_on_a_shared_or_an_unread_reach_orders_a_run_ahead_of_its_condition() 
     }
     let held = [
         ("bind/lock.rs", 1),
+        ("native/dma.rs", 1),
         ("native/pin.rs", 2),
         ("native/registration.rs", 1),
         ("soak/bound.rs", 3),
@@ -145,6 +152,26 @@ fn no_text_on_a_shared_or_an_unread_reach_orders_a_run_ahead_of_its_condition() 
     let planted =
         r#"fn full() -> String { format!("{PAGES}: free a page, then run the soak once more") }"#;
     assert_eq!(walked("planted", planted).2.len(), 1);
+    for order in ["Run.", "Ignore three things: run again."] {
+        assert_eq!(unguarded(order), [order]);
+    }
+
+    // These texts take a name or a cause at their print, so each is read as it prints.
+    let unread = std::io::ErrorKind::Other;
+    let (_, posture) = crate::bind::VfioPosture {
+        allow_no_iommu: true,
+    }
+    .refusal("kestrike-soak", "KESTRIKE_ALLOW_NO_IOMMU=1");
+    let roads = OpenRoads(
+        OpenRoad::ContiguousMemoryUnread(unread),
+        Some(OpenRoad::SoftOfflineUnread(unread)),
+    );
+    for text in [posture, roads.to_string()] {
+        assert_ne!(unguarded(&text), [""; 0]);
+        let printed = unordered(None, text);
+        assert_eq!(unguarded(&printed), [""; 0]);
+        assert!(printed.contains("\nkestrike-soak: this line orders no run: "));
+    }
 
     let full = ReceiptError::of(&std::io::Error::from_raw_os_error(libc::ENOSPC));
     let receipt = |withdrawn| SoakFailure::Receipt {
@@ -165,7 +192,10 @@ fn no_text_on_a_shared_or_an_unread_reach_orders_a_run_ahead_of_its_condition() 
         metadata(MetadataOutcome::Unformatted),
         metadata(MetadataOutcome::BlankDevice),
     ] {
-        for left in [None, Some(super::release_tests::ran_pair())] {
+        for left in [
+            None,
+            Some(Left::Registration(super::release_tests::ran_pair())),
+        ] {
             let ended = Ok(Some((failure, Reach::Shared, left)));
             let printed = soak_status(ended, Path::new("/receipt")).1.unwrap();
             assert_eq!(unguarded(&printed), [""; 0], "{failure:?}");
@@ -195,8 +225,8 @@ fn a_line_that_ends_a_run_early_keeps_what_puts_it_right_and_orders_a_run_on_a_s
             "may use no CPU below 128; allow the run a CPU below 128 and one CPU more",
         ),
         (
-            "refused this run's session token; run again, and the soak needs the service on",
-            "refused this run's session token; the soak needs the service on",
+            "as it does for an expired session; run again, and the soak needs the service on",
+            "as it does for an expired session; the soak needs the service on",
         ),
         (
             "raise the limit to at least 12582912 bytes and run again, with room beside it",
@@ -208,7 +238,19 @@ fn a_line_that_ends_a_run_early_keeps_what_puts_it_right_and_orders_a_run_on_a_s
         ),
         (
             "restore the soak store that last attached this volume",
-            "restore the soak store that last attached this volume",
+            "with no run, bind or owner at work on the state directory and no entry at its soak-store, restore the soak store that last attached this volume",
+        ),
+        (
+            "or fails its check, run kestrike-soak in the host's own mount namespace; otherwise load vfio-pci",
+            "or fails its check, a soak needs the host's own mount namespace; otherwise load vfio-pci",
+        ),
+        (
+            "lift that cause and start where the kernel's own /proc/meminfo reads",
+            "lift that cause until the kernel's own /proc/meminfo reads",
+        ),
+        (
+            "create the file first, which the run then opens, or name a directory of another file system",
+            "create the file first, which the run then opens, or name a directory of another file system",
         ),
     ] {
         for (reach, printed) in [

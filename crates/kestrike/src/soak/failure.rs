@@ -207,46 +207,97 @@ macro_rules! receipt_failed {
 /// What a line that ends a run ahead of its verdict says of a further run, where another host may serve the volume.
 const FURTHER: &str = "kestrike-soak: this line orders no run: a further run goes by RB-bind-volume, \"What the run leaves on the volume\", alone, which says when none is allowed";
 
-/// The orders of a run in the lines that end one ahead of its verdict, each with what stands in its place.
-const ORDERS: [(&str, &str); 9] = [
-    (", and run again", ""),
-    (" and run again", ""),
-    ("run again, and ", ""),
-    (", so try again", ""),
-    (" and then the soak", ""),
+/// The orders of a run in the lines that end one ahead of its verdict, each with what stands in its place. Each holds the
+/// text that stands around its order, so a path that only spells an order keeps its bytes.
+const ORDERS: [(&str, &str); 19] = [
+    ("on its mount, and run again", "on its mount"),
+    ("`chmod 600`) and run again", "`chmod 600`)"),
+    ("`chmod 700`) and run again", "`chmod 700`)"),
+    ("keeps what it holds, and run again", "keeps what it holds"),
     (
-        "run the binary that wrote",
-        "leave it to the binary that wrote",
+        "out of the state directory and run again",
+        "out of the state directory",
     ),
-    ("run as that user or as root", "that user or root can"),
-    ("start the process where", "that is put right where"),
-    ("start the process again once", "that is put right once"),
+    ("and one CPU more, and run again", "and one CPU more"),
+    ("or raise that limit, and run again", "or raise that limit"),
+    (" and run again, with room", ", with room"),
+    ("expired session; run again, and ", "expired session; "),
+    ("both gave way, so try again", "both gave way"),
+    (
+        "run the bind again and then the soak, and where",
+        "run the bind again, and where",
+    ),
+    (
+        "run the binary that wrote it; the log",
+        "leave it to the binary that wrote it; the log",
+    ),
+    (
+        "wrote the record, run the binary that",
+        "wrote the record, leave it to the binary that",
+    ),
+    (
+        "in place and run the binary that wrote the watermark",
+        "in place and leave it to the binary that wrote the watermark",
+    ),
+    (
+        "publishes there: run as that user or as root, or name",
+        "publishes there: a run of that user or of root can; or name",
+    ),
+    (
+        "frames; start the process where",
+        "frames; that is put right where",
+    ),
+    (
+        "probed; start the process again once",
+        "probed; that is put right once",
+    ),
+    (
+        "its check, run kestrike-soak in the host's own mount namespace",
+        "its check, a soak needs the host's own mount namespace",
+    ),
+    (
+        "lift that cause and start where the kernel's own",
+        "lift that cause until the kernel's own",
+    ),
 ];
+
+/// The restore of a refused store, and what stands ahead of it where another host may serve the volume.
+const RESTORED: (&str, &str) = (
+    "restore the soak store that last attached this volume",
+    "with no run, bind or owner at work on the state directory and no entry at its soak-store, restore the soak store that last attached this volume",
+);
 
 /// Acts that put a cause right and have a further run behind them that they do not name.
 const REPAIRS: [&str; 3] = [
-    "restore the soak store that last attached",
     "give KESTRIKE_MAPPINGS the mappings path",
     "do not run again while",
+    "create the file first, which the run then opens",
 ];
 
 /// `line`, which ends a run ahead of its verdict, as it prints over a volume of `reach`: `None` stands for a run that
 /// ended ahead of the record that tells it. On a single reach the line stays. Elsewhere it keeps what was wrong and how
 /// it is put right, each order of a run goes, and [`FURTHER`] follows. The orders go here and not where they are
-/// written: the arena's, the registration's and the lock's texts are other programs' as well. A path that spells an
-/// order loses it too, so no line keeps one.
+/// written: the arena's, the registration's and the lock's texts are other programs' as well. The command that a line
+/// gives for a release, with the directory it names, stays byte for byte.
 pub(super) fn unordered(reach: Option<Reach>, line: String) -> String {
     if reach.is_some_and(|reach| reach != Reach::Shared) {
         return line;
     }
-    let plain = (ORDERS.iter()).fold(line.clone(), |line, (order, instead)| {
-        line.replace(order, instead)
-    });
-    match plain != line || REPAIRS.iter().any(|act| line.contains(act)) {
-        true => format!("{plain}\n{FURTHER}"),
+    let command = line.find(" kestrike-bind --release --state-dir ");
+    let (words, command) = line.split_at(command.unwrap_or(line.len()));
+    let plain = (ORDERS.iter().chain([&RESTORED]))
+        .fold(words.to_owned(), |words, (order, instead)| {
+            words.replace(order, instead)
+        });
+    match plain != words || REPAIRS.iter().any(|act| words.contains(act)) {
+        true => format!("{plain}{command}\n{FURTHER}"),
         false => line,
     }
 }
+
+/// The act of a refused store whose label record did not take the refusal's mark, or is not known to hold it. Such a
+/// store can take the volume at a further run, so this act stands in the place of the failure's own.
+pub(super) const UNMARKED: &str = "the label record of this soak-store is not confirmed as marked behind this refusal, so this store can take the volume at a further run: start no run, restore nothing, release, bind and zero nothing for this volume, keep this state directory as it stands, and escalate with this failure's lines and the receipt";
 
 /// What stands ahead of each order of a further run on a volume of shared reach, in the words of the runbook's item
 /// "What the run leaves on the volume".
@@ -263,7 +314,7 @@ macro_rules! restore_here {
     () => {
         concat!(
             three_things!(),
-            ", with no run, bind or owner at work on the state directory, and where no line of this run says that the label record could not be marked, restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume, and, only once `sync -f` on that soak-store has exited 0, start one soak from this same state directory with a receipt path of its own; a copy made behind a refused run holds the refusal's label. Where one of the three cannot be shown, or where that line stands, start nothing and escalate with this failure's lines and the receipt. Where the store of another state directory formatted the volume or last attached it, start no run under that directory, and escalate the same way: this run sent no unregister, so its registration may remain and may hold the reservation, and a run from another state directory registers beside it and takes it off at no end. RB-bind-volume, \"What the run leaves on the volume\", states the steps. Where no such copy stands, or the restored store is refused again, bind a replacement volume into a new state directory"
+            ", with no run, bind or owner at work on the state directory, restore whole, into an absent soak-store, the copy of this soak-store made behind the last run that opened the volume, and, only once the first `sync -f` on that soak-store has exited 0, since a later 0 on the same copy shows nothing, start one soak from this same state directory with a receipt path of its own; a copy made behind a refused run holds the refusal's label. Where one of the three cannot be shown, start nothing and escalate with this failure's lines and the receipt. Where the store of another state directory formatted the volume or last attached it, start no run under that directory, and escalate the same way: this run sent no unregister, so its registration may remain and may hold the reservation, and a run from another state directory registers beside it and takes it off at no end. RB-bind-volume, \"What the run leaves on the volume\", states the steps. Where no such copy stands, or the restored store is refused again, bind a replacement volume into a new state directory"
         )
     };
 }

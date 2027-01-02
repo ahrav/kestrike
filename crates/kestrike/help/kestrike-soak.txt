@@ -220,9 +220,11 @@ attachment with the record by `kestrike-inspect bind-record`.
 One host and one state directory serve a volume: a second start's Register
 can end the first soak. The store stays with the volume for its whole life:
 copy `soak-store` with `cp -a` behind each run, and restore only the last
-copy that no refused run made, whole, into an absent `soak-store`. Make and
+copy, whole, into an absent `soak-store`. A copy behind a run that the
+store's label refused is set aside, and no other is. Make and
 restore a copy with no run, bind or owner at work on the state directory,
-and start nothing until `sync -f` on the directory written has exited 0.
+and start nothing until the first `sync -f` on the directory written has
+exited 0: a later 0 on the same copy shows nothing.
 
 The store's lock (`bind.lock`) holds only programs that take it: a program that
 ignores the lock, or one that replaces the file, can write the store beside a
@@ -271,8 +273,9 @@ that formatted this volume, or a store that ended `StaleSession` at an
 earlier run, which marks it as one that formatted nothing. Behind that
 refusal three things have to be shown ahead of any run: the volume is still
 given to this soak; no other owner of it runs or may start; and its
-registrants, read first, are none or this run's pair alone. Nor may a line of
-the refused run say that the label record could not be marked. Only with the
+registrants, read first, are none or this run's pair alone. Where the label
+record did not take the refusal's mark, the run's own act is to start
+nothing, and none of this holds. Only with the
 three things shown may this state directory, and no other, run again over a
 restored store. For an
 older copy and for a marked store, restore whole, into an absent

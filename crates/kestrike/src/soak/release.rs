@@ -181,6 +181,24 @@ enum Kept {
     Unshown(String),
 }
 
+/// What the lines of a run's own failure take from the run on a shared reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    /// The pair whose registration may remain on the volume.
+    Registration(Pair),
+    /// The store that the volume refused is not known to hold the refusal's mark.
+    Unmarked,
+}
+
+impl Left {
+    pub(super) fn pair(self) -> Option<Pair> {
+        match self {
+            Self::Registration(own) => Some(own),
+            Self::Unmarked => None,
+        }
+    }
+}
+
 /// The pair's host ID as 32 digits and its key as `0x` and 16 digits, the forms in which the soak names both.
 pub(super) fn digits(own: Pair) -> (String, String) {
     let host = (own.exhid.bytes().iter())
@@ -342,7 +360,7 @@ pub(super) fn released<'l, N: Native, P: Platform>(
     };
     if let Some(failure) = failure {
         if failure.reruns() || matches!(failure, SoakFailure::Receipt { .. }) {
-            receipt.left(own);
+            receipt.left(Left::Registration(own));
             // The final stop call is still ahead, so this line has the short bound: no reader that stopped holds that
             // call back. The failure's own lines say it again behind that call, where the call neither fails nor parks.
             startup_notice(match failure.reruns() {

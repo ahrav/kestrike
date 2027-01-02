@@ -3294,7 +3294,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   says nothing of the roads on which the kernel moves a huge page, neither that one stands open nor that both
   are closed: [A host whose kernel can move its huge pages](#a-host-whose-kernel-can-move-its-huge-pages) holds
   the two settings, which a host of the no-IOMMU allowlist needs closed ahead of a start with the word. A cause
-  line and a remedy line follow the policy's line in the words that `kestrike-bind` prints behind `Posture`,
+  line and a remedy line follow the policy's line in the words that `kestrike-bind` prints behind `Posture`, but for
+  the order of a run on a volume of shared reach,
   with `KESTRIKE_ALLOW_NO_IOMMU=1` in the place of `--allow-no-iommu`: give that word only on a host of the
   no-IOMMU allowlist, and change the module's parameter only once every binding of the host is released.
   `kestrike-soak: registration: Mode` is the later refusal, behind a posture that passed that check: DPDK chose
@@ -3501,7 +3502,9 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   below is one of the binary that wrote it, with the file in place: that binary reads it or names its damage.
   The steps behind an end other than exit 0, for a volume that goes to another host or another state directory
   and for a further run, start with a condition, since a further run registers on the volume and can end the service
-  of a host that has begun to serve it. Three things are necessary for it and never enough: the volume is still given
+  of a host that has begun to serve it. They hold behind an end that had no teardown, or whose teardown succeeded: an exit 2 behind a
+  refused stop, unregistration or detach takes the rule of an abrupt end, and no run goes by this item. Three things
+  are necessary for a further run and never enough: the volume is still given
   to this soak; no other owner of it runs or may start; and its registrants, read first, are none or this run's pair
   alone, the host ID and the key of the line. The act of the failure's own line stands above them, and a soak store
   that the volume refused runs under none of them until the label's item below has it restored.
@@ -3510,10 +3513,15 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   it cannot be read and the Report lists any registrant, the third thing is not shown. That read is a Reservation
   Report and no other reservation
   command, from a host whose kernel `nvme` driver holds the volume; no program of this repository makes it.
-  Where one of the three cannot be shown, start nothing and escalate to `{escalation_owner}` with the lines and
-  the receipt. Where the three things are shown, and the act of the failure's own line keeps nothing, keep the
-  run's lines and its receipt and start one soak from the same
-  state directory with a receipt path of its own, whose exit 0 shows the pair removed; where that state
+  Where one of the three cannot be shown, start nothing and escalate to `{escalation_owner}` with the lines, and
+  with this run's receipt where one was written. Where the three things are shown, and the act of the failure's own
+  line does not keep the volume, keep the
+  run's lines, and its receipt where it wrote one, and start one soak from the same
+  state directory with a receipt path of its own. An exit 0 of this build shows the pair removed, since it stands
+  behind a Report that lists no registration of the run's host ID. The exit of another build's binary shows nothing of
+  it, as the six soaks above ended with exit 0 and sent no unregister: where that build states no such Report, give
+  the volume to nobody until a Report read for it shows the pair gone, or escalate. A line that says to keep both
+  files of `soak-store` in place is no act that keeps the volume. Where that state
   directory is gone, or the further run ends other than 0 as well, start no run from a new state directory for
   this volume and escalate to `{escalation_owner}` with the lines. This runbook holds no step that removes a
   registration of another state directory. The unregistration that the soak's teardown names in its errors is
@@ -3571,14 +3579,14 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   which marks its label as one that formatted nothing. A run whose mark did not reach the label record
   prints `the label record could not be marked behind this refusal` with the error: start no run under that
   state directory while its `soak-store/label` reads otherwise than `none`, and escalate to
-  `{escalation_owner}` with the line. Behind every other `OtherDevice`, and with the three things of "What the run
+  `{escalation_owner}` with the line. That run's remedy line starts nothing as well. Behind every other `OtherDevice`, and with the three things of "What the run
   leaves on the volume" shown, the state directory of the refused run
   alone may run again, over a restored store. Restore with no run, bind or owner at work on the state directory. For
   an older copy and for a marked store, only where the three things
   of "What the run leaves on the volume" are shown, restore whole,
   into an absent `soak-store`, the copy made behind the last run that opened the volume; a copy made behind a
-  refused run holds the refusal's label and is none to restore. Under the same three things, and only once `sync -f`
-  on that `soak-store` has exited 0, start one soak from that
+  refused run holds the refusal's label and is none to restore. Under the same three things, and only once the first
+  `sync -f` on that `soak-store` has exited 0, since a later 0 on the same copy shows nothing, start one soak from that
   directory behind the restore. For another store's volume start no run, also none under
   the state directory whose store formatted it, and escalate to `{escalation_owner}` with the lines and the receipt:
   the three things do not make that run safe. The refused run sent no unregister, so its pair can stand as the one
@@ -3607,7 +3615,8 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   line has returned or that line's bound of 30 seconds has passed; the run's last lines on standard error follow it under each signal's inherited action.
   The receipt's lifecycle line is written ahead of the controller's
   stop, the unregistration and the detach. Where these succeed, a drained stop exits 1, its
-  receipt's soak line reading `lifecycle: drained`. Its failure is `Interrupted`, whose act is a rerun, or the
+  receipt's soak line reading `lifecycle: drained`. Its failure is `Interrupted`, whose act, on a volume of shared
+  reach only where "What the run leaves on the volume" allows a further run, is a rerun, or the
   failure that its close met where that failure's act names a step or keeps the volume: the run then prints
   that failure's three lines, names `Interrupted` on its `replaced:` line, and the failure's act is the one to
   follow. Where one of the three fails, the run exits 2 behind the same receipt

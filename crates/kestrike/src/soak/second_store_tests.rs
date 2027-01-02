@@ -129,9 +129,9 @@ fn the_act_behind_a_refused_store_orders_no_run_ahead_of_its_condition_and_none_
     let adopted = "only ahead of any refusal `OtherDevice`, and only where the three things are shown with the right one's pair as the one registrant there may be, run the right one first under this build";
     assert!(help.collect::<Vec<_>>().join(" ").contains(adopted));
     for part in [
-        "and where no line of this run says that the label record could not be marked, restore whole",
-        "and, only once `sync -f` on that soak-store has exited 0, start one soak from this same state directory",
-        "Where one of the three cannot be shown, or where that line stands, start nothing and escalate",
+        "with no run, bind or owner at work on the state directory, restore whole",
+        "and, only once the first `sync -f` on that soak-store has exited 0, since a later 0 on the same copy shows nothing, start one soak from this same state directory",
+        "Where one of the three cannot be shown, start nothing and escalate",
         "start no run under that directory, and escalate",
     ] {
         assert!(told.contains(part), "{part}: {told}");

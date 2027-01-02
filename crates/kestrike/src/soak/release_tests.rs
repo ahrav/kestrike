@@ -8,7 +8,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::bound_tests::{drained, filled, piped_standard_error};
-use super::release::{Releasing, released};
+use super::release::{Left, Releasing, released};
 use super::{AT_FLUSH, FillCause, ReceiptError, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
@@ -62,7 +62,7 @@ struct Case {
 
 struct Ran {
     own: Pair,
-    left: Option<Pair>,
+    left: Option<Left>,
     outcome: Result<Option<SoakFailure>, String>,
     sent: Vec<(Call, u32, u32, [u8; 16])>,
     rows: Vec<(Pair, bool)>,
@@ -553,7 +553,11 @@ fn a_run_that_failed_was_signalled_or_lost_its_last_write_sends_no_command() {
         );
         let said = COMPLAINED.take().unwrap();
         assert_eq!(said, Vec::from_iter(told.then_some(left)), "{address}");
-        assert_eq!(ran.left, told.then_some(ran.own), "{address}");
+        assert_eq!(
+            ran.left,
+            told.then_some(Left::Registration(ran.own)),
+            "{address}"
+        );
         assert_eq!(ran.outcome, Ok(Some(failure)), "{address}");
         assert_eq!(ran.sent, [], "{address}");
         assert_eq!(ran.rows, [(ran.own, true)], "{address}");
@@ -842,6 +846,7 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
         .find(concat!("super::release::", "released("))
         .expect("the release");
     assert!(released < unregistered, "{ended}");
+    assert!(ended.contains("ifended.unmarked{receipt.left(Left::Unmarked);}"));
     let driven = body("\nfn drive_under<");
     let ran = driven.find("run(storage,arena,disk,").expect("the run");
     let stopped = driven

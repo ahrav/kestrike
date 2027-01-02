@@ -101,6 +101,7 @@ pub(crate) use open::{Step, begin_replay, format, read_step, window_open};
 pub(crate) use output::writers_joined;
 pub use receipt::Receipt;
 pub(crate) use receipt::digested;
+pub use release::Left;
 pub(crate) use release::OwnUnregister;
 #[cfg(test)]
 pub(crate) use scripted::{FAULT, Fault, SHARD_WRITES};
@@ -493,6 +494,8 @@ pub struct Ended<'s, 'a, P: Platform, D: Disk, W> {
     pub failure: Option<SoakFailure>,
     pub replaced: Option<SoakFailure>,
     pub receipt: W,
+    /// The store that the volume refused is not known to hold the refusal's mark.
+    pub unmarked: bool,
 }
 
 /// One soak over one storage and its volume.
@@ -548,6 +551,7 @@ pub struct Soak<'s, 'a, P: Platform, D: Disk, W: Write> {
     reads_compared: u64,
     formatted: bool,
     label: Option<store::VolumeLabel>,
+    unmarked: bool,
     adopted: Option<FormatId>,
     live: bool,
     enrolled: bool,
@@ -653,6 +657,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             reads_compared: 0,
             formatted: false,
             label: None,
+            unmarked: false,
             adopted: None,
             live: false,
             enrolled: false,
@@ -1315,6 +1320,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         };
         if disowned && let Err(error) = label.write(StoreLabel::Nothing) {
             open::unmarked(&error);
+            self.unmarked = true;
         }
     }
 
@@ -2135,6 +2141,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             failure: self.failure,
             replaced: self.replaced,
             receipt: self.receipt,
+            unmarked: self.unmarked,
         }
     }
 }

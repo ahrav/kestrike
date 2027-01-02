@@ -96,14 +96,18 @@ impl RegistrationError {
                 "in IOMMU mode the memlock limit of {limit} bytes is below the arena's extent of {extent} bytes; raise the limit to at least {extent} bytes"
             )
         };
-        let room = "with room beside it for the memory DPDK itself locks for the device, which no run has measured";
+        let room =
+            "beside it for the memory DPDK itself locks for the device, which no run has measured";
         match capacity {
             Capacity::NoFreeList => format!("Capacity: {list}, so escalate"),
             Capacity::Memlock(memlock) => {
-                format!("Capacity: {} and run again, {room}", short(memlock))
+                format!(
+                    "Capacity: {} and run again, with room {room}",
+                    short(memlock)
+                )
             }
             Capacity::Both(memlock) => format!(
-                "Capacity: {list}, so escalate; and {}, {room}, and do not run again while no list is free",
+                "Capacity: {list}, so escalate; and {}, with room {room}, and do not run again while no list is free",
                 short(memlock)
             ),
         }

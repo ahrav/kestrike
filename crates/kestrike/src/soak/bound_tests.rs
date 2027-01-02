@@ -4808,6 +4808,22 @@ fn the_remedy_of_a_record_of_another_boot_names_its_directory_as_one_shell_word_
         ),
         "a name with a control character prints in no line"
     );
+    // On a shared reach the words of an order go and the command keeps its directory, also one whose name spells an
+    // order.
+    let shared = crate::failover::records::Reach::Shared;
+    for name in [
+        "A and run again",
+        "b and run against c",
+        "keeps what it holds, and run again",
+    ] {
+        let words = REMEDY.replace(" and then the soak", "");
+        assert_eq!(
+            super::failure::unordered(Some(shared), refused(name)),
+            format!(
+                "mappings: Boot\n{words}{command} '{above}/{name}'\nkestrike-soak: this line orders no run: a further run goes by RB-bind-volume, \"What the run leaves on the volume\", alone, which says when none is allowed"
+            )
+        );
+    }
 }
 
 #[test]
@@ -5605,9 +5621,10 @@ fn a_run_s_outcome_maps_to_its_exit_status_and_a_failure_prints_its_cause_and_it
         (withdrawn, ACT),
     ] {
         let printed = |reach, left| soak_status(Ok(Some((failure, reach, left))), receipt).1;
+        let pair = crate::soak::Left::Registration(super::release_tests::ran_pair());
         let plain = printed(Reach::Instance, None).unwrap();
         let removed = printed(Reach::Shared, None).unwrap();
-        let beside = printed(Reach::Shared, Some(super::release_tests::ran_pair())).unwrap();
+        let beside = printed(Reach::Shared, Some(pair)).unwrap();
         // A failed receipt's order has the condition in its own sentence as well.
         let shared = (plain.replacen(ACT, act, 1))
             .replace("did not reach the file, and", "is not confirmed, and")
@@ -5673,17 +5690,26 @@ fn the_last_line_of_a_failed_receipt_names_a_relative_path_from_the_working_dire
         Duration::from_secs(60),
         || {
             std::env::set_current_dir("/").unwrap();
-            let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
-            let failure = SoakFailure::Receipt {
-                error: super::ReceiptError::of(&full),
-                withdrawn: None,
-            };
-            for (given, text) in [("runs/receipt", "/runs/receipt"), ("receipt", "/receipt")] {
-                let ended = Ok(Some((failure, Reach::Shared, None)));
-                let printed = soak_status(ended, Path::new(given)).1.unwrap();
-                let stated = format!("kestrike-soak: the receipt \"{text}\" is not confirmed");
-                let last = printed.lines().last().unwrap();
-                assert!(last.starts_with(&stated), "{stated}: {last}");
+            for (code, behind) in [
+                (
+                    libc::ENOSPC,
+                    "is not confirmed as this run's whole receipt. ",
+                ),
+                (libc::EEXIST, "holds no line of this run, "),
+            ] {
+                let error = std::io::Error::from_raw_os_error(code);
+                let failure = SoakFailure::Receipt {
+                    error: super::ReceiptError::of(&error),
+                    withdrawn: None,
+                };
+                for (given, text) in [("receipts/soak", "/receipts/soak"), ("receipt", "/receipt")]
+                {
+                    let ended = Ok(Some((failure, Reach::Shared, None)));
+                    let printed = soak_status(ended, Path::new(given)).1.unwrap();
+                    let stated = format!("kestrike-soak: the receipt \"{text}\" {behind}");
+                    let last = printed.lines().last().unwrap();
+                    assert!(last.starts_with(&stated), "{stated}: {last}");
+                }
             }
         },
     );
