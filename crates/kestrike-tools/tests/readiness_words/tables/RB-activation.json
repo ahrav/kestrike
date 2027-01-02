@@ -186,7 +186,7 @@
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"row": "Revision"}],
-   "equals": "299"},
+   "equals": "300"},
   {"case": "a_committed_activation_waits_for_a_retirement_that_proves_its_volume_is_its_shards",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "8"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],
@@ -2808,5 +2808,10 @@
   {"case": "a_gate_of_service_stays_closed_without_the_record_of_an_owner_s_end_at_its_full_table",
    "document": "docs/runbooks/failover/RB-activation.md",
    "region": [{"step": "9", "field": "Deviation"}],
-   "in": ["For `nvme`, the record of one of the two missing runs does not stand and no entry leaves that run open by name: the gate stays closed."]}
+   "in": ["For `nvme`, the record of one of the two missing runs does not stand and no entry leaves that run open by name: the gate stays closed."]},
+  {"case": "a_committed_activation_says_which_nomination_of_a_cycle_lays_its_log_and_which_opens_it",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [],
+   "in": ["A nomination that started opens its own watermark log, the file `nominate-watermark` of the state directory: a cycle's first nomination lays that log empty, and a later nomination of the cycle opens the log that stands."],
+   "out": ["A nomination that started records its own watermark log, the file `nominate-watermark` of the state directory, empty."]}
 ]}

@@ -31,7 +31,8 @@
 //!   the takeover fence of the owner the shard's record names, through the
 //!   reconciler's own functions in the zone loop's order: the end of that owner's attach entry and,
 //!   behind two listings stated from the configured listing a settle time apart, its mark. It takes no
-//!   owner lock and works under a watermark log of its own, which it records empty at its start.
+//!   owner lock and works under a watermark log of its own, which lives for one lab cycle: it lays that
+//!   log empty only where none stands, and a reset removes it.
 //! - [`lab_unlocked_assignment`]: the verified assignment of a state directory, read under no owner lock
 //!   through the function the lock's own read calls, so the directory's check, the private reads of the host
 //!   key and of the assignment and the tag's verification are the lock's. It is the read of a nomination,

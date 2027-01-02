@@ -2422,6 +2422,8 @@ fn authority(name: &[u8]) -> bool {
 /// Whether `name` is one of the volume's local records in the state directory, in any ASCII case: the
 /// authority record, its staging entry, a retained refusal, a single-reach hold, or an entry of the store
 /// session's watermark log (`host::owner_store::log_entry`).
+/// An entry of a nomination's watermark log (`host::nominate::log_entry`) is one as well: that log lives
+/// for one lab cycle, and the reset that starts the next cycle removes it.
 #[cfg(any(test, kestrike_lab))]
 fn local_record(name: &std::ffi::OsStr) -> bool {
     use std::os::unix::ffi::OsStrExt;
@@ -2433,6 +2435,7 @@ fn local_record(name: &std::ffi::OsStr) -> bool {
         || retained(REFUSAL_PREFIX)
         || retained(UNCONFIRMED_PREFIX)
         || crate::host::owner_store::log_entry(name)
+        || crate::host::nominate::log_entry(name)
 }
 
 /// The order a reset removes the store directory's entries in: the last one stands until the local records
@@ -2979,6 +2982,10 @@ fn unguarded(
 /// that were retained for the record ([`local_record`]), each with its sync; a sync of the store directory
 /// and the removal of its last entry; and a sync of the store directory at the reset's end, whatever this
 /// run removed, so a reset over an empty store directory reaches the sync an earlier one stopped ahead of.
+/// The entries of a nomination's watermark log in the state directory (`host::nominate::log_entry`) go with
+/// what was retained for the record, each with its sync: that log lives for one lab cycle, and a reset that
+/// was cut ahead of that step leaves it, so a nomination over a store that starts again is turned down as
+/// older until a reset has run to its end.
 /// Where the store's shard record stands it is that last entry and the watermark is the first to go: a
 /// reset that stopped behind its first removal and ahead of its last leaves a shard record with no
 /// watermark, which the next open refuses as a lost log, until a reset completes. A reset that stopped at
@@ -3261,6 +3268,7 @@ impl<'d> LocalRecords<'d> {
         }
         // The entries of the store session's watermark log, the log itself first; the authority record and
         // its staging entry; and what was retained for the record.
+        // The entries of a nomination's watermark log stand among what was retained.
         let (mut logs, local): (Vec<_>, Vec<_>) = (local.into_iter())
             .partition(|name| crate::host::owner_store::log_entry(name.as_bytes()));
         logs.sort_by_key(|name| *name != crate::host::owner_store::WATERMARK_NAME);

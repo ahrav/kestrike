@@ -384,9 +384,10 @@ impl fmt::Display for Unplaced {
 /// (`bind::supervise`): a reset empties the three record files in place and leaves the report file, which
 /// the supervisor's agent replaces at each seal. The kill file stands under the name the lab exercise's kill
 /// replaces it by, and a reset leaves it, as it leaves
-/// the witness file and a nomination's log, which the next nomination replaces: until then the first look
+/// the witness file, which the next nomination replaces: until then the first look
 /// of a waiting owner delivers the witness file a reset left, and its wait judges that witness as any
-/// other (NO-AUTHORITY in `bind::supervise::witness`). The page exchange's directory stands under the name
+/// other (NO-AUTHORITY in `bind::supervise::witness`). A reset removes a nomination's log with the volume's
+/// local records: the log lives for one lab cycle. The page exchange's directory stands under the name
 /// its module gives it (`bind::supervise::page`): a reset leaves it, and a serving owner removes its requests
 /// and answers at its start. A record's
 /// staging name is refused ahead of this, wherever its file stands.
