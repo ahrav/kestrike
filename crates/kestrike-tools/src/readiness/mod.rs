@@ -441,7 +441,12 @@
 //!   in, so it runs in a git checkout of `revision`. It refuses, with exit 2, a checkout at another
 //!   commit ([`checkout_commit`]), one holding a tracked file that differs from that commit in the
 //!   working tree or the index or that an index flag (assume-unchanged, skip-worktree) hides from
-//!   git's comparison ([`modified_files`]), and one git cannot read. The tree state is the one
+//!   git's comparison ([`modified_files`]), and one git cannot read. Ahead of every read it
+//!   refuses, with exit 2, an environment that holds `GIT_DIR`, `GIT_WORK_TREE`,
+//!   `GIT_INDEX_FILE`, `GIT_COMMON_DIR`, `GIT_OBJECT_DIRECTORY` or
+//!   `GIT_ALTERNATE_OBJECT_DIRECTORIES`, and names each one it holds: under such a variable
+//!   those reads of Git answer from the repository, work tree, index or object store it names,
+//!   while the measurement frame's Git children start without it. The tree state is the one
 //!   `git status` and `git ls-files -v` report at the time of the check; `judge` admits untracked
 //!   files (the inputs, the evidence, the receipt). With an explicit `--record`, `judge` grades the
 //!   bytes it reads and identifies those bytes by `record_sha256`.

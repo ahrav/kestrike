@@ -1,6 +1,8 @@
 //! One library entry serves the readiness record's commands `check`, `judge`, `pin` and `digest`.
 //! [`command`] parses its arguments before any read. `check` reads and parses the record ahead of
-//! the committed context, then checks the record against that context; `judge` reads the owning
+//! the committed context, then checks the record against that context; `judge` first refuses an
+//! environment that holds a variable by which Git reads another repository, work tree, index or
+//! object store than the checkout's, then reads the owning
 //! judges' script files, the record, the context and the inputs file in that order, holds the
 //! checkout to the inputs' revision and writes the receipt to standard output or to `--output`;
 //! `pin` reads the record at its resolved path, then the pinned files, and writes the record where a
@@ -22,7 +24,8 @@ use super::{
 };
 use crate::acceptance::{self, Digests, ExistingJudges, IMAGE, LANE_TIMEOUT, LaneAdapter, QUINT};
 use crate::args::{Commands, Kind, Opt, Parsed, Prefixes, Reader, Values, Word, any};
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
+use crate::git::REPOSITORY_VARIABLES;
 use crate::hardware_lane::{profile_lane, registry_rows};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal, Watch};
 use crate::hook::LAUNCHER;
@@ -38,6 +41,7 @@ use crate::sizing_worksheet::{COUNTS, Constants, WORKSHEET};
 use crate::stream::Unbuffered;
 use crate::text::{Text, text};
 use crate::tools::gameday_judge;
+use crate::tools::record_places::top::ALTERNATES;
 
 const TOOL: &str = "readiness";
 const STREAM_FAILED: u8 = 120;
@@ -366,6 +370,7 @@ fn judged(
     root: &Path,
     sources: &mut Sources,
 ) -> Result<(String, u8), Refusal> {
+    refuse_redirected(sources.environ())?;
     let watch = Watch::over(root);
     let owning = owning_map();
     let (parsed, record_sha256) = document(record, SUBJECT, Some(RECORD_LIMIT))?;
@@ -537,6 +542,30 @@ fn published(
         )));
     }
     hit_gate::write_receipt(Path::new(output), text)
+}
+
+/// `refuse_redirected` refuses an environment that holds a variable of [`REPOSITORY_VARIABLES`]
+/// or [`ALTERNATES`], with any value, and names each one it holds, in that order. Under such a
+/// variable the Git children that read the checkout's commit, its changed files and its stored
+/// bytes for `judge` answer from the repository, work tree, index or object store that the
+/// variable names, while the frame's Git children start without it and every other read of the
+/// judgment opens files below the root: one judgment would read two checkouts.
+fn refuse_redirected(environ: &Environ) -> Result<(), Refusal> {
+    let held: Vec<Text> = REPOSITORY_VARIABLES
+        .iter()
+        .chain([&ALTERNATES])
+        .filter(|name| environ::get(environ, name).is_some())
+        .map(|name| Text::from(*name))
+        .collect();
+    if held.is_empty() {
+        return Ok(());
+    }
+    Err(Refusal::refused(text!(
+        "the environment holds ",
+        Text::join(", ", &held),
+        ", which can point Git at another repository, work tree, index or object store than \
+         this checkout's: judge runs without them"
+    )))
 }
 
 /// An input `revision` string matching [`COMMIT`] enables the checkout check in `revised` and the

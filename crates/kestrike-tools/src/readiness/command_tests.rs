@@ -2885,6 +2885,94 @@ fn judge_refuses_a_checkout_at_another_commit_than_the_inputs_revision() {
     assert!(judging.probed(HIDDEN_PROBE));
 }
 
+/// `judge` refuses, ahead of every read of the record, of the context and of Git, an environment
+/// that holds a variable by which Git reads another repository, work tree, index or object store
+/// than the checkout's, and names each one it holds. A clone of the twin stands clean at the
+/// release,
+/// as the fixture's own Git shows. With no such variable `judge` writes its receipt for the root,
+/// clean at the release. With `GIT_DIR` and `GIT_WORK_TREE` naming the clone it refuses the root
+/// in three states: clean at the release; with [`TOUCHED`], a tracked file that the judgment does
+/// not read, edited; and with that edit committed, so at another commit than the release. Each of
+/// the six variables alone is refused by its name. No refused call starts Git or writes a
+/// receipt. That rejects a judge whose own reads of Git start in the caller's environment, under
+/// which the clean clone answers for the root in the second and the third state and the receipt
+/// names a release that the judged tree does not stand at, and a judge that starts those reads
+/// in another environment and goes on.
+#[test]
+fn judge_refuses_each_variable_that_can_point_git_at_another_checkout_ahead_of_any_read() {
+    let mut judging = judging(Rows::Agree);
+    let root = judging.root();
+    let release = judging.head.clone();
+    let second = Scratch::new("readiness-second-checkout");
+    let clone = second.0.join("clone");
+    let to = clone.to_str().expect("UTF-8");
+    git(&root, &["clone", "--quiet", ".", to]);
+    let answered = |args: &[&str]| String::from_utf8(git(&clone, args).stdout).expect("UTF-8");
+    assert_eq!(answered(&["rev-parse", "HEAD"]).trim(), release);
+    assert_eq!(
+        answered(&["status", "--porcelain"]),
+        "",
+        "the clone is clean"
+    );
+    let case = Case::new();
+    let inputs = case.inputs(&release, false);
+    let own = judging.sources.environ().clone();
+    let judged = |judging: &mut Judging, held: &[(&str, &Path)], name: &str| {
+        let mut environ = own.clone();
+        for (variable, value) in held {
+            set(&mut environ, variable, value.as_os_str().to_owned());
+        }
+        judging.sources = Sources::new(root.clone(), root.clone(), environ)
+            .with_cargo(judging.sources.cargo().to_owned());
+        judging.unlogged();
+        let output = case.path(name);
+        let ran = judging.judge(&["judge", "--inputs", &inputs, "--output", &output]);
+        let started = !judging.logged("git.log").is_empty();
+        (ran, started, Path::new(&output).exists())
+    };
+    let refused = |names: &str| {
+        let sentence = format!(
+            "the environment holds {names}, which can point Git at another repository, work \
+             tree, index or object store than this checkout's: judge runs without them"
+        );
+        ((2, String::new(), refusal(&sentence)), false, false)
+    };
+    assert_eq!(
+        judged(&mut judging, &[], "plain.json"),
+        ((1, String::new(), String::new()), true, true),
+        "the root clean at the release, under no such variable"
+    );
+    let git_dir = clone.join(".git");
+    let both = [
+        ("GIT_WORK_TREE", clone.as_path()),
+        ("GIT_DIR", git_dir.as_path()),
+    ];
+    let clean = judged(&mut judging, &both, "clean.json");
+    judging.touched(true);
+    let edited = judged(&mut judging, &both, "edited.json");
+    commit(&root, "another commit than the release");
+    let moved = judged(&mut judging, &both, "moved.json");
+    assert_eq!(
+        [clean, edited, moved],
+        [(); 3].map(|()| refused("GIT_DIR, GIT_WORK_TREE")),
+        "the root clean at the release, with one changed tracked file, and at another commit"
+    );
+    for variable in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ] {
+        assert_eq!(
+            judged(&mut judging, &[(variable, clone.as_path())], "alone.json"),
+            refused(variable),
+            "{variable}"
+        );
+    }
+}
+
 #[test]
 fn judge_exits_1_with_no_evidence_and_writes_its_receipt() {
     let mut judging = judging(Rows::Agree);
